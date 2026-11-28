@@ -481,11 +481,16 @@ Enclave, read the TPM; Touch ID, your password; the Mac being locked, the screen
 
 **Install.** You need a desktop session on a systemd distribution (Ubuntu, Fedora, Debian, Arch),
 amd64 or arm64, with a TPM 2.0 at `/dev/tpmrm0`, polkit with a polkit agent (desktops ship one), and
-zenity or kdialog for `dialog`. The desktop must activate systemd's `graphical-session.target` at
-login, which starts the agent: GNOME and KDE do; Xfce, MATE, older Cinnamon, Hyprland, and sway or
-i3 without extra setup do not, and there `nazar install` warns, the agent does not start at the
-next login, and `systemctl --user start nazar-agent.service` starts it. Servers and CI machines
-with no desktop session are not covered yet.
+zenity or kdialog for `dialog`. The agent starts at login on GNOME and KDE, which activate
+systemd's `graphical-session.target`, and on desktops that run XDG autostart entries (Xfce, MATE,
+Cinnamon, LXQt, and i3 with `dex`, which its default config runs), from the entry
+`~/.config/autostart/nazar-agent.desktop`; both start the same service. sway, Hyprland and other
+window managers run neither without extra setup, and there `nazar install` warns: add
+`systemctl --user start nazar-agent.service` to their startup commands (`exec` in sway's config,
+`exec-once` in Hyprland's), after the line that passes `WAYLAND_DISPLAY` to systemd
+(`dbus-update-activation-environment --systemd WAYLAND_DISPLAY`), or `dialog` has no screen to
+draw on. Without a polkit agent or a dialog program the agent still starts, and those gates fail
+with an error (see Gates). Servers and CI machines with no desktop session are not covered yet.
 
 ```bash
 brew install atas/tap/nazar-linux
@@ -511,8 +516,8 @@ the membership. The `sudo` line runs a file you own as root, so run it right aft
 checked (install.sh checks the tarball against `SHA256SUMS`; `sha256sum` the file yourself before
 running a line a program prints later, or run a root-owned copy). Until you have run it and logged
 in again, `nazar install` refuses, changes nothing and prints the line to run. `nazar install`
-writes the systemd user service `nazar-agent.service`, records both programs' hashes in
-`~/.nazar/install.json`, and starts the agent. Its log is `journalctl --user -u nazar-agent.service`.
+writes the systemd user service `nazar-agent.service` and its autostart entry, records both
+programs' hashes in `~/.nazar/install.json`, and starts the agent. Its log is `journalctl --user -u nazar-agent.service`.
 
 **Upgrade.** Run `nazar install` again after every upgrade (`--no-links` from Homebrew). The CLI and
 the agent trust each other by those hashes, so until then a command that reaches the agent says
@@ -522,7 +527,8 @@ kubectl and the AWS CLI: `k8s ca create` and `aws ca create` name the `nazar` yo
 link, `~/.local/bin/nazar` or `$(brew --prefix)/bin/nazar`), which the upgrade moves to the new
 version, never the file under `~/.local/lib/nazar/<version>` or the Cellar, which it removes.
 
-**Uninstall.** `nazar uninstall` stops the service, removes it and the links, and keeps `~/.nazar`.
+**Uninstall.** `nazar uninstall` stops the service, removes it, its autostart entry and the links,
+and keeps `~/.nazar`.
 `sudo "$(command -v nazar)" uninstall --system` removes the polkit action and the udev rule for
 every user of the machine, and keeps the `tss` group and its members.
 

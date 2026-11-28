@@ -1060,8 +1060,9 @@ such a process opens the value in plain text and sends it anywhere; store on Lin
 would store in a file of your own. The `tss` group that `install --system` puts you in passes every
 TPM command on, not only nazar's, so such a process can also clear the TPM and destroy every user's
 keys, secrets and CAs (7.16). It can also replace the programs themselves when they are under
-your home (`~/.local/lib/nazar`, a Homebrew prefix you own), and the unit file in
-`~/.config/systemd/user`. The TPM still means no key can be copied off the machine, though it does
+your home (`~/.local/lib/nazar`, a Homebrew prefix you own), the unit file in
+`~/.config/systemd/user` and the autostart entry in `~/.config/autostart`, as it can any login
+script of yours. The TPM still means no key can be copied off the machine, though it does
 not stop whoever holds the machine (7.17). The planned fix is the agent as its own system user (v2).
 
 The one-time step `sudo <nazar> install --system` runs, as root, a file you can write: install.sh

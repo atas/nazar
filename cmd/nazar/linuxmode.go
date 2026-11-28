@@ -153,15 +153,16 @@ func (a *app) linuxHelp(root *cobra.Command) {
 				"the record of both programs' hashes, and the links nazar, nazar-sign-git and git-credential-nazar\n" +
 				"in the bin folder. Run it as yourself; run it again to repair the setup, and after every upgrade or\n" +
 				"move. It never touches keys, config or shell startup files. The service is started at login by\n" +
-				"graphical-session.target; install warns when your desktop has not activated it.\n\n" +
+				"graphical-session.target, or by the autostart entry ~/.config/autostart/nazar-agent.desktop where\n" +
+				"the desktop does not activate that target; install warns then.\n\n" +
 				"First, once per user, run it with sudo and --system: that installs the polkit action and the udev\n" +
 				"rule for the TPM and adds you to the tss group. Then log out and back in."
 			c.Example = "  sudo /path/to/nazar install --system\n  /path/to/nazar install"
 		case "nazar uninstall":
 			c.Use = "uninstall [--bin-dir DIR | --system]"
 			c.Short = "Remove nazar-agent's systemd user service and the nazar links"
-			c.Long = "Stop and remove nazar-agent's systemd user service and the links in the bin folder that point at a\n" +
-				"nazar CLI. ~/.nazar is kept.\n\n" +
+			c.Long = "Stop and remove nazar-agent's systemd user service, its autostart entry and the links in the bin\n" +
+				"folder that point at a nazar CLI. ~/.nazar is kept.\n\n" +
 				"With sudo and --system it removes the polkit action and the udev rule instead, for every user of\n" +
 				"this machine. The tss group and its members are kept."
 			c.Example = "  nazar uninstall\n  sudo /path/to/nazar uninstall --system"

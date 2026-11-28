@@ -95,11 +95,26 @@ WantedBy=graphical-session.target
 `)
 }
 
+// autostartEntry is the XDG autostart entry that starts the unit at login
+// on desktops that run autostart entries but never activate
+// graphical-session.target (Xfce, MATE, older Cinnamon, i3 with dex). It
+// asks the user's service manager to start the unit, so the agent runs
+// exactly as it does where the target starts it. Where the target starts
+// it too (GNOME, KDE), starting a running unit does nothing.
+var autostartEntry = []byte(`[Desktop Entry]
+Type=Application
+Name=nazar agent
+Comment=Starts ` + agentService + ` at login where the desktop does not start graphical-session.target
+Exec=/usr/bin/systemctl --user start ` + agentService + `
+Terminal=false
+`)
+
 // LinuxInstallation is install's and uninstall's --json reply on Linux.
 type LinuxInstallation struct {
 	control.TypeMeta
 	Unit        string   `json:"unit"`
 	UnitFile    string   `json:"unitFile"`
+	Autostart   string   `json:"autostart"`
 	Agent       string   `json:"agent,omitempty"`
 	Links       []string `json:"links"`
 	Kept        []string `json:"kept,omitempty"`
@@ -158,6 +173,12 @@ func (a *app) parseLinuxInstall(name string, args []string) (linuxInstallFlags, 
 // agentUnitFile is where the user service manager looks for the unit.
 func (a *app) agentUnitFile() string {
 	return filepath.Join(a.home(), ".config", "systemd", "user", agentService)
+}
+
+// autostartFile is where the desktop looks for the user's autostart
+// entries.
+func (a *app) autostartFile() string {
+	return filepath.Join(a.home(), ".config", "autostart", "nazar-agent.desktop")
 }
 
 // isLinuxCLILink: a link target that names a nazar CLI of some version:
@@ -252,6 +273,13 @@ func (a *app) installLinux(args []string) int {
 	if err := writeFileAtomic(unit, agentUnit(agent), 0o644); err != nil {
 		return a.fail(err)
 	}
+	autostart := a.autostartFile()
+	if err := os.MkdirAll(filepath.Dir(autostart), 0o755); err != nil {
+		return a.fail(err)
+	}
+	if err := writeFileAtomic(autostart, autostartEntry, 0o644); err != nil {
+		return a.fail(err)
+	}
 	rec := peertrust.Record{CLI: peertrust.Binary{Path: cli, SHA256: cliHash}, Agent: peertrust.Binary{Path: agent, SHA256: agentHash}}
 	if err := peertrust.Write(a.home(), rec); err != nil {
 		return a.fail(err)
@@ -275,7 +303,7 @@ func (a *app) installLinux(args []string) int {
 	if err := a.waitForAgent(); err != nil {
 		return a.fail(control.NewProblem(control.CodeError, "install: %s started but nazar-agent did not answer in %v: %v; see its log: journalctl --user -u %s", agentService, agentAnswerWait, err, agentService))
 	}
-	out := LinuxInstallation{TypeMeta: control.Meta("Installation"), Unit: agentService, UnitFile: unit, Agent: agent, Links: links}
+	out := LinuxInstallation{TypeMeta: control.Meta("Installation"), Unit: agentService, UnitFile: unit, Autostart: autostart, Agent: agent, Links: links}
 	if out.Links == nil {
 		out.Links = []string{}
 	}
@@ -284,15 +312,17 @@ func (a *app) installLinux(args []string) int {
 	}
 	// The unit is wanted by graphical-session.target, which the desktop
 	// activates at login (GNOME and KDE do; Xfce, MATE, sway, i3 and
-	// Hyprland may not without extra setup). This install started the
+	// Hyprland may not without extra setup). Where it doesn't, only the
+	// autostart entry starts the agent, and sway, Hyprland and other
+	// window managers run no autostart entries. This install started the
 	// agent itself, so status looks fine either way: where the target is
-	// not active in this session, nothing will start the agent at the next
-	// login, and install says so.
+	// not active in this session, install says so.
 	if a.systemctl("is-active", graphicalTarget) != nil {
 		out.Warning = noGraphicalTargetWarning
 	}
 	return a.emit(out, func() {
 		fmt.Fprintf(a.stdout, "installed %s\n  systemd user service %s (%s)\n", term(agent), term(agentService), term(unit))
+		fmt.Fprintf(a.stdout, "  autostart entry %s\n", term(autostart))
 		if len(links) > 0 {
 			fmt.Fprintf(a.stdout, "  links %s\n", term(strings.Join(links, ", ")))
 		}
@@ -311,7 +341,7 @@ const graphicalTarget = "graphical-session.target"
 
 // noGraphicalTargetWarning is install's warning when graphicalTarget is
 // not active in the session install ran in.
-const noGraphicalTargetWarning = "graphical-session.target is not active in this session, so nothing starts nazar-agent.service at your next login (GNOME and KDE activate it; Xfce, MATE, sway, i3 and Hyprland may not); start it then with: systemctl --user start nazar-agent.service"
+const noGraphicalTargetWarning = "graphical-session.target is not active in this session, so at your next login only the autostart entry ~/.config/autostart/nazar-agent.desktop starts nazar-agent.service: Xfce, MATE, Cinnamon and i3 with dex run it; sway, Hyprland and other window managers don't, so add this to their startup commands: systemctl --user start nazar-agent.service"
 
 // waitForAgent asks the restarted agent for its status until it answers,
 // through the check every command makes of who listens on the socket, so an
@@ -332,8 +362,8 @@ func (a *app) waitForAgent() error {
 	}
 }
 
-// uninstallLinux stops and removes the service and the links in the bin
-// folder that point at a nazar CLI. ~/.nazar is kept. An agent that could
+// uninstallLinux stops and removes the service, its autostart entry and the
+// links in the bin folder that point at a nazar CLI. ~/.nazar is kept. An agent that could
 // not be stopped is still running, so nothing is removed then; a unit that
 // is not there has nothing to stop.
 func (a *app) uninstallLinux(args []string) int {
@@ -358,8 +388,11 @@ func (a *app) uninstallLinux(args []string) int {
 	if err := a.systemctl("disable", "--now", agentService); err != nil && statErr == nil {
 		return a.fail(control.NewProblem(control.CodeError, "uninstall: can't stop %s, so nothing was removed: %v", agentService, err))
 	}
-	if err := os.Remove(unit); err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return a.fail(err)
+	autostart := a.autostartFile()
+	for _, p := range []string{unit, autostart} {
+		if err := os.Remove(p); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return a.fail(err)
+		}
 	}
 	removed := []string{}
 	for _, n := range linkNames {
@@ -371,7 +404,7 @@ func (a *app) uninstallLinux(args []string) int {
 		}
 	}
 	kept := []string{layout.Root(a.home())}
-	out := LinuxInstallation{TypeMeta: control.Meta("Installation"), Unit: agentService, UnitFile: unit, Links: removed, Kept: kept, Uninstalled: true}
+	out := LinuxInstallation{TypeMeta: control.Meta("Installation"), Unit: agentService, UnitFile: unit, Autostart: autostart, Links: removed, Kept: kept, Uninstalled: true}
 	return a.emit(out, func() {
 		fmt.Fprintf(a.stdout, "uninstalled %s\n", term(agentService))
 		fmt.Fprintf(a.stdout, "  kept %s\n", term(strings.Join(kept, ", ")))

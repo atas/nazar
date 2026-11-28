@@ -119,6 +119,10 @@ func (l *linuxInstall) unitPath() string {
 	return filepath.Join(l.home, ".config", "systemd", "user", "nazar-agent.service")
 }
 
+func (l *linuxInstall) autostartPath() string {
+	return filepath.Join(l.home, ".config", "autostart", "nazar-agent.desktop")
+}
+
 func (l *linuxInstall) binDir() string { return filepath.Join(l.home, ".local", "bin") }
 
 // wroteNothing: no unit, no ~/.nazar, no links and no systemctl call.
@@ -184,6 +188,26 @@ WantedBy=graphical-session.target
 	fi, err := os.Stat(l.unitPath())
 	if err != nil || fi.Mode().Perm() != 0o644 {
 		t.Fatalf("unit mode %v %v", fi.Mode(), err)
+	}
+	// The autostart entry starts the same unit at login on desktops that
+	// never activate graphical-session.target, through the user's service
+	// manager, so the agent runs as it does where the target starts it. It
+	// names systemctl by its absolute path, never a PATH lookup.
+	const wantEntry = `[Desktop Entry]
+Type=Application
+Name=nazar agent
+Comment=Starts nazar-agent.service at login where the desktop does not start graphical-session.target
+Exec=/usr/bin/systemctl --user start nazar-agent.service
+Terminal=false
+`
+	if got, err := os.ReadFile(l.autostartPath()); err != nil || string(got) != wantEntry {
+		t.Fatalf("autostart entry %v:\n%s\nwant:\n%s", err, got, wantEntry)
+	}
+	if fi, err := os.Stat(l.autostartPath()); err != nil || fi.Mode().Perm() != 0o644 {
+		t.Fatalf("autostart entry mode %v", err)
+	}
+	if !strings.Contains(l.out.String(), "\n  autostart entry "+l.autostartPath()+"\n") {
+		t.Fatalf("output does not name the autostart entry:\n%s", l.out)
 	}
 	// Nothing of launchd on Linux.
 	if len(l.launchctl) != 0 {
@@ -261,9 +285,11 @@ func TestLinuxInstallSystemctlOrder(t *testing.T) {
 }
 
 // The unit is started at login by graphical-session.target, and desktops
-// such as Xfce, MATE, sway, i3 and Hyprland may never activate it. install
+// such as Xfce, MATE, sway, i3 and Hyprland may never activate it. There
+// the autostart entry starts it, on the desktops that run autostart
+// entries; sway, Hyprland and other window managers run none. install
 // started the agent itself, so everything looks fine until the next login:
-// it warns, and still exits 0, when the target is not active in this
+// it says so, and still exits 0, when the target is not active in this
 // session.
 func TestLinuxInstallWarnsWithoutGraphicalSessionTarget(t *testing.T) {
 	l := newLinuxInstall(t)
@@ -271,7 +297,7 @@ func TestLinuxInstallWarnsWithoutGraphicalSessionTarget(t *testing.T) {
 	if code := l.run("install"); code != 0 {
 		t.Fatalf("exit %d %s", code, l.errb)
 	}
-	const want = "  warning: graphical-session.target is not active in this session, so nothing starts nazar-agent.service at your next login (GNOME and KDE activate it; Xfce, MATE, sway, i3 and Hyprland may not); start it then with: systemctl --user start nazar-agent.service\n"
+	const want = "  warning: graphical-session.target is not active in this session, so at your next login only the autostart entry ~/.config/autostart/nazar-agent.desktop starts nazar-agent.service: Xfce, MATE, Cinnamon and i3 with dex run it; sway, Hyprland and other window managers don't, so add this to their startup commands: systemctl --user start nazar-agent.service\n"
 	if !strings.Contains(l.out.String(), want) {
 		t.Fatalf("output lacks the warning:\n%s", l.out)
 	}
@@ -347,7 +373,7 @@ func TestLinuxInstallLinks(t *testing.T) {
 	}
 	var inst LinuxInstallation
 	if err := json.Unmarshal(l.out.Bytes(), &inst); err != nil || inst.Kind != "Installation" || inst.Unit != "nazar-agent.service" ||
-		inst.UnitFile != l.unitPath() || inst.Agent != l.agent || len(inst.Links) != 3 || inst.PathHint == "" {
+		inst.UnitFile != l.unitPath() || inst.Autostart != l.autostartPath() || inst.Agent != l.agent || len(inst.Links) != 3 || inst.PathHint == "" {
 		t.Fatalf("%+v %v", inst, err)
 	}
 	// Again: links to this CLI are replaced, not refused.
@@ -565,6 +591,9 @@ func TestLinuxUninstall(t *testing.T) {
 	if _, err := os.Lstat(l.unitPath()); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("unit: %v", err)
 	}
+	if _, err := os.Lstat(l.autostartPath()); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("autostart entry: %v", err)
+	}
 	for _, n := range []string{"nazar", "nazar-sign-git", "git-credential-nazar"} {
 		if _, err := os.Lstat(filepath.Join(l.binDir(), n)); !errors.Is(err, os.ErrNotExist) {
 			t.Fatalf("%s: %v", n, err)
@@ -578,13 +607,28 @@ func TestLinuxUninstall(t *testing.T) {
 		t.Fatalf("the record changed: %v", err)
 	}
 	var inst LinuxInstallation
-	if err := json.Unmarshal(l.out.Bytes(), &inst); err != nil || !inst.Uninstalled || inst.Kind != "Installation" || len(inst.Links) != 3 || len(inst.Kept) != 1 || inst.Kept[0] != layout.Root(l.home) {
+	if err := json.Unmarshal(l.out.Bytes(), &inst); err != nil || !inst.Uninstalled || inst.Kind != "Installation" || len(inst.Links) != 3 || len(inst.Kept) != 1 || inst.Kept[0] != layout.Root(l.home) ||
+		inst.Autostart != l.autostartPath() {
 		t.Fatalf("%s %v", l.out, err)
 	}
 	// Again, with nothing left: systemctl knows no such unit; that is fine.
 	l.failOnCall = "disable --now nazar-agent.service"
 	if code := l.run("uninstall"); code != 0 {
 		t.Fatalf("second uninstall: exit %d %s", code, l.errb)
+	}
+	// An autostart entry left without its unit would start nothing: it
+	// goes too.
+	if err := os.MkdirAll(filepath.Dir(l.autostartPath()), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(l.autostartPath(), []byte("[Desktop Entry]\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if code := l.run("uninstall"); code != 0 {
+		t.Fatalf("third uninstall: exit %d %s", code, l.errb)
+	}
+	if _, err := os.Lstat(l.autostartPath()); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("leftover autostart entry: %v", err)
 	}
 }
 
@@ -619,6 +663,9 @@ func TestLinuxUninstallKeepsWhatItCouldNotStop(t *testing.T) {
 	}
 	if _, err := os.Lstat(l.unitPath()); err != nil {
 		t.Fatalf("unit: %v", err)
+	}
+	if _, err := os.Lstat(l.autostartPath()); err != nil {
+		t.Fatalf("autostart entry: %v", err)
 	}
 	if _, err := os.Lstat(filepath.Join(l.binDir(), "nazar")); err != nil {
 		t.Fatalf("link: %v", err)
