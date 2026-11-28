@@ -129,8 +129,11 @@ func TestLinuxHelpHasTheHiddenPrompt(t *testing.T) {
 	if !strings.Contains(h.errb.String(), "(the value on stdin, or typed at a hidden prompt; never an argument)") {
 		t.Errorf("the usage on stderr lost the hidden prompt:\n%s", h.errb.String())
 	}
-	if !strings.Contains(h.errb.String(), "(not available on Linux yet)") {
+	if !strings.Contains(h.errb.String(), "("+uiOnLinux+")") {
 		t.Errorf("the usage on stderr lost its Linux words:\n%s", h.errb.String())
+	}
+	if strings.Contains(h.errb.String(), "not available on Linux") {
+		t.Errorf("the usage on stderr says a command is not available on Linux:\n%s", h.errb.String())
 	}
 	if strings.Contains(h.errb.String(), "Touch ID") {
 		t.Errorf("the usage on stderr says Touch ID:\n%s", h.errb.String())

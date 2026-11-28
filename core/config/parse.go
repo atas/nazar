@@ -1033,9 +1033,6 @@ func (p *parser) deliver(n *yaml.Node, path string) []Delivery {
 			p.errorf(it, path, "%s is listed twice", d)
 		case d.Built():
 			out = append(out, d)
-			if d == DeliverLateEnv && p.env.NoCodeSigning {
-				p.warnf(it, path, "deliver: late-env (nazar run) is not available on Linux yet; use helper or stdout")
-			}
 		case d == DeliverFile || d == DeliverEnv:
 			p.errorf(it, path, "%s is not in this version (helper, late-env and stdout are)", d)
 		default:

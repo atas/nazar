@@ -22,10 +22,6 @@ import (
 // messages nazar prints itself take the words of a.traits() instead. The
 // macOS text is never rewritten, so it stays byte for byte as it was.
 
-// runOnLinux is why `nazar run` refuses on Linux (spec, "Weaker than
-// macOS" 5).
-const runOnLinux = "nazar run is not available on Linux yet (it needs to watch the program's exec, which Linux allows only to root); deliver the secret with a helper or stdout instead"
-
 // uiOnLinux is why `nazar ui` refuses on Linux.
 const uiOnLinux = "Nazar UI is macOS only"
 
@@ -60,7 +56,6 @@ func wordsFor(t platform.Traits) *strings.Replacer {
 		"`bundle-id`", "`app-id`",
 		"a bundle id", "an app id",
 		" | pbcopy", "",
-		", a Node or Python program through `nazar run`", "",
 		// What an app: pin records.
 		"Pin an installed app's "+m.PinWord, "Pin an installed app's "+t.PinWord,
 		"Pin the "+m.PinWord+" of an installed app for app: matchers, after an update that changed the app's\nsigning team",
@@ -127,14 +122,13 @@ func (a *app) usageText() string {
 		return text
 	}
 	return strings.NewReplacer(
-		"(runs the command in / with the secret in its environment, never on disk or argv)", "(not available on Linux yet)",
 		"(open Nazar UI.app, if installed)", "("+uiOnLinux+")",
 		"install [--bin-dir DIR] | uninstall [--bin-dir DIR]", "install [--bin-dir DIR | --no-links | --system] | uninstall [--bin-dir DIR | --system]",
 	).Replace(wordsFor(a.traits()).Replace(text))
 }
 
 // linuxHelp puts the command tree's help in Linux words, and says that
-// run and ui are not there.
+// ui is not there.
 func (a *app) linuxHelp(root *cobra.Command) {
 	r := wordsFor(a.traits())
 	var visit func(c *cobra.Command)
@@ -144,10 +138,6 @@ func (a *app) linuxHelp(root *cobra.Command) {
 			fs.VisitAll(func(f *pflag.Flag) { f.Usage = r.Replace(f.Usage) })
 		}
 		switch c.CommandPath() {
-		case "nazar run":
-			c.Short = "Run a program with a secret in its environment (not available on Linux yet)"
-			c.Long = "Not available on Linux yet: it needs to watch the program's exec, which Linux allows only to root.\n" +
-				"Deliver the secret with a helper (git-credential-nazar) or stdout (nazar get) instead."
 		case "nazar log":
 			c.Long = "Show nazar's entries in its audit log, " + layout.AuditLog("~") + ": every request, who asked,\n" +
 				"and what was decided. Any program running as you can write to that file, so it can't prove who\n" +

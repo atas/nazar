@@ -432,7 +432,7 @@ var appNameRE = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,63}$`)
 
 // Env is what Parse needs from the environment. NoCodeSigning: the
 // platform has no code signatures (Linux), so signed: and app: with team:
-// are refused (they could never match) and late-env is warned about.
+// are refused (they could never match).
 type Env struct {
 	Home          string
 	NoCodeSigning bool

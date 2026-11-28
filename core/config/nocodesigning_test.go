@@ -1,18 +1,19 @@
 package config
 
 import (
+	"slices"
+	"strings"
 	"testing"
 )
 
 // On a platform without code signatures (Linux), a matcher that trusts a
 // signature can never match anything, so config check refuses it with the
-// matcher Linux has instead; nazar run's late-env delivery is not built
-// there, so it is warned about. Portable: these run on every OS.
+// matcher Linux has instead. nazar run's late-env delivery is built there
+// too, so it draws nothing. Portable: these run on every OS.
 
 const (
-	signedRefused   = "signed: needs macOS code signatures; on Linux name the program's file with path: or a desktop app with app:"
-	appTeamRefused  = "team: is macOS only; on Linux an app: rule pins the app's executable when the change is approved"
-	lateEnvLinuxMsg = "deliver: late-env (nazar run) is not available on Linux yet; use helper or stdout"
+	signedRefused  = "signed: needs macOS code signatures; on Linux name the program's file with path: or a desktop app with app:"
+	appTeamRefused = "team: is macOS only; on Linux an app: rule pins the app's executable when the change is approved"
 )
 
 var noSigning = Env{Home: "/home/u", NoCodeSigning: true}
@@ -110,12 +111,21 @@ func TestAppTeamRefusedWithoutCodeSigning(t *testing.T) {
 	}
 }
 
-func TestLateEnvWarnsWithoutCodeSigning(t *testing.T) {
+// late-env is a delivery like the others on Linux: no warning, and the
+// secret keeps it.
+func TestLateEnvIsValidWithoutCodeSigning(t *testing.T) {
 	c, probs := Parse([]byte(lateEnvSecret), noSigning)
 	if c == nil || probs.HasErrors() {
-		t.Fatalf("late-env is a warning, not an error: %v", probs.Error())
+		t.Fatalf("late-env must parse on Linux: %v", probs.Error())
 	}
-	problemAt(t, probs, SevWarning, "secrets.API.deliver", lateEnvLinuxMsg)
+	for _, p := range probs {
+		if strings.HasPrefix(p.Path, "secrets.API.deliver") || strings.Contains(p.Message, "late-env") {
+			t.Errorf("late-env drew a problem on Linux: %s", p)
+		}
+	}
+	if !slices.Equal(c.Secrets["API"].Deliver, []Delivery{DeliverLateEnv}) {
+		t.Fatalf("deliver = %v", c.Secrets["API"].Deliver)
+	}
 }
 
 // With code signing (macOS, and NoCodeSigning's zero value) the same files
@@ -128,7 +138,7 @@ func TestSameConfigValidWithCodeSigning(t *testing.T) {
 		}
 		for _, p := range probs {
 			switch p.Message {
-			case signedRefused, appTeamRefused, lateEnvLinuxMsg:
+			case signedRefused, appTeamRefused:
 				t.Errorf("macOS drew a Linux problem: %s", p)
 			}
 		}

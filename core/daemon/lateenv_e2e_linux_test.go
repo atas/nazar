@@ -23,6 +23,8 @@ import (
 	"github.com/atas/nazar/core/layout"
 	"github.com/atas/nazar/core/platform"
 	"github.com/atas/nazar/core/platform/fake"
+	"github.com/atas/nazar/core/platform/linux/procfs"
+	"github.com/atas/nazar/core/platform/mounts"
 	"github.com/atas/nazar/core/secrets/envpolicy"
 	"github.com/atas/nazar/internal/rune2e"
 )
@@ -30,7 +32,8 @@ import (
 // nazar run end to end on Linux, with real processes: the real
 // nazar CLI, the real npx (npm's npx-cli.js under the real node), a real
 // install from a local registry and the real Node loader, against the
-// daemon on procPlatform (the /proc seams). It proves the goal of the
+// daemon on procPlatform (the Linux agent's own exec watch and mount
+// watch). It proves the goal of the
 // milestone: the target, the package's bin, has the value in process.env;
 // no process's startup environment or command line holds it, nor any file
 // the run left; and npx's own process never gets it.
@@ -73,8 +76,8 @@ func newE2EWorld(t *testing.T, cfg func(w *e2eWorld) string) *e2eWorld {
 	t.Cleanup(func() { os.RemoveAll(tmp) })
 	tmp, _ = filepath.EvalSymlinks(tmp)
 	w := &e2eWorld{tmp: tmp, cli: filepath.Join(tmp, "nazar"), rhome: filepath.Join(tmp, "home")}
-	// The nazartest build: the shipped CLI refuses nazar run on Linux
-	// (TestShippedCLIRefusesRun), and NAZAR_TEST_RUN_ON_LINUX lifts that here.
+	// The nazartest build, for NAZAR_TEST_PEER: the agent here is the test
+	// binary, not the nazar-agent an install recorded.
 	build := exec.Command("go", "build", "-tags", "nazartest", "-o", w.cli, "./cmd/nazar")
 	build.Dir = repo
 	if out, err := build.CombinedOutput(); err != nil {
@@ -109,7 +112,7 @@ func newE2EWorld(t *testing.T, cfg func(w *e2eWorld) string) *e2eWorld {
 	w.env = startWith(t, func(f *fake.Fake, o *Options) {
 		w.pp = newProcPlatform(f)
 		o.Platform, o.Exec, o.LoaderDir = w.pp, w.pp, loaders
-		o.Mounts = f
+		o.Mounts = mounts.New()
 		o.VerifyCLI = func(fd int) (platform.ProcessRef, error) {
 			ref, err := w.pp.PeerOf(fd)
 			if err != nil {
@@ -149,7 +152,7 @@ func (w *e2eWorld) run(t *testing.T, argv ...string) *e2eRun {
 	r.cmd = exec.Command(w.cli, append([]string{"run", "--secret", "BRAVE_API_KEY", "--"}, argv...)...)
 	// The caller's environment, hostile where it can be: none of it may
 	// reach the receiver but E2E_REPORT (envAllow).
-	r.cmd.Env = []string{"HOME=" + w.home, "PATH=" + os.Getenv("PATH"), "NAZAR_TEST_PEER=same-user", "NAZAR_TEST_RUN_ON_LINUX=1",
+	r.cmd.Env = []string{"HOME=" + w.home, "PATH=" + os.Getenv("PATH"), "NAZAR_TEST_PEER=same-user",
 		"NAZAR_CONTROL_SOCKET=" + layout.ControlSocket(w.home), "E2E_REPORT=" + r.report,
 		"NODE_OPTIONS=--require /nonexistent/evil.cjs", "PYTHONPATH=/nonexistent", "npm_config_registry=http://127.0.0.1:1/"}
 	r.cmd.Dir = w.tmp
@@ -271,9 +274,10 @@ func (w *e2eWorld) audited() (approved, refused int) {
 	return approved, refused
 }
 
-// The CLI as it ships refuses nazar run on Linux, before any request, also
-// with the variable that lifts the refusal in the nazartest build.
-func TestShippedCLIRefusesRun(t *testing.T) {
+// The CLI as it ships (no build tag) runs nazar run on Linux: it gets as
+// far as asking nazar-agent, which is not there, so the error is the
+// missing agent's and never "not available on Linux".
+func TestShippedCLIRunsRun(t *testing.T) {
 	if testing.Short() {
 		t.Skip("end to end: builds the CLI")
 	}
@@ -285,14 +289,14 @@ func TestShippedCLIRefusesRun(t *testing.T) {
 		t.Fatalf("build: %v\n%s", err, out)
 	}
 	run := exec.Command(cli, "run", "--secret", "API", "--", "/bin/true")
-	run.Env = []string{"HOME=" + t.TempDir(), "PATH=" + os.Getenv("PATH"), "NAZAR_TEST_RUN_ON_LINUX=1"}
+	run.Env = []string{"HOME=" + t.TempDir(), "PATH=" + os.Getenv("PATH")}
 	out, err := run.CombinedOutput()
 	var exit *exec.ExitError
-	if !errors.As(err, &exit) || exit.ExitCode() != 1 {
-		t.Fatalf("err %v, want exit 1:\n%s", err, out)
+	if !errors.As(err, &exit) || exit.ExitCode() != 5 {
+		t.Fatalf("err %v, want exit 5 (no agent):\n%s", err, out)
 	}
-	if want := "nazar run is not available on Linux yet"; !strings.Contains(string(out), want) {
-		t.Fatalf("output lacks %q:\n%s", want, out)
+	if strings.Contains(string(out), "not available on Linux") || !strings.Contains(string(out), "nazar-agent") {
+		t.Fatalf("the shipped CLI did not ask nazar-agent:\n%s", out)
 	}
 }
 
@@ -446,8 +450,8 @@ func descendants(pid int) []int {
 		if err != nil {
 			continue
 		}
-		if pp, _, _, err := procStat(p); err == nil {
-			parent[p] = pp
+		if st, err := procfs.ReadStat(p); err == nil {
+			parent[p] = st.PPID
 		}
 	}
 	out := []int{pid}

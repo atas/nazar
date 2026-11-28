@@ -34,31 +34,35 @@ func TestLinuxTraits(t *testing.T) {
 	}
 }
 
-func TestLinuxRunRefuses(t *testing.T) {
+// nazar run on Linux is nazar run: the request reaches nazar-agent, and the
+// CLI checks, resets and execs the plan it gets back, as on macOS.
+func TestLinuxRunExecsThePlan(t *testing.T) {
 	h := linuxHarness(t)
-	h.a.resetForExec = func(int) error { t.Fatal("reset for exec on Linux"); return nil }
-	h.serve(t, func(_ context.Context, req control.Request, out control.Emitter) { replyFor(req, out) })
-	const want = "nazar: run: nazar run is not available on Linux yet (it needs to watch the program's exec, which Linux allows only to root); deliver the secret with a helper or stdout instead\n"
-	for _, args := range [][]string{
-		{"run", "--secret", "API", "--", "/bin/true"},
-		{"run", "--", "/bin/true"}, // refused before the arguments are judged
-	} {
-		if code := h.run(args...); code != control.ExitError || h.errb.String() != want {
-			t.Fatalf("%v: exit %d, stderr %q", args, code, h.errb)
+	f := newRunFixture(t, h)
+	h.serveRun(t, func() control.RunPlan { return f.plan }, nil)
+	if code := h.run("run", "--secret", "API_KEY", "--", "node", f.srv); code != control.ExitError || !strings.Contains(h.errb.String(), "stub exec") {
+		t.Fatalf("exit %d, stderr %q", code, h.errb.String())
+	}
+	if r := h.requests(); len(r) != 1 || r[0].Command != control.CmdSecretRun || r[0].Args["name"] != "API_KEY" {
+		t.Fatalf("requests %+v", r)
+	}
+	if want := append(append([]string{f.node}, f.plan.ExecArgv...), f.plan.Env...); f.resets != 1 || !slices.Equal(h.execed, want) {
+		t.Fatalf("resets %d, exec'd %q; want the plan %q", f.resets, h.execed, want)
+	}
+	// A refusal is the agent's, in its words and with its exit code.
+	h = linuxHarness(t)
+	newRunFixture(t, h)
+	h.serveRun(t, nil, control.NewProblem(control.CodeRefused, "refused: no rule matched"))
+	if code := h.run("run", "--secret", "API_KEY", "--", "node", "x.js"); code != control.ExitRefused || h.execed != nil {
+		t.Fatalf("a refused run: exit %d, exec'd %+v", code, h.execed)
+	}
+	// Its help and the usage are the command's own, with no "not available".
+	for _, args := range [][]string{{"run", "--help"}, {"help"}} {
+		h = linuxHarness(t)
+		h.run(args...)
+		if out := h.out.String() + h.errb.String(); strings.Contains(out, "not available on Linux") || !strings.Contains(out, "run --secret") {
+			t.Fatalf("%v on Linux:\n%s", args, out)
 		}
-		if h.execed != nil {
-			t.Fatalf("%v: exec'd %v", args, h.execed)
-		}
-	}
-	if r := h.requests(); len(r) != 0 {
-		t.Fatalf("run reached nazar-agent on Linux: %+v", r)
-	}
-	if code := h.run("--json", "run", "--secret", "API", "--", "/bin/true"); code != control.ExitError {
-		t.Fatalf("--json: exit %d", code)
-	}
-	var p control.Problem
-	if err := json.Unmarshal(h.out.Bytes(), &p); err != nil || p.Code != control.CodeError || !strings.HasPrefix(p.Message, "run: nazar run is not available on Linux yet") {
-		t.Fatalf("--json problem %q (%v)", h.out, err)
 	}
 }
 
