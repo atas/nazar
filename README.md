@@ -76,7 +76,8 @@ Set up as below, except:
 - `login` is your password through the system prompt (fingerprint where fprintd is set up)
 - `dialog` is a zenity or kdialog window
 - rules use `path:` and `app:` (`signed:` is macOS only)
-- `nazar run` and `nazar ui` are not there
+- `nazar run` does not work from inside a container, Snap or other sandbox
+- `nazar ui` is not there
 
 [Everything that differs](docs/CLI.md#linux).
 

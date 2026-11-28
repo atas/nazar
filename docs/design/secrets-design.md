@@ -809,6 +809,18 @@ its subsections say otherwise, this paragraph wins until the deferred parts are 
   (`core/platform/mounts`: one `kqueue` per run with an `EVFILT_FS` knote, `VQ_MOUNT|VQ_UNMOUNT`,
   which the kernel posts inside `mount(2)` and `unmount(2)`); no C ABI change. A daemon without it
   refuses `late-env` before any prompt, as without `Exec`.
+- **On Linux (D8, D12):** the same two seams, without root. `Exec` is `procfs.Procs`
+  (`core/platform/linux/procfs/exec.go`): Linux gives no exec event to anyone but root, so a watch
+  holds an open `/proc/<pid>/maps`, which the kernel ties to the memory image the process had at the
+  open; it reads empty once that image is gone, and only an exec replaces the image of a live
+  process. The latch is looked at every millisecond and inside every `Environment` call. At an exec
+  the watch opens a new latch, reads the startup environment and the process, and reports them only
+  if the new latch is still alive after the last read; otherwise it reports an exec of nothing. A
+  process in another mount namespace or root folder is an exec of nothing too. `Mounts` is
+  `poll(2)` on `/proc/self/mountinfo` (`core/platform/mounts`). A pinned file on a FUSE volume counts
+  as on a volume the user mounted. `LoaderDir` is `~/.nazar/loaders`, which the agent writes at
+  start from its embedded copies (`loaders.Install`). The CLI is the same; its reset is
+  `runreset_linux.go`. What this does not protect is THREAT-MODEL 7.5.
 - **The mount watch (D12):** a run is refused if any volume was mounted or unmounted on the Mac
   between a moment before its first pin and the write, or if a pinned file or folder is on a
   volume a process of the user mounted (statfs `f_owner` not root). A mount over a folder hides

@@ -523,15 +523,15 @@ they would any variable.)
 
 > **Status (M10):** built, and tested end to end with real `npx` and the real loaders: on the Mac
 > on nazar-agent's own process seams with the CLI and loaders of the built nazar-agent.app
-> (`make integration-run`), and on Linux with a test platform. `nazar run` is macOS only: on Linux
-> it refuses and runs nothing, so this section does not apply there. A release with it is next.
+> (`make integration-run`), and on Linux in the test container, through the Linux agent's own exec
+> watch. On Linux read [what differs](CLI.md#linux) first. A release with it is next.
 > With an older nazar-agent `nazar run` refuses, asks nothing and runs nothing,
 > so **keep the `env` block on the Mac until you have installed that release** (step 4 would stop
 > the server starting).
 
 ```bash
 # 1. Store it (one Touch ID). Copy the value from the "brave-search" entry's env block in
-#    ~/.claude.json and paste it at the hidden prompt (this section is macOS only).
+#    ~/.claude.json and paste it at the hidden prompt.
 #    config.yaml gets an entry for it:
 #    blocked, plus a login rule for the terminal app you typed this in (replaced in step 3).
 nazar secret add BRAVE_API_KEY
@@ -621,7 +621,7 @@ It is weaker than macOS. Any program running as you can use your keys and read e
 a prompt, so nazar on Linux keeps keys on the machine and puts rules on the tools that ask, but does
 not stop hostile code running as you; and whoever holds the machine can use every key unless the
 disk is encrypted. Rules use `app:` and `path:` (`signed:` is macOS only), an `app:` pin breaks on every
-update of the app, and `nazar run` and `nazar ui` are not there.
+update of the app, `nazar run` does not work from inside a sandbox, and `nazar ui` is not there.
 
 Install, upgrade and every difference: [docs/CLI.md, Linux](CLI.md#linux). Where it is weaker:
 [threat model, section 7](THREAT-MODEL.md#7-linux-preview).

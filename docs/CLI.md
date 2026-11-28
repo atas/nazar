@@ -261,7 +261,7 @@ Not `tool --token "$(nazar get NAME)"` (the value is on the command line for eve
 A tool that saves what it reads in its own store keeps a copy nazar no longer guards.
 
 **MCP servers and other Node or Python programs** use `nazar run --secret NAME -- command…`
-(late-env; macOS only, see [Linux](#linux)): the value is never on disk, on a command line or in the startup environment of nazar,
+(late-env; [Linux](#linux) has what differs there): the value is never on disk, on a command line or in the startup environment of nazar,
 `npx` or the program, and is in the program's environment before its first line runs (its own
 child processes inherit it). The secret needs `late-env` in `deliver` and a rule whose `to:`
 names that exact command line, for example `to: [{command: [npx, -y, "@brave/brave-search-mcp-server"]}]`
@@ -592,9 +592,29 @@ refused at a terminal.
 10 MB), with the same flags and output. It needs no admin account. Any program running as you can
 write to that file, so it can't prove who wrote an entry.
 
-**Not on Linux.** `nazar run` exits 1 and runs nothing, because Linux lets only root watch a
-program's exec: use `helper` or `stdout` delivery (`deliver: [late-env]` gets a warning). `nazar ui`
-exits 1 (`Nazar UI is macOS only`); everything it does is a nazar command.
+**`nazar run`** works as on macOS: the program gets the value in its environment, and it is never
+on disk, on a command line or in a startup environment (`/proc/<pid>/environ`). What differs:
+
+- Add the folders of your `node`, `npx` and `python3` to `defaults.trustedPath` when they are not in
+  `/usr/bin`, `/bin` or `/usr/local/bin` (the real folder, never a mise or asdf shim).
+- The loaders are in `~/.nazar/loaders`. nazar-agent writes them each time it starts and checks them
+  at every run. Don't edit them.
+- A program on a FUSE volume (sshfs, gvfs, an encrypted home that runs in user space, ntfs-3g) is
+  refused: `… is on a volume you mounted`. Linux does not record who mounted a volume, so every FUSE
+  volume counts.
+- From inside a container, a Snap, a Flatpak or another sandbox it does not work. An unprivileged
+  sandbox stops with `the process listening on … is not nazar-agent` and runs nothing. A program
+  that runs in another mount namespace gets no value, and the log says `receiver changed at exec:
+  another process`. Run `nazar run` from a program that is not sandboxed.
+- A mount or unmount anywhere on the machine during a run refuses that run, as on macOS. A machine
+  that mounts often (an automounter, containers starting) refuses more runs.
+- Linux gives no exec event to a program without root, so nazar-agent watches the process's memory
+  image instead. The [threat model](THREAT-MODEL.md#75-nazar-run-watches-the-exec-without-root) says
+  how, and what it does not protect: above all, a program running as you can read the value from
+  the receiver's memory.
+
+**Not on Linux.** `nazar ui` exits 1 (`Nazar UI is macOS only`); everything it does is a nazar
+command.
 
 ## Help and shell completion
 
@@ -633,7 +653,7 @@ secret add <name> [--only-when-unlocked]   (the value on stdin or at a hidden pr
 secret list | rm <name>
 secret rule add|set|remove <name> …   (the flags of ssh-key rule; a secret's own gate stays block)
 get <name>                        (the value on stdout; git uses git-credential-nazar instead)
-run --secret <name> -- <command>  (the program gets the value in its environment; nothing on disk or argv; macOS only)
+run --secret <name> -- <command>  (the program gets the value in its environment; nothing on disk or argv)
 k8s ca create [<context> [<server>]] [--only-when-unlocked]   (asks at a terminal; one Touch ID; adds its kubeconfig entries)
 k8s ca show <context> [--microk8s] | list | forget <context>
 k8s rule add|set|remove <context> …   (the flags of ssh-key rule, without --to or --no-to; the context's own gate stays block)
