@@ -59,6 +59,10 @@ func VaultDir(home string) string { return filepath.Join(Root(home), "vault") }
 // never makes it.
 func AuditLog(home string) string { return filepath.Join(Root(home), "log", "audit.log") }
 
+// LoaderDir is where the Linux agent writes nazar run's loaders when it
+// starts (package loaders). On macOS they are in the agent's bundle.
+func LoaderDir(home string) string { return filepath.Join(Root(home), "loaders") }
+
 // Prepare makes the folders of the home that nazar-agent needs at start:
 // ~/.nazar, config/ and run/, 0700 when it makes them. ~/.nazar and run/
 // must then be real folders of this user with no group or other access

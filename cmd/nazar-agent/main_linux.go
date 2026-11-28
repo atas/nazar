@@ -43,7 +43,9 @@ import (
 	"github.com/atas/nazar/core/platform/linux/polkit"
 	"github.com/atas/nazar/core/platform/linux/procfs"
 	"github.com/atas/nazar/core/platform/linux/vault"
+	"github.com/atas/nazar/core/platform/mounts"
 	"github.com/atas/nazar/core/platform/pipes"
+	"github.com/atas/nazar/loaders"
 )
 
 // tpmDevice is the kernel's resource-managed TPM, which `nazar install
@@ -151,12 +153,29 @@ func agentMain(stderr io.Writer) int {
 	return 0
 }
 
+// loaderDir writes nazar run's loaders under ~/.nazar/loaders and returns
+// that folder by its real path (the daemon takes no path through a link).
+// "" when it can't: the daemon then refuses nazar run and nothing else.
+func loaderDir(home string, logf func(string, ...any)) string {
+	dir := layout.LoaderDir(home)
+	err := loaders.Install(dir)
+	if err == nil {
+		dir, err = filepath.EvalSymlinks(dir)
+	}
+	if err != nil {
+		logf("nazar run is off: its loaders can't be written: %v", err)
+		return ""
+	}
+	return dir
+}
+
 // run builds the platform and the daemon on p and serves until ctx ends,
 // then closes the platform (the TPM with it) and the buses. The vault is
 // the file vault under ~/.nazar/vault, the audit log the file under
 // ~/.nazar/log, and the control socket trusts the CLI `nazar install`
-// recorded (core/peertrust). Exec, Mounts and LoaderDir stay unset: nazar
-// run is not in Linux v1.
+// recorded (core/peertrust). For nazar run it gives the daemon the
+// platform's exec watch, the mount watch and the loaders it has just
+// written under ~/.nazar/loaders.
 func run(ctx context.Context, home string, uid int, p parts, logf func(string, ...any)) error {
 	defer p.closeBuses()
 	if err := layout.Prepare(home); err != nil {
@@ -197,6 +216,9 @@ func run(ctx context.Context, home string, uid int, p parts, logf func(string, .
 		VerifyCLI: peertrust.CLIVerifier(home, procfs.New(), uid, logf),
 		Pipes:     pipes.New(),
 		AWS:       p.AWS,
+		Exec:      plat,
+		Mounts:    mounts.New(),
+		LoaderDir: loaderDir(home, logf),
 	})
 	if err != nil {
 		return err
