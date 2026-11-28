@@ -19,9 +19,11 @@ import (
 	"runtime"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/godbus/dbus/v5"
 	"github.com/google/go-tpm/tpm2/transport/linuxudstpm"
+	"golang.org/x/sys/unix"
 
 	"github.com/atas/nazar/core/platform"
 	"github.com/atas/nazar/core/platform/conformance"
@@ -55,7 +57,33 @@ const childEnv = "NAZAR_LINUX_CONFORMANCE_CHILD"
 // fakePath is the fakedialog binary, built once in TestMain.
 var fakePath string
 
+// execerArg marks the test binary re-executed as the exec group's Execer:
+// `<binary> nazar-execer N`. It is an argument, not a variable, because
+// the Execer's startup environment must be exactly the suite's.
+const execerArg = "nazar-execer"
+
+// execerMain is the Execer: at each byte on stdin it execs once. Image N
+// execs image N+1 with the same environment; image 3 execs sleep with no
+// environment at all, which Linux can't tell from a hidden one.
+func execerMain(n string) {
+	io.ReadFull(os.Stdin, make([]byte, 1))
+	self, err := os.Executable()
+	if err == nil {
+		switch n {
+		case "1", "2":
+			err = unix.Exec(self, []string{self, execerArg, string(n[0] + 1)}, os.Environ())
+		default:
+			err = unix.Exec("/bin/sleep", []string{"/bin/sleep", "3600"}, nil)
+		}
+	}
+	fmt.Fprintln(os.Stderr, err)
+	os.Exit(1)
+}
+
 func TestMain(m *testing.M) {
+	if len(os.Args) == 3 && os.Args[1] == execerArg {
+		execerMain(os.Args[2])
+	}
 	if sock := os.Getenv(childEnv); sock != "" {
 		c, err := net.Dial("unix", sock)
 		if err != nil {
@@ -101,8 +129,10 @@ func TestLinuxConforms(t *testing.T) {
 }
 
 // newEnv builds one Platform with every part real but the person: the
-// test agent and fakedialog answer from q. Exec and Mounts stay nil
-// (nazar run is not in Linux v1), so only those two groups are skipped.
+// test agent and fakedialog answer from q. The exec group runs on real
+// processes (execer). Only the mounts group is skipped: the test user can
+// mount nothing in this mount namespace, so package mounts tests its watch
+// on a real mount in a namespace of the test's own.
 func newEnv(t *testing.T) conformance.Env {
 	t.Helper()
 	q := answers.NewQueue(t)
@@ -160,7 +190,60 @@ func newEnv(t *testing.T) conformance.Env {
 		Peer:   procs.peer,
 		Pipes:  pipes.New(),
 		Stdout: stdoutcase.Start,
+		Exec:   p,
+		Execer: procs.execer,
 	}
+}
+
+// execer starts the test binary as the exec group's Execer (execerMain):
+// in "/", with exactly env.
+func (c *children) execer(env []string) conformance.Execer {
+	exe, err := os.Executable()
+	if err != nil {
+		c.t.Fatal(err)
+	}
+	if exe, err = filepath.EvalSymlinks(exe); err != nil {
+		c.t.Fatal(err)
+	}
+	sleep, err := filepath.EvalSymlinks("/bin/sleep")
+	if err != nil {
+		c.t.Fatal(err)
+	}
+	cmd := exec.Command(exe, execerArg, "1")
+	cmd.Env, cmd.Dir, cmd.Stderr = env, "/", os.Stderr
+	stdin, err := cmd.StdinPipe()
+	if err != nil {
+		c.t.Fatal(err)
+	}
+	c.start(cmd)
+	c.mu.Lock()
+	c.close = append(c.close, stdin)
+	c.mu.Unlock()
+	// The child is the test binary only once its own exec is done.
+	for end := time.Now().Add(10 * time.Second); ; time.Sleep(time.Millisecond) {
+		if got, _ := os.Readlink(fmt.Sprintf("/proc/%d/exe", cmd.Process.Pid)); got == exe {
+			break
+		}
+		if time.Now().After(end) {
+			c.t.Fatalf("the Execer %d never became %s", cmd.Process.Pid, exe)
+		}
+	}
+	images := []conformance.Image{
+		{Path: exe, Args: []string{exe, execerArg, "2"}},
+		{Path: exe, Args: []string{exe, execerArg, "3"}},
+		{Path: sleep, Args: []string{"/bin/sleep", "3600"}, Hidden: true},
+	}
+	n := 0
+	return conformance.Execer{Ref: fullRef(c.t, cmd.Process.Pid), Next: func() conformance.Image {
+		if n >= len(images) {
+			c.t.Fatal("the Execer has three execs")
+		}
+		if _, err := stdin.Write([]byte{'x'}); err != nil {
+			c.t.Fatal(err)
+		}
+		n++
+		return images[n-1]
+	}}
 }
 
 // connect opens one connection to the private bus at address, closed at cleanup.
