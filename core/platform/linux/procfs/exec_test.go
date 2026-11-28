@@ -204,6 +204,11 @@ func TestExecWatchExitIsNotAnExec(t *testing.T) {
 	if _, err := p.Environment(c.ref); !errors.Is(err, platform.ErrNoProcess) {
 		t.Fatalf("Environment after the exit: %v, want ErrNoProcess", err)
 	}
+	// The first watch is still on; a second one of the ended process is refused.
+	if cancel, err := p.OnProcessExec(c.ref, func(platform.ProcessInfo) {}); err == nil {
+		cancel()
+		t.Fatal("a process that ended was watched again")
+	}
 }
 
 // A process in another mount namespace runs files this agent can't name:

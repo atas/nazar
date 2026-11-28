@@ -113,6 +113,11 @@ func (p *Procs) OnProcessExec(ref platform.ProcessRef, fn func(platform.ProcessI
 		go w.poll()
 	}
 	w.mu.Lock()
+	if w.gone {
+		// A watch still on from before the process ended.
+		w.mu.Unlock()
+		return nil, platform.ErrNoProcess
+	}
 	id := w.next
 	w.next++
 	w.fns[id] = fn

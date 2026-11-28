@@ -44,9 +44,14 @@ func Install(dir string) error {
 	if err := os.RemoveAll(dir); err != nil {
 		return err
 	}
+	// Mkdir, not MkdirAll: the folder above is the agent's own ~/.nazar,
+	// which must be there already.
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		return err
+	}
 	for _, f := range files {
 		sub := filepath.Join(dir, f.sub)
-		if err := os.MkdirAll(sub, 0o700); err != nil {
+		if err := os.Mkdir(sub, 0o700); err != nil {
 			return err
 		}
 		if err := os.WriteFile(filepath.Join(sub, f.name), []byte(f.body), 0o600); err != nil {
