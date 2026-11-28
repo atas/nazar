@@ -486,10 +486,12 @@ systemd's `graphical-session.target`, and on desktops that run XDG autostart ent
 Cinnamon, LXQt, and i3 with `dex`, which its default config runs), from the entry
 `~/.config/autostart/nazar-agent.desktop`; both start the same service. sway, Hyprland and other
 window managers run neither without extra setup, and there `nazar install` warns: add
-`systemctl --user start nazar-agent.service` to their startup commands (`exec` in sway's config,
-`exec-once` in Hyprland's), after the line that passes `WAYLAND_DISPLAY` to systemd
-(`dbus-update-activation-environment --systemd WAYLAND_DISPLAY`), or `dialog` has no screen to
-draw on. Without a polkit agent or a dialog program the agent still starts, and those gates fail
+`sh -c 'dbus-update-activation-environment --systemd WAYLAND_DISPLAY && systemctl --user start nazar-agent.service'`
+to their startup commands (`exec` in sway's config, `exec-once` in Hyprland's). Keep it one
+command. sway and Hyprland start each command without waiting for the one before, so on two lines
+the agent can start before systemd has `WAYLAND_DISPLAY`. It keeps the environment it started
+with, and `dialog` then has no screen to draw on until you restart it
+(`systemctl --user restart nazar-agent.service`). Without a polkit agent or a dialog program the agent still starts, and those gates fail
 with an error (see Gates). Servers and CI machines with no desktop session are not covered yet.
 
 ```bash

@@ -290,14 +290,17 @@ func TestLinuxInstallSystemctlOrder(t *testing.T) {
 // entries; sway, Hyprland and other window managers run none. install
 // started the agent itself, so everything looks fine until the next login:
 // it says so, and still exits 0, when the target is not active in this
-// session.
+// session. The command it gives passes WAYLAND_DISPLAY to systemd and then
+// starts the agent, chained in one shell: sway's exec and Hyprland's
+// exec-once start each command without waiting, so on two lines the start
+// can win, and the agent keeps the environment it started with.
 func TestLinuxInstallWarnsWithoutGraphicalSessionTarget(t *testing.T) {
 	l := newLinuxInstall(t)
 	l.failOnCall = "is-active graphical-session.target"
 	if code := l.run("install"); code != 0 {
 		t.Fatalf("exit %d %s", code, l.errb)
 	}
-	const want = "  warning: graphical-session.target is not active in this session, so at your next login only the autostart entry ~/.config/autostart/nazar-agent.desktop starts nazar-agent.service: Xfce, MATE, Cinnamon and i3 with dex run it; sway, Hyprland and other window managers don't, so add this to their startup commands: systemctl --user start nazar-agent.service\n"
+	const want = "  warning: graphical-session.target is not active in this session, so at your next login only the autostart entry ~/.config/autostart/nazar-agent.desktop starts nazar-agent.service: Xfce, MATE, Cinnamon and i3 with dex run it; sway, Hyprland and other window managers don't, so add this to their startup commands as one command, which starts the agent only once systemd has the display: sh -c 'dbus-update-activation-environment --systemd WAYLAND_DISPLAY && systemctl --user start nazar-agent.service'\n"
 	if !strings.Contains(l.out.String(), want) {
 		t.Fatalf("output lacks the warning:\n%s", l.out)
 	}

@@ -339,9 +339,17 @@ func (a *app) installLinux(args []string) int {
 // login (agentUnit's WantedBy).
 const graphicalTarget = "graphical-session.target"
 
+// windowManagerStart is the startup command install's warning and
+// docs/CLI.md give sway, Hyprland and other window managers. It is one
+// shell on purpose: sway's exec and Hyprland's exec-once do not wait, so
+// on two lines the start can win the race, and the agent keeps the
+// environment it started with (no display) for the whole session. An
+// unset WAYLAND_DISPLAY (an X11 window manager) is skipped, not an error.
+const windowManagerStart = "sh -c 'dbus-update-activation-environment --systemd WAYLAND_DISPLAY && systemctl --user start nazar-agent.service'"
+
 // noGraphicalTargetWarning is install's warning when graphicalTarget is
 // not active in the session install ran in.
-const noGraphicalTargetWarning = "graphical-session.target is not active in this session, so at your next login only the autostart entry ~/.config/autostart/nazar-agent.desktop starts nazar-agent.service: Xfce, MATE, Cinnamon and i3 with dex run it; sway, Hyprland and other window managers don't, so add this to their startup commands: systemctl --user start nazar-agent.service"
+const noGraphicalTargetWarning = "graphical-session.target is not active in this session, so at your next login only the autostart entry ~/.config/autostart/nazar-agent.desktop starts nazar-agent.service: Xfce, MATE, Cinnamon and i3 with dex run it; sway, Hyprland and other window managers don't, so add this to their startup commands as one command, which starts the agent only once systemd has the display: " + windowManagerStart
 
 // waitForAgent asks the restarted agent for its status until it answers,
 // through the check every command makes of who listens on the socket, so an
