@@ -494,7 +494,7 @@ git -C ~/projects/<a GitHub repo> fetch
 #    value was in plain text in ~/.bash_profile, in backups and in shell history. Then store the
 #    new one (two Touch IDs; the config entry and its rules are kept):
 nazar secret rm GITHUB_PERSONAL_ACCESS_TOKEN
-nazar secret add GITHUB_PERSONAL_ACCESS_TOKEN         # macOS: paste the new token at the hidden prompt
+nazar secret add GITHUB_PERSONAL_ACCESS_TOKEN         # paste the new token at the hidden prompt
 ```
 
 `git-credential-nazar` is a link to the CLI that `nazar install` (or the cask) puts next to
@@ -621,7 +621,7 @@ It is weaker than macOS. Any program running as you can use your keys and read e
 a prompt, so nazar on Linux keeps keys on the machine and puts rules on the tools that ask, but does
 not stop hostile code running as you; and whoever holds the machine can use every key unless the
 disk is encrypted. Rules use `app:` and `path:` (`signed:` is macOS only), an `app:` pin breaks on every
-update of the app, `secret add` has no hidden prompt, and `nazar run` and `nazar ui` are not there.
+update of the app, and `nazar run` and `nazar ui` are not there.
 
 Install, upgrade and every difference: [docs/CLI.md, Linux](CLI.md#linux). Where it is weaker:
 [threat model, section 7](THREAT-MODEL.md#7-linux-preview).

@@ -165,8 +165,6 @@ Enclave, and what differs is this:
   them only if an update explains it.
 - `nazar run` exits 1 and runs nothing: no rule changes that, and it is not to be got around. Suggest
   `helper` or `stdout` delivery. `nazar ui` exits 1 too.
-- `secret add` at a terminal exits 2 and reads nothing (there is no hidden prompt). The user pipes the
-  value: `printf '%s' "$NAME" | nazar secret add NAME`.
 - `the agent on the control socket is not the nazar-agent nazar install recorded (it was upgraded or
   replaced); run nazar install` is setup: tell the user, who runs it once they know what replaced the
   file. `sudo "$(command -v nazar)" install --system` is always theirs to run: it runs a file they

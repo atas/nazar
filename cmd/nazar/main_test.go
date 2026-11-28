@@ -1416,7 +1416,7 @@ func TestYesIsAccepted(t *testing.T) {
 // at a terminal, for the context, the server and its CA (see
 // TestK8sCACreateNeverTakesAYesForAnApproval). So os.Stdin
 // appears only where main wires it into app.stdin, the hidden terminal
-// read only in tty_darwin.go (wired into app.readHidden), and those seams
+// read only in tty_unix.go (wired into app.readHidden), and those seams
 // are used only inside those functions (checked on the syntax tree, so no
 // other function of the same file can ask a question either).
 func TestNeverReadsStdin(t *testing.T) {
@@ -1431,7 +1431,7 @@ func TestNeverReadsStdin(t *testing.T) {
 			src = regexp.MustCompile(`stdin:\s+os\.Stdin,`).ReplaceAllString(src, "")
 		}
 		for _, banned := range []string{"os.Stdin", "term.ReadPassword", "bufio.NewReader(os.Std", "os.NewFile(0", "unix.Read(", "syscall.Read("} {
-			if f == "tty_darwin.go" && banned == "unix.Read(" {
+			if f == "tty_unix.go" && banned == "unix.Read(" {
 				continue
 			}
 			if strings.Contains(src, banned) {

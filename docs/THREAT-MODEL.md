@@ -1174,11 +1174,16 @@ lock screen shows the warning (the blocked program, its redacted command line, i
 suggested rule) to anyone at the keyboard, and one that keeps a notification history keeps it there.
 The macOS window does neither. The lines are redacted the same way on both platforms.
 
-### 7.10 No hidden prompt in `secret add`
+### 7.10 The hidden prompt in `secret add` is as on macOS
 
-At a terminal it refuses, reads nothing and names `printf '%s' "$NAME" | nazar secret add NAME`,
-because a value typed there would show. On macOS the value can be typed at a prompt with echo off.
-Piped input works the same on both.
+At a terminal `secret add` reads one line with echo off, by the same code as on macOS: the same limit
+of about 1000 bytes, a paste of several lines refused and discarded, and the terminal's settings
+restored on every exit nazar can catch (Ctrl-C, SIGTERM, SIGHUP and SIGQUIT included; SIGKILL can't
+be caught on either system, and `stty sane` then restores the terminal). Piped input works the same
+on both. What differs is around it: on X11 another program may read the keystrokes (as 7.18 says
+of the password), and any program running as you can read the stored secret anyway (7.2). nazar
+0.1.5 had no hidden prompt and refused at a terminal; the section keeps its number so the ones
+after it keep theirs.
 
 ### 7.11 The approval is not a barrier to code running as you
 

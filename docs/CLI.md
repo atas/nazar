@@ -75,7 +75,7 @@ git config --global commit.gpgsign true
 ```
 
 **5. HTTPS tokens for git** (optional). Store the token with `nazar secret add GITHUB_PERSONAL_ACCESS_TOKEN`
-(hidden prompt, macOS only; on Linux pipe it), give its entry the host and receiver
+(it asks for the value at a hidden prompt), give its entry the host and receiver
 ([Secrets](#secrets)), and make nazar git's helper for the host:
 
 ```bash
@@ -135,7 +135,7 @@ nazar ssh-key rule add github --apps signed:Q6L2SF6YDW:com.anthropic.claude-code
 | Make a key nothing can use while the Mac is locked | `nazar ssh-key create deploy --only-when-unlocked` (see [While the Mac is locked](#while-the-mac-is-locked)) |
 | Change a rule | `nazar ssh-key rule set github 2 --gate login` (2 = the `#` column of `rules`) |
 | Remove a rule | `nazar ssh-key rule remove github 2` |
-| Store an API token (Touch ID once) | `printf '%s' "$TOKEN" \| nazar secret add NAME` (on macOS, or type it at the hidden prompt) |
+| Store an API token (Touch ID once) | `printf '%s' "$TOKEN" \| nazar secret add NAME` (or type it at the hidden prompt) |
 | Let an app receive a secret | `nazar secret rule add NAME --apps app:com.googlecode.iterm2 --to signed:apple:com.apple.git-remote-http --gate login --scope session` (`rule set` and `rule remove` as for a key; the rule numbers are the ones `nazar --json secret list` shows) |
 | Let git push and pull with a stored GitHub token | the [guide's "Secrets: the GitHub token"](GUIDE.md#secrets-the-github-token) steps |
 | Give a script a secret | `nazar get NAME` (needs `stdout` in its `deliver` and a rule naming the script's interpreter in `to:`) |
@@ -207,12 +207,12 @@ decide who may receive it.
 
 ```bash
 printf '%s' "$GITHUB_PERSONAL_ACCESS_TOKEN" | nazar secret add GITHUB_PERSONAL_ACCESS_TOKEN
-nazar secret add NOTES             # macOS: typed at a hidden prompt instead
+nazar secret add NOTES             # typed at a hidden prompt instead
 nazar secret list                  # names, never values
 nazar secret rm NOTES              # erased for good; config.yaml keeps its entry
 ```
 
-The value comes from stdin or, on macOS, a hidden prompt, never from an argument (an argument
+The value comes from stdin or a hidden prompt, never from an argument (an argument
 is visible in `ps`). `secret add` asks for Touch ID once and writes the secret's entry in
 `config.yaml` under `secrets:`: blocked, plus a login rule for the terminal app you typed it in.
 Like a key, the secret can be opened while the Mac is locked unless you add it with
@@ -224,7 +224,7 @@ like a key's, with the same flags and the same Touch ID for a change that loosen
 `nazar secret rule add|set|remove NAME …`. Its own gate stays `block` (there is no `secret set`).
 To change a value,
 `nazar secret rm` it and add it again. A value only ever goes to the genuine nazar CLI, never to
-another program on the control socket. The hidden prompt (macOS only) takes one line of at most
+another program on the control socket. The hidden prompt takes one line of at most
 about 1000 bytes; anything longer or with several lines (a key file, JSON) is piped:
 `nazar secret add NAME < file`. Exit codes as for every command: 2 for a bad name or value,
 3 when the prompt was denied, 4 when `config.yaml` has changes waiting for approval.
@@ -584,9 +584,9 @@ unlocked`. The lock state is what your lock screen tells logind. GNOME and KDE t
 standalone lockers (swaylock, i3lock, slock) do not, and with those a locked screen counts as
 unlocked. No graphical session counts as locked.
 
-**No hidden prompt.** At a terminal `secret add` refuses with exit 2 and reads nothing, because a
-value typed there would show. Pipe it, from a shell that has the variable:
-`printf '%s' "$NAME" | nazar secret add NAME`, or `nazar secret add NAME < file`.
+**The hidden prompt** of `secret add` works as on macOS: one line with echo off, at most about
+1000 bytes, and the terminal restored when it ends, Ctrl-C included. nazar 0.1.5 had none and
+refused at a terminal.
 
 **`nazar log`** reads `~/.nazar/log/audit.log` (and `audit.log.1`, the older lines; it rotates at
 10 MB), with the same flags and output. It needs no admin account. Any program running as you can
@@ -629,7 +629,7 @@ ssh-key rule add <key> --apps M[,M] [--to M[,M]] --gate G [--scope S] [--expire 
 ssh-key rule set <key> <n> [--apps ...] [--to ... | --no-to] [--scope S] [--gate G] [--expire D | --no-expire]
 ssh-key rule remove <key> <n>
 ssh-key set <key> [--scope S] [--gate G] [--expire D | --no-expire]
-secret add <name> [--only-when-unlocked]   (the value on stdin or, on macOS, at a hidden prompt; never an argument)
+secret add <name> [--only-when-unlocked]   (the value on stdin or at a hidden prompt; never an argument)
 secret list | rm <name>
 secret rule add|set|remove <name> …   (the flags of ssh-key rule; a secret's own gate stays block)
 get <name>                        (the value on stdout; git uses git-credential-nazar instead)

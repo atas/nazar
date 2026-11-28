@@ -109,9 +109,9 @@ func TestSecretAddPromptsHiddenOnATerminal(t *testing.T) {
 	}
 }
 
-// A build with no hidden prompt (off macOS) refuses at a terminal: it never
-// says typing is hidden, reads nothing and sends nothing, and names the
-// piped form, never a file holding the value.
+// A build with no hidden prompt (neither macOS nor Linux) refuses at a
+// terminal: it never says typing is hidden, reads nothing and sends
+// nothing, and names the piped form, never a file holding the value.
 func TestSecretAddAtATerminalWithNoHiddenPrompt(t *testing.T) {
 	h := newHarness(t)
 	h.secretServer(t)
