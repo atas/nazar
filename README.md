@@ -76,8 +76,8 @@ Set up as below, except:
 - `login` is your password through the system prompt (fingerprint where fprintd is set up)
 - `dialog` is a zenity or kdialog window
 - rules use `path:` and `app:` (`signed:` is macOS only)
-- `secret add` has no hidden prompt: pipe the value in
-- `nazar run` and `nazar ui` are not there
+- `nazar run` does not work from inside a container, Snap or other sandbox
+- `nazar ui` is not there
 
 [Everything that differs](docs/CLI.md#linux).
 
@@ -121,8 +121,8 @@ git config --global commit.gpgsign true
 Secrets:
 
 ```bash
-nazar secret add API_TOKEN         # macOS: paste it at the hidden prompt; Touch ID
-printf '%s' "$API_TOKEN" | nazar secret add API_TOKEN    # or pipe it (the only way on Linux)
+nazar secret add API_TOKEN         # paste it at the hidden prompt; Touch ID
+printf '%s' "$API_TOKEN" | nazar secret add API_TOKEN    # or pipe it
 nazar get API_TOKEN | sed 's/^/Authorization: Bearer /' | curl -H @- https://api.example.com
 ```
 

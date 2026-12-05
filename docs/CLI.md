@@ -75,7 +75,7 @@ git config --global commit.gpgsign true
 ```
 
 **5. HTTPS tokens for git** (optional). Store the token with `nazar secret add GITHUB_PERSONAL_ACCESS_TOKEN`
-(hidden prompt, macOS only; on Linux pipe it), give its entry the host and receiver
+(it asks for the value at a hidden prompt), give its entry the host and receiver
 ([Secrets](#secrets)), and make nazar git's helper for the host:
 
 ```bash
@@ -135,7 +135,7 @@ nazar ssh-key rule add github --apps signed:Q6L2SF6YDW:com.anthropic.claude-code
 | Make a key nothing can use while the Mac is locked | `nazar ssh-key create deploy --only-when-unlocked` (see [While the Mac is locked](#while-the-mac-is-locked)) |
 | Change a rule | `nazar ssh-key rule set github 2 --gate login` (2 = the `#` column of `rules`) |
 | Remove a rule | `nazar ssh-key rule remove github 2` |
-| Store an API token (Touch ID once) | `printf '%s' "$TOKEN" \| nazar secret add NAME` (on macOS, or type it at the hidden prompt) |
+| Store an API token (Touch ID once) | `printf '%s' "$TOKEN" \| nazar secret add NAME` (or type it at the hidden prompt) |
 | Let an app receive a secret | `nazar secret rule add NAME --apps app:com.googlecode.iterm2 --to signed:apple:com.apple.git-remote-http --gate login --scope session` (`rule set` and `rule remove` as for a key; the rule numbers are the ones `nazar --json secret list` shows) |
 | Let git push and pull with a stored GitHub token | the [guide's "Secrets: the GitHub token"](GUIDE.md#secrets-the-github-token) steps |
 | Give a script a secret | `nazar get NAME` (needs `stdout` in its `deliver` and a rule naming the script's interpreter in `to:`) |
@@ -207,12 +207,12 @@ decide who may receive it.
 
 ```bash
 printf '%s' "$GITHUB_PERSONAL_ACCESS_TOKEN" | nazar secret add GITHUB_PERSONAL_ACCESS_TOKEN
-nazar secret add NOTES             # macOS: typed at a hidden prompt instead
+nazar secret add NOTES             # typed at a hidden prompt instead
 nazar secret list                  # names, never values
 nazar secret rm NOTES              # erased for good; config.yaml keeps its entry
 ```
 
-The value comes from stdin or, on macOS, a hidden prompt, never from an argument (an argument
+The value comes from stdin or a hidden prompt, never from an argument (an argument
 is visible in `ps`). `secret add` asks for Touch ID once and writes the secret's entry in
 `config.yaml` under `secrets:`: blocked, plus a login rule for the terminal app you typed it in.
 Like a key, the secret can be opened while the Mac is locked unless you add it with
@@ -224,7 +224,7 @@ like a key's, with the same flags and the same Touch ID for a change that loosen
 `nazar secret rule add|set|remove NAME …`. Its own gate stays `block` (there is no `secret set`).
 To change a value,
 `nazar secret rm` it and add it again. A value only ever goes to the genuine nazar CLI, never to
-another program on the control socket. The hidden prompt (macOS only) takes one line of at most
+another program on the control socket. The hidden prompt takes one line of at most
 about 1000 bytes; anything longer or with several lines (a key file, JSON) is piped:
 `nazar secret add NAME < file`. Exit codes as for every command: 2 for a bad name or value,
 3 when the prompt was denied, 4 when `config.yaml` has changes waiting for approval.
@@ -261,7 +261,7 @@ Not `tool --token "$(nazar get NAME)"` (the value is on the command line for eve
 A tool that saves what it reads in its own store keeps a copy nazar no longer guards.
 
 **MCP servers and other Node or Python programs** use `nazar run --secret NAME -- command…`
-(late-env; macOS only, see [Linux](#linux)): the value is never on disk, on a command line or in the startup environment of nazar,
+(late-env; [Linux](#linux) has what differs there): the value is never on disk, on a command line or in the startup environment of nazar,
 `npx` or the program, and is in the program's environment before its first line runs (its own
 child processes inherit it). The secret needs `late-env` in `deliver` and a rule whose `to:`
 names that exact command line, for example `to: [{command: [npx, -y, "@brave/brave-search-mcp-server"]}]`
@@ -481,11 +481,18 @@ Enclave, read the TPM; Touch ID, your password; the Mac being locked, the screen
 
 **Install.** You need a desktop session on a systemd distribution (Ubuntu, Fedora, Debian, Arch),
 amd64 or arm64, with a TPM 2.0 at `/dev/tpmrm0`, polkit with a polkit agent (desktops ship one), and
-zenity or kdialog for `dialog`. The desktop must activate systemd's `graphical-session.target` at
-login, which starts the agent: GNOME and KDE do; Xfce, MATE, older Cinnamon, Hyprland, and sway or
-i3 without extra setup do not, and there `nazar install` warns, the agent does not start at the
-next login, and `systemctl --user start nazar-agent.service` starts it. Servers and CI machines
-with no desktop session are not covered yet.
+zenity or kdialog for `dialog`. The agent starts at login on GNOME and KDE, which activate
+systemd's `graphical-session.target`, and on desktops that run XDG autostart entries (Xfce, MATE,
+Cinnamon, LXQt, and i3 with `dex`, which its default config runs), from the entry
+`~/.config/autostart/nazar-agent.desktop`; both start the same service. sway, Hyprland and other
+window managers run neither without extra setup, and there `nazar install` warns: add
+`sh -c 'dbus-update-activation-environment --systemd WAYLAND_DISPLAY && systemctl --user start nazar-agent.service'`
+to their startup commands (`exec` in sway's config, `exec-once` in Hyprland's). Keep it one
+command. sway and Hyprland start each command without waiting for the one before, so on two lines
+the agent can start before systemd has `WAYLAND_DISPLAY`. It keeps the environment it started
+with, and `dialog` then has no screen to draw on until you restart it
+(`systemctl --user restart nazar-agent.service`). Without a polkit agent or a dialog program the agent still starts, and those gates fail
+with an error (see Gates). Servers and CI machines with no desktop session are not covered yet.
 
 ```bash
 brew install atas/tap/nazar-linux
@@ -511,8 +518,8 @@ the membership. The `sudo` line runs a file you own as root, so run it right aft
 checked (install.sh checks the tarball against `SHA256SUMS`; `sha256sum` the file yourself before
 running a line a program prints later, or run a root-owned copy). Until you have run it and logged
 in again, `nazar install` refuses, changes nothing and prints the line to run. `nazar install`
-writes the systemd user service `nazar-agent.service`, records both programs' hashes in
-`~/.nazar/install.json`, and starts the agent. Its log is `journalctl --user -u nazar-agent.service`.
+writes the systemd user service `nazar-agent.service` and its autostart entry, records both
+programs' hashes in `~/.nazar/install.json`, and starts the agent. Its log is `journalctl --user -u nazar-agent.service`.
 
 **Upgrade.** Run `nazar install` again after every upgrade (`--no-links` from Homebrew). The CLI and
 the agent trust each other by those hashes, so until then a command that reaches the agent says
@@ -522,7 +529,8 @@ kubectl and the AWS CLI: `k8s ca create` and `aws ca create` name the `nazar` yo
 link, `~/.local/bin/nazar` or `$(brew --prefix)/bin/nazar`), which the upgrade moves to the new
 version, never the file under `~/.local/lib/nazar/<version>` or the Cellar, which it removes.
 
-**Uninstall.** `nazar uninstall` stops the service, removes it and the links, and keeps `~/.nazar`.
+**Uninstall.** `nazar uninstall` stops the service, removes it, its autostart entry and the links,
+and keeps `~/.nazar`.
 `sudo "$(command -v nazar)" uninstall --system` removes the polkit action and the udev rule for
 every user of the machine, and keeps the `tss` group and its members.
 
@@ -584,17 +592,37 @@ unlocked`. The lock state is what your lock screen tells logind. GNOME and KDE t
 standalone lockers (swaylock, i3lock, slock) do not, and with those a locked screen counts as
 unlocked. No graphical session counts as locked.
 
-**No hidden prompt.** At a terminal `secret add` refuses with exit 2 and reads nothing, because a
-value typed there would show. Pipe it, from a shell that has the variable:
-`printf '%s' "$NAME" | nazar secret add NAME`, or `nazar secret add NAME < file`.
+**The hidden prompt** of `secret add` works as on macOS: one line with echo off, at most about
+1000 bytes, and the terminal restored when it ends, Ctrl-C included. nazar 0.1.5 had none and
+refused at a terminal.
 
 **`nazar log`** reads `~/.nazar/log/audit.log` (and `audit.log.1`, the older lines; it rotates at
 10 MB), with the same flags and output. It needs no admin account. Any program running as you can
 write to that file, so it can't prove who wrote an entry.
 
-**Not on Linux.** `nazar run` exits 1 and runs nothing, because Linux lets only root watch a
-program's exec: use `helper` or `stdout` delivery (`deliver: [late-env]` gets a warning). `nazar ui`
-exits 1 (`Nazar UI is macOS only`); everything it does is a nazar command.
+**`nazar run`** works as on macOS: the program gets the value in its environment, and it is never
+on disk, on a command line or in a startup environment (`/proc/<pid>/environ`). What differs:
+
+- Add the folders of your `node`, `npx` and `python3` to `defaults.trustedPath` when they are not in
+  `/usr/bin`, `/bin` or `/usr/local/bin` (the real folder, never a mise or asdf shim).
+- The loaders are in `~/.nazar/loaders`. nazar-agent writes them each time it starts and checks them
+  at every run. Don't edit them.
+- A program on a FUSE volume (sshfs, gvfs, an encrypted home that runs in user space, ntfs-3g) is
+  refused: `… is on a volume you mounted`. Linux does not record who mounted a volume, so every FUSE
+  volume counts.
+- From inside a container, a Snap, a Flatpak or another sandbox it does not work. An unprivileged
+  sandbox stops with `the process listening on … is not nazar-agent` and runs nothing. A program
+  that runs in another mount namespace gets no value, and the log says `receiver changed at exec:
+  another process`. Run `nazar run` from a program that is not sandboxed.
+- A mount or unmount anywhere on the machine during a run refuses that run, as on macOS. A machine
+  that mounts often (an automounter, containers starting) refuses more runs.
+- Linux gives no exec event to a program without root, so nazar-agent watches the process's memory
+  image instead. The [threat model](THREAT-MODEL.md#75-nazar-run-watches-the-exec-without-root) says
+  how, and what it does not protect: above all, a program running as you can read the value from
+  the receiver's memory.
+
+**Not on Linux.** `nazar ui` exits 1 (`Nazar UI is macOS only`); everything it does is a nazar
+command.
 
 ## Help and shell completion
 
@@ -629,11 +657,11 @@ ssh-key rule add <key> --apps M[,M] [--to M[,M]] --gate G [--scope S] [--expire 
 ssh-key rule set <key> <n> [--apps ...] [--to ... | --no-to] [--scope S] [--gate G] [--expire D | --no-expire]
 ssh-key rule remove <key> <n>
 ssh-key set <key> [--scope S] [--gate G] [--expire D | --no-expire]
-secret add <name> [--only-when-unlocked]   (the value on stdin or, on macOS, at a hidden prompt; never an argument)
+secret add <name> [--only-when-unlocked]   (the value on stdin or at a hidden prompt; never an argument)
 secret list | rm <name>
 secret rule add|set|remove <name> …   (the flags of ssh-key rule; a secret's own gate stays block)
 get <name>                        (the value on stdout; git uses git-credential-nazar instead)
-run --secret <name> -- <command>  (the program gets the value in its environment; nothing on disk or argv; macOS only)
+run --secret <name> -- <command>  (the program gets the value in its environment; nothing on disk or argv)
 k8s ca create [<context> [<server>]] [--only-when-unlocked]   (asks at a terminal; one Touch ID; adds its kubeconfig entries)
 k8s ca show <context> [--microk8s] | list | forget <context>
 k8s rule add|set|remove <context> …   (the flags of ssh-key rule, without --to or --no-to; the context's own gate stays block)

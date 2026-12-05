@@ -695,9 +695,9 @@ does not cover:
   service lookups. The value's path uses none. A receiver that checks TLS through macOS's trust
   service would ask the caller's stand-in; Node and Python check against their own CA files by
   default.
-- **Linux.** `nazar run` refuses on Linux (7.5). The Linux process seams and the Linux CLI reset
-  that its tests use are test grade: there a parent can ptrace the receiver or inject fds after
-  the sweep.
+- **Linux.** `nazar run` works on Linux with an exec watch and a mount watch of its own (7.5).
+  They need no root and give less than the Mac's: there a program running as you can trace the
+  receiver and read the value from its memory.
 - **Signals in the last microseconds.** A signal that arrives between the CLI's reset and
   `execve` goes to the CLI's own handler and is dropped.
 
@@ -1060,8 +1060,9 @@ such a process opens the value in plain text and sends it anywhere; store on Lin
 would store in a file of your own. The `tss` group that `install --system` puts you in passes every
 TPM command on, not only nazar's, so such a process can also clear the TPM and destroy every user's
 keys, secrets and CAs (7.16). It can also replace the programs themselves when they are under
-your home (`~/.local/lib/nazar`, a Homebrew prefix you own), and the unit file in
-`~/.config/systemd/user`. The TPM still means no key can be copied off the machine, though it does
+your home (`~/.local/lib/nazar`, a Homebrew prefix you own), the unit file in
+`~/.config/systemd/user` and the autostart entry in `~/.config/autostart`, as it can any login
+script of yours. The TPM still means no key can be copied off the machine, though it does
 not stop whoever holds the machine (7.17). The planned fix is the agent as its own system user (v2).
 
 The one-time step `sudo <nazar> install --system` runs, as root, a file you can write: install.sh
@@ -1131,11 +1132,68 @@ run by hand, outside the suite: zenity 3 (Debian 12) prints `cannot open display
 both accepted the argv. A toolkit that words a display failure some other way makes the agent log
 a denial for a window nobody saw: it still fails closed, but as the user's decision.
 
-### 7.5 No `nazar run`
+### 7.5 `nazar run` watches the exec without root
 
-Late-env delivery needs to watch a process exec, which Linux allows only to root, so the command
-refuses with exit 1 and runs nothing. `helper` and `stdout` deliveries work. A secret with
-`deliver: [late-env]` gets a warning from `config check`.
+`nazar run` works on Linux as 5.9 describes it. The value is never on disk, on a command line or in
+a startup environment (`/proc/<pid>/environ`). nazar-agent hands it over only after it has checked
+the exec'd process against the plan: the program and its file's hash, the arguments, `/` as folder,
+the whole environment and every pinned file, with exactly one exec and no mount meanwhile. The
+parts under that are Linux's own.
+
+**The exec watch.** Linux tells only root when a process execs, so nazar-agent does not wait for
+an event. It keeps `/proc/<pid>/maps` of the CLI open. The kernel ties that open file to the memory
+image the process had when the file was opened, not to the PID, and an exec is the only way a
+process gets a new image. So when a read of the file comes back empty and the process is still
+there, it has exec'd, however short the image in between lived. The agent looks every millisecond,
+and again before every check it makes, so it never compares a process with its plan across an exec
+it has not counted. At an exec it opens the file again, reads the process, and uses what it read
+only if that image is still the running one afterwards. An exec it could not read that way counts
+as an exec of nothing, which matches no plan. A second exec ends the run, as on macOS. Reading the
+file needs the same access as reading `/proc/<pid>/exe`: the same user and a process that is not
+protected from it. Yama's `ptrace_scope` does not restrict it.
+
+**The mount watch.** `poll` on `/proc/self/mountinfo` reports every mount and unmount in the
+agent's mount namespace, from before the first pin to the write. The kernel counts each change
+inside `mount` and `umount`, so a volume mounted and taken away between two looks is still seen.
+Linux records no mount owner, so the rule "not on a volume you mounted" is "not on a FUSE volume":
+a FUSE volume is a program that can answer nazar and the receiver differently. A volume the desktop
+mounts for you without root (a USB stick or a disk image, through udisks2) is not FUSE and is not
+refused: whoever controls that device could change a pinned file under nazar. Code running as you
+reads every secret anyway (7.2).
+
+**Other namespaces.** A program that runs in another mount namespace or root folder (a container,
+a Snap, a chroot) is refused at its exec. Its paths are not the agent's paths, and the agent's
+mount watch does not see mounts made there. An unprivileged sandbox (a user namespace) does not
+get that far: its CLI cannot check that the control socket is nazar-agent's, and stops.
+
+**The loaders.** nazar-agent writes them under `~/.nazar/loaders` each time it starts, from the
+copies in its own code. At every run it checks them byte for byte and pins their folders, as on
+macOS. The files are yours to write, like everything under `~/.nazar` (7.2).
+
+What this does not protect, on top of the list in 5.9:
+
+- **Code running as you** (7.2). It needs none of this: it can open the secret from the vault. It
+  can also read the receiver's memory once the value is there. Any process of yours can where
+  `kernel.yama.ptrace_scope` is 0. The program that started `nazar run` always can, because a parent
+  may trace its children at scope 1 too. Linux has nothing like the hardened runtime to refuse it.
+- **What the caller leaves in the process.** The CLI closes inherited descriptors and resets the
+  umask, the core limit and signals before the exec. A caller that traces the CLI can undo that
+  after the exec. Nothing like the Mac's exception-port check finds a tracer.
+- **The process runs while it is read.** That is so on macOS too, but here the read starts up to a
+  millisecond after the exec, not microseconds. A program that rewrites its own arguments within
+  that time is refused (npm does it after about 40 ms). Two execs within one look are reported as
+  one, read after the later, as on macOS.
+- **A shared memory image.** A process that shares its memory image with another process (`clone`
+  with `CLONE_VM`; not what `fork` or `posix_spawn` leave behind) and then execs keeps the old image
+  alive. That exec is not seen until the other process ends. Before the first exec this only makes
+  the run fail. After it, only the receiver's own code can do it, and that code is given the value
+  anyway.
+- **An old kernel.** A kernel that does not tie the open file to the memory image (before 3.18 by
+  the kernel's history; not tried) never shows an exec. Every run fails there and nothing is
+  delivered.
+- **Not run by a test.** The exec watch, the mount watch and whole runs with a real `python3` and
+  a real `npx` run in the test container. A caller in a Snap or a container, a real FUSE volume and
+  the stricter Yama settings were not run (7.6).
 
 ### 7.6 Unverified on real hardware, or against a real desktop
 
@@ -1174,11 +1232,16 @@ lock screen shows the warning (the blocked program, its redacted command line, i
 suggested rule) to anyone at the keyboard, and one that keeps a notification history keeps it there.
 The macOS window does neither. The lines are redacted the same way on both platforms.
 
-### 7.10 No hidden prompt in `secret add`
+### 7.10 The hidden prompt in `secret add` is as on macOS
 
-At a terminal it refuses, reads nothing and names `printf '%s' "$NAME" | nazar secret add NAME`,
-because a value typed there would show. On macOS the value can be typed at a prompt with echo off.
-Piped input works the same on both.
+At a terminal `secret add` reads one line with echo off, by the same code as on macOS: the same limit
+of about 1000 bytes, a paste of several lines refused and discarded, and the terminal's settings
+restored on every exit nazar can catch (Ctrl-C, SIGTERM, SIGHUP and SIGQUIT included; SIGKILL can't
+be caught on either system, and `stty sane` then restores the terminal). Piped input works the same
+on both. What differs is around it: on X11 another program may read the keystrokes (as 7.18 says
+of the password), and any program running as you can read the stored secret anyway (7.2). nazar
+0.1.5 had no hidden prompt and refused at a terminal; the section keeps its number so the ones
+after it keep theirs.
 
 ### 7.11 The approval is not a barrier to code running as you
 

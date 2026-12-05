@@ -2,8 +2,8 @@ package main
 
 import "strings"
 
-// The help is written once, for macOS, which has a hidden prompt. A build
-// with none (app.noHiddenPrompt) takes these words instead, so that its help
+// The help is written once, for macOS, which has a hidden prompt (so does
+// Linux). A build with none (app.noHiddenPrompt) takes these words instead, so that its help
 // does not promise what `secret add` refuses at a terminal (errNoHiddenPrompt;
 // spec, "Weaker than macOS" 10). The macOS text is never rewritten, so it stays
 // byte for byte as it was.
@@ -24,9 +24,9 @@ var noPromptWords = strings.NewReplacer(
 	"(the value on stdin; never an argument)",
 )
 
-// noHiddenPromptOn says whether goos has no hidden prompt: only macOS has one
-// (tty_darwin.go).
-func noHiddenPromptOn(goos string) bool { return goos != "darwin" }
+// noHiddenPromptOn says whether goos has no hidden prompt: macOS and Linux
+// have one (tty_unix.go).
+func noHiddenPromptOn(goos string) bool { return goos != "darwin" && goos != "linux" }
 
 // promptWords is a help text as this build can keep its word: unchanged on
 // macOS.

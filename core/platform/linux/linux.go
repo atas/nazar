@@ -4,8 +4,8 @@
 // its parts: keys in the TPM (tpm), the file vault the caller opens
 // (vault), the login gate through polkit (polkit), the dialog gate through
 // zenity or kdialog (dialog), the lock state and warnings through logind
-// and the notification server (session), processes from /proc (procfs) and
-// desktop apps from their .desktop entries (desktop). It adds only what
+// and the notification server (session), processes and their execs from
+// /proc (procfs) and desktop apps from their .desktop entries (desktop). It adds only what
 // the parts share: the approval refs the login gate issues and the
 // user-presence keys check (approvals.go), and the Traits that word the
 // core's messages for Linux.
@@ -85,6 +85,7 @@ type Platform struct {
 var (
 	_ platform.Platform  = (*Platform)(nil)
 	_ platform.Describer = (*Platform)(nil)
+	_ platform.Exec      = (*Platform)(nil)
 )
 
 // New makes the Platform. It creates the TPM's storage root key, so it
@@ -193,5 +194,16 @@ func (p *Platform) InstalledApp(bundleID string) (platform.AppBundle, error) {
 func (p *Platform) OnProcessExit(ref platform.ProcessRef, fn func()) { p.procs.OnProcessExit(ref, fn) }
 
 func (p *Platform) OnScreenLock(fn func()) { p.session.OnScreenLock(fn) }
+
+// Exec, for nazar run (procfs.Procs: a latch on the process's memory
+// image, no root).
+
+func (p *Platform) OnProcessExec(ref platform.ProcessRef, fn func(platform.ProcessInfo)) (func(), error) {
+	return p.procs.OnProcessExec(ref, fn)
+}
+
+func (p *Platform) Environment(ref platform.ProcessRef) ([]string, error) {
+	return p.procs.Environment(ref)
+}
 
 func (p *Platform) ShowWarning(w platform.Warning) { p.session.ShowWarning(w) }

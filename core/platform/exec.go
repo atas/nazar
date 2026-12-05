@@ -12,8 +12,9 @@ var ErrUnreadable = errors.New("platform: not readable")
 // Exec is what nazar run's late-env handover needs beyond Platform
 // (secrets design 6.3 step 6; 6.3 D8). It is optional: a daemon without
 // it refuses late-env before any prompt. On macOS it is kqueue's
-// EVFILT_PROC/NOTE_EXEC and KERN_PROCARGS2; the fake implements it for
-// tests.
+// EVFILT_PROC/NOTE_EXEC and KERN_PROCARGS2; on Linux, where only root gets
+// exec events, a latch on the process's memory image (/proc/<pid>/maps,
+// core/platform/linux/procfs); the fake implements it for tests.
 type Exec interface {
 	// OnProcessExec calls fn on every exec of the live process ref names,
 	// with the process as the platform read it at that exec: its path
@@ -49,7 +50,8 @@ type Exec interface {
 // it, so a file put in front of a pinned one and taken away again leaves
 // every pin matching.
 // Optional, as Exec: a daemon without it refuses late-env before any
-// prompt. On macOS it is a kqueue EVFILT_FS watch (package mounts).
+// prompt. On macOS it is a kqueue EVFILT_FS watch, on Linux poll on
+// /proc/self/mountinfo (package mounts).
 type Mounts interface {
 	// WatchMounts starts a watch of every mount and unmount on this
 	// computer, by any process. changed reports whether one happened since

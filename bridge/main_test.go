@@ -131,10 +131,10 @@ func TestCoreOptionsWireExecAndLoaders(t *testing.T) {
 	if o := coreOptions(b, "/tmp/h"); o.Exec == nil || o.LoaderDir != "" {
 		t.Fatalf("Exec %v, LoaderDir %q (the test binary is in no agent bundle)", o.Exec, o.LoaderDir)
 	}
-	// The mount watch is macOS only (package mounts); elsewhere it is nil and
-	// late-env is refused.
-	if o, mac := coreOptions(b, "/tmp/h"), runtime.GOOS == "darwin"; (o.Mounts != nil) != mac {
-		t.Fatalf("Mounts %v on %s: want a mount watch exactly on macOS", o.Mounts, runtime.GOOS)
+	// The mount watch is on macOS and Linux (package mounts); elsewhere it
+	// is nil and late-env is refused.
+	if o, has := coreOptions(b, "/tmp/h"), runtime.GOOS == "darwin" || runtime.GOOS == "linux"; (o.Mounts != nil) != has {
+		t.Fatalf("Mounts %v on %s: want a mount watch exactly on macOS and Linux", o.Mounts, runtime.GOOS)
 	}
 	// The stdout check of k8s.credential (package pipes) is on macOS and Linux.
 	if o, has := coreOptions(b, "/tmp/h"), runtime.GOOS == "darwin" || runtime.GOOS == "linux"; (o.Pipes != nil) != has {

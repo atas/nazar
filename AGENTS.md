@@ -163,10 +163,12 @@ Enclave, and what differs is this:
 - An `app:` rule stops matching after every update of the app. Find out why first (the package
   manager's log; there is no `codesign`), tell the user, and print `nazar trust --app <app-id>` for
   them only if an update explains it.
-- `nazar run` exits 1 and runs nothing: no rule changes that, and it is not to be got around. Suggest
-  `helper` or `stdout` delivery. `nazar ui` exits 1 too.
-- `secret add` at a terminal exits 2 and reads nothing (there is no hidden prompt). The user pipes the
-  value: `printf '%s' "$NAME" | nazar secret add NAME`.
+- `nazar run` works as on macOS, and its loaders are in `~/.nazar/loaders` (never edit them). From
+  inside a container, Snap, Flatpak or other sandbox it does not work: it stops with `the process
+  listening on … is not nazar-agent` and runs nothing, or the program runs without the value and the
+  log says `receiver changed at exec: another process`. A program on a FUSE volume is refused (`is on
+  a volume you mounted`). No rule changes these and they are not to be got around: tell the user.
+  `nazar ui` exits 1.
 - `the agent on the control socket is not the nazar-agent nazar install recorded (it was upgraded or
   replaced); run nazar install` is setup: tell the user, who runs it once they know what replaced the
   file. `sudo "$(command -v nazar)" install --system` is always theirs to run: it runs a file they

@@ -16,8 +16,10 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"crypto/x509"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"encoding/pem"
 	"errors"
@@ -30,6 +32,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"syscall"
 	"testing"
@@ -1001,23 +1004,179 @@ func TestKubectlCredential(t *testing.T) {
 	}
 }
 
-// TestRunRefusedOnLinux: nazar run is not in Linux v1; the CLI refuses it
-// before the agent is asked, so no prompt is shown and no answer used.
-func TestRunRefusedOnLinux(t *testing.T) {
-	w := newWorld(t)
+// runProbe is the program nazar run starts: it reports whether it has the
+// secret (by hash, never the value), and whether its own startup
+// environment or command line holds it, as any process of the user could
+// read them from /proc.
+const runProbe = `import hashlib, json, os
+v = os.environ.get("API_KEY")
+start = open("/proc/self/environ", "rb").read() + open("/proc/self/cmdline", "rb").read()
+rep = {"pid": os.getpid(), "hash": None if v is None else hashlib.sha256(v.encode()).hexdigest(),
+       "atStart": v is not None and v.encode() in start, "loader": b"PYTHONPATH=" in start,
+       "leftover": [k for k in os.environ if k.startswith("NAZAR_") or k == "PYTHONPATH"]}
+with open(os.environ["E2E_REPORT"], "w") as f:
+    json.dump(rep, f)
+`
+
+type runReport struct {
+	PID      int      `json:"pid"`
+	Hash     *string  `json:"hash"`
+	AtStart  bool     `json:"atStart"`
+	Loader   bool     `json:"loader"`
+	Leftover []string `json:"leftover"`
+}
+
+// runWorld is a world with the secret API_KEY, the probe, and a rule that
+// gives the secret by late-env to `python3 <probe>` behind the dialog gate.
+// The probe and its reports are outside the home: in the test the home's
+// parent is /tmp, which anyone can write, so the agent pins the home
+// folder too, and a file made in it during a run would refuse the run
+// (a real home is in root's /home and is not pinned).
+func runWorld(t *testing.T, value string) (w *world, probe, report string) {
+	t.Helper()
+	w = newWorld(t)
+	dir, err := os.MkdirTemp("/tmp", "nzrun")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(dir) })
+	if dir, err = filepath.EvalSymlinks(dir); err != nil {
+		t.Fatal(err)
+	}
+	probe, report = filepath.Join(dir, "probe.py"), filepath.Join(dir, "report.json")
+	if err := os.WriteFile(probe, []byte(runProbe), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	// fakedialog's log exists before any run, for the same reason.
+	if err := os.WriteFile(w.dialogLog, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
 	w.q.Push(true)
-	out, code := w.nazar("run", "--secret", "API", "--", "/bin/true")
-	if code != 1 || !strings.Contains(out, "nazar run is not available on Linux yet") {
+	if out, code := w.run(value, nil, filepath.Join(bin, "nazar"), "secret", "add", "API_KEY"); code != 0 {
+		t.Fatalf("secret add: exit %d\n%s", code, out)
+	}
+	w.approveConfig("apiVersion: nazar/v1\nkind: Config\napps:\n  probe: {command: [python3, " + strconv.Quote(probe) + "]}\n" +
+		"defaults:\n  trustedPath: [/usr/bin, /bin]\n" +
+		"secrets:\n  API_KEY:\n    deliver: [late-env]\n    envAllow: [E2E_REPORT]\n    rules:\n" +
+		"      - apps: [any]\n        to: [probe]\n        gate: dialog\n        scope: use\n")
+	return w, probe, report
+}
+
+func readRunReport(t *testing.T, path string) (runReport, bool) {
+	t.Helper()
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return runReport{}, false
+	}
+	var rep runReport
+	if err := json.Unmarshal(b, &rep); err != nil {
+		t.Fatalf("report %s: %v\n%s", path, err, b)
+	}
+	return rep, true
+}
+
+// TestRunDeliversLateEnv: `nazar run --secret` on Linux, through the real
+// agent and the real CLI with a real python3. The program has the value in
+// os.environ, set by the loader the agent wrote under ~/.nazar/loaders; its
+// startup environment and command line never held it; one dialog was shown
+// and the log says late-env. Another command line is refused before any
+// prompt and runs nothing.
+func TestRunDeliversLateEnv(t *testing.T) {
+	const value = "nazar-e2e-run-value-51c9"
+	w, probe, report := runWorld(t, value)
+	w.q.Push(true)
+	out, code := w.run("", []string{"E2E_REPORT=" + report, "PYTHONPATH=/nonexistent", "LD_PRELOAD=/nonexistent.so"},
+		filepath.Join(bin, "nazar"), "run", "--secret", "API_KEY", "--", "python3", probe)
+	if code != 0 || strings.Contains(out, "not delivered") {
 		t.Fatalf("nazar run: exit %d\n%s", code, out)
 	}
+	rep, ok := readRunReport(t, report)
+	if !ok {
+		t.Fatalf("the program did not run:\n%s", out)
+	}
+	sum := sha256.Sum256([]byte(value))
+	if rep.Hash == nil || *rep.Hash != hex.EncodeToString(sum[:]) {
+		t.Fatalf("the program did not get the value: %+v\n%s", rep, out)
+	}
+	if rep.AtStart {
+		t.Fatal("the value was in the program's startup environment or command line")
+	}
+	if !rep.Loader {
+		t.Fatal("the program's startup environment has no PYTHONPATH: the check above would prove nothing")
+	}
+	if len(rep.Leftover) != 0 {
+		t.Errorf("the loader left %q in the program's environment", rep.Leftover)
+	}
+	if strings.Contains(out, value) {
+		t.Fatal("nazar run printed the value")
+	}
+	if n := w.dialogs(); n != 1 {
+		t.Fatalf("%d dialogs shown, want 1", n)
+	}
+	if approved := w.log("--decision", "approved", "--target", "secret:API_KEY"); !strings.Contains(approved, "delivery=late-env") {
+		t.Fatalf("the run is not in the log as late-env:\n%s", approved)
+	}
+	// The loaders are the agent's own, written under its ~/.nazar.
+	if _, err := os.Stat(filepath.Join(layout.LoaderDir(w.home), "python", "sitecustomize.py")); err != nil {
+		t.Fatal(err)
+	}
+	// The run's socket is gone, and no file of the home holds the value.
+	ents, _ := os.ReadDir(layout.RunDir(w.home))
+	for _, e := range ents {
+		if n := e.Name(); n != "agent.sock" && n != "control.sock" {
+			t.Errorf("run socket left: %s", n)
+		}
+	}
+	filepath.WalkDir(w.home, func(p string, d os.DirEntry, err error) error {
+		if err == nil && d.Type().IsRegular() {
+			if b, err := os.ReadFile(p); err == nil && bytes.Contains(b, []byte(value)) {
+				t.Errorf("%s holds the value", p)
+			}
+		}
+		return nil
+	})
+
+	// Another command line: no rule names it, so it is refused before any
+	// prompt, exit 3, and python3 never starts.
+	os.Remove(report)
+	w.q.Push(true)
+	out, code = w.run("", []string{"E2E_REPORT=" + report}, filepath.Join(bin, "nazar"), "run", "--secret", "API_KEY", "--", "python3", probe, "extra")
+	if code != 3 {
+		t.Fatalf("another command line: exit %d, want 3\n%s", code, out)
+	}
+	if _, ran := readRunReport(t, report); ran {
+		t.Fatal("a refused run started the program")
+	}
 	if allow, ok := w.q.Pop(0); !ok || !allow {
-		t.Fatal("nazar run consumed the queued answer: a prompt was shown")
+		t.Fatal("the refused run consumed the queued answer: a prompt was shown")
+	}
+}
+
+// TestRunFromASandboxRunsNothing: a caller in a user and mount namespace
+// of its own (what an unprivileged sandbox is) can put any file in front
+// of the ones the agent pinned, where the agent's mount watch does not
+// look. It gets nowhere: from there the CLI can't check that the process
+// on the control socket is nazar-agent, so it stops before it asks. No
+// prompt, no program, no value. (A mount namespace alone needs root to
+// make; the agent refuses a program in one at its exec, which package
+// procfs tests.)
+func TestRunFromASandboxRunsNothing(t *testing.T) {
+	const value = "nazar-e2e-run-value-93ab"
+	w, probe, report := runWorld(t, value)
+	w.q.Push(true)
+	out, code := w.run("", []string{"E2E_REPORT=" + report}, "/usr/bin/unshare", "--user", "--map-user="+strconv.Itoa(os.Getuid()), "--map-group="+strconv.Itoa(os.Getgid()), "--mount",
+		filepath.Join(bin, "nazar"), "run", "--secret", "API_KEY", "--", "python3", probe)
+	if code != 1 || !strings.Contains(out, "is not nazar-agent") {
+		t.Fatalf("nazar run in a sandbox: exit %d, want 1 and the agent check's words\n%s", code, out)
+	}
+	if _, ran := readRunReport(t, report); ran {
+		t.Fatal("the program ran")
+	}
+	if allow, ok := w.q.Pop(0); !ok || !allow {
+		t.Fatal("the run consumed the queued answer: a prompt was shown")
 	}
 	if n := w.dialogs(); n != 0 {
 		t.Fatalf("%d dialogs shown, want none", n)
-	}
-	if all := w.log(); strings.Contains(all, "secret:API") {
-		t.Fatalf("the refused run reached the agent:\n%s", all)
 	}
 }
 

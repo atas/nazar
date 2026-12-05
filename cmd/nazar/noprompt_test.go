@@ -7,9 +7,9 @@ import (
 	"github.com/atas/nazar/core/control"
 )
 
-// A build with no hidden prompt (off macOS) never promises one in its help:
-// `secret add` refuses at a terminal there (spec, "Weaker than macOS" 10). Its
-// help says so and shows the piped form.
+// A build with no hidden prompt (neither macOS nor Linux) never promises
+// one in its help: `secret add` refuses at a terminal there. Its help says
+// so and shows the piped form.
 func TestHelpWithNoHiddenPrompt(t *testing.T) {
 	for _, args := range [][]string{
 		{"help"},
@@ -83,63 +83,64 @@ func TestHelpWithHiddenPromptIsUnchanged(t *testing.T) {
 	}
 }
 
-func TestNoHiddenPromptOnlyOffMacOS(t *testing.T) {
-	if noHiddenPromptOn("darwin") {
-		t.Error("macOS has the hidden prompt")
-	}
-	for _, goos := range []string{"linux", "freebsd"} {
-		if !noHiddenPromptOn(goos) {
-			t.Errorf("%s has a hidden prompt, it should not", goos)
+func TestNoHiddenPromptOffMacOSAndLinux(t *testing.T) {
+	for _, goos := range []string{"darwin", "linux"} {
+		if noHiddenPromptOn(goos) {
+			t.Errorf("%s has the hidden prompt", goos)
 		}
+	}
+	if !noHiddenPromptOn("freebsd") {
+		t.Error("freebsd has a hidden prompt, it should not")
 	}
 }
 
-// On Linux the two rewrites meet: the help promises no hidden prompt and takes
+// Linux has the hidden prompt too (tty_unix.go): its help offers it, in
 // Linux's words, in the usage as in the command tree (main sets both).
-func TestLinuxHelpHasNoHiddenPrompt(t *testing.T) {
+func TestLinuxHelpHasTheHiddenPrompt(t *testing.T) {
 	linuxHarness := func() *harness {
 		h := newHarness(t)
 		h.a.linux = true
-		h.a.noHiddenPrompt = true
+		h.a.noHiddenPrompt = noHiddenPromptOn("linux")
 		return h
 	}
-	check := func(what, text string) {
-		t.Helper()
-		got := strings.ReplaceAll(text, "no hidden prompt", "")
-		for _, bad := range []string{"hidden prompt", "The prompt takes", "typed at", "Touch ID"} {
-			if strings.Contains(got, bad) {
-				t.Errorf("%s: help has %q:\n%s", what, bad, text)
-			}
+	h := linuxHarness()
+	if code := h.run("secret", "add", "--help"); code != 0 {
+		t.Fatalf("exit %d: %s", code, h.errb.String())
+	}
+	for _, want := range []string{
+		"The value is read from stdin, or typed at a hidden prompt; it is never an argument",
+		"The prompt takes one line of at most about 1000 bytes",
+		"nazar secret add NOTES                  # typed at a hidden prompt",
+	} {
+		if !strings.Contains(h.out.String(), want) {
+			t.Errorf("secret add --help lacks %q:\n%s", want, h.out.String())
 		}
 	}
-	for _, args := range [][]string{
-		{"help"},
-		{"--help"},
-		{"secret", "--help"},
-		{"secret", "add", "--help"},
-		{"help", "secret", "add"},
-	} {
-		h := linuxHarness()
-		if code := h.run(args...); code != 0 {
-			t.Fatalf("%v: exit %d: %s", args, code, h.errb.String())
+	for _, bad := range []string{"no hidden prompt", "refuses and reads nothing", "Touch ID"} {
+		if strings.Contains(h.out.String(), bad) {
+			t.Errorf("secret add --help has %q:\n%s", bad, h.out.String())
 		}
-		check(strings.Join(args, " "), h.out.String())
 	}
 
-	h := linuxHarness()
+	h = linuxHarness()
 	if code := h.run(); code != control.ExitUsage {
 		t.Fatalf("no command: exit %d", code)
 	}
-	if !strings.Contains(h.errb.String(), "(the value on stdin; never an argument)") {
-		t.Errorf("the usage on stderr promises a hidden prompt:\n%s", h.errb.String())
+	if !strings.Contains(h.errb.String(), "(the value on stdin, or typed at a hidden prompt; never an argument)") {
+		t.Errorf("the usage on stderr lost the hidden prompt:\n%s", h.errb.String())
 	}
-	if !strings.Contains(h.errb.String(), "(not available on Linux yet)") {
+	if !strings.Contains(h.errb.String(), "("+uiOnLinux+")") {
 		t.Errorf("the usage on stderr lost its Linux words:\n%s", h.errb.String())
 	}
-	check("no command", h.errb.String())
+	if strings.Contains(h.errb.String(), "not available on Linux") {
+		t.Errorf("the usage on stderr says a command is not available on Linux:\n%s", h.errb.String())
+	}
+	if strings.Contains(h.errb.String(), "Touch ID") {
+		t.Errorf("the usage on stderr says Touch ID:\n%s", h.errb.String())
+	}
 
 	h = linuxHarness()
-	if c, _ := find(h.a.commands(false), []string{"secret", "add"}); c.Short != "Store a secret, read from stdin (your password once)" {
+	if c, _ := find(h.a.commands(false), []string{"secret", "add"}); c.Short != "Store a secret, read from stdin or a hidden prompt (your password once)" {
 		t.Errorf("secret add's summary: %q", c.Short)
 	}
 }

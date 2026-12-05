@@ -84,6 +84,10 @@ type Procs struct {
 	// ticksNow is the clock the peer's start is compared with in PeerOf;
 	// nil means bootTicks. Tests set it.
 	ticksNow func() (uint64, bool)
+
+	// execs are the exec watches on (exec.go), one per watched process.
+	execMu sync.Mutex
+	execs  map[platform.ProcessRef]*execWatch
 }
 
 // systemdExes are where distributions install the systemd binary.

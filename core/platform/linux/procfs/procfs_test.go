@@ -64,6 +64,25 @@ func TestMain(m *testing.M) {
 		err := unix.Exec(prog, []string{prog, "600"}, os.Environ())
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
+	case "execs":
+		// Exec on cue, once per byte on stdin: 's' this binary again with
+		// the same environment, 'q' twice in one moment (env, which execs
+		// sleep), 'e' sleep with an empty environment.
+		fmt.Println("ok")
+		var b [1]byte
+		io.ReadFull(os.Stdin, b[:])
+		self, _ := os.Executable()
+		var err error
+		switch b[0] {
+		case 's':
+			err = unix.Exec(self, []string{self, "again"}, os.Environ())
+		case 'q':
+			err = unix.Exec("/usr/bin/env", []string{"env", sleepPath(), "600"}, os.Environ())
+		case 'e':
+			err = unix.Exec(sleepPath(), []string{"sleep", "600"}, nil)
+		}
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
 	default:
 		fmt.Fprintln(os.Stderr, "unknown child mode")
 		os.Exit(2)

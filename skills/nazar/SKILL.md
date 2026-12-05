@@ -68,7 +68,7 @@ when `ssh-add -L` doesn't list the key: nazar offers a program only the keys its
 **Secrets**:
 - Never put a secret value on a command line, in a file, a log, a commit or your output. Never ask
   the user to paste one to you. Prefer telling the user to run `nazar secret add NAME` themselves
-  (a hidden prompt on macOS; on Linux they pipe it); never add a secret the user did not ask you
+  (it asks at a hidden prompt); never add a secret the user did not ask you
   to store.
 - Moving a secret out of a shell profile or `.env` file: never read or print the file's lines.
   Find only the line number (`grep -n '^export NAME=' ~/.zshrc | cut -d: -f1`). The user runs
@@ -122,10 +122,11 @@ the user runs `nazar config apply`), 5 nazar-agent not running (`nazar install`)
   log; there is no `codesign`), and print `nazar trust --app <app-id>` for the user only if an update
   explains it. A Flatpak, Snap or script-wrapped app and a `Terminal=true` entry have no `app:`
   identity: `nazar apps list` says why, with no fix; suggest a `path:` rule.
-- `nazar run` exits 1 and runs nothing: no rule changes that. Suggest `helper` or `stdout` delivery.
-  `nazar ui` exits 1 too.
-- `secret add` at a terminal exits 2 and reads nothing (no hidden prompt on Linux). The user pipes
-  the value: `printf '%s' "$NAME" | nazar secret add NAME`.
+- `nazar run` works as on macOS. From inside a container, Snap, Flatpak or other sandbox it does not:
+  it stops with `is not nazar-agent`, or the program runs without the value (`receiver changed at
+  exec: another process`). A program on a FUSE volume is refused (`is on a volume you mounted`). No
+  rule changes these and they are not to be got around; tell the user. Never edit `~/.nazar/loaders`.
+  `nazar ui` exits 1.
 - `… (it was upgraded or replaced); run nazar install` is setup: tell the user, who runs it once they
   know what replaced the file.
 - `nazar log` reads `~/.nazar/log/audit.log`, which any program of the user can write: it is no proof.
@@ -182,7 +183,7 @@ Walk the user through these; they run the commands that prompt and make the edit
    git config --global commit.gpgsign true
    ```
 6. **HTTPS tokens for git** (optional): the user stores the token (`nazar secret add GITHUB_PERSONAL_ACCESS_TOKEN`,
-   hidden prompt on macOS; piped on Linux), adds `deliver: [helper]`,
+   at the hidden prompt), adds `deliver: [helper]`,
    `helper: {git: {host: github.com, username: <login>}}`
    and a rule with `to:` git's HTTPS transport (`signed:apple:com.apple.git-remote-http`; on Linux
    `path:` of `git-remote-http` in the folder `git --exec-path` prints) to its
@@ -326,7 +327,7 @@ or `nazar --json secret list`; first match wins):
   (`open -a Terminal x.command` really is Terminal). Suggest `scope: session` instead.
 
 **Secrets.**
-- Store: the user runs `nazar secret add NAME` (hidden prompt, macOS only) or pipes it
+- Store: the user runs `nazar secret add NAME` (hidden prompt) or pipes it
   (`nazar secret add NAME < file`); `--only-when-unlocked` as for keys. `nazar secret rm NAME`
   erases it (config entry kept); to change a value, `rm` and `add` again.
 - **Keep the value out of the process table.** Any program running as the user can read every
@@ -344,7 +345,7 @@ or `nazar --json secret list`; first match wins):
   (in every child's startup environment), or writing it to a file, a log or your output.
 - A script: `nazar get NAME` prints the value; the entry needs `stdout` in `deliver` and a rule
   whose `to:` names the script's interpreter.
-- An MCP server (or any `node`, `python3`, `npx` program; macOS only): `nazar run --secret NAME -- npx -y <package>`
+- An MCP server (or any `node`, `python3`, `npx` program): `nazar run --secret NAME -- npx -y <package>`
   as the server's command, with nazar's absolute path (`command -v nazar`) as `"command"` in
   `~/.claude.json` and no `env` block. The entry needs `deliver: [late-env]` and a rule with
   `to: [{command: [npx, -y, "<package>"]}]`; if node comes from mise or asdf, its real folder in
