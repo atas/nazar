@@ -3,7 +3,8 @@
 package main
 
 // The nazartest build's outside things, for the end-to-end test
-// (test/linux/e2e). The agent takes the three folders of the system layout,
+// (test/linux/e2e). Both modes take the served user's home from
+// NAZAR_TEST_HOME. The agent takes the three folders of the system layout,
 // a software TPM, the bus a fake logind is on and the polkit subject (a
 // process of the test user) from NAZAR_TEST_* variables, and stops when
 // its stdin closes: the test runs as another user and can't signal it. The
@@ -37,6 +38,7 @@ import (
 )
 
 const (
+	envHome    = "NAZAR_TEST_HOME"        // the served user's home, in place of the user database's
 	envState   = "NAZAR_TEST_STATE"       // the state folder, in place of /var/lib/nazar/<uid>
 	envRun     = "NAZAR_TEST_RUN"         // the run folder, in place of /run/nazar/<uid>
 	envLib     = "NAZAR_TEST_LIB"         // the lib folder, in place of /usr/lib/nazar
@@ -63,6 +65,15 @@ func init() {
 		return sys
 	}
 	stdinStops = true
+	// Each test has a home of its own: the string the agent words paths
+	// with, and where the helper finds .ssh/known_hosts.
+	passwd := lookupHome
+	lookupHome = func(uid int) (string, error) {
+		if h := os.Getenv(envHome); h != "" {
+			return h, nil
+		}
+		return passwd(uid)
+	}
 }
 
 func openAgentParts(sys layout.System, uid int) (parts, error) {

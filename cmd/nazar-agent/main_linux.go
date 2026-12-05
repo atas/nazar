@@ -41,6 +41,7 @@ import (
 	"io"
 	"io/fs"
 	"log"
+	"net"
 	"os"
 	"os/signal"
 	"os/user"
@@ -389,7 +390,14 @@ func run(ctx context.Context, home string, uid int, sys layout.System, p parts, 
 
 	// The session helper's socket. A helper is taken only from the served
 	// user and only when it runs the recorded nazar-agent.
-	screen := sessionlink.NewServer(peertrust.HelperVerifier(record, procs, uid, logf))
+	helper := peertrust.HelperVerifier(record, procs, uid, logf)
+	screen := sessionlink.NewServer(func(c *net.UnixConn) error {
+		err := helper(c)
+		if err == nil {
+			logf("session: a helper connected")
+		}
+		return err
+	})
 	sl, err := unixsock.ListenShared(sys.SessionSocket())
 	if err != nil {
 		return err
