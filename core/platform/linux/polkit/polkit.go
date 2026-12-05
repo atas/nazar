@@ -45,14 +45,11 @@ const (
 	PromptDetail = "nazar.prompt"
 	// OwnerAnnotation is the action annotation that names who may pass
 	// details to CheckAuthorization besides root: polkitd refuses the
-	// prompt text from anyone else. nazar's action owns it to the user
-	// (`unix-user:<name>`, space-separated when several users install).
+	// prompt text from anyone else.
 	OwnerAnnotation = "org.freedesktop.policykit.owner"
-	// OwnerPlaceholder stands for the owners in the packaging file.
-	// `nazar install --system` replaces it with the installing user and
-	// refuses to install the file with it left in; the test image fills
-	// in its test user.
-	OwnerPlaceholder = "@NAZAR_OWNERS@"
+	// Owner is the action's one owner in the packaging file: the system
+	// user the agent runs as (design 15.4). No person owns it.
+	Owner = "unix-user:nazar"
 
 	busName      = "org.freedesktop.PolicyKit1"
 	objectPath   = dbus.ObjectPath("/org/freedesktop/PolicyKit1/Authority")

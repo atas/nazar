@@ -65,21 +65,19 @@ rm)
     rm -rf "$d"
     ;;
 policy)
-    case "${2:-}" in
-    nazar) owners="unix-user:nazar" ;;
-    both) owners="unix-user:nazar unix-user:$user" ;;
-    *) echo "nazar-test-world: policy nazar|both" >&2; exit 2 ;;
-    esac
-    # The packaging file carries a placeholder for the owner. A file
-    # without it would install with no owner and every login gate would
-    # fail, so refuse it here, as the installer does.
+    # The packaging file names one owner, unix-user:nazar. A file without
+    # it would install with another owner or none, so refuse it here.
     src=/work/packaging/linux/dev.nazar.authenticate.policy
     dst=/usr/share/polkit-1/actions/dev.nazar.authenticate.policy
-    if ! grep -q '@NAZAR_OWNERS@' "$src"; then
-        echo "nazar-test-world: $src has no @NAZAR_OWNERS@ placeholder" >&2
+    if [ "$(grep -c '>unix-user:nazar<' "$src")" != 1 ]; then
+        echo "nazar-test-world: $src does not name unix-user:nazar as its one owner" >&2
         exit 1
     fi
-    sed "s/@NAZAR_OWNERS@/$owners/g" "$src" > "$dst.new"
+    case "${2:-}" in
+    nazar) cp "$src" "$dst.new" ;;
+    both) sed "s/>unix-user:nazar</>unix-user:nazar unix-user:$user</" "$src" > "$dst.new" ;;
+    *) echo "nazar-test-world: policy nazar|both" >&2; exit 2 ;;
+    esac
     chmod 0644 "$dst.new"
     mv "$dst.new" "$dst"
     ;;

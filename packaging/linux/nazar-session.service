@@ -1,0 +1,15 @@
+# nazar's session helper. It runs as you, in your desktop session, and shows
+# the agent's dialogs and notifications. It holds no key and no secret.
+[Unit]
+Description=nazar session helper (dialogs and notifications in your session)
+ConditionPathExists=/run/nazar/%U/session.sock
+PartOf=graphical-session.target
+After=graphical-session.target
+
+[Service]
+ExecStart=/usr/lib/nazar/nazar-agent session
+Restart=on-failure
+RestartSec=2
+
+[Install]
+WantedBy=graphical-session.target

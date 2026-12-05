@@ -24,9 +24,10 @@ import (
 // one action, ours, whose message is the request's own text and whose
 // three defaults all ask the user to authenticate as themselves. No
 // default is ever `yes`: that would approve without a prompt. The action
-// names its owner, the user, because polkitd takes a message detail only
-// from root or an owner; the packaging file carries a placeholder that
-// `nazar install --system` (and the test image) fill in.
+// names one owner, the nazar system user the agent runs as, because polkitd
+// takes a message detail only from root or an owner. The file goes on the
+// machine as it is. The test image adds its test user for the platform
+// tests, which ask polkit as that user.
 type policyConfig struct {
 	Actions []struct {
 		ID       string `xml:"id,attr"`
@@ -90,35 +91,11 @@ func TestPolicyFile(t *testing.T) {
 	if !ok {
 		t.Fatalf("no %s annotation: polkitd refuses the prompt text from a caller that is not an owner", OwnerAnnotation)
 	}
-	if owner != OwnerPlaceholder {
-		t.Errorf("owner = %q, want the placeholder %q (the installer fills it in)", owner, OwnerPlaceholder)
+	if owner != Owner {
+		t.Errorf("owner = %q, want %q alone: an owner may pass the prompt's text", owner, Owner)
 	}
-	if n := strings.Count(string(data), OwnerPlaceholder); n != 1 {
-		t.Errorf("the placeholder appears %d times, want 1", n)
-	}
-}
-
-// The file with the placeholder filled in, as the installer and the test
-// image (test/linux/run.sh) write it, names the user as the owner.
-func TestPolicyFileWithOwner(t *testing.T) {
-	data, err := os.ReadFile(policyFile(t))
-	if err != nil {
-		t.Fatal(err)
-	}
-	const owner = "unix-user:nazartest"
-	filled := strings.ReplaceAll(string(data), OwnerPlaceholder, owner)
-	var cfg policyConfig
-	if err := xml.Unmarshal([]byte(filled), &cfg); err != nil {
-		t.Fatalf("parse: %v", err)
-	}
-	if len(cfg.Actions) != 1 {
-		t.Fatalf("%d actions, want 1", len(cfg.Actions))
-	}
-	if got, _ := cfg.owner(); got != owner {
-		t.Errorf("owner = %q, want %q", got, owner)
-	}
-	if strings.Contains(filled, OwnerPlaceholder) {
-		t.Error("the placeholder is still there")
+	if n := strings.Count(string(data), "unix-"); n != 1 {
+		t.Errorf("the file names %d identities, want 1", n)
 	}
 }
 
