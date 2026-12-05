@@ -615,7 +615,7 @@ touches keys, config or shell startup files.`, "  /Applications/nazar-agent.app/
 	c.Flags().String("bin-dir", "~/.local/bin", "where the links go: `DIR`, an absolute path")
 	c.Flags().Bool("no-links", false, "make no links (a package manager links the CLI itself)")
 	if t.a.linux {
-		c.Flags().Bool("system", false, "with sudo, once per user: install what needs root (polkit action, udev rule, tss group)")
+		c.Flags().Bool("system", false, "with sudo, once per user and after every upgrade: install nazar on this machine and start your agent")
 	}
 	t.flagComp(c, "bin-dir", dirValue)
 	return c
@@ -627,7 +627,7 @@ Stop and remove nazar-agent's LaunchAgent and the links in the bin folder that p
 nazar bundle. Keys, config and the Keychain items are kept.`, "  nazar uninstall")
 	c.Flags().String("bin-dir", "~/.local/bin", "where the links are: `DIR`, an absolute path")
 	if t.a.linux {
-		c.Flags().Bool("system", false, "with sudo: remove the polkit action and the udev rule")
+		c.Flags().Bool("system", false, "with sudo: stop every agent and remove nazar from this machine; keys and config in /var/lib/nazar are kept")
 	}
 	t.flagComp(c, "bin-dir", dirValue)
 	return c

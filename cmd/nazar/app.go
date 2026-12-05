@@ -81,16 +81,22 @@ type app struct {
 	uid       func() int
 	// The seams of install on Linux (installlinux.go); main sets them only
 	// on Linux, and a nil one refuses the command, as a nil launchctl does.
-	// systemctl runs /usr/bin/systemctl --user, sysCommand a program by
-	// absolute path (install --system), tpmAccess opens and closes
-	// /dev/tpmrm0 and euid is the effective user ID. sysRoot is the root
-	// install --system writes under: "" in production, a temporary folder in
-	// tests.
-	systemctl  func(args ...string) error
-	sysCommand func(argv0 string, args ...string) error
-	sysRoot    string
-	tpmAccess  func() error
-	euid       func() int
+	// systemctl runs /usr/bin/systemctl --user and sysSystemctl the same
+	// program against the system manager; sysCommand runs a program by
+	// absolute path (install --system); getent reads one entry of the
+	// passwd or group database; chown gives an open file or folder to a
+	// uid and gid; oldAgentAnswers says whether the per-user agent of the
+	// old install still accepts a connection on its control socket; euid
+	// is the effective user ID. sysRoot is the root install --system
+	// writes under: "" in production, a temporary folder in tests.
+	systemctl       func(args ...string) error
+	sysSystemctl    func(args ...string) error
+	sysCommand      func(argv0 string, args ...string) error
+	getent          func(db, key string) (line string, found bool, err error)
+	chown           func(f *os.File, uid, gid int) error
+	oldAgentAnswers func(socket string) bool
+	sysRoot         string
+	euid            func() int
 	// openUI opens the app Launch Services has for a bundle id and
 	// returns its path (errUINotInstalled when there is none): `nazar ui`.
 	openUI func(bundleID string) (string, error)

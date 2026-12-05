@@ -575,9 +575,10 @@ func TestThreatModelLinuxSummaryNamesWhatReachesOtherUsers(t *testing.T) {
 
 // The Linux section of CLI.md gives sway and Hyprland the same start command
 // as install's warning: one shell that passes WAYLAND_DISPLAY to systemd and
-// then starts the agent. Two startup lines race, since sway's exec and
-// Hyprland's exec-once do not wait, and an agent started first keeps an
-// environment with no display for the whole session.
+// then starts the session helper, which shows nazar's dialogs. Two startup
+// lines race, since sway's exec and Hyprland's exec-once do not wait, and a
+// helper started first keeps an environment with no display for the whole
+// session.
 func TestLinuxDocsGiveTheWindowManagerStartCommand(t *testing.T) {
 	linux := strings.Join(strings.Fields(section(t, cliGuidePath, "## Linux")), " ")
 	if !strings.Contains(linux, "`"+windowManagerStart+"`") {

@@ -148,23 +148,30 @@ func (a *app) linuxHelp(root *cobra.Command) {
 			c.Short, c.Long, c.Example = uiOnLinux, uiOnLinux+": everything Nazar UI does is a nazar command.", ""
 		case "nazar install":
 			c.Use = "install [--bin-dir DIR | --no-links | --system]"
-			c.Short = "Install nazar-agent's systemd user service and the nazar links"
-			c.Long = "Set up the systemd user service for the nazar-agent next to this CLI, the private ~/.nazar folder,\n" +
-				"the record of both programs' hashes, and the links nazar, nazar-sign-git and git-credential-nazar\n" +
-				"in the bin folder. Run it as yourself; run it again to repair the setup, and after every upgrade or\n" +
-				"move. It never touches keys, config or shell startup files. The service is started at login by\n" +
-				"graphical-session.target, or by the autostart entry ~/.config/autostart/nazar-agent.desktop where\n" +
-				"the desktop does not activate that target; install warns then.\n\n" +
-				"First, once per user, run it with sudo and --system: that installs the polkit action and the udev\n" +
-				"rule for the TPM and adds you to the tss group. Then log out and back in."
-			c.Example = "  sudo /path/to/nazar install --system\n  /path/to/nazar install"
+			c.Short = "Install nazar on this machine (with sudo and --system), then your links and session helper"
+			c.Long = "Install has two parts. With sudo and --system it installs nazar on this machine: the programs in\n" +
+				"/usr/lib/nazar, the system user nazar that nazar-agent runs as, the systemd unit\n" +
+				"nazar-agent@<uid>.service, the polkit action and the udev rule that gives the TPM to the tss group.\n" +
+				"It makes your state folder /var/lib/nazar/<uid>, copies an old ~/.nazar into it, and starts your\n" +
+				"agent. Run it once per user, and again after every upgrade. It adds nobody to a group: only the\n" +
+				"nazar user reads the vault and reaches the TPM.\n\n" +
+				"Then run it as yourself, with no sudo: it makes ~/.nazar (four links to your config, public keys,\n" +
+				"log and sockets), the links nazar, nazar-sign-git and git-credential-nazar in the bin folder, and\n" +
+				"starts nazar-session.service, the helper that shows nazar's dialogs in your session. Run it again\n" +
+				"to repair the setup. It never touches keys, config or shell startup files. The helper is started\n" +
+				"at login by graphical-session.target, or by the autostart entry\n" +
+				"/etc/xdg/autostart/nazar-session.desktop where the desktop does not activate that target; install\n" +
+				"warns then.\n\n" +
+				"After a move from the older per-user agent, every key is blocked until you run nazar config apply."
+			c.Example = "  sudo /path/to/nazar install --system\n  nazar install"
 		case "nazar uninstall":
 			c.Use = "uninstall [--bin-dir DIR | --system]"
-			c.Short = "Remove nazar-agent's systemd user service and the nazar links"
-			c.Long = "Stop and remove nazar-agent's systemd user service, its autostart entry and the links in the bin\n" +
-				"folder that point at a nazar CLI. ~/.nazar is kept.\n\n" +
-				"With sudo and --system it removes the polkit action and the udev rule instead, for every user of\n" +
-				"this machine. The tss group and its members are kept."
+			c.Short = "Remove your nazar links, or with sudo and --system nazar from this machine"
+			c.Long = "Stop nazar-session.service and remove the links in ~/.nazar and the links in the bin folder that\n" +
+				"point at a nazar CLI. Your agent keeps running: it is the machine's.\n\n" +
+				"With sudo and --system it stops and disables every nazar-agent@<uid>.service and removes the\n" +
+				"programs, the systemd units, the polkit action and the udev rule, for every user of this machine.\n" +
+				"It keeps /var/lib/nazar (every user's keys, secrets and config), the nazar user and the tss group."
 			c.Example = "  nazar uninstall\n  sudo /path/to/nazar uninstall --system"
 		}
 		for _, s := range c.Commands() {
