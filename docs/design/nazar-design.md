@@ -91,7 +91,7 @@ nazar is a macOS SSH agent, later a general credential broker, where:
 - No syncing between Macs.
 - No Linux or Windows build. Linux is planned later as a pure-Go build of the same core with a
   TPM 2.0 platform layer (section 4.7); Phase 1 only keeps the platform interface clean enough
-  for that.
+  for that. (Since built, as a preview: section 15.)
 - No `secrets` or `k8s` modules (Phases 2 and 3).
 
 ## 4. Architecture
@@ -454,7 +454,7 @@ whose program is in the chain.
 
 | Gate | What happens | Proves |
 |---|---|---|
-| **`login`** | The operating system checks it's you, the same way it unlocks your computer. On **macOS** that's LocalAuthentication `deviceOwnerAuthentication`: Touch ID, Apple Watch or Mac password, whichever is available, so it still works with the lid closed. On **Linux** (later) it's a fingerprint (fprintd) or your login password (polkit) | It's **you** |
+| **`login`** | The operating system checks it's you, the same way it unlocks your computer. On **macOS** that's LocalAuthentication `deviceOwnerAuthentication`: Touch ID, Apple Watch or Mac password, whichever is available, so it still works with the lid closed. On **Linux** it's a fingerprint (fprintd) or your login password (polkit) | It's **you** |
 | **`dialog`** | nazar's own dialog: click Allow with the mouse or trackpad, once it's enabled (section 4.4) | **Someone** is at the keyboard, not who |
 | **`none`** | Goes through **silently**, with no prompt | Nothing; the rule's `apps:` / `to:` match is the only check |
 | **`block`** | Refused immediately, with the block warning and no allow button (section 4.4). It's the default for `defaults.fallback` | — |
@@ -780,7 +780,9 @@ nazar log summary [--since 7d]      # per target: who used it, how often, blocks
 - **Platform layer, one implementation per OS:** everything that touches the OS or hardware:
   - **macOS:** Swift — CryptoKit, LocalAuthentication, AppKit, `Security.framework` code-signing
     checks, libproc and sysctl.
-  - **Linux (later):** Go — go-tpm, polkit or a desktop prompt, `/proc`, `SO_PEERCRED`.
+  - **Linux (a preview):** Go, in `core/platform/linux`: go-tpm, polkit, zenity or kdialog,
+    logind, `/proc`, `SO_PEERCRED`. The agent is `cmd/nazar-agent`, run as its own system user,
+    with a session helper for what needs the desktop session (section 15).
 - **Why Swift owns the Mac app** rather than Go:
   - macOS requires dialogs on the main thread, which is natural in Swift and awkward in Go;
   - CryptoKit gives Secure Enclave key handles as plain bytes (S5);
@@ -839,11 +841,14 @@ nazar/
   go.mod
   core/                 Go: modules (ssh, secrets, k8s), policy, cache, config, audit, control
     platform/           Go: the Platform interface, types, and a fake for tests
+    platform/linux/     Go: the Linux Platform implementation (TPM, polkit, logind, /proc)
   cmd/nazar/          Go: the CLI (same on all platforms)
   bridge/               Go + C: cgo exports for -buildmode=c-archive, header, callback shim
   macos/                Swift: nazar-agent.app (LSUIElement) and Nazar UI.app, Swift
                         Platform implementation, SwiftPM package
-  linux/                (later) Go: TPM platform implementation, cmd/nazard
+  cmd/nazar-agent/      Go: nazar-agent on Linux, the system agent and its session helper (section 15)
+  packaging/linux/      the systemd units, the polkit action and the udev rule `install --system` writes
+  test/linux/           the Linux test image and the end-to-end tests
   docs/
 ```
 
@@ -1735,6 +1740,12 @@ before any real code is written.
   nothing. CI and the tests never sign with a real identity. Then, by hand: publish the zips as a
   GitHub release, push the tap, and install and upgrade once on a clean user account, checking
   that the keys survive the upgrade (same signature, new path).
+- **Linux (a preview)** ships in the same release as two static tarballs (`nazar` and
+  `nazar-agent`, amd64 and arm64), `SHA256SUMS`, `install.sh` and the formula `nazar-linux`. Nothing
+  is signed: checksums only. Neither the formula nor `install.sh` runs sudo. The user runs
+  `sudo <nazar> install --system`, which copies the programs to `/usr/lib/nazar`, makes the `nazar`
+  system user and starts `nazar-agent@<uid>.service`, and then `nazar install` once for the links
+  and the session helper. An upgrade is the sudo line again (section 15.7).
 - License: **Apache-2.0**.
 - A README covering the threat model (section 8) and the comparison with 1Password and
   Secretive.
@@ -1826,7 +1837,13 @@ below is the full list.
 - The unit: `User=nazar`, `Group=nazar`, `SupplementaryGroups=tss`,
   `AmbientCapabilities=CAP_SYS_PTRACE`, `CapabilityBoundingSet=CAP_SYS_PTRACE`,
   `NoNewPrivileges=yes`, `LimitCORE=0`, `UMask=0027`, `RuntimeDirectory=nazar/%i`,
-  `RuntimeDirectoryMode=0711`, `Restart=on-failure`, `WantedBy=multi-user.target`.
+  `RuntimeDirectoryMode=0711`, `Restart=on-failure`, `RestartSec=2`, `After=dbus.socket`,
+  `WantedBy=multi-user.target`.
+- The helper's unit: `ExecStart=/usr/lib/nazar/nazar-agent session`,
+  `ConditionPathExists=/run/nazar/%U/session.sock` (no agent for this user, no helper),
+  `PartOf=` and `After=graphical-session.target`, `Restart=on-failure`, `RestartSec=2`,
+  `WantedBy=graphical-session.target`. With no session socket the helper ends with exit 0. A lost
+  link is exit 1, so the unit starts it again.
 - The unit sets no option that gives the service its own mount namespace (`ProtectSystem`,
   `ProtectHome`, `PrivateTmp`, `PrivateDevices`, `ReadOnlyPaths` and the like). `nazar run`
   compares a receiver's mount namespace and root with the agent's, and watches the agent's
@@ -1953,6 +1970,9 @@ below is the full list.
 - `nazar config edit` gets the file, opens `$VISUAL`, `$EDITOR` or `vi` on a private copy, and
   writes it back when it changed. It is the one new command, because nothing else can change a
   file you can't write. macOS has no such command and is unchanged.
+- As built: it needs a terminal. The copy is 0600 in `$XDG_RUNTIME_DIR` (the system temp folder
+  without one) and is removed. When the agent refuses the write, the copy stays and the message
+  names it. The command ends with what `nazar config check` prints.
 
 ### 15.7 Install, upgrade, uninstall
 
@@ -1973,6 +1993,16 @@ below is the full list.
   `nazar-session.service`, and waits for the agent to answer. It refuses, and prints the sudo
   line, when the system part is missing or older than this CLI.
 - **Upgrade** is the sudo line again. Nothing per user changes.
+- As built:
+  - `install --system` must come through sudo from a person's account: it takes the person from
+    `SUDO_UID` and `SUDO_USER`, checks them against the user database, and refuses root's own
+    shell and the `nazar` account. Every check runs before the first write.
+  - It restarts the other instances with `systemctl try-restart`, so one that is stopped stays
+    stopped.
+  - `nazar install` refuses as root. It also stops the old per-user unit
+    (`systemctl --user disable --now nazar-agent.service`) before it removes it.
+  - `install.sh` prints the sudo line and then `nazar install`. When `~/.nazar/run` is already
+    the link `nazar install` made, it prints the sudo line alone.
 - **`nazar uninstall`** stops the helper and removes the links it made.
   **`sudo <nazar> uninstall --system`** stops and disables every instance and removes everything
   install wrote for the machine. It keeps `/var/lib/nazar`, the `nazar` user and the `tss` group,
@@ -1993,6 +2023,14 @@ below is the full list.
   run `nazar config apply` once, which shows every rule and pin and asks for your password.
 - The audit log is not migrated. It could be written by any program.
 - You are removed from `tss` when the old install record is there, and install says so.
+  Programs that were already running keep the group until you log out. With the blobs in the old
+  folder they can still use the old keys until then, so the docs say to log out once and to delete
+  `~/.nazar.v1`.
+- As built: migration runs only while the new state has no vault. It takes a file only when you
+  own it and its name is one nazar gives (`<hex>.item`, `config.yaml`, `<name>.pub`, `<name>.crt`),
+  at most 1 MiB each and 4096 files, and lists what it skipped. The vault is built under another
+  name and renamed into place after the marker is written, so a run that stops halfway migrates
+  again.
 - What migration can't undo, and the docs say: a secret stored under the old agent may have been
   read; a copy of an old key blob still works for anyone who later gets the TPM; the two bytes of
   a key's record (`--always-ask`, `--only-when-unlocked`) come along as they were. Rotate what
@@ -2044,3 +2082,8 @@ below is the full list.
     has a private group (Debian, Ubuntu, Fedora, Arch) that is only you.
 11. **The pipe check** is still a snapshot (7.13), and needs Linux 5.14.
 12. **Nothing here has run under systemd, on a real desktop or on a real TPM** (15.9).
+13. **The helper is yours.** A user unit of your own under `~/.config/systemd/user` takes the
+    place of the system's, and a program running as you can stop the helper. Then no block
+    warning is shown (the request is still blocked and logged), and `dialog` fails with an error.
+14. **A uid given to a new person** is served the old state folder. Nothing notices. Delete
+    `/var/lib/nazar/<uid>` with the account.

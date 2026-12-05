@@ -818,9 +818,18 @@ its subsections say otherwise, this paragraph wins until the deferred parts are 
   if the new latch is still alive after the last read; otherwise it reports an exec of nothing. A
   process in another mount namespace or root folder is an exec of nothing too. `Mounts` is
   `poll(2)` on `/proc/self/mountinfo` (`core/platform/mounts`). A pinned file on a FUSE volume counts
-  as on a volume the user mounted. `LoaderDir` is `~/.nazar/loaders`, which the agent writes at
-  start from its embedded copies (`loaders.Install`). The CLI is the same; its reset is
-  `runreset_linux.go`. What this does not protect is THREAT-MODEL 7.5.
+  as on a volume the user mounted. The CLI is the same; its reset is `runreset_linux.go`. What this
+  does not protect is THREAT-MODEL 7.5.
+- **On Linux, since the agent is a system user** (main spec 15.3, 15.5): the agent runs as `nazar`
+  and the watched process as the user, so every read above rests on the agent's `CAP_SYS_PTRACE`.
+  That capability does not open `/proc/<pid>/environ` (mode 0400), so the startup environment is
+  read from the process's memory with `process_vm_readv`, over the range `/proc/<pid>/stat` gives.
+  `kernel.yama.ptrace_scope=3` refuses that call and so every run (not run). `LoaderDir` is
+  `/usr/lib/nazar/loaders`, root's, written by `sudo nazar install --system` from the embedded
+  copies (`loaders.Install`); the agent checks the loaders and never writes them. The agent pins
+  files as `nazar`: one under a folder it cannot enter is refused (`nazar-agent can't read it (it
+  runs as its own user, not as you)`), and "can the user move this folder" is judged for the
+  served uid from the parent's owner and mode (`Resolver.UID`), not with `access(2)`.
 - **The mount watch (D12):** a run is refused if any volume was mounted or unmounted on the Mac
   between a moment before its first pin and the write, or if a pinned file or folder is on a
   volume a process of the user mounted (statfs `f_owner` not root). A mount over a folder hides
