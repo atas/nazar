@@ -40,6 +40,9 @@ const (
 	KindSecretValue = "SecretValue"
 	// KindRunPlan is wire only: secret.run's go-ahead (secrets design 7.2).
 	KindRunPlan = "RunPlan"
+	// KindConfigFile is wire only: the reply to config.read and
+	// config.write.
+	KindConfigFile = "ConfigFile"
 )
 
 // Commands.
@@ -65,6 +68,24 @@ const (
 	// LoosensRefusal, nothing written; config.edit itself never prompts.
 	CmdConfigEdit = "config.edit"
 
+	// CmdConfigRead and CmdConfigWrite are how the CLI reads and replaces
+	// config.yaml where the user can't write the file (the Linux system
+	// agent, design 15.6). An agent serves them only when it is set up to
+	// (Server.ConfigCommands); to any other they are unknown commands.
+	// Both are answered to the genuine nazar CLI only, like a value
+	// command.
+	//
+	// config.read takes no args and replies with a ConfigFile.
+	//
+	// config.write takes data (the new file, base64, at most
+	// MaxConfigFileSize bytes decoded) and base (the hash config.read gave
+	// when the edit started). The file is replaced only when it still has
+	// that hash. Nothing is applied: the agent then sees the file as an
+	// edit made by hand, so a tightening applies at once and a loosening
+	// is staged. The reply is a ConfigFile with the new hash and no data.
+	CmdConfigRead  = "config.read"
+	CmdConfigWrite = "config.write"
+
 	// Secrets (secrets design 7.3).
 	CmdSecretAdd    = "secret.add"    // args: name, valueBase64, [onlyWhenUnlocked=true] (loosen; the entry is the agent's decision, as for ssh-key.create)
 	CmdSecretList   = "secret.list"   //                          (read)
@@ -81,6 +102,31 @@ const (
 // PeerIsNazarCLI): same user is not enough.
 func ValueCommand(cmd string) bool {
 	return cmd == CmdSecretGet || cmd == CmdSecretHelper || cmd == CmdSecretRun || cmd == CmdK8sCredential || cmd == CmdAWSCredential
+}
+
+// ConfigFileCommand reports whether cmd is config.read or config.write.
+func ConfigFileCommand(cmd string) bool {
+	return cmd == CmdConfigRead || cmd == CmdConfigWrite
+}
+
+// MaxConfigFileSize is the largest file config.write takes: what the config
+// parser accepts (config.MaxFileSize).
+const MaxConfigFileSize = 1 << 20
+
+// MaxConfigWriteRequestSize bounds a config.write request line: the file
+// in base64 and room for the rest of the request.
+const MaxConfigWriteRequestSize = (MaxConfigFileSize+2)/3*4 + 4096
+
+// ConfigFileMissing is the hash of a config file that does not exist.
+const ConfigFileMissing = "missing"
+
+// ConfigFile is the reply to config.read (the file and its hash) and to
+// config.write (the new hash alone). A file that does not exist has no
+// data and the hash ConfigFileMissing.
+type ConfigFile struct {
+	TypeMeta
+	Data []byte `json:"data,omitempty"`
+	Hash string `json:"hash"`
 }
 
 // CmdConfigApply's hash arg, when present, binds the approval to one staged

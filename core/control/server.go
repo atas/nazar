@@ -79,6 +79,12 @@ type Server struct {
 	// connected) can make it the one the token names and read the reply.
 	VerifyCLI func(fd int) (platform.ProcessRef, error)
 
+	// ConfigCommands says the handler serves config.read and config.write
+	// (the Linux system agent, design 15.6). VerifyCLI then runs for them
+	// too, and a config.write request line may be up to
+	// MaxConfigWriteRequestSize. False changes nothing.
+	ConfigCommands bool
+
 	// CheckPeer gates every accepted connection before a byte is read. nil
 	// means unixsock.RequireSameUser. An agent that serves a user other
 	// than its own sets it to a check of that user's uid
@@ -218,10 +224,11 @@ func PeerIsNazarCLI(ctx context.Context) bool {
 	return v
 }
 
-// isCLI runs VerifyCLI on c for a value command, and holds it to the peer
-// of the resolved chain.
+// isCLI runs VerifyCLI on c for a value command (and for config.read and
+// config.write with ConfigCommands), and holds it to the peer of the
+// resolved chain.
 func (s *Server) isCLI(c *net.UnixConn, req Request, peer *caller.Chain) bool {
-	if !ValueCommand(req.Command) || s.VerifyCLI == nil || peer == nil {
+	if !(ValueCommand(req.Command) || s.ConfigCommands && ConfigFileCommand(req.Command)) || s.VerifyCLI == nil || peer == nil {
 		return false
 	}
 	p, ok := peer.Peer()
@@ -263,7 +270,7 @@ func (e *emitter) Emit(v any) error {
 
 func (s *Server) serveConn(c net.Conn, isCLI func(Request, *caller.Chain) bool, resolve func() *caller.Chain) {
 	out := &emitter{conn: c, enc: json.NewEncoder(c)}
-	req, p := readRequest(c)
+	req, p := readRequest(c, s.ConfigCommands)
 	if p != nil {
 		s.logf("control: %s", p.Message)
 		_ = out.Emit(p)
@@ -299,14 +306,19 @@ func (s *Server) serveConn(c net.Conn, isCLI func(Request, *caller.Chain) bool, 
 }
 
 // readRequest reads and validates the one request line. Any failure is a
-// usage Problem; nothing of the offending input is echoed.
-func readRequest(c net.Conn) (Request, *Problem) {
+// usage Problem; nothing of the offending input is echoed. With
+// configWrite a config.write line may be up to MaxConfigWriteRequestSize.
+func readRequest(c net.Conn, configWrite bool) (Request, *Problem) {
 	var req Request
+	limit := MaxLargeRequestSize
+	if configWrite {
+		limit = MaxConfigWriteRequestSize
+	}
 	_ = c.SetReadDeadline(time.Now().Add(requestReadTimeout))
-	br := bufio.NewReader(io.LimitReader(c, MaxLargeRequestSize+1))
+	br := bufio.NewReader(io.LimitReader(c, int64(limit)+1))
 	line, err := br.ReadBytes('\n')
-	if len(line) > MaxLargeRequestSize {
-		return req, NewProblem(CodeUsage, "control: request too large (max %d bytes)", MaxLargeRequestSize)
+	if len(line) > limit {
+		return req, NewProblem(CodeUsage, "control: request too large (max %d bytes)", limit)
 	}
 	if err != nil {
 		return req, NewProblem(CodeUsage, "control: no complete request line within %v (max %d bytes)", requestReadTimeout, MaxRequestSize)
@@ -322,8 +334,15 @@ func readRequest(c net.Conn) (Request, *Problem) {
 	if req.APIVersion != APIVersion || req.Kind != KindRequest {
 		return req, NewProblem(CodeUsage, "control: bad request: expected apiVersion %q and kind %q", APIVersion, KindRequest)
 	}
-	if len(line) > MaxRequestSize && req.Command != CmdSecretRun {
-		return req, NewProblem(CodeUsage, "control: request too large (max %d bytes)", MaxRequestSize)
+	max := MaxRequestSize
+	switch {
+	case req.Command == CmdSecretRun:
+		max = MaxLargeRequestSize
+	case configWrite && req.Command == CmdConfigWrite:
+		max = MaxConfigWriteRequestSize
+	}
+	if len(line) > max {
+		return req, NewProblem(CodeUsage, "control: request too large (max %d bytes)", max)
 	}
 	return req, nil
 }
