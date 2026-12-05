@@ -101,6 +101,11 @@ type Options struct {
 	// run host is looked up, whose write access a path: rule is judged by.
 	// 0 means the daemon's own (os.Getuid()).
 	UID int
+	// VaultDir is the file vault's folder, for the messages that name an
+	// item's file (the remedies of nazar status, the delete prompts). ""
+	// means the system layout's for UID, /var/lib/nazar/<uid>/vault. Only
+	// a platform with a file vault uses it.
+	VaultDir string
 	// SharedSockets is for a daemon whose user is not UID. Run then leaves
 	// the home alone (no layout.Prepare, no layout.Migrate: it is not the
 	// daemon's), binds the control socket, the agent socket and every run
@@ -531,6 +536,9 @@ func (o *Options) defaults() {
 	if o.UID == 0 {
 		o.UID = os.Getuid()
 	}
+	if o.VaultDir == "" {
+		o.VaultDir = layout.SystemFor(o.UID).Vault()
+	}
 	if o.RunHost == nil {
 		served := o.UID
 		o.RunHost = func(uid int) (envpolicy.Host, error) { return defaultRunHost(served, uid) }
@@ -553,7 +561,7 @@ func New(o Options) (*Daemon, error) {
 	if o.Platform == nil || o.Vault == nil || o.AuditSink == nil || o.Home == "" {
 		return nil, errors.New("daemon: Platform, Vault, AuditSink and Home are required")
 	}
-	d := &Daemon{o: o, traits: platform.TraitsOf(o.Platform), vault: vaultWordsOf(platform.TraitsOf(o.Platform)), resolver: &caller.Resolver{P: o.Platform}, stopping: make(chan struct{})}
+	d := &Daemon{o: o, traits: platform.TraitsOf(o.Platform), vault: vaultWordsOf(platform.TraitsOf(o.Platform), o.VaultDir), resolver: &caller.Resolver{P: o.Platform}, stopping: make(chan struct{})}
 	d.prompts = loginPrompts{vault: o.Vault, logf: o.Logf}
 	// The suppression a previous process left behind is honoured before the
 	// first Reload, so a relaunch is not a fresh prompt. Vault items

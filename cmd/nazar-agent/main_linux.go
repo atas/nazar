@@ -445,6 +445,7 @@ func run(ctx context.Context, home string, uid int, sys layout.System, p parts, 
 		Mounts:            mounts.New(),
 		LoaderDir:         loaderDir,
 		UID:               uid,
+		VaultDir:          sys.Vault(),
 		SharedSockets:     true,
 		RunDir:            sys.Run,
 		ControlSocket:     sys.ControlSocket(),
@@ -458,9 +459,9 @@ func run(ctx context.Context, home string, uid int, sys layout.System, p parts, 
 	if err != nil {
 		return err
 	}
-	// A screen lock ends every remembered approval (design, "Weaker than
-	// macOS" 3): logind's Lock signal, a locked hint, or a lock state
-	// that became unknown.
+	// A screen lock ends every remembered approval (THREAT-MODEL 7.3):
+	// logind's Lock signal, a locked hint, or a lock state that became
+	// unknown.
 	plat.OnScreenLock(d.ScreenLocked)
 	logf("serving uid %d: state %s, sockets %s", uid, sys.State, sys.Run)
 	return d.Run(ctx)

@@ -239,7 +239,7 @@ func TestCreateHintAndDeletePromptWording(t *testing.T) {
 			"The key is destroyed in the Secure Enclave. This can't be undone."},
 		{"linux", onLinux,
 			"ssh-key create takes no --scope or --gate: the key's rules decide its protection (for a key that asks on every use: `nazar ssh-key create github --always-ask`)",
-			"nazar deletes its copy of the key. A copy of ~/.nazar/vault made earlier, such as a backup, still works on this TPM."},
+			"nazar deletes its copy of the key. A copy of " + fileWords.dir + " made earlier, such as a backup, still works on this TPM."},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			e := startWith(t, tc.mod)
@@ -314,7 +314,7 @@ func TestK8sCAWording(t *testing.T) {
 			"works while the screen is locked too (enforced by nazar from the key's record)",
 			"hydra is set up already, and its CA signs while the screen is locked too, for the CA's life: run this again without --only-when-unlocked to finish its setup, or nazar k8s forget hydra, then nazar k8s ca create hydra --only-when-unlocked, for a new CA",
 			"prod is set up already, and its CA signs only while the screen is unlocked, for the CA's life: run this again with --only-when-unlocked to finish its setup, or nazar k8s forget prod, then nazar k8s ca create prod, for a new CA",
-			"nazar deletes its copy of the CA. A copy of ~/.nazar/vault made earlier, such as a backup, still works on this TPM. Certificates it minted stay valid until they end."},
+			"nazar deletes its copy of the CA. A copy of " + fileWords.dir + " made earlier, such as a backup, still works on this TPM. Certificates it minted stay valid until they end."},
 	} {
 		e := startAdminOn(t, tc.linux)
 		if _, p := e.caCreate(t, "hydra"); p != nil {
@@ -362,7 +362,7 @@ func TestAWSCAWording(t *testing.T) {
 			"works while the screen is locked too (enforced by nazar from the key's record)",
 			"dev is set up already, and its CA signs while the screen is locked too, for the CA's life: run this again without --only-when-unlocked, or nazar aws forget dev, then nazar aws ca create dev --only-when-unlocked, for a new CA",
 			"prod is set up already, and its CA signs only while the screen is unlocked, for the CA's life: run this again with --only-when-unlocked, or nazar aws forget prod, then nazar aws ca create prod, for a new CA",
-			"nazar deletes its copy of the CA. A copy of ~/.nazar/vault made earlier, such as a backup, still works on this TPM. Sessions it gave stay valid until they end."},
+			"nazar deletes its copy of the CA. A copy of " + fileWords.dir + " made earlier, such as a backup, still works on this TPM. Sessions it gave stay valid until they end."},
 	} {
 		var e *awsAdmin
 		if tc.linux {
@@ -405,33 +405,35 @@ func TestAWSCAWording(t *testing.T) {
 
 // --- the vault's reasons and remedies ---
 
-var fileWords = vaultWords{files: true}
+// fileWords are the words of a daemon on Linux that was given no VaultDir:
+// the system layout's vault of the user it serves, here the test's own.
+var fileWords = vaultWords{files: true, dir: layout.SystemFor(os.Getuid()).Vault()}
 
 func fileOf(item string) string {
-	return "~/.nazar/vault/" + hex.EncodeToString([]byte(item)) + ".item"
+	return fileWords.dir + "/" + hex.EncodeToString([]byte(item)) + ".item"
 }
 
 // The file vault's remedies remove the item's file (a hex name, always
 // pasteable) and never name the Keychain or the security command.
 func TestFileVaultRemedies(t *testing.T) {
 	key := fileOf("ssh-key/github")
-	if got, want := fileWords.deleteItem("ssh-key/github"), "rm "+key; got != want {
+	if got, want := fileWords.deleteItem("ssh-key/github"), "sudo rm "+key; got != want {
 		t.Errorf("deleteItem %q, want %q", got, want)
 	}
-	want := "first, if " + key + " is not a regular file you own with mode 0600 (a symlink, another owner, a changed mode), fix that, " +
-		"and run nazar status again (deleting the item destroys the key for good); if the key is still unreadable: rm " + key +
+	want := "first, if " + key + " is not a regular file of the nazar user with mode 0600 (a symlink, another owner, a changed mode; look with sudo), fix that, " +
+		"and run nazar status again (deleting the item destroys the key for good); if the key is still unreadable: sudo rm " + key +
 		", then nazar ssh-key create github, then add the new public key (~/.nazar/keys/github.pub) where the old one was"
 	if got := fileWords.keyRemedy("github"); got != want {
 		t.Errorf("keyRemedy\n got %q\nwant %q", got, want)
 	}
 	secret := fileOf("secret/API")
-	want = "first, if " + secret + " is not a regular file you own with mode 0600 (a symlink, another owner, a changed mode), fix that, " +
-		"and run nazar status again (deleting the item destroys the secret for good); if the secret is still unreadable: rm " + secret + ", then nazar secret add API"
+	want = "first, if " + secret + " is not a regular file of the nazar user with mode 0600 (a symlink, another owner, a changed mode; look with sudo), fix that, " +
+		"and run nazar status again (deleting the item destroys the secret for good); if the secret is still unreadable: sudo rm " + secret + ", then nazar secret add API"
 	if got := fileWords.secretRemedy("API"); got != want {
 		t.Errorf("secretRemedy\n got %q\nwant %q", got, want)
 	}
 	hostile := "ssh-key/a'$(x)\n"
-	if got, want := fileWords.keyRemedy("a'$(x)\n"), "remove its file by hand: rm "+fileOf(hostile)+` (item "ssh-key/a'$(x)\n")`; got != want {
+	if got, want := fileWords.keyRemedy("a'$(x)\n"), "remove its file by hand: sudo rm "+fileOf(hostile)+` (item "ssh-key/a'$(x)\n")`; got != want {
 		t.Errorf("hostile name\n got %q\nwant %q", got, want)
 	}
 	for name, got := range map[string]string{
@@ -445,19 +447,19 @@ func TestFileVaultRemedies(t *testing.T) {
 			}
 		}
 	}
-	if got, want := fileWords.k8sCARemedy("hydra"), "first, if "+fileOf("k8s-ca/hydra")+" is not a regular file you own with mode 0600 (a symlink, another owner, a changed mode), fix that, "+
-		"and run nazar k8s list again (deleting the item destroys the CA for good, and the cluster must then trust a new one); if the CA is still unreadable: rm "+fileOf("k8s-ca/hydra")+
+	if got, want := fileWords.k8sCARemedy("hydra"), "first, if "+fileOf("k8s-ca/hydra")+" is not a regular file of the nazar user with mode 0600 (a symlink, another owner, a changed mode; look with sudo), fix that, "+
+		"and run nazar k8s list again (deleting the item destroys the CA for good, and the cluster must then trust a new one); if the CA is still unreadable: sudo rm "+fileOf("k8s-ca/hydra")+
 		", then nazar k8s forget hydra"; !strings.HasPrefix(got, want) {
 		t.Errorf("k8sCARemedy\n got %q\nwant prefix %q", got, want)
 	}
 	if got, want := fileWords.unreadableReason("ssh-key/github", "boom"), `vault item "ssh-key/github" can't be read by this nazar-agent: its file `+key+
-		" is not a regular file of yours that it may read (a symlink, another owner or a changed mode), or reading it failed (boom)"; got != want {
+		" is not a regular file of the nazar user that it may read (a symlink, another owner or a changed mode), or reading it failed (boom)"; got != want {
 		t.Errorf("unreadableReason\n got %q\nwant %q", got, want)
 	}
 	if got, want := fileWords.retrust(), "run the fix nazar apps list names for each app: matcher it shows as not trusted (nazar trust --app <app-id>)"; got != want {
 		t.Errorf("retrust %q", got)
 	}
-	if got, want := fileWords.cantRecord(), "(can nazar-agent write ~/.nazar/vault?)"; got != want {
+	if got, want := fileWords.cantRecord(), "(can nazar-agent write "+fileWords.dir+"?)"; got != want {
 		t.Errorf("cantRecord %q", got)
 	}
 }
@@ -488,7 +490,7 @@ func TestKeychainRemediesUnchanged(t *testing.T) {
 			t.Errorf("\n got %q\nwant %q", tc.got, tc.want)
 		}
 	}
-	if vaultWordsOf(platform.MacTraits) != keychainWords || vaultWordsOf(platform.LinuxTraits) != fileWords {
+	if vaultWordsOf(platform.MacTraits, fileWords.dir) != keychainWords || vaultWordsOf(platform.LinuxTraits, fileWords.dir) != fileWords {
 		t.Error("vaultWordsOf")
 	}
 }
@@ -522,7 +524,7 @@ func TestLinuxUnreadableItemsNameTheVaultFiles(t *testing.T) {
 				t.Errorf("%s says %q:\n%s", p.Item, mac, text)
 			}
 		}
-		if !strings.Contains(p.Remedy, "rm "+fileOf(p.Item)) {
+		if !strings.Contains(p.Remedy, "sudo rm "+fileOf(p.Item)) {
 			t.Errorf("%s: remedy %q does not remove its file", p.Item, p.Remedy)
 		}
 	}
