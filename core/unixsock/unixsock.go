@@ -32,6 +32,25 @@ const probeTimeout = 5 * time.Second
 // binds and the other sees the winner's live socket instead of a window in
 // which it looks stale.
 func Listen(path string) (*net.UnixListener, error) {
+	return listen(path, 0o700, 0o600, CheckPrivateDir, privateStat)
+}
+
+// ListenShared is Listen for a socket that other users must be able to
+// reach: the agent of one user serving another (design 15.3). The parent
+// folder may be entered by others. It must be a real directory (not a
+// symlink) owned by the current user with no group or other write bit, so
+// only this user can make, replace or remove a socket in it. It is made
+// 0711 when missing; folders above it are not made. The socket is chmod
+// 0666. File modes can't name one uid, so whoever serves the socket must
+// check each peer itself (RequireUID). A stale socket is handled as in
+// Listen.
+func ListenShared(path string) (*net.UnixListener, error) {
+	return listen(path, 0o711, 0o666, checkSharedDir, sharedStat)
+}
+
+// listen is Listen and ListenShared. checkDir approves the folder by path
+// and statOK approves it again once it is open (lockDir).
+func listen(path string, dirMode, sockMode fs.FileMode, checkDir func(string) error, statOK func(*unix.Stat_t) bool) (*net.UnixListener, error) {
 	if !filepath.IsAbs(path) {
 		return nil, fmt.Errorf("unixsock: %q is not an absolute path", path)
 	}
@@ -39,13 +58,23 @@ func Listen(path string) (*net.UnixListener, error) {
 		return nil, fmt.Errorf("unixsock: %s is longer than %d bytes", path, MaxPathLen)
 	}
 	dir := filepath.Dir(path)
-	if err := os.MkdirAll(dir, 0o700); err != nil {
+	if dirMode == 0o700 {
+		if err := os.MkdirAll(dir, dirMode); err != nil {
+			return nil, fmt.Errorf("unixsock: %w", err)
+		}
+	} else if err := os.Mkdir(dir, dirMode); err == nil {
+		// The umask may have taken bits away; a folder made here is this
+		// user's, so setting its mode is safe.
+		if err := os.Chmod(dir, dirMode); err != nil {
+			return nil, fmt.Errorf("unixsock: %w", err)
+		}
+	} else if !errors.Is(err, fs.ErrExist) {
 		return nil, fmt.Errorf("unixsock: %w", err)
 	}
-	if err := CheckPrivateDir(dir); err != nil {
+	if err := checkDir(dir); err != nil {
 		return nil, err
 	}
-	unlock, err := lockDir(dir)
+	unlock, err := lockDir(dir, statOK)
 	if err != nil {
 		return nil, err
 	}
@@ -59,13 +88,24 @@ func Listen(path string) (*net.UnixListener, error) {
 		return nil, fmt.Errorf("unixsock: %w", err)
 	}
 	l.SetUnlinkOnClose(true)
-	// Between bind and this chmod the node carries the umask-derived mode;
-	// the 0700 folder keeps it out of reach of other users meanwhile.
-	if err := os.Chmod(path, 0o600); err != nil {
+	// Between bind and this chmod the node carries the umask-derived mode.
+	// A 0700 folder keeps it out of reach of other users meanwhile; in a
+	// shared folder the socket is meant to be reachable anyway.
+	if err := os.Chmod(path, sockMode); err != nil {
 		l.Close()
 		return nil, fmt.Errorf("unixsock: %w", err)
 	}
 	return l, nil
+}
+
+// privateStat is CheckPrivateDir's rule on an open folder.
+func privateStat(st *unix.Stat_t) bool {
+	return int(st.Uid) == os.Getuid() && st.Mode&0o077 == 0
+}
+
+// sharedStat is checkSharedDir's rule on an open folder.
+func sharedStat(st *unix.Stat_t) bool {
+	return int(st.Uid) == os.Getuid() && st.Mode&0o022 == 0
 }
 
 // RemoveStale unlinks path if it is a socket nobody listens on. It
@@ -103,8 +143,8 @@ func RemoveStale(path string) error {
 // lockDir takes an exclusive advisory lock on the folder itself (no lock
 // file is left behind) and returns the function that releases it. The folder
 // is opened without following a final symlink and must be the one that
-// CheckPrivateDir just approved.
-func lockDir(dir string) (unlock func(), err error) {
+// the caller's check just approved: statOK is that check on the open folder.
+func lockDir(dir string, statOK func(*unix.Stat_t) bool) (unlock func(), err error) {
 	fd, err := unix.Open(dir, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
 	if err != nil {
 		return nil, fmt.Errorf("unixsock: open %s: %w", dir, err)
@@ -114,7 +154,7 @@ func lockDir(dir string) (unlock func(), err error) {
 		unix.Close(fd)
 		return nil, fmt.Errorf("unixsock: fstat %s: %w", dir, err)
 	}
-	if int(st.Uid) != os.Getuid() || st.Mode&0o077 != 0 {
+	if !statOK(&st) {
 		unix.Close(fd)
 		return nil, fmt.Errorf("unixsock: %s changed while opening it", dir)
 	}
@@ -144,6 +184,29 @@ func CheckPrivateDir(dir string) error {
 	}
 	if fi.Mode().Perm()&0o077 != 0 {
 		return fmt.Errorf("unixsock: %s has mode %o; want 0700", dir, fi.Mode().Perm())
+	}
+	return nil
+}
+
+// checkSharedDir fails unless dir is a real directory (not a symlink) owned
+// by the current user that neither its group nor others can write.
+func checkSharedDir(dir string) error {
+	fi, err := os.Lstat(dir)
+	if err != nil {
+		return fmt.Errorf("unixsock: %w", err)
+	}
+	if !fi.IsDir() {
+		return fmt.Errorf("unixsock: %s is not a directory", dir)
+	}
+	st, ok := fi.Sys().(*syscall.Stat_t)
+	if !ok {
+		return fmt.Errorf("unixsock: cannot read owner of %s", dir)
+	}
+	if int(st.Uid) != os.Getuid() {
+		return fmt.Errorf("unixsock: %s is owned by uid %d, not %d", dir, st.Uid, os.Getuid())
+	}
+	if fi.Mode().Perm()&0o022 != 0 {
+		return fmt.Errorf("unixsock: %s has mode %o; its group or others can write it", dir, fi.Mode().Perm())
 	}
 	return nil
 }
@@ -190,6 +253,19 @@ func RequireSameUser(c *net.UnixConn) error {
 	}
 	if uid != os.Getuid() {
 		return fmt.Errorf("unixsock: peer uid %d is not %d", uid, os.Getuid())
+	}
+	return nil
+}
+
+// RequireUID closes nothing; it returns an error unless the peer runs as
+// uid. A peer whose uid can't be read is an error.
+func RequireUID(c *net.UnixConn, uid int) error {
+	got, err := PeerUID(c)
+	if err != nil {
+		return err
+	}
+	if got < 0 || got != uid {
+		return fmt.Errorf("unixsock: peer uid %d is not %d", got, uid)
 	}
 	return nil
 }

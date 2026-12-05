@@ -741,3 +741,205 @@ func TestWithFD(t *testing.T) {
 		t.Fatal("fn ran on a closed conn")
 	}
 }
+
+func TestListenSharedSocketIsOpenToConnect(t *testing.T) {
+	old := syscall.Umask(0o077)
+	defer syscall.Umask(old)
+	dir := filepath.Join(shortDir(t), "run")
+	p := filepath.Join(dir, "a.sock")
+	l, err := ListenShared(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+	fi, err := os.Lstat(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fi.Mode().Type() != fs.ModeSocket || fi.Mode().Perm() != 0o666 {
+		t.Fatalf("socket is %v, want a socket of mode 666", fi.Mode())
+	}
+	di, err := os.Lstat(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if di.Mode().Perm() != 0o711 {
+		t.Fatalf("folder mode %o, want 711", di.Mode().Perm())
+	}
+	done := acceptOne(l)
+	c, err := net.Dial("unix", p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.Close()
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+}
+
+// An existing folder is used as it is when nobody else can write it, and its
+// mode is left alone.
+func TestListenSharedAcceptsFolderOthersCanEnter(t *testing.T) {
+	for _, mode := range []fs.FileMode{0o700, 0o711, 0o750, 0o755} {
+		dir := shortDir(t)
+		if err := os.Chmod(dir, mode); err != nil {
+			t.Fatal(err)
+		}
+		l, err := ListenShared(filepath.Join(dir, "a.sock"))
+		if err != nil {
+			t.Errorf("mode %o: %v", mode, err)
+			continue
+		}
+		l.Close()
+		fi, _ := os.Lstat(dir)
+		if fi.Mode().Perm() != mode {
+			t.Errorf("mode %o: ListenShared changed the folder mode to %o", mode, fi.Mode().Perm())
+		}
+	}
+}
+
+// A folder its group or others can write is refused: they could replace the
+// socket. Nothing is made and the mode is left alone.
+func TestListenSharedRefusesWritableFolder(t *testing.T) {
+	for _, mode := range []fs.FileMode{0o730, 0o703, 0o720, 0o702, 0o775, 0o757, 0o777, 0o777 | fs.ModeSticky} {
+		dir := shortDir(t)
+		if err := os.Chmod(dir, mode); err != nil {
+			t.Fatal(err)
+		}
+		p := filepath.Join(dir, "a.sock")
+		l, err := ListenShared(p)
+		if err == nil {
+			l.Close()
+			t.Errorf("mode %v: ListenShared succeeded", mode)
+			continue
+		}
+		if !strings.Contains(err.Error(), "can write") {
+			t.Errorf("mode %v: want a mode error, got %v", mode, err)
+		}
+		mustNotExist(t, p)
+		fi, _ := os.Lstat(dir)
+		if fi.Mode().Perm() != mode.Perm() {
+			t.Errorf("mode %v: ListenShared changed the folder mode to %v", mode, fi.Mode().Perm())
+		}
+	}
+}
+
+func TestListenSharedRefusesSymlinkDir(t *testing.T) {
+	base := shortDir(t)
+	real := filepath.Join(base, "real")
+	if err := os.Mkdir(real, 0o711); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(base, "link")
+	if err := os.Symlink(real, link); err != nil {
+		t.Fatal(err)
+	}
+	if l, err := ListenShared(filepath.Join(link, "a.sock")); err == nil {
+		l.Close()
+		t.Fatal("want error for a linked socket folder")
+	}
+	mustNotExist(t, filepath.Join(real, "a.sock"))
+}
+
+// A folder of another owner is refused whatever its mode: /tmp is root's and
+// world-writable, the others are root's and not writable by anyone else.
+func TestListenSharedRefusesOtherOwner(t *testing.T) {
+	if os.Getuid() == 0 {
+		t.Skip("running as root")
+	}
+	tried := 0
+	for _, dir := range []string{"/private/tmp", "/tmp", "/var/tmp", "/usr", "/etc", "/private/etc"} {
+		fi, err := os.Lstat(dir)
+		if err != nil || !fi.IsDir() {
+			continue
+		}
+		if st, ok := fi.Sys().(*syscall.Stat_t); !ok || int(st.Uid) == os.Getuid() {
+			continue
+		}
+		tried++
+		p := filepath.Join(dir, "nz-unixsock-test-shared.sock")
+		l, err := ListenShared(p)
+		if err == nil {
+			l.Close()
+			os.Remove(p)
+			t.Errorf("ListenShared in %s succeeded", dir)
+			continue
+		}
+		if !strings.Contains(err.Error(), "owned") {
+			t.Errorf("%s: want an ownership error, got %v", dir, err)
+		}
+		mustNotExist(t, p)
+	}
+	if tried == 0 {
+		t.Skip("no folder of another owner found")
+	}
+}
+
+// The folder is made only one level deep: a missing parent is an error, not
+// a tree of folders made on the way.
+func TestListenSharedDoesNotMakeParents(t *testing.T) {
+	base := shortDir(t)
+	if l, err := ListenShared(filepath.Join(base, "x", "y", "a.sock")); err == nil {
+		l.Close()
+		t.Fatal("want an error for a missing parent")
+	}
+	mustNotExist(t, filepath.Join(base, "x"))
+}
+
+func TestListenSharedStaleAndLive(t *testing.T) {
+	dir := shortDir(t)
+	os.Chmod(dir, 0o711)
+	p := filepath.Join(dir, "a.sock")
+	// A stale socket: bound, then the listener's file is closed without unlink.
+	stale, err := net.ListenUnix("unix", &net.UnixAddr{Name: p, Net: "unix"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	stale.SetUnlinkOnClose(false)
+	stale.Close()
+	l, err := ListenShared(p)
+	if err != nil {
+		t.Fatalf("stale socket not replaced: %v", err)
+	}
+	defer l.Close()
+	if l2, err := ListenShared(p); err == nil {
+		l2.Close()
+		t.Fatal("a live socket was replaced")
+	} else if !strings.Contains(err.Error(), "in use") {
+		t.Fatalf("want in use, got %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "f.sock"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if l3, err := ListenShared(filepath.Join(dir, "f.sock")); err == nil {
+		l3.Close()
+		t.Fatal("a regular file was replaced")
+	}
+}
+
+func TestRequireUID(t *testing.T) {
+	server, _ := connPair(t)
+	if err := RequireUID(server, os.Getuid()); err != nil {
+		t.Fatalf("own uid refused: %v", err)
+	}
+	for _, uid := range []int{os.Getuid() + 1, 0, -1, 65534, 1 << 30} {
+		if uid == os.Getuid() {
+			continue
+		}
+		if err := RequireUID(server, uid); err == nil {
+			t.Errorf("uid %d accepted for a peer of uid %d", uid, os.Getuid())
+		}
+	}
+}
+
+// An unreadable uid is an error for every uid asked about, -1 included (the
+// value PeerUID gives on failure).
+func TestRequireUIDFailsClosedOnClosedConn(t *testing.T) {
+	server, _ := connPair(t)
+	server.Close()
+	for _, uid := range []int{os.Getuid(), -1} {
+		if err := RequireUID(server, uid); err == nil {
+			t.Errorf("uid %d accepted on a closed connection", uid)
+		}
+	}
+}
