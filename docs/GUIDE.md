@@ -615,13 +615,16 @@ not yet.
 The same `nazar` CLI and agent run on Linux desktops (systemd, amd64 and arm64), with keys in the TPM,
 `login` as your password at the system's polkit prompt (a fingerprint where fprintd is set up) and
 `dialog` as a zenity or kdialog window. It is a preview: tested in containers with a software TPM, not
-yet on real hardware.
+yet on real hardware or under a real systemd.
 
-It is weaker than macOS. Any program running as you can use your keys and read every secret without
-a prompt, so nazar on Linux keeps keys on the machine and puts rules on the tools that ask, but does
-not stop hostile code running as you; and whoever holds the machine can use every key unless the
-disk is encrypted. Rules use `app:` and `path:` (`signed:` is macOS only), an `app:` pin breaks on every
-update of the app, `nazar run` does not work from inside a sandbox, and `nazar ui` is not there.
+nazar-agent runs as its own system user, `nazar`. Only that user can read the vault and reach the
+TPM, so a program running as you has to go through the agent. It is still weaker than macOS. Such a
+program can pass as an allowed program, use a `gate: none` rule and answer a `dialog`, so against
+hostile code running as you only `gate: login`, your password, holds. And whoever holds the machine
+can use every key unless the disk is encrypted. Rules use `app:` and `path:` (`signed:` is macOS
+only), an `app:` pin breaks on every update of the app, `nazar run` does not work from inside a
+sandbox, and `nazar ui` is not there. `config.yaml` is the agent's file: change it with the nazar
+commands or `nazar config edit`, not in an editor.
 
 Install, upgrade and every difference: [docs/CLI.md, Linux](CLI.md#linux). Where it is weaker:
 [threat model, section 7](THREAT-MODEL.md#7-linux-preview).
@@ -757,14 +760,14 @@ Short version, for macOS; the full one is in [docs/THREAT-MODEL.md](THREAT-MODEL
 | `core/platform/` | The platform interface (Secure Enclave, prompts, process info) and a fake for tests |
 | `core/platform/linux/` | The Linux platform: TPM keys, a file vault, polkit, the dialog program, logind, `/proc`, desktop apps |
 | `cmd/nazar/` | The `nazar` CLI (also `install` / `uninstall`) |
-| `cmd/nazar-agent/` | `nazar-agent` on Linux (on macOS it is `bridge/` and `macos/`) |
+| `cmd/nazar-agent/` | `nazar-agent` on Linux, the system agent and its session helper (on macOS it is `bridge/` and `macos/`) |
 | `loaders/` | The Node and Python loaders `nazar run` gives a program (`node --test loaders/node/env_test.cjs`, `python3 -m unittest discover -s loaders/python -p '*_test.py'`) |
 | `bridge/` | The Go core as a C archive for nazar-agent, and the conformance host's archive |
 | `macos/` | Swift: the platform layer (Secure Enclave, Keychain, prompts, callers), nazar-agent.app, Nazar UI.app (`NazarUI`, `NazarUIApp`), test hosts |
 | `scripts/` | Bundle checks (`check-agent.sh`, `check-ui.sh`) and the release tooling (`release.sh`, `release-sign.sh`; [RELEASING.md](RELEASING.md)) |
 | `packaging/homebrew/` | The two cask templates (`nazar`, `nazar-ui`) and the `nazar-linux` formula template the release renders |
-| `packaging/linux/` | The polkit action and the udev rule `nazar install --system` installs |
-| `test/linux/` | The Linux test image (swtpm, D-Bus, polkit) and the end-to-end test |
+| `packaging/linux/` | The systemd units, the autostart entry, the polkit action and the udev rule `nazar install --system` installs |
+| `test/linux/` | The Linux test image (swtpm, D-Bus, polkit, a second user for the agent) and the end-to-end tests |
 | `internal/cmd/nazar-testd/` | The core on the fake platform, for integration tests only |
 | `test/integration/` | Tests that drive real `ssh`, `sshd` and `git` |
 
