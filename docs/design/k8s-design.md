@@ -444,7 +444,9 @@ Milestone 8 (secrets design 7.3) and reused unchanged for `k8s.credential`:
   code (`-ldflags -X main.devCLIPin`, in the code rather than `Info.plist`, so the kernel
   holds it to the agent's signature) in an ad-hoc build. The process it vouched for must be
   the resolved chain's peer. The team is the agent's own, never read from config.
-- **Fails closed.** Without a verifier (Linux, the fake, `ServeConn`) no peer is ever the CLI.
+- **Fails closed.** Without a verifier (the fake, `ServeConn`) no peer is ever the CLI. On Linux
+  the verifier is `peertrust.CLIVerifier`: the peer runs as the served uid and its image has the
+  CLI hash of the root-owned install record (main spec 15.3).
   A peer that fails is refused by `daemon.Serve` before the command's handler runs:
   `decision=blocked reason="peer is not the nazar CLI"`, one audit line with the caller's
   chain, no prompt, nothing minted, exit 3. (The block warning is not shown for check 0, as for

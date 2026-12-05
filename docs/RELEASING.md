@@ -218,8 +218,9 @@ with the released CLI (spec 12).
    under your home is refused with `nazar-agent can't read it`, and works after
    `setfacl -m u:nazar:x ~` (take it back with `setfacl -x u:nazar ~`).
 
-   **A second user.** From another account: `nazar status` there says nazar is not set up for that
-   user; after that user's own sudo line and `nazar install`, each user lists only their own keys.
+   **A second user.** From another account: `nazar status` says nazar-agent isn't running, and
+   `nazar install` says nazar is not set up for that user and names the sudo line. After that
+   user's own sudo line and `nazar install`, each user lists only their own keys.
 
    **Upgrade.** On an account with the previous release and a key: upgrade the package. A nazar
    command says `it was upgraded or replaced` and names the sudo line. Run the sudo line and
