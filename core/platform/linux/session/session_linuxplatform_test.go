@@ -1085,3 +1085,45 @@ func TestCloseStopsEvents(t *testing.T) {
 	}
 	s.ShowWarning(platform.Warning{ID: "w", Title: "t", Count: 1})
 }
+
+// A Notifier on its own, as the session helper uses it: no logind, the
+// same notification, and the same replace of an earlier warning by ID.
+func TestNotifierWithoutLogind(t *testing.T) {
+	address := dbustest.Start(t)
+	srv := fakenotify.Serve(t, connect(t, address))
+	n := session.NewNotifier(connect(t, address))
+	defer n.Close()
+
+	w := platform.Warning{ID: "term:github", Title: "Terminal blocked", Lines: []string{`key "github"`}, Count: 1}
+	n.ShowWarning(w)
+	first := waitCalls(t, srv, 1)[0]
+	if first.AppName != "nazar" || first.Summary != "Terminal blocked" || first.Body != `key "github"` || first.ReplacesID != 0 {
+		t.Fatalf("Notify = %+v", first)
+	}
+	w.Count = 2
+	n.ShowWarning(w)
+	second := waitCalls(t, srv, 2)[1]
+	if second.ReplacesID != first.ID || second.Summary != "Terminal blocked (×2)" {
+		t.Fatalf("the second Notify = %+v; want it to replace %d", second, first.ID)
+	}
+}
+
+// With no connection, and after Close, a warning is dropped and nothing
+// panics: the nil Notifier too.
+func TestNotifierDropsWithoutAServer(t *testing.T) {
+	session.NewNotifier(nil).ShowWarning(platform.Warning{ID: "a", Title: "t"})
+	var none *session.Notifier
+	none.ShowWarning(platform.Warning{ID: "a", Title: "t"})
+	none.Close()
+
+	address := dbustest.Start(t)
+	srv := fakenotify.Serve(t, connect(t, address))
+	n := session.NewNotifier(connect(t, address))
+	n.Close()
+	n.Close()
+	n.ShowWarning(platform.Warning{ID: "a", Title: "t"})
+	time.Sleep(quiet)
+	if calls := srv.Calls(); len(calls) != 0 {
+		t.Fatalf("a closed Notifier sent %d notifications", len(calls))
+	}
+}
