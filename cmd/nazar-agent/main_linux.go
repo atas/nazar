@@ -214,6 +214,7 @@ func run(ctx context.Context, home string, uid int, p parts, logf func(string, .
 		Platform:  plat,
 		Vault:     v,
 		AuditSink: &audit.FileSink{Path: layout.AuditLog(home), MaxBytes: audit.DefaultFileMax},
+		Home:      home,
 		Logf:      logf,
 		VerifyCLI: peertrust.CLIVerifier(home, procfs.New(), uid, logf),
 		Pipes:     pipes.New(),
