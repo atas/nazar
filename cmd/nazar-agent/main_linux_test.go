@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/atas/nazar/core/config"
 	"github.com/atas/nazar/core/configstage"
@@ -342,17 +343,109 @@ func TestHelperRefusesRoot(t *testing.T) {
 	refused(t, []string{"session"}, "root")
 }
 
-// With no session socket nazar is not set up for this user: the helper
-// ends quietly, exit 0, so its unit does not restart it for nothing.
-func TestHelperWithoutASocketEndsQuietly(t *testing.T) {
+// With no state folder nazar is not set up for this user: the helper ends
+// quietly, exit 0, so its unit does not restart it for nothing.
+func TestHelperWithoutAStateFolderEndsQuietly(t *testing.T) {
 	seams(t, 1000, map[int]string{1000: t.TempDir()}, 0)
-	sys := layout.System{State: t.TempDir(), Run: filepath.Join(t.TempDir(), "absent"), Lib: t.TempDir()}
+	sys := layout.System{State: filepath.Join(t.TempDir(), "absent"), Run: filepath.Join(t.TempDir(), "absent"), Lib: t.TempDir()}
 	s := systemFor
 	t.Cleanup(func() { systemFor = s })
 	systemFor = func(int) layout.System { return sys }
 	var stderr bytes.Buffer
 	if code := agentMain([]string{"session"}, &stderr); code != 0 || stderr.Len() != 0 {
 		t.Fatalf("exit %d, stderr %q; want 0 and nothing", code, stderr.String())
+	}
+}
+
+// The user has a state folder and the session socket is not there: the
+// agent is starting, or its unit is starting it again after a crash, and
+// systemd has removed the run folder. The helper must wait. If it ended
+// here its unit would not start it again (exit 0), and the session would
+// have no helper until the next login. The same holds for a socket file
+// nobody listens on. Once a listener is there the helper connects; this
+// one is not the agent, so the helper ends with exit 1 and that reason.
+func TestHelperWaitsForTheSessionSocket(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		make func(t *testing.T, sys layout.System)
+	}{
+		{"no run folder", func(*testing.T, layout.System) {}},
+		{"a socket nobody listens on", func(t *testing.T, sys layout.System) {
+			if err := os.Mkdir(sys.Run, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			l, err := net.ListenUnix("unix", &net.UnixAddr{Name: sys.SessionSocket(), Net: "unix"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			l.SetUnlinkOnClose(false)
+			l.Close()
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir, err := os.MkdirTemp("/tmp", "nzh") // short: sun_path is 108 bytes
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { os.RemoveAll(dir) })
+			sys := layout.System{State: dir, Run: filepath.Join(dir, "run"), Lib: filepath.Join(dir, "lib")}
+			seams(t, os.Getuid(), map[int]string{os.Getuid(): dir}, 0)
+			s, td, sw := systemFor, trustDir, socketWait
+			t.Cleanup(func() { systemFor, trustDir, socketWait = s, td, sw })
+			systemFor = func(int) layout.System { return sys }
+			trustDir = func(layout.System) peertrust.Dir { return peertrust.Dir{Path: sys.Lib, Owner: os.Getuid()} }
+			socketWait = 10 * time.Millisecond
+			tc.make(t, sys)
+
+			type result struct {
+				code   int
+				stderr string
+			}
+			done := make(chan result, 1)
+			go func() {
+				var stderr bytes.Buffer
+				code := agentMain([]string{"session"}, &stderr)
+				done <- result{code, stderr.String()}
+			}()
+			// Many tries long: the helper is still there.
+			select {
+			case r := <-done:
+				t.Fatalf("the helper did not wait for the socket: exit %d, stderr %q", r.code, r.stderr)
+			case <-time.After(300 * time.Millisecond):
+			}
+			// The agent comes up. A listener is put in place in one step,
+			// as a rename, so the helper never meets a half-made one.
+			if err := os.MkdirAll(sys.Run, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			tmp := sys.SessionSocket() + ".new"
+			l, err := net.ListenUnix("unix", &net.UnixAddr{Name: tmp, Net: "unix"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			l.SetUnlinkOnClose(false)
+			defer l.Close()
+			go func() {
+				for {
+					c, err := l.Accept()
+					if err != nil {
+						return
+					}
+					defer c.Close()
+				}
+			}()
+			if err := os.Rename(tmp, sys.SessionSocket()); err != nil {
+				t.Fatal(err)
+			}
+			select {
+			case r := <-done:
+				if r.code != 1 || !strings.Contains(r.stderr, peertrust.ErrNotInstalled.Error()) {
+					t.Fatalf("exit %d, stderr %q; want the helper to reach the listener and refuse it", r.code, r.stderr)
+				}
+			case <-time.After(10 * time.Second):
+				t.Fatal("the helper did not connect once the socket was there")
+			}
+		})
 	}
 }
 

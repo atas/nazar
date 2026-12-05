@@ -295,6 +295,14 @@ type world struct {
 	agentLog  string
 	helper    *exec.Cmd
 	helperLog string
+	// helperDone closes when the helper of the last startHelper or
+	// spawnHelper has exited.
+	helperDone chan struct{}
+	// sessionPID is the process the agent asks polkit about; agentStdin
+	// and agentExited are of the agent startAgent started last.
+	sessionPID  int
+	agentStdin  io.Closer
+	agentExited chan struct{}
 	// agentEnv is what a setup function adds to the agent's environment
 	// (a NAZAR_TEST_* variable of its own) before the agent starts.
 	agentEnv []string
@@ -414,22 +422,35 @@ func newWorld(t *testing.T, setup ...func(w *world)) *world {
 	w.subject = polkit.ProcessSubject(session.Process.Pid, st.StartTicks, uid)
 	w.pk = polkitagent.Register(t, system, w.subject, testUser, testPassword, w.q)
 
-	// The agent, as the nazar user, with every outside thing named for it.
-	// It ends when its stdin closes: the test can't signal another user's
-	// process.
-	logf, err := os.Create(w.agentLog)
+	w.sessionPID = session.Process.Pid
+	w.startAgent()
+	if !w.noHelper {
+		w.startHelper()
+	}
+	return w
+}
+
+// startAgent starts the agent as the nazar user, with every outside thing
+// named for it, and waits for its sockets. It ends when its stdin closes:
+// the test can't signal another user's process. newWorld calls it; a test
+// that stopped the agent (stopAgent) calls it again, as the agent's unit
+// does after a crash.
+func (w *world) startAgent() {
+	t := w.t
+	t.Helper()
+	logf, err := os.OpenFile(w.agentLog, os.O_WRONLY|os.O_CREATE|os.O_APPEND, 0o600)
 	if err != nil {
 		t.Fatal(err)
 	}
 	agent := exec.Command(sudoPath, append(append([]string{"-n", asAgentPath,
 		"PATH=/usr/bin:/bin", "LANG=C.UTF-8",
-		"NAZAR_TEST_HOME=" + home,
+		"NAZAR_TEST_HOME=" + w.home,
 		"NAZAR_TEST_STATE=" + w.sys.State, "NAZAR_TEST_RUN=" + w.sys.Run, "NAZAR_TEST_LIB=" + w.sys.Lib,
 		"NAZAR_TEST_SWTPM=" + w.tpm,
 		"NAZAR_TEST_LOGIND_BUS=" + w.bus,
-		"NAZAR_TEST_POLKIT_PID=" + strconv.Itoa(session.Process.Pid),
-		"NAZAR_TEST_APPS=" + filepath.Join(home, ".local", "share"),
-	}, w.agentEnv...), filepath.Join(w.sys.Lib, "nazar-agent"), strconv.Itoa(uid))...)
+		"NAZAR_TEST_POLKIT_PID=" + strconv.Itoa(w.sessionPID),
+		"NAZAR_TEST_APPS=" + filepath.Join(w.home, ".local", "share"),
+	}, w.agentEnv...), filepath.Join(w.sys.Lib, "nazar-agent"), strconv.Itoa(os.Getuid()))...)
 	stdin, err := agent.StdinPipe()
 	if err != nil {
 		t.Fatal(err)
@@ -440,13 +461,14 @@ func newWorld(t *testing.T, setup ...func(w *world)) *world {
 	}
 	exited := make(chan struct{})
 	go func() { agent.Wait(); close(exited) }()
+	w.agentStdin, w.agentExited = stdin, exited
 	t.Cleanup(func() {
 		stdin.Close()
 		select {
 		case <-exited:
 		case <-time.After(10 * time.Second):
 			t.Errorf("nazar-agent did not stop when its stdin closed")
-			sudo(t, worldPath, "rm", name) // kills it
+			sudo(t, worldPath, "rm", w.name) // kills it
 			<-exited
 		}
 		logf.Close()
@@ -470,10 +492,18 @@ func newWorld(t *testing.T, setup ...func(w *world)) *world {
 		}
 		return true
 	})
-	if !w.noHelper {
-		w.startHelper()
+}
+
+// stopAgent ends the agent and waits until it is gone. Every link to it is
+// lost, as when it crashes.
+func (w *world) stopAgent() {
+	w.t.Helper()
+	w.agentStdin.Close()
+	select {
+	case <-w.agentExited:
+	case <-time.After(10 * time.Second):
+		w.t.Fatal("nazar-agent did not stop when its stdin closed")
 	}
-	return w
 }
 
 // startHelper starts the session helper as the test user, as the user unit
@@ -481,7 +511,28 @@ func newWorld(t *testing.T, setup ...func(w *world)) *world {
 // has taken it.
 func (w *world) startHelper() {
 	w.t.Helper()
-	before := strings.Count(w.read(w.agentLog), "session: a helper connected")
+	before := w.helperConnections()
+	w.spawnHelper()
+	h, done := w.helper, w.helperDone
+	w.waitFor("the session helper", func() bool {
+		select {
+		case <-done:
+			w.t.Fatalf("the session helper exited: %v\n%s", h.ProcessState, w.read(w.helperLog))
+		default:
+		}
+		return w.helperConnections() > before
+	})
+}
+
+// helperConnections is how many times the agent has taken a helper.
+func (w *world) helperConnections() int {
+	return strings.Count(w.read(w.agentLog), "session: a helper connected")
+}
+
+// spawnHelper starts the session helper and does not wait for the agent
+// to take it.
+func (w *world) spawnHelper() {
+	w.t.Helper()
 	logf, err := os.OpenFile(w.helperLog, os.O_WRONLY|os.O_CREATE|os.O_APPEND, 0o600)
 	if err != nil {
 		w.t.Fatal(err)
@@ -498,21 +549,13 @@ func (w *world) startHelper() {
 	if err := h.Start(); err != nil {
 		w.t.Fatal(err)
 	}
-	w.helper = h
 	done := make(chan struct{})
 	go func() { h.Wait(); close(done) }()
+	w.helper, w.helperDone = h, done
 	w.t.Cleanup(func() {
 		h.Process.Kill()
 		<-done
 		logf.Close()
-	})
-	w.waitFor("the session helper", func() bool {
-		select {
-		case <-done:
-			w.t.Fatalf("the session helper exited: %v\n%s", h.ProcessState, w.read(w.helperLog))
-		default:
-		}
-		return strings.Count(w.read(w.agentLog), "session: a helper connected") > before
 	})
 }
 

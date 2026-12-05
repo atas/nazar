@@ -386,6 +386,58 @@ func TestHelperKilledWithThePromptOpen(t *testing.T) {
 	}
 }
 
+// TestHelperComesBackAfterTheAgentRestarts: the agent dies and its unit
+// starts it again after two seconds. The helper loses its link, exits 1,
+// and its own unit starts it again after two seconds too, which is before
+// the agent has made its session socket. The helper must wait for the
+// socket then. If it ended, nothing would start it again, and until the
+// next login every dialog rule would fail and every block warning would be
+// dropped. The test stands for the two units: the container has no systemd.
+func TestHelperComesBackAfterTheAgentRestarts(t *testing.T) {
+	w := newWorld(t)
+	pub := w.createKey("github")
+	w.approveConfig(keyConfig("github", "dialog", "use", sshPath))
+	s := w.startSSHD(pub)
+
+	first, firstDone := w.helper, w.helperDone
+	w.stopAgent()
+	select {
+	case <-firstDone:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the helper was still running 10 s after the agent went away")
+	}
+	if code := first.ProcessState.ExitCode(); code != 1 {
+		t.Fatalf("the helper that lost its link ended with exit %d, want 1 so that its unit starts it again\n%s", code, w.read(w.helperLog))
+	}
+
+	// The helper's unit starts it again. The agent is not back yet.
+	before := w.helperConnections()
+	w.spawnHelper()
+	second, secondDone := w.helper, w.helperDone
+	select {
+	case <-secondDone:
+		t.Fatalf("the helper started with no agent ended (exit %d) and did not wait for it\n%s", second.ProcessState.ExitCode(), w.read(w.helperLog))
+	case <-time.After(3 * time.Second): // longer than either unit's RestartSec
+	}
+
+	w.startAgent()
+	w.waitFor("the helper to connect to the new agent", func() bool {
+		select {
+		case <-secondDone:
+			t.Fatalf("the helper ended (exit %d) when the agent came back\n%s", second.ProcessState.ExitCode(), w.read(w.helperLog))
+		default:
+		}
+		return w.helperConnections() > before
+	})
+	w.q.Push(true)
+	if out, code := w.ssh(s, pub, "echo nazar-ok"); code != 0 || !strings.Contains(out, "nazar-ok") {
+		t.Fatalf("ssh with a dialog rule after the agent restarted: exit %d\n%s", code, out)
+	}
+	if n := w.dialogs(); n != 1 {
+		t.Fatalf("%d dialogs shown, want 1", n)
+	}
+}
+
 // TestLoginGateWithNazarAsTheOnlyOwner: the polkit action has one owner,
 // the nazar user. The agent, as that user, asks about a subject of the
 // served user, with the prompt's text, and the test polkit agent answers

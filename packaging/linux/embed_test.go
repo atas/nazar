@@ -83,7 +83,6 @@ func TestAgentUnitHasExactlyItsKeys(t *testing.T) {
 func TestSessionUnit(t *testing.T) {
 	want := []string{
 		"Unit.Description=nazar session helper (dialogs and notifications in your session)",
-		"Unit.ConditionPathExists=/run/nazar/%U/session.sock",
 		"Unit.PartOf=graphical-session.target",
 		"Unit.After=graphical-session.target",
 		"Service.ExecStart=/usr/lib/nazar/nazar-agent session",
@@ -93,6 +92,12 @@ func TestSessionUnit(t *testing.T) {
 	}
 	if got := unitKeys(t, SessionUnit); !slices.Equal(got, want) {
 		t.Fatalf("the helper's unit:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+	// The agent's sockets are gone while it restarts. A condition on one
+	// fails then, and systemd does not start such a unit again: the
+	// session would have no helper until the next login.
+	if strings.Contains(string(SessionUnit), "/run/nazar") {
+		t.Error("the helper's unit has a condition on the agent's run folder")
 	}
 }
 

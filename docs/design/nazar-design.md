@@ -1840,10 +1840,16 @@ below is the full list.
   `RuntimeDirectoryMode=0711`, `Restart=on-failure`, `RestartSec=2`, `After=dbus.socket`,
   `WantedBy=multi-user.target`.
 - The helper's unit: `ExecStart=/usr/lib/nazar/nazar-agent session`,
-  `ConditionPathExists=/run/nazar/%U/session.sock` (no agent for this user, no helper),
   `PartOf=` and `After=graphical-session.target`, `Restart=on-failure`, `RestartSec=2`,
-  `WantedBy=graphical-session.target`. With no session socket the helper ends with exit 0. A lost
-  link is exit 1, so the unit starts it again.
+  `WantedBy=graphical-session.target`. With no state folder `/var/lib/nazar/<uid>` nazar is not
+  set up for this user, and the helper ends with exit 0. With one and no session socket it waits
+  and tries again every half second, for as long as it takes. A lost link is exit 1, so the unit
+  starts it again, and the new helper waits for the agent.
+  - The unit has no `ConditionPathExists=` on the socket. The agent's unit removes
+    `/run/nazar/<uid>` when the agent dies, and the agent makes `session.sock` last. So the
+    helper's restart comes before the socket. systemd does not start a unit again when its
+    condition fails, or when it ends with exit 0. Either would leave the session with no helper
+    until the next login.
 - The unit sets no option that gives the service its own mount namespace (`ProtectSystem`,
   `ProtectHome`, `PrivateTmp`, `PrivateDevices`, `ReadOnlyPaths` and the like). `nazar run`
   compares a receiver's mount namespace and root with the agent's, and watches the agent's

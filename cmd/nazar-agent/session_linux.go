@@ -27,9 +27,11 @@ import (
 	"os/signal"
 	"path/filepath"
 	"syscall"
+	"time"
 
 	"github.com/godbus/dbus/v5"
 
+	"github.com/atas/nazar/core/layout"
 	"github.com/atas/nazar/core/peertrust"
 	"github.com/atas/nazar/core/platform"
 	"github.com/atas/nazar/core/platform/linux/dialog"
@@ -71,11 +73,46 @@ func readKnownHosts(home string) ([]byte, error) {
 	return data, nil
 }
 
-// sessionMain is `nazar-agent session`. With no session socket nazar is
-// not set up for this user, and the helper ends quietly with exit 0. A
-// listener that is not the nazar user's agent gets nothing. Once the link
-// is up the helper serves until it is lost, which is exit 1 so that its
-// unit starts it again, or until SIGTERM, which is exit 0.
+// socketWait is how long the helper waits between two tries for a session
+// socket that is not there yet.
+var socketWait = 500 * time.Millisecond
+
+// dialSession connects to the agent's session socket. With no state folder
+// nazar is not set up for this user, and the answer is nil with no error.
+// With one, the agent is this user's and a missing socket means it is not
+// up yet: at boot, or between a crash and its unit starting it again. The
+// agent makes the socket last, after the TPM, the buses and the vault. So
+// the helper waits for it, as long as it takes, and ends only with ctx.
+// Giving up here would leave the session with no helper until the next
+// login: the dialog gate fails and block warnings are dropped.
+func dialSession(ctx context.Context, sys layout.System) (*net.UnixConn, error) {
+	for {
+		if _, err := os.Stat(sys.State); errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENOTDIR) {
+			return nil, nil
+		}
+		c, err := net.DialUnix("unix", nil, &net.UnixAddr{Name: sys.SessionSocket(), Net: "unix"})
+		if err == nil {
+			return c, nil
+		}
+		// No file: the agent is not up. A file nobody listens on: an agent
+		// that died left it.
+		if !errors.Is(err, fs.ErrNotExist) && !errors.Is(err, syscall.ENOTDIR) && !errors.Is(err, syscall.ECONNREFUSED) {
+			return nil, err
+		}
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-time.After(socketWait):
+		}
+	}
+}
+
+// sessionMain is `nazar-agent session`. With no state folder nazar is not
+// set up for this user, and the helper ends quietly with exit 0. With no
+// session socket yet it waits for the agent. A listener that is not the
+// nazar user's agent gets nothing. Once the link is up the helper serves
+// until it is lost, which is exit 1 so that its unit starts it again, or
+// until SIGTERM, which is exit 0.
 func sessionMain(stderr io.Writer) int {
 	fail := func(err error) int {
 		fmt.Fprintln(stderr, "nazar-agent:", err)
@@ -90,12 +127,20 @@ func sessionMain(stderr io.Writer) int {
 		return fail(err)
 	}
 	sys := systemFor(uid)
-	c, err := net.DialUnix("unix", nil, &net.UnixAddr{Name: sys.SessionSocket(), Net: "unix"})
-	if err != nil {
-		if errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENOTDIR) {
-			return 0
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
+	defer stop()
+	c, err := dialSession(ctx, sys)
+	if ctx.Err() != nil {
+		if c != nil {
+			c.Close()
 		}
+		return 0
+	}
+	if err != nil {
 		return fail(fmt.Errorf("session helper: %v", err))
+	}
+	if c == nil {
+		return 0
 	}
 	defer c.Close()
 	// Before a byte is sent or read: the listener is the nazar user's.
@@ -109,8 +154,6 @@ func sessionMain(stderr io.Writer) int {
 	}
 	notifier := session.NewNotifier(p.Notify)
 	defer notifier.Close()
-	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
-	defer stop()
 	err = sessionlink.Run(ctx, c, sessionlink.Handlers{
 		Confirm: func(prompt platform.Prompt) (bool, error) {
 			return p.Dialog().Confirm(prompt)

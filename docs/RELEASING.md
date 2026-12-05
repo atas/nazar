@@ -212,6 +212,9 @@ with the released CLI (spec 12).
    # log out of the desktop and back in: the helper is active again without you starting it, and the dialog shows
    # on sway or Hyprland: the warning nazar install printed, and the start line of docs/CLI.md
    journalctl -u "nazar-agent@$U.service" -n 20  # "session: a helper connected" after each login
+   sudo systemctl kill -s KILL "nazar-agent@$U.service"  # a crash: systemd starts the agent again after 2 s
+   sleep 10; systemctl --user status nazar-session.service  # active, a new process
+   journalctl -u "nazar-agent@$U.service" -n 20  # one more "session: a helper connected"; ssh with the dialog rule shows the dialog
    ```
 
    **`nazar run`.** With a secret and a rule for it: a program in `/usr/bin` gets the value; one

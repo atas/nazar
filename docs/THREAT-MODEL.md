@@ -1315,7 +1315,7 @@ documentation, except where a section says it was run.
 **No test runs systemd.** The container has none. So these have never run: the unit
 `nazar-agent@.service` and its instance name (`%i`), `User=`, `SupplementaryGroups=tss`, the
 ambient capability and the bounding set, `RuntimeDirectory=nazar/%i` and its mode, `Restart=`; the
-user unit `nazar-session.service`, its `ConditionPathExists=/run/nazar/%U/session.sock`, its link
+user unit `nazar-session.service`, its `Restart=`, its link
 under `graphical-session.target.wants` and the autostart entry; `systemctl enable --now`,
 `try-restart` and `daemon-reload` as install calls them; `useradd`, `groupadd`, `gpasswd` and
 `udevadm` as install calls them. The tests check the text of the unit files and the commands
@@ -1323,7 +1323,9 @@ install would run, through seams. In the container a root-owned launcher
 (`test/linux/as-agent.sh`, with `setpriv`) starts the agent as the `nazar` user with
 `CAP_SYS_PTRACE` and no other capability, which is what the unit is written to do, and a script
 makes the folders with the owners and modes install gives them. That the unit does the same is
-read from systemd's documentation, not run.
+read from systemd's documentation, not run. A test stops the agent, starts the helper while the
+agent is down, starts the agent again and checks that the helper connects. That systemd starts the
+helper again after a lost link is read from its documentation too.
 
 The TPM chip is one open question of several: Linux releases are labelled preview until someone
 runs one on a real machine or a VM with a vTPM and through the checks of docs/RELEASING.md, step 5.
