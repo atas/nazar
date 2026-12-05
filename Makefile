@@ -54,9 +54,11 @@ vet-cross:
 # quotes, && and | in it work as they would at a prompt). seccomp and
 # AppArmor are off in the container because the procfs tests need
 # unprivileged user and mount namespaces (they fail in the image without
-# them, they never skip).
+# them, they never skip). CAP_SYS_PTRACE is in the container's bounding set
+# because the end-to-end tests start nazar-agent as the nazar user with that
+# one capability, as its systemd unit does.
 LINUX_IMAGE ?= nazar-linux-test
-LINUX_RUN := docker run --rm --init --security-opt seccomp=unconfined --security-opt apparmor=unconfined -v "$(CURDIR)":/src:ro
+LINUX_RUN := docker run --rm --init --cap-add SYS_PTRACE --security-opt seccomp=unconfined --security-opt apparmor=unconfined -v "$(CURDIR)":/src:ro
 linux-image:
 	docker build -t $(LINUX_IMAGE) test/linux
 linux: linux-image

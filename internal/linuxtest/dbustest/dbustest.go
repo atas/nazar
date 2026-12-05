@@ -40,11 +40,33 @@ func ConfigFile() (string, error) {
 // stopped at cleanup.
 func Start(t testing.TB) (address string) {
 	t.Helper()
+	return start(t, t.TempDir())
+}
+
+// StartShared is Start for a bus that a process of another user connects
+// to: the end-to-end test's agent runs as the nazar user (design 15.9) and
+// asks the test's fake logind. The socket is in a folder of its own under
+// /tmp that others can enter, and the bus's configuration lets every local
+// user connect.
+func StartShared(t testing.TB) (address string) {
+	t.Helper()
+	dir, err := os.MkdirTemp("/tmp", "nzbus")
+	if err != nil {
+		t.Fatalf("dbustest: %v", err)
+	}
+	t.Cleanup(func() { os.RemoveAll(dir) })
+	if err := os.Chmod(dir, 0o711); err != nil {
+		t.Fatalf("dbustest: %v", err)
+	}
+	return start(t, dir)
+}
+
+func start(t testing.TB, dir string) (address string) {
+	t.Helper()
 	conf, err := ConfigFile()
 	if err != nil {
 		t.Fatalf("dbustest: the bus configuration test/linux/dbus-private.conf: %v", err)
 	}
-	dir := t.TempDir()
 	r, w, err := os.Pipe()
 	if err != nil {
 		t.Fatalf("dbustest: %v", err)
