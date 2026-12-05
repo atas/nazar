@@ -181,7 +181,7 @@ func TestLockedUnknownFailsClosed(t *testing.T) {
 // The Display logind elects is trusted for its hint while it is not the
 // active session on its seat (the user switched to another VT): switched
 // away is not locked, and whoever switches back finds the desktop as its
-// lock screen left it. Spec "Weaker than macOS" 3 says so.
+// lock screen left it. THREAT-MODEL 7.3 says so.
 func TestLockedInactiveDisplay(t *testing.T) {
 	l, s := withLogind(t)
 	l.SetActive(fakelogind.GraphicalSession, false)
@@ -612,8 +612,8 @@ func TestOnScreenLockDisplaySessionLost(t *testing.T) {
 // and comes back, with every LockedHint false, since it does not keep the
 // hint. Leaving the bus makes the state unknown, so a screen known to be
 // unlocked counts as locked from then on, once; a screen known to be
-// locked stays locked, and the restarted logind's false is an unlock (the
-// spec's "Weaker than macOS" 3 says so). Either way the next lock counts.
+// locked stays locked, and the restarted logind's false is an unlock (THREAT-MODEL
+// 7.3 says so). Either way the next lock counts.
 func TestOnScreenLockLogindRestarts(t *testing.T) {
 	t.Run("unlocked before", func(t *testing.T) {
 		address, l, _, found, expect := lockWatchOn(t)

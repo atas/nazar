@@ -4,9 +4,10 @@
 //	~/.nazar/            0700
 //	├── config/          0700: config.yaml (0600), the file the user approves
 //	├── keys/            public keys (<name>.pub), k8s CA certs (k8s-ca-<context>.crt)
-//	├── run/             0700: agent.sock, control.sock, the run sockets; recreated on every start
-//	├── vault/           0700, Linux only: the file vault's items (0600), one file per item
-//	└── log/             0700, Linux only: audit.log and audit.log.1 (0600); made by the first entry
+//	└── run/             0700: agent.sock, control.sock, the run sockets; recreated on every start
+//
+// That is macOS. The per-user Linux agent of nazar 0.1.6 and older used the
+// same folder, with vault/ (the file vault) and log/ (audit.log) in it too.
 //
 // On Linux the agent runs as its own system user and serves one uid
 // (design 15.2). Its state is not in the home:
@@ -65,18 +66,22 @@ func AgentSocket(home string) string { return filepath.Join(RunDir(home), "agent
 // ControlSocket is ~/.nazar/run/control.sock.
 func ControlSocket(home string) string { return filepath.Join(RunDir(home), "control.sock") }
 
-// VaultDir is ~/.nazar/vault, the file vault's folder on Linux
-// (core/platform/linux/vault). macOS keeps the vault in the Keychain and
-// never makes it.
+// VaultDir is ~/.nazar/vault, where the per-user Linux agent of nazar
+// 0.1.6 and older kept its file vault. The system agent's vault is
+// System.Vault, and install migrates from here (design 15.8). macOS keeps
+// the vault in the Keychain and never makes it.
 func VaultDir(home string) string { return filepath.Join(Root(home), "vault") }
 
-// AuditLog is ~/.nazar/log/audit.log, nazar-agent's audit log on Linux
-// (audit.FileSink makes the folder, 0700). macOS logs to the unified log and
-// never makes it.
+// AuditLog is ~/.nazar/log/audit.log, the path of nazar-agent's audit log
+// on Linux as the user sees it: ~/.nazar/log is a link to the folder of
+// System.AuditLog, which only the agent writes. macOS logs to the unified
+// log and never makes it.
 func AuditLog(home string) string { return filepath.Join(Root(home), "log", "audit.log") }
 
-// LoaderDir is where the Linux agent writes nazar run's loaders when it
-// starts (package loaders). On macOS they are in the agent's bundle.
+// LoaderDir is ~/.nazar/loaders, where the per-user Linux agent of nazar
+// 0.1.6 and older wrote nazar run's loaders. They are now root's, in
+// System.LoaderDir, written by install --system. On macOS they are in the
+// agent's bundle.
 func LoaderDir(home string) string { return filepath.Join(Root(home), "loaders") }
 
 // Prepare makes the folders of the home that nazar-agent needs at start:

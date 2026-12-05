@@ -48,7 +48,7 @@ const maxEntry = 1 << 20
 // python3.11, python3.13t, perl5.36.0, wine64, node18 and electron28 are
 // launchers too (isLauncher). The list is a fixed set, as the plan asks; a
 // program that is not on it and runs other programs is the weaker identity
-// the design states ("Weaker than macOS" 1), not a program the user
+// the threat model states (THREAT-MODEL 7.1), not a program the user
 // allowed by mistake. git and ssh are on it on purpose: they are programs
 // nazar gates, and both run other programs (git's subcommands and shell
 // aliases, ssh's ProxyCommand and LocalCommand), so an entry such as

@@ -1,11 +1,13 @@
 //go:build linux
 
 // Package dialog is the `dialog` gate on Linux: an Allow/Deny window shown
-// by the desktop's own zenity or kdialog, run by the agent as a child
-// process (spec "Decided": no cgo, no toolkit of our own). The program is
-// chosen by Find, at the agent's start and again at each prompt for as long
-// as neither is installed, and Confirm runs it per prompt with the prompt's
-// text as arguments and a small, fixed environment.
+// by the desktop's own zenity or kdialog, run as a child process (spec
+// "Decided": no cgo, no toolkit of our own). The process that runs it is
+// the session helper, `nazar-agent session`, which runs as the user inside
+// the desktop session; the agent is another user and has no display
+// (design 15.4). The program is chosen by Find at each prompt, and Confirm
+// runs it per prompt with the prompt's text as arguments and a small,
+// fixed environment.
 //
 // What the program says is all we have. Exit 0 is Allow; exit 1 (and
 // kdialog's 2, its Cancel) is a denial with no reason, as zenity cannot
@@ -19,7 +21,7 @@
 // an error, never as the user's decision.
 //
 // The window is weaker than nazar's own on macOS (THREAT-MODEL 4.5), and
-// the docs say so (spec "Weaker than macOS" 4): Allow is live from the
+// the docs say so (THREAT-MODEL 7.4): Allow is live from the
 // first frame, with no arming delay and no grey-out on focus loss; the
 // keyboard can answer it (Enter sits on Deny, but Tab and Space reach
 // Allow); a synthetic click is not told from a real one. On X11 any
@@ -269,7 +271,7 @@ func killGroup(cmd *exec.Cmd) {
 // graphical is whether DISPLAY or WAYLAND_DISPLAY has a value. On a
 // Wayland session (WAYLAND_DISPLAY set) the X11 variables are dropped and
 // the toolkits are told to use Wayland only, so the window is never an
-// XWayland one (spec "Weaker than macOS" 4 holds only off X11).
+// XWayland one (the XTest click of THREAT-MODEL 7.4 holds only on X11).
 func filterEnv(source func() []string) (env []string, graphical bool) {
 	var kept []string
 	wayland := false

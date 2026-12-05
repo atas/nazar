@@ -9,7 +9,7 @@
 // slots and swtpm, like /dev/tpm0, has no resource manager.
 //
 // Two of the platform contract's rules are nazar's here, not the chip's
-// (spec, "Weaker than macOS" 3): a user-presence key signs only with an
+// (THREAT-MODEL 7.3): a user-presence key signs only with an
 // approval the Platform vouches for (approved), and a when-unlocked key
 // is refused while the screen is locked or its state is unknown (locked;
 // it fails closed). Only cmd/nazar-agent names /dev/tpmrm0; every caller

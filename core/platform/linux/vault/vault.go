@@ -1,11 +1,14 @@
 //go:build linux
 
-// Package vault is the Linux platform.Vault: a folder of files under the
-// user's home (layout.VaultDir, ~/.nazar/vault), holding the TPM-wrapped
-// key blobs and the sealed secrets. Linux has no per-app keychain ACL, so
-// the folder's mode is the whole protection: 0700, every item 0600, and
-// Open refuses a folder that is a link, another user's, or open to the
-// group or others (the agent fails to start rather than serve from it).
+// Package vault is the Linux platform.Vault: a folder of files holding
+// the TPM-wrapped key blobs and the sealed secrets. It is the agent's own
+// folder, /var/lib/nazar/<uid>/vault (layout.System.Vault), and the agent
+// runs as the nazar system user, so the person it serves and their
+// programs can't enter it (design 15.2). Linux has no per-app keychain
+// ACL, so the folder's owner and mode are the whole protection: 0700,
+// every item 0600, and Open refuses a folder that is a link, another
+// user's than the agent's, or open to the group or others (the agent
+// fails to start rather than serve from it).
 //
 // One item is one file, <hex(name)>.item. A name longer than fits a file
 // name (116 bytes; NAME_MAX is 255) is filed as <hex(sha256(name))>.item.

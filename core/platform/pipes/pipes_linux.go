@@ -90,8 +90,8 @@ var readStatFile = func(pid int) ([]byte, error) { return os.ReadFile(procPath(p
 // mount, which the check finds from a pipe of its own, so a FIFO or a file
 // with the same inode number elsewhere is no pipe. A kernel whose fdinfo has
 // no ino line (before Linux 5.14) is an error: the check fails closed.
-// Weaker than macOS, which counts a pipe
-// end's references in the kernel. This is a snapshot: a reference in flight
+// This is weaker than macOS, which counts a pipe end's references in the
+// kernel (THREAT-MODEL 7.13). It is a snapshot: a reference in flight
 // over a socket is invisible here, and so is one in a process whose fds are
 // hidden, and any same-user process can open either end through
 // /proc/<pid>/fd after the scan, including between the mint-time check and

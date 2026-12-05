@@ -39,7 +39,7 @@ import (
 // required. UID is the user the agent serves, which need not be the one it
 // runs as (design 15.1). Logind because with no connection no screen lock is ever seen
 // and OnScreenLock's callbacks never run, which the design does not allow
-// (an unknown state counts as locked: "Weaker than macOS" 3). A connection
+// (an unknown state counts as locked: THREAT-MODEL 7.3). A connection
 // that is there but cannot reach logind is fine: the state is unknown, and
 // package session runs the callbacks for it. The rest may be left out, and
 // then that part fails closed: no Polkit means the login gate errors, no

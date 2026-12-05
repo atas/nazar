@@ -620,8 +620,8 @@ func (d *Daemon) revoke(args map[string]string, peer *caller.Chain, out control.
 // ScreenLocked ends every remembered approval (session and app scopes
 // alike), as `nazar revoke --all` does, and writes one audit line for the
 // lock. A host that wants approvals to end when the screen locks calls it
-// from the platform's OnScreenLock: nazar-agent on Linux does (the design's
-// "Weaker than macOS" 3: an unknown lock state counts as a lock there, so
+// from the platform's OnScreenLock: nazar-agent on Linux does (THREAT-MODEL
+// 7.3: an unknown lock state counts as a lock there, so
 // approvals that end at lock end). The daemon registers nothing for the
 // lock itself, so a host that does not call it keeps its sessions across
 // a lock, as nazar-agent.app on macOS always has. Safe from any goroutine.

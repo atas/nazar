@@ -8,7 +8,7 @@
 // desktop's notification server (org.freedesktop.Notifications).
 //
 // On Linux "only when unlocked" is enforced by nazar from this lock state,
-// not by the chip (item 3 of the design's "Weaker than macOS" list), so
+// not by the chip (THREAT-MODEL 7.3), so
 // Locked fails closed: when logind cannot be asked, or the user has no
 // graphical session (a tty or ssh login is not one), it returns an error
 // and the caller refuses.
