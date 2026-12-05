@@ -482,8 +482,8 @@ func TestRunDir(t *testing.T) {
 	if !e.d.servedPeer(dialPair(t, l)) {
 		t.Error("a peer of the served uid was refused on a run socket")
 	}
-	e.d.o.UID = os.Getuid() + 1
-	if e.d.servedPeer(dialPair(t, l)) {
+	other := &Daemon{o: Options{SharedSockets: true, UID: os.Getuid() + 1}}
+	if other.servedPeer(dialPair(t, l)) {
 		t.Error("a peer of another uid was accepted on a run socket")
 	}
 }
