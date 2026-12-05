@@ -132,36 +132,113 @@ with the released CLI (spec 12).
    Upgrade, on an account with the previous release and a key: `brew upgrade --cask nazar`, then
    `nazar ssh-key list` still lists the key and `ssh -T git@github.com` signs with it. Uninstall:
    `brew uninstall --cask nazar` stops the agent and keeps `~/.nazar`.
-5. **You.** Linux, on a machine or VM with a TPM (the automated tests use a software TPM, so this
-   is the step that can end the preview):
+5. **You.** Linux, on a machine or VM with a TPM and systemd. The automated tests use a software
+   TPM and a container without systemd, so this is the step that can end the preview. Every check
+   below is one a person runs: no test runs any of it (threat model 7.6).
+
+   **Install.**
 
    ```bash
    brew install atas/tap/nazar-linux             # or the release's install.sh
    nazar version                                 # nazar X.Y.Z (Linux preview)
-   sudo "$(command -v nazar)" install --system   # once, then log out and back in
+   sudo "$(command -v nazar)" install --system   # no logout after it
    nazar install --no-links                      # after install.sh: nazar install
    nazar status                                  # the agent answers
    ```
 
-   `nazar status` proves the TPM and the agent. The rest of the preview is what no test has ever
-   run (threat model 7.6): the real desktop. Check each, on GNOME and on KDE if you can:
+   **The unit runs as `nazar` with one capability.** With `U=$(id -u)`:
 
    ```bash
+   systemctl show "nazar-agent@$U.service" -p User -p Group -p SupplementaryGroups \
+       -p AmbientCapabilities -p CapabilityBoundingSet -p NoNewPrivileges -p ActiveState
+   # User=nazar Group=nazar SupplementaryGroups=tss, both capability lines cap_sys_ptrace alone,
+   # NoNewPrivileges=yes, ActiveState=active
+   P=$(systemctl show "nazar-agent@$U.service" -p MainPID --value)
+   grep -E '^(Uid|Gid|Groups|Cap(Inh|Prm|Eff|Bnd|Amb)|NoNewPrivs):' "/proc/$P/status"
+   # Uid and Gid are nazar's on all four fields; Groups are nazar's and tss's;
+   # CapPrm, CapEff, CapBnd and CapAmb are 0000000000080000; NoNewPrivs is 1
+   systemctl is-enabled "nazar-agent@$U.service" # enabled; reboot once: it is active before you log in
+   ```
+
+   **Owners and modes.**
+
+   ```bash
+   stat -c '%U:%G %a %n' /run/nazar/$U /run/nazar/$U/*.sock
+   # nazar:nazar 711 for the folder (RuntimeDirectory), 666 for agent.sock, control.sock, session.sock
+   stat -c '%U:%G %a %n' /var/lib/nazar /var/lib/nazar/$U /var/lib/nazar/$U/*
+   # root:root 755; nazar:<your group> 750; config, keys, log nazar:<your group> 2750; vault nazar:nazar 700
+   stat -c '%U:%G %a %n' /usr/lib/nazar /usr/lib/nazar/* /etc/systemd/system/nazar-agent@.service \
+       /etc/systemd/user/nazar-session.service /usr/share/polkit-1/actions/dev.nazar.authenticate.policy
+   # all root:root, nothing writable by group or others
+   ls -l /dev/tpmrm0                             # group tss, mode 0660
+   ```
+
+   **You are shut out.** Each of these must fail with permission denied:
+
+   ```bash
+   ls /var/lib/nazar/$U/vault
+   : > /var/lib/nazar/$U/config/config.yaml
+   : >> /var/lib/nazar/$U/log/audit.log
+   : < /dev/tpmrm0
+   id -nG | tr ' ' '\n' | grep -x tss            # prints nothing: you are not in tss
+   getent group tss                              # lists no person
+   ```
+
+   **ssh through the link, and the two gates.** On GNOME and on KDE, each:
+
+   ```bash
+   ls -l ~/.nazar                                # four links: config, keys, log, run
    nazar ssh-key create probe                    # the login gate: the desktop's own polkit prompt, your password
+   SSH_AUTH_SOCK=~/.nazar/run/agent.sock ssh-add -L   # lists probe through the link
+   # put the key on a host and ssh to it with IdentityAgent ~/.nazar/run/agent.sock: a login prompt, then a shell
    nazar secret add PROBE < /dev/null            # a second login prompt; deny it: exit 3, nothing stored
    nazar ssh-key rule add probe --apps any --gate dialog --scope use --allow-loosen-access
-   ssh-add -L                                    # the dialog gate: a real zenity or kdialog window; Allow, then Deny
-   # lock the screen, then from a terminal: ssh-add -L  → the log says the screen is locked (nazar log --since 5m)
+   # ssh to the host again: the dialog gate, a real zenity or kdialog window from the session helper; Allow, then Deny
+   # lock the screen, then from a terminal: ssh again  → the log says the screen is locked (nazar log --since 5m)
    # unlock; a session-scope approval made before the lock must ask again
-   # switch to a tty (Ctrl-Alt-F3), run ssh-add -L there: an error, no graphical session, no hang
+   # switch to a tty (Ctrl-Alt-F3), ssh there: an error, no graphical session, no hang
    # run a blocked program (no rule): a desktop notification with the suggested rule
-   # a stale DISPLAY: DISPLAY=:9 is not the agent's, so instead stop the compositor's socket or
-   #   log out of the graphical session and run ssh-add -L from a tty: the log says error, not denied
-   nazar ssh-key delete probe
+   nazar config edit                             # your editor; add a comment, save: no prompt, the file changed
    ```
 
    Also look at the polkit prompt itself (its text is the request's lines, with the caller's
    command line) and at the dialog's buttons (Enter on Deny, Tab then Space on Allow).
+
+   **The session helper.**
+
+   ```bash
+   systemctl --user status nazar-session.service # active
+   systemctl --user stop nazar-session.service   # then ssh with the dialog rule: an error that names the helper, not a denial
+   # log out of the desktop and back in: the helper is active again without you starting it, and the dialog shows
+   # on sway or Hyprland: the warning nazar install printed, and the start line of docs/CLI.md
+   journalctl -u "nazar-agent@$U.service" -n 20  # "session: a helper connected" after each login
+   ```
+
+   **`nazar run`.** With a secret and a rule for it: a program in `/usr/bin` gets the value; one
+   under your home is refused with `nazar-agent can't read it`, and works after
+   `setfacl -m u:nazar:x ~` (take it back with `setfacl -x u:nazar ~`).
+
+   **A second user.** From another account: `nazar status` there says nazar is not set up for that
+   user; after that user's own sudo line and `nazar install`, each user lists only their own keys.
+
+   **Upgrade.** On an account with the previous release and a key: upgrade the package. A nazar
+   command says `it was upgraded or replaced` and names the sudo line. Run the sudo line and
+   nothing else: `nazar ssh-key list` lists the key and ssh signs with it.
+
+   **Migration from 0.1.6.** On a machine with 0.1.6 installed, a key, a secret and a rule: the
+   steps of [docs/CLI.md, Linux](CLI.md#linux), "Coming from 0.1.6". Check that the sudo line
+   refuses while the old agent runs; that it reports what it copied and that it took you out of
+   `tss`; that ssh is blocked before `nazar config apply` and works after it; that the secret
+   reads; that `~/.nazar.v1` is the old folder.
+
+   **Uninstall.**
+
+   ```bash
+   nazar ssh-key delete probe
+   nazar uninstall                               # the helper stops; the links are gone
+   sudo "$(command -v nazar)" uninstall --system # every agent stops; /usr/lib/nazar, the units, the action and the rule are gone
+   ls /var/lib/nazar; getent passwd nazar; getent group tss   # all three are kept
+   ```
 
 ## Linux failed
 
@@ -190,9 +267,11 @@ them in the container's copy of the tree.
 
    Anyone who already upgraded goes back with `brew update && brew reinstall --cask nazar`; the
    previous release has the same signature, so the keys stay. The revert takes the formula back
-   too. On Linux, `brew update && brew reinstall nazar-linux` and then `nazar install --no-links`,
-   or the release's `install.sh X.Y.Z` and then `nazar install`: the CLI and the agent trust each
-   other by the hashes `nazar install` recorded.
+   too. On Linux, `brew update && brew reinstall nazar-linux`, or the release's
+   `install.sh X.Y.Z`, and then the sudo line again (`sudo "$(command -v nazar)" install
+   --system`): the CLI and the agent trust each other by the hashes it records. Going back to
+   0.1.6 or older is going back to the per-user agent, which does not read `/var/lib/nazar`: not
+   run, and not a way back for keys made since.
 2. Hide or remove the release: `gh release edit vX.Y.Z --draft` (assets no longer downloadable)
    or `gh release delete vX.Y.Z --cleanup-tag`.
 3. Fix forward as `X.Y.Z+1`. Never upload different zips under a published tag: the cask's
