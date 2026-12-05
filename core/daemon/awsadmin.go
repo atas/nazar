@@ -94,7 +94,7 @@ func (d *Daemon) awsCACreate(args map[string]string, peer *caller.Chain, out con
 	if !config.ValidAWSName(name) {
 		return control.NewProblem(control.CodeUsage, "invalid aws entry name %s (letters, digits, . _ -)", awsDisplay(name))
 	}
-	host, err := d.o.RunHost(os.Getuid())
+	host, err := d.o.RunHost(d.o.UID)
 	if err != nil {
 		return control.NewProblem(control.CodeError, "can't tell your user name, which the entry's identity is made of: %v", err)
 	}
@@ -229,11 +229,11 @@ func (d *Daemon) awsCACreate(args map[string]string, peer *caller.Chain, out con
 	if err := writePublic(d.awsCAFile(name), ca.CertPEM()); err != nil {
 		return failed("the certificate file could not be written", err)
 	}
-	if err := writeFileAtomic(d.o.ConfigPath, newData); err != nil {
+	if err := d.writeConfig(newData); err != nil {
 		return failed("config.yaml could not be updated", err)
 	}
 	if err := d.stager.ApplyAuthenticated(pv); err != nil {
-		if werr := writeFileAtomic(d.o.ConfigPath, data); werr != nil {
+		if werr := d.writeConfig(data); werr != nil {
 			d.o.Logf("aws: restoring config.yaml: %v", werr)
 		}
 		return failed("the new config.yaml could not be applied", err)
@@ -409,7 +409,7 @@ func (d *Daemon) awsForget(args map[string]string, peer *caller.Chain, out contr
 		}
 	}
 	if configured {
-		if err := writeFileAtomic(d.o.ConfigPath, newData); err != nil {
+		if err := d.writeConfig(newData); err != nil {
 			d.logOp(target, audit.Error, "forget aws entry: the CA is gone, but config.yaml could not be updated: "+err.Error(), peer)
 			return err
 		}

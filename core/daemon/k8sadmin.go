@@ -116,7 +116,7 @@ func (d *Daemon) k8sSetupSpec(args map[string]string) (config.K8sContextSpec, er
 	if kc := args["kubeconfig"]; kc != "" && (!filepath.IsAbs(kc) || filepath.Clean(kc) != kc) {
 		return bad("kubeconfig path")
 	}
-	host, err := d.o.RunHost(os.Getuid())
+	host, err := d.o.RunHost(d.o.UID)
 	if err != nil {
 		return config.K8sContextSpec{}, control.NewProblem(control.CodeError, "can't tell your user name, which the context's identity is made of: %v", err)
 	}
@@ -305,11 +305,11 @@ func (d *Daemon) k8sCACreate(args map[string]string, peer *caller.Chain, out con
 	if err := writePublic(d.caFile(name), ca.CertPEM()); err != nil {
 		return failed("the certificate file could not be written", err)
 	}
-	if err := writeFileAtomic(d.o.ConfigPath, newData); err != nil {
+	if err := d.writeConfig(newData); err != nil {
 		return failed("config.yaml could not be updated", err)
 	}
 	if err := d.stager.ApplyAuthenticated(pv); err != nil {
-		if werr := writeFileAtomic(d.o.ConfigPath, data); werr != nil {
+		if werr := d.writeConfig(data); werr != nil {
 			d.o.Logf("k8s: restoring config.yaml: %v", werr)
 		}
 		return failed("the new config.yaml could not be applied", err)
@@ -506,7 +506,7 @@ func (d *Daemon) k8sForget(args map[string]string, peer *caller.Chain, out contr
 		}
 	}
 	if configured {
-		if err := writeFileAtomic(d.o.ConfigPath, newData); err != nil {
+		if err := d.writeConfig(newData); err != nil {
 			d.logOp(target, audit.Error, "forget context: the CA is gone, but config.yaml could not be updated: "+err.Error(), peer)
 			return err
 		}

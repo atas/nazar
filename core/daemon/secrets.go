@@ -315,7 +315,7 @@ func (d *Daemon) secretAdd(args map[string]string, peer *caller.Chain, out contr
 		return err
 	}
 	if p != nil {
-		if err := writeFileAtomic(d.o.ConfigPath, p.data); err != nil {
+		if err := d.writeConfig(p.data); err != nil {
 			d.logOp(target, audit.Error, "add secret: approved and stored, but config.yaml could not be updated: "+err.Error(), peer)
 			return fmt.Errorf("secret stored, but config.yaml could not be updated (the secret stays blocked until configured): %w", err)
 		}

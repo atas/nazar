@@ -3,8 +3,10 @@ package daemon
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -25,6 +27,8 @@ import (
 func (d *Daemon) Serve(ctx context.Context, req control.Request, peer *caller.Chain, out control.Emitter) {
 	var err error
 	switch {
+	case control.ConfigFileCommand(req.Command) && d.o.ConfigOverControl:
+		err = d.configFile(ctx, req, peer, out)
 	case control.ValueCommand(req.Command) && !control.PeerIsNazarCLI(ctx):
 		// A value goes to the genuine nazar CLI only (secrets design 7.3):
 		// one guard for every command that returns one, before its handler.
@@ -401,7 +405,7 @@ func (d *Daemon) sshKeyCreate(args map[string]string, peer *caller.Chain, out co
 		d.logOp(target, audit.Error, "create key: approved, but the key could not be created: "+err.Error(), peer)
 		return err
 	}
-	if err := writeFileAtomic(d.o.ConfigPath, newData); err != nil {
+	if err := d.writeConfig(newData); err != nil {
 		d.logOp(target, audit.Error, "create key: approved and key created, but config.yaml could not be updated: "+err.Error(), peer)
 		return fmt.Errorf("key created, but config.yaml could not be updated (the key stays blocked until configured): %w", err)
 	}
@@ -958,15 +962,24 @@ func sameContent(data []byte, active *config.Config) bool {
 	return bytes.Equal(data, active.Raw)
 }
 
-// writeFileAtomic replaces path, keeping its mode (0600 for a new file). If
-// path is a symlink (dotfile managers), the link's target is replaced and
-// the link is kept.
-func writeFileAtomic(path string, data []byte) error {
+// writeConfig replaces config.yaml with data, with the mode
+// Options.ConfigFileMode names.
+func (d *Daemon) writeConfig(data []byte) error {
+	return writeFileAtomic(d.o.ConfigPath, data, d.o.ConfigFileMode)
+}
+
+// writeFileAtomic replaces path. With fixed 0 it keeps the file's mode
+// (0600 for a new file); any other fixed is the mode the file gets, new or
+// replaced. If path is a symlink (dotfile managers), the link's target is
+// replaced and the link is kept.
+func writeFileAtomic(path string, data []byte, fixed fs.FileMode) error {
 	if real, err := filepath.EvalSymlinks(path); err == nil {
 		path = real
 	}
 	mode := os.FileMode(0o600)
-	if fi, err := os.Stat(path); err == nil {
+	if fixed != 0 {
+		mode = fixed.Perm()
+	} else if fi, err := os.Stat(path); err == nil {
 		mode = fi.Mode().Perm()
 	}
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
@@ -1001,4 +1014,80 @@ func writeFileAtomic(path string, data []byte) error {
 	}
 	done = true
 	return nil
+}
+
+// configFile serves config.read and config.write (design 15.6): how the
+// CLI reads and replaces a config.yaml the user can't write. Both are
+// answered to the genuine nazar CLI only, like a value command.
+func (d *Daemon) configFile(ctx context.Context, req control.Request, peer *caller.Chain, out control.Emitter) error {
+	if !control.PeerIsNazarCLI(ctx) {
+		d.logOp("config", audit.Blocked, req.Command+": "+errNotCLI, peer)
+		return control.NewProblem(control.CodeRefused, errNotCLI)
+	}
+	if req.Command == control.CmdConfigRead {
+		return d.configRead(req.Args, out)
+	}
+	return d.configWrite(req.Args, peer, out)
+}
+
+// configRead replies with config.yaml's bytes and content hash. A file
+// that is not there has no bytes and the hash "missing".
+func (d *Daemon) configRead(args map[string]string, out control.Emitter) error {
+	if len(args) != 0 {
+		return control.NewProblem(control.CodeUsage, "config.read takes no arguments")
+	}
+	data, err := d.readConfig()
+	if err != nil {
+		return err
+	}
+	if len(data) > config.MaxFileSize {
+		return control.NewProblem(control.CodeError, "config.yaml is larger than %d bytes", config.MaxFileSize)
+	}
+	return out.Emit(control.ConfigFile{TypeMeta: control.Meta(control.KindConfigFile), Data: data, Hash: contentHash(data)})
+}
+
+// configWrite replaces config.yaml with the request's data when the file
+// still has the hash the edit started from (base). It applies nothing and
+// does not tell the poller: the next Reload finds the file changed, as
+// after an edit made by hand, so a tightening applies at once and a
+// loosening is staged and waits for the user's approval. The reply is the
+// new hash.
+func (d *Daemon) configWrite(args map[string]string, peer *caller.Chain, out control.Emitter) error {
+	for k := range args {
+		if k != "data" && k != "base" {
+			return control.NewProblem(control.CodeUsage, "config.write takes data and base")
+		}
+	}
+	enc, hasData := args["data"]
+	base := args["base"]
+	if !hasData || base == "" {
+		return control.NewProblem(control.CodeUsage, "config.write takes data and base")
+	}
+	data, err := base64.StdEncoding.DecodeString(enc)
+	if err != nil {
+		return control.NewProblem(control.CodeUsage, "config.write: data is not base64")
+	}
+	if len(data) > config.MaxFileSize {
+		return control.NewProblem(control.CodeUsage, "config.write: the file is larger than %d bytes", config.MaxFileSize)
+	}
+	// Under reloadMu the poller and the daemon's own edits can't change the
+	// file between the comparison and the write.
+	d.reloadMu.Lock()
+	defer d.reloadMu.Unlock()
+	cur, err := d.readConfig()
+	if err != nil {
+		return err
+	}
+	if contentHash(cur) != base {
+		return control.NewProblem(control.CodeError, "config.yaml changed since the edit started; nothing was written")
+	}
+	if data == nil {
+		data = []byte{} // an empty file, not a missing one
+	}
+	if err := d.writeConfig(data); err != nil {
+		d.logOp("config", audit.Error, "config.yaml could not be written: "+err.Error(), peer)
+		return err
+	}
+	d.logOp("config", audit.Allowed, "config.yaml written (nazar config edit); not applied by the write", peer)
+	return out.Emit(control.ConfigFile{TypeMeta: control.Meta(control.KindConfigFile), Hash: contentHash(data)})
 }
