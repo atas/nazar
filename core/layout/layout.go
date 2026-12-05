@@ -8,6 +8,21 @@
 //	├── vault/           0700, Linux only: the file vault's items (0600), one file per item
 //	└── log/             0700, Linux only: audit.log and audit.log.1 (0600); made by the first entry
 //
+// On Linux the agent runs as its own system user and serves one uid
+// (design 15.2). Its state is not in the home:
+//
+//	/usr/lib/nazar/            root: the programs, the loaders, install.json
+//	/var/lib/nazar/<uid>/      one user's state, the agent's to write
+//	├── vault/                 the agent only: the file vault's items
+//	├── config/                config.yaml, readable by the user's group
+//	├── keys/                  public keys and CA certs, readable by the user's group
+//	└── log/                   audit.log, readable by the user's group
+//	/run/nazar/<uid>/          agent.sock, control.sock, session.sock, the run sockets
+//
+// ~/.nazar is then four links (config, keys, log, run) into those folders,
+// so the paths in ssh configs keep working. The System functions give these
+// paths; nothing here makes them (install does).
+//
 // Every default path of the core, the CLI and the agent comes from here.
 package layout
 
@@ -16,6 +31,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strconv"
 
 	"github.com/atas/nazar/core/unixsock"
 )
@@ -82,3 +98,37 @@ func Prepare(home string) error {
 	}
 	return nil
 }
+
+// SystemLib is where install puts the programs, the loaders and the trust
+// record on Linux. It is root's.
+const SystemLib = "/usr/lib/nazar"
+
+// SystemState is /var/lib/nazar/<uid>, the state of the user with that uid.
+func SystemState(uid int) string { return filepath.Join("/var/lib/nazar", strconv.Itoa(uid)) }
+
+// SystemVault is /var/lib/nazar/<uid>/vault. Only the agent's user enters it.
+func SystemVault(uid int) string { return filepath.Join(SystemState(uid), "vault") }
+
+// SystemConfigFile is /var/lib/nazar/<uid>/config/config.yaml.
+func SystemConfigFile(uid int) string {
+	return filepath.Join(SystemState(uid), "config", "config.yaml")
+}
+
+// SystemKeysDir is /var/lib/nazar/<uid>/keys.
+func SystemKeysDir(uid int) string { return filepath.Join(SystemState(uid), "keys") }
+
+// SystemAuditLog is /var/lib/nazar/<uid>/log/audit.log.
+func SystemAuditLog(uid int) string { return filepath.Join(SystemState(uid), "log", "audit.log") }
+
+// SystemRun is /run/nazar/<uid>, the folder of that user's sockets.
+func SystemRun(uid int) string { return filepath.Join("/run/nazar", strconv.Itoa(uid)) }
+
+// SystemAgentSocket is /run/nazar/<uid>/agent.sock.
+func SystemAgentSocket(uid int) string { return filepath.Join(SystemRun(uid), "agent.sock") }
+
+// SystemControlSocket is /run/nazar/<uid>/control.sock.
+func SystemControlSocket(uid int) string { return filepath.Join(SystemRun(uid), "control.sock") }
+
+// SystemSessionSocket is /run/nazar/<uid>/session.sock, where the session
+// helper connects.
+func SystemSessionSocket(uid int) string { return filepath.Join(SystemRun(uid), "session.sock") }
