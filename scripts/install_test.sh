@@ -100,7 +100,10 @@ if grep -qxF -- "$cmd1" <<<"$out"; then pass "prints the install --system line";
 if grep -qxF -- "$cmd2" <<<"$out"; then pass "prints the nazar install line"; else bad "prints the nazar install line: $out"; fi
 same "the system line comes first" "$cmd1
 $cmd2" "$(grep -E '^  (sudo|nazar) ' <<<"$out")"
-if grep -qF 'log out and back in' <<<"$out"; then pass "says to log out and back in"; else bad "says to log out and back in: $out"; fi
+# The agent runs as its own system user (design 15): the sudo line is also the upgrade, nobody
+# joins a group, so nobody has to log out.
+if grep -qF 'again after every upgrade' <<<"$out"; then pass "says the sudo line is run again after every upgrade"; else bad "says the sudo line is run again after every upgrade: $out"; fi
+if grep -qF 'log out' <<<"$out"; then bad "still says to log out: $out"; else pass "does not say to log out"; fi
 # The sudo line runs a user-owned file as root (THREAT-MODEL 7.2): the user is told to check it
 # against SHA256SUMS before following that line from anywhere but this install.
 if grep -qF 'check the file against SHA256SUMS first' <<<"$out"; then pass "says to check the file before a later sudo line"; else bad "says to check the file before a later sudo line: $out"; fi

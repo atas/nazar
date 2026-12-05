@@ -1,7 +1,7 @@
 GO ?= go
 SWIFT ?= swift
 # Only directories that exist, so `make test` works while the tree grows.
-SRC_DIRS := $(wildcard core cmd internal test bridge loaders)
+SRC_DIRS := $(wildcard core cmd internal test bridge loaders packaging)
 PKGS := $(patsubst %,./%/...,$(filter-out test,$(SRC_DIRS)))
 SWIFTPKG := --package-path macos --scratch-path build/swift -Xlinker -L$(CURDIR)/build
 AGENT := build/nazar-agent.app

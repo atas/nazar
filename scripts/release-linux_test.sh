@@ -218,7 +218,10 @@ url \"$url/nazar-$V-linux-arm64.tar.gz\"
 sha256 \"$arm\"
 end" "$(block 'on_arm do' 3)"
 if grep -qiF 'preview' <<<"$(sed -n '/def caveats/,/^ *EOS$/p' "$rb")" && grep -qF 'not yet verified on real hardware' "$rb"; then pass "the caveats say preview, not verified"; else bad "the caveats say preview, not verified"; fi
-if grep -qF 'log out and back in' "$rb"; then pass "the caveats say to log out and back in"; else bad "the caveats say to log out and back in"; fi
+# The agent runs as its own system user (design 15): the sudo line is also the upgrade, nobody
+# joins a group, so nobody has to log out.
+if grep -A1 -F 'after every upgrade' "$rb" | grep -qF 'install --system'; then pass "the caveats say the sudo line is run after every upgrade"; else bad "the caveats say the sudo line is run after every upgrade"; fi
+if grep -qF 'log out' "$rb"; then bad "the caveats still say to log out"; else pass "the caveats do not say to log out"; fi
 # The sudo line runs a user-owned file as root (THREAT-MODEL 7.2): the caveats say to check it
 # against SHA256SUMS before following that line from anywhere but this install.
 if grep -qF "SHA256SUMS first" "$rb"; then pass "the caveats say to check the file before a later sudo line"; else bad "the caveats say to check the file before a later sudo line"; fi

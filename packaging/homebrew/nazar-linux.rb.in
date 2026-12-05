@@ -32,12 +32,12 @@ class NazarLinux < Formula
     <<~EOS
       nazar on Linux is a preview: not yet verified on real hardware.
 
-      Run this once, then log out and back in:
+      Run this after this install and after every upgrade:
         sudo #{opt_bin}/nazar install --system
       It runs that file as root. Homebrew checked the tarball's sha256, so run it now; if a
       program prints that line later, check the file against the release's SHA256SUMS first.
 
-      Run this after this install and after every upgrade:
+      Then run this once, as yourself:
         nazar install --no-links
 
       Point ssh at the agent (~/.ssh/config):

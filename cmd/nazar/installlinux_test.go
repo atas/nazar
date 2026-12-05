@@ -1872,8 +1872,10 @@ func TestMigrationSkipsWhatIsNotTheUsersData(t *testing.T) {
 		}
 		l.systemInstall()
 		ents, _ := os.ReadDir(filepath.Join(l.state(), "vault"))
-		if len(ents) == 0 || len(ents) > maxMigrateFiles {
-			t.Fatalf("%d items were copied, want at most %d", len(ents), maxMigrateFiles)
+		// config.yaml and the two key files count too: the bound is on the
+		// whole migration, not on one folder.
+		if len(ents) == 0 || len(ents)+3 > maxMigrateFiles {
+			t.Fatalf("%d items and 3 other files were copied, want at most %d in all", len(ents), maxMigrateFiles)
 		}
 		if !strings.Contains(l.out.String(), fmt.Sprintf("more than %d files", maxMigrateFiles)) {
 			t.Fatalf("output does not say files were left:\n%.2000s", l.out)

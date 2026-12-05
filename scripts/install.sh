@@ -119,11 +119,11 @@ main() {
 
     echo "nazar $version (Linux preview, not yet verified on real hardware) is installed."
     echo
-    echo "Run this once, then log out and back in:"
+    echo "Run this now, and again after every upgrade:"
     echo "  sudo ~/.local/lib/nazar/$version/nazar install --system"
     echo "It runs that file as root. This script checked it against the release's SHA256SUMS, so run it"
     echo "now; if a program prints that line later, check the file against SHA256SUMS first."
-    echo "Then:"
+    echo "Then, once, as yourself:"
     echo "  nazar install"
 }
 
