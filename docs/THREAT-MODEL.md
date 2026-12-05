@@ -1156,8 +1156,10 @@ protected from it. Yama's `ptrace_scope` does not restrict it.
 agent's mount namespace, from before the first pin to the write. The kernel counts each change
 inside `mount` and `umount`, so a volume mounted and taken away between two looks is still seen.
 Linux records no mount owner, so the rule "not on a volume you mounted" is "not on a FUSE volume":
-FUSE is how a user mounts without root, and a FUSE volume is a program that can answer nazar and
-the receiver differently.
+a FUSE volume is a program that can answer nazar and the receiver differently. A volume the desktop
+mounts for you without root (a USB stick or a disk image, through udisks2) is not FUSE and is not
+refused: whoever controls that device could change a pinned file under nazar. Code running as you
+reads every secret anyway (7.2).
 
 **Other namespaces.** A program that runs in another mount namespace or root folder (a container,
 a Snap, a chroot) is refused at its exec. Its paths are not the agent's paths, and the agent's
