@@ -20,14 +20,20 @@ const DefaultFileMax = 10 << 20
 // file is opened for each line, so one removed by hand comes back at the next
 // line. Unlike the unified log it says nothing about who wrote a line: any
 // program running as this user can write to it.
+//
+// Mode is the file's mode; 0 means 0600. With a Mode set the folder is not
+// the sink's to make: it belongs to an install that chose who may read the
+// log (design 15.2), so a missing folder is an error and an existing one is
+// left as it is.
 type FileSink struct {
 	Path     string
-	MaxBytes int64 // 0 means DefaultFileMax
+	MaxBytes int64       // 0 means DefaultFileMax
+	Mode     fs.FileMode // 0 means 0600
 	mu       sync.Mutex
 }
 
 // WriteAudit implements Sink: "<RFC3339Nano UTC> <line>\n", in a file of mode
-// 0600 in a folder of mode 0700. Before a write that would pass MaxBytes the
+// 0600 in a folder of mode 0700 (see Mode for the other case). Before a write that would pass MaxBytes the
 // file is renamed to Path+".1", replacing it. An empty file is never renamed:
 // that would replace .1 with nothing, so one line longer than MaxBytes is
 // written as it is. When the rename fails the line still goes to the file,
@@ -63,10 +69,14 @@ func (s *FileSink) WriteAudit(t time.Time, line string) error {
 // reader the open fails, with one the file is refused here.
 func (s *FileSink) open() (*os.File, int64, error) {
 	const flags = os.O_WRONLY | os.O_APPEND | os.O_CREATE | syscall.O_NONBLOCK
-	f, err := os.OpenFile(s.Path, flags, 0o600)
-	if errors.Is(err, fs.ErrNotExist) {
+	mode := fs.FileMode(0o600)
+	if s.Mode != 0 {
+		mode = s.Mode.Perm()
+	}
+	f, err := os.OpenFile(s.Path, flags, mode)
+	if errors.Is(err, fs.ErrNotExist) && s.Mode == 0 {
 		if err = os.MkdirAll(filepath.Dir(s.Path), 0o700); err == nil {
-			f, err = os.OpenFile(s.Path, flags, 0o600)
+			f, err = os.OpenFile(s.Path, flags, mode)
 		}
 	}
 	if err != nil {
@@ -76,8 +86,8 @@ func (s *FileSink) open() (*os.File, int64, error) {
 	if err == nil && !fi.Mode().IsRegular() {
 		err = fmt.Errorf("audit: %s is not a regular file", s.Path)
 	}
-	if err == nil && fi.Mode().Perm() != 0o600 {
-		err = f.Chmod(0o600)
+	if err == nil && fi.Mode().Perm() != mode {
+		err = f.Chmod(mode)
 	}
 	if err != nil {
 		f.Close()

@@ -249,3 +249,60 @@ func TestParseFileLine(t *testing.T) {
 		}
 	}
 }
+
+// With a Mode the file gets that mode, under any umask, and the folder is
+// left as the install made it.
+func TestFileSinkMode(t *testing.T) {
+	old := syscall.Umask(0o077)
+	defer syscall.Umask(old)
+	dir := filepath.Join(t.TempDir(), "log")
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(dir, 0o750|os.ModeSetgid); err != nil {
+		t.Fatal(err)
+	}
+	want, err := os.Stat(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := filepath.Join(dir, "audit.log")
+	s := &FileSink{Path: p, Mode: 0o640, MaxBytes: 100}
+	at := time.Date(2026, 11, 9, 0, 0, 0, 0, time.UTC)
+	for i := range 4 { // passes MaxBytes, so the file is made twice
+		if err := s.WriteAudit(at, fmt.Sprintf("decision=allowed target=ssh:k%d", i)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, f := range []string{p, p + ".1"} {
+		if fi, err := os.Stat(f); err != nil || fi.Mode().Perm() != 0o640 {
+			t.Errorf("%s: %v %v, want mode 640", f, fi, err)
+		}
+	}
+	if fi, err := os.Stat(dir); err != nil || fi.Mode() != want.Mode() {
+		t.Errorf("folder: %v %v, want it left at %v", fi, err, want.Mode())
+	}
+	// A file with another mode is set to Mode at the next line.
+	if err := os.Chmod(p, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.WriteAudit(at, "decision=blocked"); err != nil {
+		t.Fatal(err)
+	}
+	if fi, err := os.Stat(p); err != nil || fi.Mode().Perm() != 0o640 {
+		t.Errorf("file after chmod: %v %v, want mode 640", fi, err)
+	}
+}
+
+// With a Mode the sink makes no folder: a 0700 one would hide the log from
+// the user it is for.
+func TestFileSinkModeMakesNoFolder(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "log")
+	s := &FileSink{Path: filepath.Join(dir, "audit.log"), Mode: 0o640}
+	if err := s.WriteAudit(time.Now(), "decision=allowed"); err == nil {
+		t.Fatal("a line was written with no folder")
+	}
+	if _, err := os.Lstat(dir); !os.IsNotExist(err) {
+		t.Fatalf("the folder was made: %v", err)
+	}
+}
