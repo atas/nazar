@@ -1,8 +1,11 @@
 package main
 
 import (
+	"bytes"
+	"encoding/base64"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -13,21 +16,111 @@ import (
 
 func (a *app) config(args []string) int {
 	if len(args) == 0 {
+		if a.linux {
+			return a.usageError("config needs a subcommand: check, apply, edit")
+		}
 		return a.usageError("config needs a subcommand: check, apply")
 	}
 	sub, args := args[0], args[1:]
-	switch sub {
-	case "check", "apply":
+	switch {
+	case sub == "check", sub == "apply":
+	case sub == "edit" && a.linux:
 	default:
 		return a.usageError("unknown config subcommand %q", sub)
 	}
 	if _, err := a.parse(a.flags("config "+sub), args, 0); err != nil {
 		return a.fail(err)
 	}
-	if sub == "check" {
+	switch sub {
+	case "check":
 		return a.configCheck()
+	case "edit":
+		return a.configEditor()
 	}
 	return a.configApply()
+}
+
+// configEditor is `nazar config edit`, on Linux only. There config.yaml is
+// the agent's file: you can read it and not write it (design 15.6). The
+// command asks the agent for the file, runs your editor on a private copy,
+// and sends the copy back when it changed, with the hash of what it read:
+// the agent writes nothing when the file changed in between. A write is a
+// hand edit. A tightening applies at once and a loosening is staged, so
+// the command ends with what `nazar config check` prints.
+//
+// The copy is 0600 in $XDG_RUNTIME_DIR, or in the system temp folder
+// without one, and is removed. It stays only when the agent refused the
+// write, so the edit is not lost, and the message names it.
+func (a *app) configEditor() int {
+	if a.stdinTerminal == nil || !a.stdinTerminal() {
+		return a.fail(control.NewProblem(control.CodeError, "config edit needs a terminal for the editor; to change a rule without one, use the rule commands (nazar help)"))
+	}
+	var file control.ConfigFile
+	if err := a.call(control.CmdConfigRead, nil, control.KindConfigFile, &file); err != nil {
+		return a.fail(err)
+	}
+	dir := a.getenv("XDG_RUNTIME_DIR")
+	if !filepath.IsAbs(dir) {
+		dir = os.TempDir()
+	}
+	f, err := os.CreateTemp(filepath.Clean(dir), "nazar-config-*.yaml")
+	if err != nil {
+		return a.fail(control.NewProblem(control.CodeError, "config edit: %v", err))
+	}
+	tmp := f.Name()
+	keep := false
+	defer func() {
+		if !keep {
+			os.Remove(tmp)
+		}
+	}()
+	_, err = f.Write(file.Data)
+	if cerr := f.Close(); err == nil {
+		err = cerr
+	}
+	if err != nil {
+		return a.fail(control.NewProblem(control.CodeError, "config edit: %v", err))
+	}
+	edit := a.editor
+	if edit == nil {
+		edit = a.runEditor
+	}
+	if err := edit(tmp); err != nil {
+		return a.fail(control.NewProblem(control.CodeError, "config edit: the editor failed, nothing was written: %v", err))
+	}
+	data, err := readCapped(tmp, control.MaxConfigFileSize)
+	if err != nil {
+		return a.fail(control.NewProblem(control.CodeError, "config edit: nothing was written: %v", err))
+	}
+	if bytes.Equal(data, file.Data) {
+		fmt.Fprintln(a.stderr, "nazar: no change; nothing was written")
+		return a.configCheck()
+	}
+	var written control.ConfigFile
+	err = a.call(control.CmdConfigWrite, map[string]string{"data": base64.StdEncoding.EncodeToString(data), "base": file.Hash}, control.KindConfigFile, &written)
+	if err != nil {
+		keep = true
+		p := control.AsProblem(err)
+		return a.fail(control.NewProblem(p.Code, "%s; your edit is kept in %s", p.Message, tmp))
+	}
+	return a.configCheck()
+}
+
+// readCapped reads the regular file at path, at most max bytes of it.
+func readCapped(path string, max int) ([]byte, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	data, err := io.ReadAll(io.LimitReader(f, int64(max)+1))
+	if err != nil {
+		return nil, err
+	}
+	if len(data) > max {
+		return nil, fmt.Errorf("the file is larger than %d bytes", max)
+	}
+	return data, nil
 }
 
 // configApply is `nazar config apply`: for a change made by hand in
@@ -112,7 +205,12 @@ func (a *app) configCheck() int {
 		// On Linux the file is judged as nazar-agent there judges it:
 		// signed: and app: with team: are refused, since nothing can match
 		// them.
-		_, probs := config.Parse(data, config.Env{Home: a.home(), NoCodeSigning: a.linux})
+		env := config.Env{Home: a.home(), NoCodeSigning: a.linux}
+		if a.linux {
+			// And ssh_agent.socket can't be set there (design 15.2).
+			env.AgentSocket = a.system().AgentSocket()
+		}
+		_, probs := config.Parse(data, env)
 		res.Valid = !probs.HasErrors()
 		for _, p := range probs {
 			res.Problems = append(res.Problems, control.ConfigProblem{Severity: string(p.Severity), Path: p.Path, Line: p.Line, Message: p.Message})

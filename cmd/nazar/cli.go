@@ -540,6 +540,15 @@ Show the change staged in config.yaml (one made by hand, or one a nazar command 
 because its prompt was denied or could not be shown) and ask for your Touch ID / Watch /
 password. Exactly the change shown is approved: when config.yaml changes in between, nothing
 is asked.`, "  nazar config apply")
+	if t.a.linux {
+		edit := newCmd("edit", "Edit config.yaml in your editor", `
+Open config.yaml in your editor and save the result. On Linux the file is nazar-agent's: you
+can read it and not write it, so an editor on the file itself can't save. This command gets the
+file from nazar-agent, runs $VISUAL, else $EDITOR, else vi, on a private copy, and sends it back
+when it changed. A change that tightens access applies at once. One that loosens it is staged,
+and nazar config apply asks for your approval. It needs a terminal.`, "  nazar config edit\n  EDITOR=nano nazar config edit")
+		return newGroup("config", "Check or edit config.yaml, or approve its staged change", "Check or edit config.yaml, or approve the change staged in it.", check, apply, edit)
+	}
 	return newGroup("config", "Check config.yaml, or approve its staged change", "Check config.yaml, or approve the change staged in it.", check, apply)
 }
 

@@ -520,7 +520,7 @@ func TestMalformedRepliesAreErrors(t *testing.T) {
 
 func writeConfig(t *testing.T, h *harness, body string) {
 	t.Helper()
-	p := layout.ConfigFile(h.home)
+	p := h.a.configPath() // ~/.nazar/config/config.yaml, or the system layout's on Linux
 	if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -1414,8 +1414,11 @@ func TestYesIsAccepted(t *testing.T) {
 // design 7.1), which must never be an argument; the git credential
 // helper's readCredential, for git's request; and `k8s ca create`
 // at a terminal, for the context, the server and its CA (see
-// TestK8sCACreateNeverTakesAYesForAnApproval). So os.Stdin
-// appears only where main wires it into app.stdin, the hidden terminal
+// TestK8sCACreateNeverTakesAYesForAnApproval). On Linux `config edit`
+// asks whether stdin is a terminal and gives that terminal to the user's
+// editor (editor.go); nazar itself reads nothing from it. So os.Stdin
+// appears only where main wires it into app.stdin and where runEditor
+// hands the three standard streams to the editor, the hidden terminal
 // read only in tty_unix.go (wired into app.readHidden), and those seams
 // are used only inside those functions (checked on the syntax tree, so no
 // other function of the same file can ask a question either).
@@ -1430,6 +1433,9 @@ func TestNeverReadsStdin(t *testing.T) {
 		if f == "main.go" {
 			src = regexp.MustCompile(`stdin:\s+os\.Stdin,`).ReplaceAllString(src, "")
 		}
+		if f == "editor.go" {
+			src = strings.Replace(src, "cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr", "", 1)
+		}
 		for _, banned := range []string{"os.Stdin", "term.ReadPassword", "bufio.NewReader(os.Std", "os.NewFile(0", "unix.Read(", "syscall.Read("} {
 			if f == "tty_unix.go" && banned == "unix.Read(" {
 				continue
@@ -1443,7 +1449,8 @@ func TestNeverReadsStdin(t *testing.T) {
 			// key=value lines from git, never the terminal.
 			// k8sCACreate asks whether stdin is a terminal, and askSetup
 			// asks there for the context, the server and its CA.
-			if use != "readValue" && !(use == "readCredential" && f == "gitcred.go") && !((use == "k8sCACreate" || use == "askSetup") && f == "k8s.go") {
+			// configEditor asks whether stdin is a terminal, for the editor.
+			if use != "readValue" && !(use == "readCredential" && f == "gitcred.go") && !((use == "k8sCACreate" || use == "askSetup") && f == "k8s.go") && !(use == "configEditor" && f == "configcmd.go") {
 				t.Errorf("%s: %s uses app.stdin or app.readHidden: only secret add's readValue, the git helper's readCredential and k8s ca create's askSetup read stdin", f, use)
 			}
 		}

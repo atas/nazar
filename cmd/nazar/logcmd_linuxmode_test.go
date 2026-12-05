@@ -16,7 +16,6 @@ import (
 
 	"github.com/atas/nazar/core/audit"
 	"github.com/atas/nazar/core/control"
-	"github.com/atas/nazar/core/layout"
 )
 
 // logLine is one line of the audit file, written at.
@@ -53,7 +52,7 @@ func noMacLog(t *testing.T, h *harness) {
 func TestLinuxLogReadsFile(t *testing.T) {
 	h := linuxHarness(t)
 	noMacLog(t, h)
-	p := layout.AuditLog(h.home)
+	p := h.a.system().AuditLog()
 	now := time.Now().Truncate(time.Second)
 	recent := now.Add(-10 * time.Minute)
 	writeAuditFile(t, p+".1",
@@ -125,7 +124,7 @@ func TestLinuxLogReadsFile(t *testing.T) {
 func TestLinuxLogReadsWhatTheSinkWrites(t *testing.T) {
 	h := linuxHarness(t)
 	noMacLog(t, h)
-	s := &audit.FileSink{Path: layout.AuditLog(h.home), MaxBytes: 200}
+	s := &audit.FileSink{Path: h.a.system().AuditLog(), MaxBytes: 200}
 	l := audit.NewLogger(s, audit.Formatter{}, func(err error) { t.Error(err) })
 	for i := range 6 { // rotates once
 		l.Log(audit.Event{Time: time.Now(), Decision: audit.Blocked, Target: fmt.Sprintf("ssh:k%d", i)})
@@ -148,7 +147,7 @@ func TestLinuxLogReadsWhatTheSinkWrites(t *testing.T) {
 func TestLinuxLogSkipsAnUnfinishedLine(t *testing.T) {
 	h := linuxHarness(t)
 	now := time.Now()
-	writeAuditFile(t, layout.AuditLog(h.home), logLine(now, "decision=blocked target=ssh:one")+strings.TrimSuffix(logLine(now, "decision=allowed target=ssh:tw"), "\n"))
+	writeAuditFile(t, h.a.system().AuditLog(), logLine(now, "decision=blocked target=ssh:one")+strings.TrimSuffix(logLine(now, "decision=allowed target=ssh:tw"), "\n"))
 	if code := h.run("log"); code != 0 || strings.Contains(h.out.String(), "ssh:tw") || !strings.Contains(h.out.String(), "ssh:one") {
 		t.Fatalf("exit %d\n%s", code, h.out)
 	}
@@ -157,7 +156,7 @@ func TestLinuxLogSkipsAnUnfinishedLine(t *testing.T) {
 // A rotation between the two reads loses nothing and shows nothing twice.
 func TestLinuxLogRotationWhileReading(t *testing.T) {
 	h := linuxHarness(t)
-	p := layout.AuditLog(h.home)
+	p := h.a.system().AuditLog()
 	now := time.Now()
 	writeAuditFile(t, p+".1", logLine(now, "decision=allowed target=ssh:oldest"))
 	writeAuditFile(t, p, logLine(now, "decision=allowed target=ssh:middle"))
@@ -194,7 +193,7 @@ func TestLinuxLogNoFile(t *testing.T) {
 		t.Fatalf("summary: exit %d %q", code, h.out)
 	}
 	// Only .1 there, between a rotation and the next write.
-	writeAuditFile(t, layout.AuditLog(h.home)+".1", logLine(time.Now(), "decision=allowed target=ssh:github"))
+	writeAuditFile(t, h.a.system().AuditLog()+".1", logLine(time.Now(), "decision=allowed target=ssh:github"))
 	if code := h.run("log"); code != 0 || !strings.Contains(h.out.String(), "ssh:github") {
 		t.Fatalf("only .1: exit %d %q", code, h.out)
 	}
@@ -211,7 +210,7 @@ func TestLinuxLogUnreadable(t *testing.T) {
 	}
 	// A FIFO left there never hangs the command.
 	h = linuxHarness(t)
-	p := layout.AuditLog(h.home)
+	p := h.a.system().AuditLog()
 	if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -334,7 +333,7 @@ func (f *following) stop() int {
 func TestLinuxLogFollow(t *testing.T) {
 	h := linuxHarness(t)
 	noMacLog(t, h)
-	p := layout.AuditLog(h.home)
+	p := h.a.system().AuditLog()
 	writeAuditFile(t, p, logLine(time.Now(), "decision=allowed target=ssh:before"))
 	f := follow(t, h)
 	s := &audit.FileSink{Path: p, MaxBytes: 600}
@@ -398,7 +397,7 @@ func TestLinuxLogFollow(t *testing.T) {
 
 func TestLinuxLogFollowFilters(t *testing.T) {
 	h := linuxHarness(t)
-	p := layout.AuditLog(h.home)
+	p := h.a.system().AuditLog()
 	f := follow(t, h, "--json", "--decision", "blocked")
 	s := &audit.FileSink{Path: p}
 	for _, m := range []string{"decision=allowed target=ssh:no", "decision=blocked target=ssh:yes"} {
@@ -418,7 +417,7 @@ func TestLinuxLogFollowFilters(t *testing.T) {
 func TestLinuxLogFollowNoFileYet(t *testing.T) {
 	h := linuxHarness(t)
 	f := follow(t, h)
-	if err := (&audit.FileSink{Path: layout.AuditLog(h.home)}).WriteAudit(time.Now(), "decision=allowed target=ssh:first"); err != nil {
+	if err := (&audit.FileSink{Path: h.a.system().AuditLog()}).WriteAudit(time.Now(), "decision=allowed target=ssh:first"); err != nil {
 		t.Fatal(err)
 	}
 	f.waitFor("ssh:first")
@@ -430,7 +429,7 @@ func TestLinuxLogFollowNoFileYet(t *testing.T) {
 // The file cut short or removed by hand: following goes on from its top.
 func TestLinuxLogFollowFileCutOrRemoved(t *testing.T) {
 	h := linuxHarness(t)
-	p := layout.AuditLog(h.home)
+	p := h.a.system().AuditLog()
 	now := time.Now()
 	writeAuditFile(t, p, logLine(now, "decision=allowed target=ssh:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"))
 	f := follow(t, h)
@@ -469,7 +468,8 @@ func TestLinuxLogFollowReadError(t *testing.T) {
 // macOS reads only its own log, and its words stay.
 func TestMacLogNeverReadsTheFile(t *testing.T) {
 	h := newHarness(t)
-	writeAuditFile(t, layout.AuditLog(h.home), logLine(time.Now(), "decision=allowed target=ssh:file"))
+	linuxSystemIn(h) // where Linux would read; a.linux stays false
+	writeAuditFile(t, h.a.system().AuditLog(), logLine(time.Now(), "decision=allowed target=ssh:file"))
 	h.a.readAuditFile = func(string, int64) ([]byte, os.FileInfo, error) {
 		t.Error("macOS read the audit file")
 		return nil, nil, errors.New("no")
@@ -497,5 +497,22 @@ func TestLinuxLogHelp(t *testing.T) {
 	}
 	if code := h.run("log", "summary", "--help"); code != 0 || strings.Contains(h.out.String(), "macOS") || !strings.Contains(h.out.String(), "audit log") {
 		t.Fatalf("summary: exit %d\n%s", code, h.out)
+	}
+}
+
+// On Linux the log file is the agent's: you read it through your group and
+// only nazar-agent writes it. The help says so, and no longer says any
+// program can write it.
+func TestLinuxLogHelpSaysWhoWritesTheFile(t *testing.T) {
+	h := linuxHarness(t)
+	if code := h.run("log", "--help"); code != control.ExitOK {
+		t.Fatalf("exit %d %q", code, h.errb)
+	}
+	out := h.out.String()
+	if !strings.Contains(out, "Only nazar-agent writes that file.") || !strings.Contains(out, "~/.nazar/log/audit.log") {
+		t.Fatalf("log --help:\n%s", out)
+	}
+	if strings.Contains(out, "Any program") || strings.Contains(out, "can't prove") {
+		t.Fatalf("log --help still says any program can write the file:\n%s", out)
 	}
 }

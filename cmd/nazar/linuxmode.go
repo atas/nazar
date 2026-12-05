@@ -124,6 +124,7 @@ func (a *app) usageText() string {
 	return strings.NewReplacer(
 		"(open Nazar UI.app, if installed)", "("+uiOnLinux+")",
 		"install [--bin-dir DIR] | uninstall [--bin-dir DIR]", "install [--bin-dir DIR | --no-links | --system] | uninstall [--bin-dir DIR | --system]",
+		"  config check\n", "  config check\n  config edit                      (opens config.yaml in $VISUAL, $EDITOR or vi; the file is nazar-agent's to write)\n",
 	).Replace(wordsFor(a.traits()).Replace(text))
 }
 
@@ -140,8 +141,7 @@ func (a *app) linuxHelp(root *cobra.Command) {
 		switch c.CommandPath() {
 		case "nazar log":
 			c.Long = "Show nazar's entries in its audit log, " + layout.AuditLog("~") + ": every request, who asked,\n" +
-				"and what was decided. Any program running as you can write to that file, so it can't prove who\n" +
-				"wrote an entry."
+				"and what was decided. Only nazar-agent writes that file."
 		case "nazar log summary":
 			c.Long = strings.ReplaceAll(c.Long, "the macOS log", "the audit log")
 		case "nazar ui":

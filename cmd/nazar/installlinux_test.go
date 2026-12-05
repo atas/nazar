@@ -223,7 +223,7 @@ func TestLinuxInstallRecordsHashes(t *testing.T) {
 	if code := l.run("install"); code != 0 {
 		t.Fatalf("exit %d %s", code, l.errb)
 	}
-	rec, err := peertrust.Read(l.home)
+	rec, err := peertrust.Read(peertrust.Dir{Path: layout.Root(l.home), Owner: os.Getuid()})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -254,7 +254,7 @@ func TestLinuxInstallRecordsHashes(t *testing.T) {
 	if code := l.run("install"); code != 0 {
 		t.Fatalf("exit %d %s", code, l.errb)
 	}
-	if rec, err = peertrust.Read(l.home); err != nil || rec.Agent.Path != real || rec.Agent.SHA256 != agentHash {
+	if rec, err = peertrust.Read(peertrust.Dir{Path: layout.Root(l.home), Owner: os.Getuid()}); err != nil || rec.Agent.Path != real || rec.Agent.SHA256 != agentHash {
 		t.Fatalf("record %+v %v", rec, err)
 	}
 	if b, _ := os.ReadFile(l.unitPath()); !strings.Contains(string(b), "ExecStart="+real+"\n") {
@@ -574,7 +574,7 @@ func TestLinuxUninstall(t *testing.T) {
 	if code := l.run("install"); code != 0 {
 		t.Fatalf("exit %d %s", code, l.errb)
 	}
-	rec := peertrust.File(l.home)
+	rec := peertrust.File(layout.Root(l.home))
 	before, err := os.ReadFile(rec)
 	if err != nil {
 		t.Fatal(err)

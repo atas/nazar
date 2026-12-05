@@ -18,6 +18,7 @@ import (
 
 	"github.com/atas/nazar/core/control"
 	"github.com/atas/nazar/core/layout"
+	"github.com/atas/nazar/core/peertrust"
 	"github.com/atas/nazar/core/platform"
 )
 
@@ -110,6 +111,19 @@ type app struct {
 	// upgrade removes, so main sets linuxSelfPath there (the link the user
 	// ran).
 	selfPath func() (string, error)
+	// The Linux system layout (design 15.2). linuxSystem gives this user's
+	// folders (nil = /var/lib/nazar/<uid>, /run/nazar/<uid> and
+	// /usr/lib/nazar, by the process's own uid, never through the ~/.nazar
+	// links or $HOME). trustDir is the folder of the install record and
+	// the uid that must own it (zero = the layout's lib folder, root's).
+	// ownUID is this process's uid for the check of the agent's (nil =
+	// os.Getuid). Tests set all three.
+	linuxSystem func() layout.System
+	trustDir    peertrust.Dir
+	ownUID      func() int
+	// editor runs the user's editor on a file and waits for it: `nazar
+	// config edit` (nil = runEditor).
+	editor func(path string) error
 
 	json bool
 	// suggest is cobra's "did you mean" for this command line's unknown
@@ -205,12 +219,58 @@ func (a *app) controlSocket() string {
 	if s := a.getenv("NAZAR_CONTROL_SOCKET"); s != "" {
 		return s
 	}
+	if a.linux {
+		return a.system().ControlSocket()
+	}
 	return layout.ControlSocket(a.home())
+}
+
+// testSystem is set only in the nazartest build (k8scred_testsock.go):
+// there the Linux system layout's folders may come from NAZAR_TEST_*
+// variables, so the end-to-end test needs none of root's folders. The
+// release build never sets it.
+var testSystem func(getenv func(string) string) (layout.System, bool)
+
+// system is the Linux system layout for this user: where the agent's
+// sockets, the config file, the log and the install record are. It comes
+// from the process's uid alone.
+func (a *app) system() layout.System {
+	if a.linuxSystem != nil {
+		return a.linuxSystem()
+	}
+	if testSystem != nil {
+		if s, ok := testSystem(a.getenv); ok {
+			return s
+		}
+	}
+	return layout.SystemFor(os.Getuid())
+}
+
+// recordDir is where the install record is and who must own it: root's
+// /usr/lib/nazar.
+func (a *app) recordDir() peertrust.Dir {
+	if a.trustDir.Path != "" {
+		return a.trustDir
+	}
+	d := peertrust.System()
+	d.Path = a.system().Lib
+	return d
+}
+
+// selfUID is this process's uid.
+func (a *app) selfUID() int {
+	if a.ownUID != nil {
+		return a.ownUID()
+	}
+	return os.Getuid()
 }
 
 func (a *app) configPath() string {
 	if p := a.getenv("NAZAR_CONFIG"); p != "" {
 		return p
+	}
+	if a.linux {
+		return a.system().ConfigFile()
 	}
 	return layout.ConfigFile(a.home())
 }

@@ -281,7 +281,7 @@ func (a *app) installLinux(args []string) int {
 		return a.fail(err)
 	}
 	rec := peertrust.Record{CLI: peertrust.Binary{Path: cli, SHA256: cliHash}, Agent: peertrust.Binary{Path: agent, SHA256: agentHash}}
-	if err := peertrust.Write(a.home(), rec); err != nil {
+	if err := peertrust.Write(layout.Root(a.home()), rec); err != nil {
 		return a.fail(err)
 	}
 	if len(links) > 0 {
