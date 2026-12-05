@@ -122,7 +122,7 @@ func ownProcessSubject() polkit.Subject {
 }
 
 func checkWith(conn *dbus.Conn, subject polkit.Subject) error {
-	auth := polkit.New(conn, func() (polkit.Subject, error) { return subject, nil })
+	auth := polkit.New(conn, os.Getuid(), func() (polkit.Subject, error) { return subject, nil })
 	return auth.Check(prompt(5 * time.Second))
 }
 
@@ -295,7 +295,7 @@ func TestWedgedPolkitDoesNotHang(t *testing.T) {
 			return nil
 		},
 	})
-	auth := polkit.New(client, func() (polkit.Subject, error) { return ownProcessSubject(), nil })
+	auth := polkit.New(client, os.Getuid(), func() (polkit.Subject, error) { return ownProcessSubject(), nil })
 	done := make(chan error, 1)
 	start := time.Now()
 	go func() { done <- auth.Check(prompt(time.Second)) }()
@@ -349,6 +349,45 @@ func TestSessionSubject(t *testing.T) {
 				}
 			} else {
 				wantFailsClosed(t, err, tc.text)
+			}
+			if calls.Load() != tc.asked {
+				t.Fatalf("polkit was asked %d times, want %d", calls.Load(), tc.asked)
+			}
+		})
+	}
+}
+
+// An agent that runs as one user and serves another asks about the served
+// user's subject, and only that one: its own session and its own process
+// never reach polkit. Here the test user stands for the agent and uid+1
+// for the user it serves.
+func TestServedUserIsNotTheAgents(t *testing.T) {
+	me := os.Getuid()
+	served := me + 1
+	for _, tc := range []struct {
+		name    string
+		subject polkit.Subject
+		session int // the uid logind gives for session c2
+		asked   int32
+	}{
+		{name: "the served user's process", subject: polkit.ProcessSubject(os.Getpid(), 1, served), asked: 1},
+		{name: "the served user's session", subject: polkit.SessionSubject("c2"), session: served, asked: 1},
+		{name: "the agent's own process", subject: ownProcessSubject()},
+		{name: "the agent's own session", subject: polkit.SessionSubject("c2"), session: me},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			server, client := privateBus(t)
+			var calls atomic.Int32
+			serveAuthority(t, server, authorityReturning(&calls, func() reply { return reply{IsAuthorized: true} }))
+			serveLogindManager(t, server)
+			serveSessionUser(t, server, sessionUser(uint32(tc.session)))
+			auth := polkit.New(client, served, func() (polkit.Subject, error) { return tc.subject, nil })
+			err := auth.Check(prompt(5 * time.Second))
+			if tc.asked == 1 && err != nil {
+				t.Fatalf("Check = %v, want nil", err)
+			}
+			if tc.asked == 0 {
+				wantFailsClosed(t, err, "is not this user")
 			}
 			if calls.Load() != tc.asked {
 				t.Fatalf("polkit was asked %d times, want %d", calls.Load(), tc.asked)

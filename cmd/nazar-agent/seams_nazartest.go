@@ -5,7 +5,8 @@ package main
 // The nazartest build's outside things, for the end-to-end test
 // (test/linux/e2e): a software TPM, private buses with fakes for logind
 // and the notification server, a stand-in for zenity, and a home of the
-// test's choosing, each named by a NAZAR_TEST_* variable. polkit is still
+// test's choosing, each named by a NAZAR_TEST_* variable. With that home
+// set, its own applications folder counts for desktop entries too. polkit is still
 // the system bus's, the test image's polkitd with the test agent answering
 // for this process, so the subject is this process itself. Nothing here is
 // in the release build (seams_release.go), and this binary is not the
@@ -16,11 +17,13 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 
 	"github.com/godbus/dbus/v5"
 	"github.com/google/go-tpm/tpm2/transport/linuxudstpm"
 
 	"github.com/atas/nazar/core/aws"
+	"github.com/atas/nazar/core/platform/linux/desktop"
 	"github.com/atas/nazar/core/platform/linux/dialog"
 	"github.com/atas/nazar/core/platform/linux/polkit"
 	"github.com/atas/nazar/core/platform/linux/procfs"
@@ -85,6 +88,12 @@ func openParts(home string, uid int) (parts, error) {
 	}
 	subject := polkit.ProcessSubject(os.Getpid(), st.StartTicks, uid)
 	p.Subject = func() (polkit.Subject, error) { return subject, nil }
+	if os.Getenv(envHome) != "" {
+		// The test's desktop entries are in its own home's applications
+		// folder: it can't write the system's. The release build reads
+		// only the system's (desktop.DefaultDataDirs).
+		p.DataDirs = append([]string{filepath.Join(home, ".local", "share")}, desktop.DefaultDataDirs()...)
+	}
 	if program := os.Getenv(envDialog); program != "" {
 		p.Dialog = dialog.Dialog{Program: program, Kind: dialog.Zenity, Env: os.Environ}
 	}

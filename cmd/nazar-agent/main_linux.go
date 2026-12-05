@@ -85,6 +85,9 @@ type parts struct {
 	Polkit, Logind, Notify *dbus.Conn
 	Subject                func() (polkit.Subject, error)
 	Dialog                 dialog.Dialog
+	// DataDirs are the data dirs desktop entries are read from; nil is the
+	// system's (desktop.DefaultDataDirs). Only the nazartest build sets it.
+	DataDirs []string
 	// AWS is the Roles Anywhere client; nil is AWS itself. Only the
 	// nazartest build sets it, to the test's fake endpoint.
 	AWS *aws.Client
@@ -188,15 +191,15 @@ func run(ctx context.Context, home string, uid int, p parts, logf func(string, .
 		return err
 	}
 	plat, err := linux.New(linux.Options{
-		Home:    home,
-		TPM:     p.TPM,
-		Vault:   v,
-		Polkit:  p.Polkit,
-		Logind:  p.Logind,
-		Notify:  p.Notify,
-		Subject: p.Subject,
-		Dialog:  p.Dialog,
-		UID:     uid,
+		TPM:      p.TPM,
+		Vault:    v,
+		Polkit:   p.Polkit,
+		Logind:   p.Logind,
+		Notify:   p.Notify,
+		Subject:  p.Subject,
+		Dialog:   p.Dialog,
+		DataDirs: p.DataDirs,
+		UID:      uid,
 	})
 	if err != nil {
 		p.TPM.Close()
@@ -211,7 +214,6 @@ func run(ctx context.Context, home string, uid int, p parts, logf func(string, .
 		Platform:  plat,
 		Vault:     v,
 		AuditSink: &audit.FileSink{Path: layout.AuditLog(home), MaxBytes: audit.DefaultFileMax},
-		Home:      home,
 		Logf:      logf,
 		VerifyCLI: peertrust.CLIVerifier(home, procfs.New(), uid, logf),
 		Pipes:     pipes.New(),

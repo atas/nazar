@@ -4,8 +4,10 @@
 // its parts: keys in the TPM (tpm), the file vault the caller opens
 // (vault), the login gate through polkit (polkit), the dialog gate through
 // zenity or kdialog (dialog), the lock state and warnings through logind
-// and the notification server (session), processes and their execs from
-// /proc (procfs) and desktop apps from their .desktop entries (desktop). It adds only what
+// and the notification server (session), or both of those through the
+// session helper when the agent is not in the user's session
+// (Options.Screen), processes and their execs from /proc (procfs) and
+// desktop apps from their .desktop entries (desktop). It adds only what
 // the parts share: the approval refs the login gate issues and the
 // user-presence keys check (approvals.go), and the Traits that word the
 // core's messages for Linux.
@@ -29,21 +31,21 @@ import (
 	"github.com/atas/nazar/core/platform/linux/polkit"
 	"github.com/atas/nazar/core/platform/linux/procfs"
 	"github.com/atas/nazar/core/platform/linux/session"
+	"github.com/atas/nazar/core/platform/linux/sessionlink"
 	"github.com/atas/nazar/core/platform/linux/tpm"
 )
 
 // Options is everything a Platform is made of. TPM, Vault and Logind are
-// required. Logind because with no connection no screen lock is ever seen
+// required. UID is the user the agent serves, which need not be the one it
+// runs as (design 15.1). Logind because with no connection no screen lock is ever seen
 // and OnScreenLock's callbacks never run, which the design does not allow
 // (an unknown state counts as locked: "Weaker than macOS" 3). A connection
 // that is there but cannot reach logind is fine: the state is unknown, and
 // package session runs the callbacks for it. The rest may be left out, and
 // then that part fails closed: no Polkit means the login gate errors, no
 // Notify means warnings are dropped, a zero Dialog means the dialog gate
-// errors.
+// errors. With a Screen, Dialog and Notify are not used.
 type Options struct {
-	// Home is the user's home folder, for the default DataDirs.
-	Home string
 	// TPM is the open TPM transport (/dev/tpmrm0 in production, a swtpm
 	// socket in tests). Required: there is no default device. The
 	// Platform owns it from New on and closes it with Close.
@@ -63,11 +65,28 @@ type Options struct {
 	Subject func() (polkit.Subject, error)
 	// Dialog is the dialog program (dialog.Find in production).
 	Dialog dialog.Dialog
+	// Screen shows the dialog gate and the block warning in the user's
+	// session for an agent that is not in it: the link to the session
+	// helper (sessionlink.Server). When set, Confirm and ShowWarning go to
+	// it and Dialog and Notify are ignored. nil: Dialog and Notify.
+	Screen Screen
 	// DataDirs are the data dirs whose applications folders hold the
-	// desktop entries. nil: desktop.DefaultDataDirs(Home).
+	// desktop entries. nil: desktop.DefaultDataDirs(), the system's only.
 	DataDirs []string
-	// UID is the user's uid, whose sessions logind is asked about.
+	// UID is the uid of the user the agent serves: the user whose
+	// processes call it (procfs.NewFor), whose apps are listed, whose
+	// sessions logind is asked about and who must authenticate to polkit.
 	UID int
+}
+
+// Screen is what an agent outside the user's session needs from inside
+// it: the Allow/Deny window of the dialog gate and the block warning.
+// Confirm follows platform.Platform's contract: true only for the user's
+// Allow, (false, nil) for a refusal or the timeout, an error when the
+// window could not be shown. It never answers true with an error.
+type Screen interface {
+	Confirm(platform.Prompt) (bool, error)
+	ShowWarning(platform.Warning)
 }
 
 // Platform is platform.Platform on Linux. Every method may be called from
@@ -76,6 +95,7 @@ type Platform struct {
 	keys      *tpm.Keys
 	auth      *polkit.Authority // nil: no connection to polkit
 	dialog    dialog.Dialog
+	screen    Screen // nil: dialog and the session's notifier
 	session   *session.Session
 	procs     *procfs.Procs
 	apps      *desktop.Index
@@ -83,6 +103,7 @@ type Platform struct {
 }
 
 var (
+	_ Screen             = (*sessionlink.Server)(nil)
 	_ platform.Platform  = (*Platform)(nil)
 	_ platform.Describer = (*Platform)(nil)
 	_ platform.Exec      = (*Platform)(nil)
@@ -102,21 +123,26 @@ func New(o Options) (*Platform, error) {
 		return nil, errors.New("linux: New needs a connection to logind: without one no screen lock can be seen")
 	}
 	p := &Platform{
-		dialog:  o.Dialog,
-		session: session.New(o.Logind, o.Notify, o.UID),
-		procs:   procfs.New(),
+		dialog: o.Dialog,
+		screen: o.Screen,
+		procs:  procfs.NewFor(o.UID),
 	}
+	notify := o.Notify
+	if o.Screen != nil {
+		notify = nil
+	}
+	p.session = session.New(o.Logind, notify, o.UID)
 	dataDirs := o.DataDirs
 	if dataDirs == nil {
-		dataDirs = desktop.DefaultDataDirs(o.Home)
+		dataDirs = desktop.DefaultDataDirs()
 	}
-	p.apps = desktop.NewIndex(dataDirs, p.procs)
+	p.apps = desktop.NewIndex(dataDirs, p.procs, o.UID)
 	if o.Polkit != nil {
 		subject := o.Subject
 		if subject == nil {
 			subject = p.displaySubject
 		}
-		p.auth = polkit.New(o.Polkit, subject)
+		p.auth = polkit.New(o.Polkit, o.UID, subject)
 	}
 	keys, err := tpm.Open(o.TPM, o.Vault, p.session.Locked, p.approvals.isLive)
 	if err != nil {
@@ -206,4 +232,12 @@ func (p *Platform) Environment(ref platform.ProcessRef) ([]string, error) {
 	return p.procs.Environment(ref)
 }
 
-func (p *Platform) ShowWarning(w platform.Warning) { p.session.ShowWarning(w) }
+// ShowWarning shows the block warning: through the Screen when there is
+// one, else as a notification on the session bus.
+func (p *Platform) ShowWarning(w platform.Warning) {
+	if p.screen != nil {
+		p.screen.ShowWarning(w)
+		return
+	}
+	p.session.ShowWarning(w)
+}

@@ -61,13 +61,14 @@
 //     hash fail only after the process was read with its Path (a race
 //     with such a change), the process does run an app's file, so the
 //     chain stops at it: unknown, not the app above.
-//   - When several ids share an executable, in one folder or across the
-//     user's and the system's, the lexically first id is the app and the
-//     others cannot be pinned: a user's own entry for a system program
-//     under a lower id takes over that program's identity, and the system
-//     id's rule stops matching. InstalledApp's error names the id that
-//     won. The user's folder is the user's to write (design: "Weaker than
-//     macOS" 2).
+//   - When several ids share an executable, in one folder or across
+//     folders, the lexically first id is the app and the others cannot be
+//     pinned. InstalledApp's error names the id that won.
+//   - Only the system's folders are read by default (DefaultDataDirs): an
+//     entry under the user's home is no app, so a program running as the
+//     user cannot register an id for itself or take a system program's
+//     identity under a lower id (design 15.3). A Flatpak installed for one
+//     user exports under the home too, and is not looked at either.
 package desktop
 
 import (
@@ -105,7 +106,7 @@ type Index struct {
 	// exports are the data dirs Flatpak and Snap export entries to, read
 	// only to say why such an id is no app (exportDirs). Tests set it.
 	exports []string
-	// uid is the user whose processes Apps lists.
+	// uid is the user whose processes Apps lists: the one the agent serves.
 	uid int
 	// now is the clock the rescan interval is measured by; serverExes and
 	// bins are the fixed tables of entry.go. Tests set them.
@@ -146,13 +147,15 @@ type app struct {
 }
 
 // NewIndex returns an Index over the applications folders of dataDirs, in
-// order of precedence, that reads processes through procs.
-func NewIndex(dataDirs []string, procs *procfs.Procs) *Index {
+// order of precedence, that reads processes through procs. uid is the user
+// the agent serves, whose processes Apps lists; it need not be the agent's
+// own.
+func NewIndex(dataDirs []string, procs *procfs.Procs, uid int) *Index {
 	return &Index{
 		dirs:       append([]string(nil), dataDirs...),
 		procs:      procs,
 		exports:    exportDirs(dataDirs),
-		uid:        os.Geteuid(),
+		uid:        uid,
 		now:        time.Now,
 		serverExes: serverExes,
 		bins:       binDirs,
@@ -160,20 +163,22 @@ func NewIndex(dataDirs []string, procs *procfs.Procs) *Index {
 }
 
 // DefaultDataDirs are the data dirs whose applications folders hold the
-// user's and the system's desktop entries, the user's first. The list is
-// fixed: $XDG_DATA_DIRS is the agent's own environment, which anything
-// that starts the agent could set to a folder of its own entries.
-func DefaultDataDirs(home string) []string {
-	return []string{filepath.Join(home, ".local", "share"), "/usr/local/share", "/usr/share"}
+// desktop entries that count: the system's, which only root writes. The
+// user's own folder (~/.local/share) is left out, so the user's entries
+// are no apps (design 15.3). The list is fixed: $XDG_DATA_DIRS is the
+// agent's own environment, which anything that starts the agent could set
+// to a folder of its own entries.
+func DefaultDataDirs() []string {
+	return []string{"/usr/local/share", "/usr/share"}
 }
 
 // exportDirs are the data dirs Flatpak and Snap export their apps'
 // desktop entries to, which the desktop reads through $XDG_DATA_DIRS: a
-// Flatpak installation's exports (the user's under the user's data dir,
-// the system's under /var/lib/flatpak) and snapd's. Every entry there
-// runs the app through flatpak or snap, so the index reads these folders
-// only to say why such an id is no app (InstalledApp), never to make one
-// an app: a user's own entry in dataDirs is an app or not on its own.
+// Flatpak installation's exports (one under each data dir, and the
+// system's under /var/lib/flatpak) and snapd's. Every entry there runs the
+// app through flatpak or snap, so the index reads these folders only to
+// say why such an id is no app (InstalledApp), never to make one an app.
+// With the default data dirs none of them is under a home.
 func exportDirs(dataDirs []string) []string {
 	dirs := make([]string, 0, len(dataDirs)+2)
 	for _, dir := range dataDirs {

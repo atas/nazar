@@ -145,7 +145,7 @@ func fileSum(t *testing.T, path string) []byte {
 func newIndex(t *testing.T, p *procfs.Procs, dirs ...string) (*Index, *time.Time) {
 	t.Helper()
 	now := time.Now()
-	x := NewIndex(dirs, p)
+	x := NewIndex(dirs, p, os.Geteuid())
 	x.now = func() time.Time { return now }
 	return x, &now
 }
@@ -169,11 +169,49 @@ func TestPinTeam(t *testing.T) {
 	}
 }
 
+// Only the system's folders: nothing under a home (design 15.3).
 func TestDefaultDataDirs(t *testing.T) {
-	got := DefaultDataDirs("/home/me")
-	want := []string{"/home/me/.local/share", "/usr/local/share", "/usr/share"}
+	got := DefaultDataDirs()
+	want := []string{"/usr/local/share", "/usr/share"}
 	if strings.Join(got, ",") != strings.Join(want, ",") {
 		t.Errorf("DefaultDataDirs = %q, want %q", got, want)
+	}
+}
+
+// An entry in the user's own data dir is no app under the default dirs:
+// a program running as the user can't give itself an id. With that folder
+// named explicitly the same entry is an app, so the folder is the only
+// reason.
+func TestUserEntryIsNoAppByDefault(t *testing.T) {
+	p := procfs.New()
+	home := t.TempDir()
+	user := filepath.Join(home, ".local", "share")
+	app := copySleep(t, home, "mine")
+	writeEntry(t, user, testID, entryFor(app))
+	// A Flatpak the user installed exports under the home too.
+	writeEntry(t, filepath.Join(user, "flatpak", "exports", "share"), "org.x.Flat", entryFor("flatpak run org.x.Flat"))
+	running := startRunning(t, app, app, "600")
+	chain := []platform.ProcessInfo{infoOf(t, p, running.Process.Pid)}
+
+	x, _ := newIndex(t, p, DefaultDataDirs()...)
+	if got, ok := x.AppFor(chain); ok {
+		t.Errorf("AppFor under the default dirs = %+v; a user's entry is no app", got)
+	}
+	if b, err := x.InstalledApp(testID); !errors.Is(err, platform.ErrNotFound) || !zeroBundle(b) {
+		t.Errorf("InstalledApp under the default dirs = %+v, %v; want ErrNotFound", b, err)
+	}
+	if apps := x.Apps(); slices.ContainsFunc(apps, func(a platform.AppInfo) bool { return a.BundleID == testID }) {
+		t.Errorf("Apps() under the default dirs lists the user's entry: %+v", apps)
+	}
+	for _, dir := range append(slices.Clone(x.dirs), x.exports...) {
+		if strings.HasPrefix(dir, home) || strings.Contains(dir, "/home/") || strings.Contains(dir, ".local") {
+			t.Errorf("the default index reads %s", dir)
+		}
+	}
+
+	withUser, _ := newIndex(t, p, append([]string{user}, DefaultDataDirs()...)...)
+	if got, ok := withUser.AppFor(chain); !ok || got.BundleID != testID {
+		t.Errorf("AppFor with the user's dir named = %+v, %v; want %s", got, ok, testID)
 	}
 }
 
@@ -776,20 +814,20 @@ func TestAppsOnlyThisUser(t *testing.T) {
 
 // TestFixedTables pins the real tables NewIndex uses.
 func TestFixedTables(t *testing.T) {
-	x := NewIndex(nil, procfs.New())
+	x := NewIndex(nil, procfs.New(), os.Geteuid()+7)
 	if want := map[string]string{"org.gnome.Terminal": "/usr/libexec/gnome-terminal-server"}; !maps.Equal(x.serverExes, want) {
 		t.Errorf("serverExes = %v, want %v", x.serverExes, want)
 	}
 	if want := []string{"/usr/local/bin", "/usr/bin", "/bin", "/usr/local/sbin", "/usr/sbin", "/snap/bin"}; !slices.Equal(x.bins, want) {
 		t.Errorf("binDirs = %v, want %v", x.bins, want)
 	}
-	if x.uid != os.Geteuid() {
-		t.Errorf("uid = %d, want %d", x.uid, os.Geteuid())
+	if x.uid != os.Geteuid()+7 {
+		t.Errorf("uid = %d, want the one NewIndex was given, %d", x.uid, os.Geteuid()+7)
 	}
 	// The Flatpak and Snap export folders: each data dir's Flatpak
 	// installation, the system's, and snapd's.
-	x = NewIndex(DefaultDataDirs("/home/me"), procfs.New())
-	want := []string{"/home/me/.local/share/flatpak/exports/share", "/usr/local/share/flatpak/exports/share",
+	x = NewIndex(DefaultDataDirs(), procfs.New(), os.Geteuid())
+	want := []string{"/usr/local/share/flatpak/exports/share",
 		"/usr/share/flatpak/exports/share", "/var/lib/flatpak/exports/share", "/var/lib/snapd/desktop"}
 	if !slices.Equal(x.exports, want) {
 		t.Errorf("exports = %v, want %v", x.exports, want)
