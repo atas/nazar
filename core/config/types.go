@@ -432,10 +432,15 @@ var appNameRE = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,63}$`)
 
 // Env is what Parse needs from the environment. NoCodeSigning: the
 // platform has no code signatures (Linux), so signed: and app: with team:
-// are refused (they could never match).
+// are refused (they could never match). AgentSocket: where the agent binds
+// its socket when the file has no say in it (the Linux system agent, design
+// 15.2). When set it is ssh_agent.socket's default and any other value in
+// the file is an error. "" keeps the default under Home and lets the file
+// choose.
 type Env struct {
 	Home          string
 	NoCodeSigning bool
+	AgentSocket   string
 }
 
 // Default returns the built-in config used when no approved config exists:

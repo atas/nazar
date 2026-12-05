@@ -125,6 +125,9 @@ func (p *parser) parse(data []byte) *Config {
 		p.apps(n, c)
 	}
 	c.SSHAgent.Socket = p.expand(DefaultSocket)
+	if p.env.AgentSocket != "" {
+		c.SSHAgent.Socket = p.env.AgentSocket
+	}
 	if n := fields["ssh_agent"]; n != nil {
 		p.sshAgent(n, c)
 	}
@@ -683,6 +686,9 @@ func (p *parser) sshAgent(n *yaml.Node, c *Config) {
 		case p.errorsSince(before):
 		case !filepath.IsAbs(sock):
 			p.errorf(s, "ssh_agent.socket", "must be an absolute path or start with ~/")
+		case p.env.AgentSocket != "" && filepath.Clean(sock) != p.env.AgentSocket:
+			// The agent would bind where a file told it to.
+			p.errorf(s, "ssh_agent.socket", "can't be set on Linux; the socket is %s", p.env.AgentSocket)
 		default:
 			c.SSHAgent.Socket = filepath.Clean(sock)
 		}
