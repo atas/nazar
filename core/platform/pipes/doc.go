@@ -9,11 +9,15 @@
 // checked against their refs' generations around the reads.
 //
 // On Linux (pipes_linux.go) the same question is answered from /proc: the
-// writer's fd 1 must link to a pipe:[inode] and be open for writing
-// (fdinfo flags), and every fd of every thread of every process in /proc is
-// read for a link to that inode (/proc/<pid>/task/<tid>/fd: a process whose
-// main thread has exited, or a thread with an fd table of its own, shows its
-// fds only there). The only references allowed are the writer's fd 1 and one
+// writer's fd 1 must be a pipe open for writing, and every fd of every
+// thread of every process in /proc is read for that pipe
+// (/proc/<pid>/task/<tid>/fdinfo: a process whose main thread has exited, or
+// a thread with an fd table of its own, shows its fds only there). Only
+// fdinfo is read, its flags, mnt_id and ino lines: an agent that runs as
+// another user with CAP_SYS_PTRACE may read it, and may not list
+// /proc/<pid>/fd. A pipe is its inode on the kernel's pipe mount, whose
+// mnt_id the check reads from a pipe of its own. The ino line needs Linux
+// 5.14; without it the check fails closed. The only references allowed are the writer's fd 1 and one
 // fd of the reader, open for reading and close-on-exec; any other one is a
 // co-writer or a co-reader. A thread whose fds cannot be read (another
 // user's, a non-dumpable process, one part way through exit) is skipped when
