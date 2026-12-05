@@ -208,13 +208,29 @@ func (w *execWatch) step() {
 		// The image the latch was opened on is gone: an exec, or the exit.
 		w.latch.Close()
 		w.latch = nil
-		next, err := os.Open(procPath(w.ref.PID, "maps"))
-		if _, cerr := check(w.ref); cerr != nil {
-			if err == nil {
-				next.Close()
+		var next *os.File
+		var err error
+		for end := time.Now().Add(execSettle); ; time.Sleep(50 * time.Microsecond) {
+			next, err = os.Open(procPath(w.ref.PID, "maps"))
+			if _, cerr := check(w.ref); cerr != nil {
+				if err == nil {
+					next.Close()
+				}
+				w.gone = true
+				return
 			}
-			w.gone = true
-			return
+			if err != nil || alive(next) {
+				break
+			}
+			// No image behind this open: the process is exiting, which check
+			// says within moments, or it exec'd again between the open and
+			// the look (env, which execs at once). Open again: an exec is
+			// never taken for the exit.
+			next.Close()
+			if time.Now().After(end) {
+				w.gone = true
+				return
+			}
 		}
 		if err != nil {
 			// The same process, but an image this user may not read (a
@@ -222,12 +238,6 @@ func (w *execWatch) step() {
 			// latch from here on.
 			w.blind = true
 			w.report(platform.ProcessInfo{}, nil)
-			return
-		}
-		if !alive(next) {
-			// No image at all: it is exiting.
-			next.Close()
-			w.gone = true
 			return
 		}
 		info, env := w.read()
