@@ -1888,10 +1888,15 @@ below is the full list.
   through `/proc/<pid>/exe`, which needs only the file itself to be readable by others.
 - The CLI and the agent know each other by `/usr/lib/nazar/install.json`. The agent accepts a
   control connection for a value only from a process of the served uid whose image has the
-  record's CLI hash. The CLI sends nothing until the listener runs as the record's `nazar` uid and
-  has the record's agent hash, and its own image has the record's CLI hash. The record must be
-  root's and not writable by anyone else. A copy of the CLI elsewhere (Homebrew's, install.sh's)
-  passes when it is the same bytes.
+  record's CLI hash. The CLI sends nothing until the listener runs as the record's `nazar` uid,
+  which is never root and never your own uid, and its own image has the record's CLI hash. The
+  record must be root's and not writable by anyone else. A copy of the CLI elsewhere (Homebrew's,
+  install.sh's) passes when it is the same bytes.
+  - The CLI does not hash the agent's program. The kernel does not let a user read
+    `/proc/<pid>/exe` of another user's process, so it can't. The uid is the check: only root can
+    start a process as `nazar`, only `nazar` can make a socket in `/run/nazar/<uid>`, and a
+    process running as `nazar` can read the vault whatever its program is. The session helper
+    checks the listener the same way.
 - App identity: desktop entries are read from `/usr/local/share/applications` and
   `/usr/share/applications` only. Your own entries no longer count, so a program can no longer
   register an id for itself (7.15).
