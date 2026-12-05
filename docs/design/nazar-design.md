@@ -1797,3 +1797,245 @@ The sections above already say the new behaviour; this list says what changed an
   second bind for it (under another key or the same one) fails and marks the connection; an
   authentication bind (`is_forwarding` false) is final; a userauth for the session of a
   forwarding bind is refused; past the first hop a userauth must carry the host key.
+
+## 15. Linux: the agent as a system user
+
+This closes THREAT-MODEL 7.2. Until now nazar-agent ran as you, the vault was under `~/.nazar` and
+you were in the `tss` group, so any program running as you could read the vault and use the TPM
+behind nazar's back. From here nazar-agent runs as its own system user, and only that user can read
+the vault and reach the TPM. There is one mode: the per-user agent is removed.
+
+**What it gives, and what it does not.** A program running as you must now go through the agent.
+Going through the agent, such a program can still pass as an allowed program (THREAT-MODEL 7.7),
+run inside an allowed app, and answer a `dialog` prompt. So against hostile code running as you,
+only a rule with `gate: login` holds, and that gate has the weakness of 7.18. "What stays weak"
+below is the full list.
+
+### 15.1 What runs as whom
+
+| Process | Runs as | Started by |
+|---|---|---|
+| `nazar-agent <uid>`, one per human user | `nazar` (system user, group `nazar`, extra group `tss`), with `CAP_SYS_PTRACE` and no other capability | the system unit `nazar-agent@<uid>.service`, at boot |
+| `nazar-agent session`, the session helper | you | the user unit `nazar-session.service`, at desktop login |
+| `nazar` (the CLI) | you | you |
+
+- One agent process serves one uid. The core stays single-user: "the user" is the served uid, not
+  the agent's own (`daemon.Options.UID`).
+- The agent refuses to start as root, as the served uid, for uid 0, for a uid with no passwd
+  entry, or without `CAP_SYS_PTRACE` in its effective set.
+- The unit: `User=nazar`, `Group=nazar`, `SupplementaryGroups=tss`,
+  `AmbientCapabilities=CAP_SYS_PTRACE`, `CapabilityBoundingSet=CAP_SYS_PTRACE`,
+  `NoNewPrivileges=yes`, `LimitCORE=0`, `UMask=0027`, `RuntimeDirectory=nazar/%i`,
+  `RuntimeDirectoryMode=0711`, `Restart=on-failure`, `WantedBy=multi-user.target`.
+- The unit sets no option that gives the service its own mount namespace (`ProtectSystem`,
+  `ProtectHome`, `PrivateTmp`, `PrivateDevices`, `ReadOnlyPaths` and the like). `nazar run`
+  compares a receiver's mount namespace and root with the agent's, and watches the agent's
+  `mountinfo`. A test holds the unit text to a fixed list of keys.
+
+### 15.2 Files
+
+| Path | Owner, mode | What |
+|---|---|---|
+| `/usr/lib/nazar/nazar`, `nazar-agent` | root, 0755 | the programs |
+| `/usr/lib/nazar/loaders/` | root, 0755 and 0644 | `nazar run`'s loaders, written by install, never by the agent |
+| `/usr/lib/nazar/install.json` | root, 0644 | both programs' SHA-256 and the `nazar` user's uid |
+| `/usr/local/bin/nazar`, `nazar-sign-git`, `git-credential-nazar` | root, links | to `/usr/lib/nazar/nazar` |
+| `/etc/systemd/system/nazar-agent@.service` | root, 0644 | the agent's unit |
+| `/etc/systemd/user/nazar-session.service` and its link in `graphical-session.target.wants/` | root | the helper's unit, for every user |
+| `/etc/xdg/autostart/nazar-session.desktop` | root, 0644 | starts the helper's unit where the desktop does not start the target |
+| `/usr/share/polkit-1/actions/dev.nazar.authenticate.policy` | root, 0644 | the action; its only owner is `unix-user:nazar` |
+| `/etc/udev/rules.d/70-nazar-tpm.rules` | root, 0644 | `/dev/tpmrm0` to group `tss`, as before |
+| `/var/lib/nazar/` | root, 0755 | |
+| `/var/lib/nazar/<uid>/` | `nazar:<your group>`, 0750 | one user's state; made by install |
+| `…/vault/` | `nazar:nazar`, 0700, items 0600 | key blobs, sealed secrets, CAs, the approved config, pins |
+| `…/config/` | `nazar:<your group>`, 2750, `config.yaml` 0640 | the config file |
+| `…/keys/` | `nazar:<your group>`, 2750, files 0644 | public keys and CA certificates |
+| `…/log/` | `nazar:<your group>`, 2750, `audit.log` 0640 | the audit log |
+| `/run/nazar/<uid>/` | `nazar:nazar`, 0711 | `agent.sock`, `control.sock`, `session.sock`, the run sockets (all 0666), `known_hosts` (0600) |
+| `~/.nazar/` | you, 0700 | four links: `config`, `keys`, `log` to the folders above, `run` to `/run/nazar/<uid>` |
+
+- `<your group>` is your primary group. The setgid bit gives new files that group, so you can
+  read your config, log and public keys, and write none of them. Only the agent writes there, so it
+  never opens a file in a folder another user controls.
+- You change the config with the nazar commands, or with `nazar config edit` (15.6). An editor on
+  `~/.nazar/config/config.yaml` can read it and not save it.
+- The links keep the paths in everyone's ssh config and in the docs working
+  (`IdentityAgent ~/.nazar/run/agent.sock`, `IdentityFile ~/.nazar/keys/<name>.pub`). The CLI never
+  uses them: it goes to `/run/nazar/<uid>` and `/var/lib/nazar/<uid>` by its own uid.
+- You are not put in `tss`. The human user has no access to `/dev/tpmrm0` and none to the vault.
+- `ssh_agent.socket` can't be set on Linux: the agent would bind where a config told it to. Any
+  value but the default is a config error.
+
+### 15.3 The sockets and who a caller is
+
+- The three sockets are open to every local user (0666 in a 0711 folder): file modes can't name one
+  uid. The agent reads the peer's uid from the kernel (`SO_PEERCRED`) on accept and closes any
+  connection whose uid is not the served uid, before it reads a byte.
+- A caller is then identified as before: the peer's pid (pidfd from Linux 6.5), its chain from
+  `/proc`, each program's path and the hash of the file `/proc/<pid>/exe` opens.
+- `CAP_SYS_PTRACE` is what lets the agent read another user's `/proc/<pid>/exe`, `cwd`, `root`,
+  `ns/mnt`, `maps` and `fdinfo`. It does not open `/proc/<pid>/environ` (mode 0400) or
+  `/proc/<pid>/fd` (0500), so two reads change:
+  - the environment is read from the process's memory with `process_vm_readv`, over the range
+    `/proc/<pid>/stat` gives (`env_start` to `env_end`), which is what `environ` shows;
+  - the pipe check (THREAT-MODEL 7.13) reads `/proc/<pid>/task/<tid>/fdinfo/<fd>` (`ino`,
+    `mnt_id`, `flags`) where it read the `fd` links. That needs Linux 5.14. On an older kernel the
+    check fails closed.
+  - Run in the test container as a user with only that capability: `exe`, the hash through it of a
+    file in a 0700 home, `maps`, `cwd`, `ns/mnt`, `fdinfo` and the `process_vm_readv` read all
+    work; `environ` and `fd` are refused; without the capability everything is refused.
+- The agent reads no file by a path under a home it cannot enter. A caller's program is hashed
+  through `/proc/<pid>/exe`, which needs only the file itself to be readable by others.
+- The CLI and the agent know each other by `/usr/lib/nazar/install.json`. The agent accepts a
+  control connection for a value only from a process of the served uid whose image has the
+  record's CLI hash. The CLI sends nothing until the listener runs as the record's `nazar` uid and
+  has the record's agent hash, and its own image has the record's CLI hash. The record must be
+  root's and not writable by anyone else. A copy of the CLI elsewhere (Homebrew's, install.sh's)
+  passes when it is the same bytes.
+- App identity: desktop entries are read from `/usr/local/share/applications` and
+  `/usr/share/applications` only. Your own entries no longer count, so a program can no longer
+  register an id for itself (7.15).
+
+### 15.4 How each gate reaches your screen
+
+- **`login`** is polkit, asked by the agent on the system bus. The agent owns the action, so it
+  may pass the prompt's text and ask about your session. The subject is the served uid's display
+  session, from logind. The agent refuses a subject that is not the served uid's. No user owns the
+  action any more, so a program running as you can no longer raise a prompt that looks like
+  nazar's through polkit (7.12).
+- **The lock state** comes from logind on the system bus, for the served uid, as before.
+- **`dialog` and the block warning** need your session. The session helper does both. It runs as
+  you, connects to `session.sock`, and does three things when the agent asks: show an Allow/Deny
+  window (zenity or kdialog, the code of `core/platform/linux/dialog`), show a notification (the
+  code of `session/notify.go`), and hand over the text of `~/.ssh/known_hosts` (the agent can't
+  read your home, and the prompt names the host from it).
+  - The protocol is one JSON object per line. The agent sends `{id, op, …}`; the helper answers
+    `{id, …}`. An answer for an id that is not open is dropped.
+  - The agent accepts a helper only from the served uid whose image has the record's agent hash.
+    A new helper replaces the old one.
+  - No helper, a helper that goes away, or no answer in time: `dialog` fails with an error, never
+    Allow. A warning is dropped. `known_hosts` is then unknown and the prompt names the host key's
+    fingerprint.
+  - The helper is not trusted for anything else. It gets prompt text and returns yes or no. It has
+    no key, no secret and no vault access.
+  - It runs as you, so a program running as you can drive it, start it against a display of its
+    own, or press the button. `dialog` therefore stops a program that asks, not one that attacks.
+    The threat model says so.
+
+### 15.5 `nazar run`
+
+- The flow is unchanged: the agent resolves the command line, pins the files, the CLI execs, the
+  agent checks the exec and hands the value over a run socket, now in `/run/nazar/<uid>`.
+- The loaders are in `/usr/lib/nazar/loaders`, root's. The agent checks them byte for byte at
+  every run and never writes them.
+- The agent pins files as the `nazar` user. A program, script or npm cache under a folder it can't
+  enter is refused, and the message names the path. To allow it you let `nazar` pass through, for
+  example `setfacl -m u:nazar:x ~`, or use programs outside your home.
+- "Can you rename or write this folder" is asked about the served uid from the folder's owner and
+  mode, not with `access(2)` as the agent.
+- The receiver's home and user name come from the passwd entry of the served uid. The agent's own
+  environment gives it nothing.
+- With `kernel.yama.ptrace_scope=3` the kernel refuses `process_vm_readv`, so the environment
+  can't be checked and every run is refused. Not run.
+
+### 15.6 The config file
+
+- The file is `/var/lib/nazar/<uid>/config/config.yaml`. The agent polls it, stages a change and
+  asks for approval exactly as before.
+- Two control commands exist on Linux only: `config.read` returns the file, and `config.write`
+  replaces it when it still has the hash the edit started from. A write is a hand edit: a
+  tightening applies at once and a loosening is staged.
+- `nazar config edit` gets the file, opens `$VISUAL`, `$EDITOR` or `vi` on a private copy, and
+  writes it back when it changed. It is the one new command, because nothing else can change a
+  file you can't write. macOS has no such command and is unchanged.
+
+### 15.7 Install, upgrade, uninstall
+
+- **`sudo <nazar> install --system`**, once per user and again after every upgrade:
+  1. makes the `nazar` user and group when missing (a system account, no login shell, home
+     `/var/lib/nazar`); refuses when `nazar` is a person's account;
+  2. copies itself and the `nazar-agent` next to it to `/usr/lib/nazar`, writes the loaders and
+     `install.json`, and makes the three links in `/usr/local/bin`;
+  3. writes the two units, the autostart entry, the polkit action and the udev rule; makes the
+     `tss` group when missing; reloads udev;
+  4. makes `/var/lib/nazar/<uid>` for the user who ran sudo (`SUDO_UID`), with the owners above;
+  5. migrates that user's `~/.nazar` when it is the old kind (15.8);
+  6. runs `systemctl daemon-reload`, restarts every agent instance that has a state folder, and
+     enables and starts `nazar-agent@<uid>.service`.
+- **`nazar install`**, as yourself, once: removes the old user unit and autostart entry, moves an
+  old `~/.nazar` to `~/.nazar.v1`, makes `~/.nazar` and its four links, makes the links in
+  `--bin-dir` (to `/usr/lib/nazar/nazar`; `--no-links` under Homebrew), starts
+  `nazar-session.service`, and waits for the agent to answer. It refuses, and prints the sudo
+  line, when the system part is missing or older than this CLI.
+- **Upgrade** is the sudo line again. Nothing per user changes.
+- **`nazar uninstall`** stops the helper and removes the links it made.
+  **`sudo <nazar> uninstall --system`** stops and disables every instance and removes everything
+  install wrote for the machine. It keeps `/var/lib/nazar`, the `nazar` user and the `tss` group,
+  and says so.
+- The sudo line still runs a file you can write as root (7.2, second paragraph). That stays.
+
+### 15.8 Migration from the per-user agent
+
+- Install refuses while the old agent still answers on `~/.nazar/run/control.sock`, and prints
+  `systemctl --user disable --now nazar-agent.service`.
+- Root then copies, as data, from `~/.nazar`: the vault's `*.item` files, `config/config.yaml`,
+  and `keys/*.pub` and `*.crt`. It opens every folder and file without following links, takes
+  only regular files of that user up to a size limit, and writes them into `/var/lib/nazar/<uid>`.
+  It never writes into the home.
+- It leaves a marker. At its first start the agent deletes the vault items `config/*` and
+  `state/*`: the approved config, the app pins, the remembered helpers and the prompt record. Any
+  program of yours could have written those. So after migration every key is blocked until you
+  run `nazar config apply` once, which shows every rule and pin and asks for your password.
+- The audit log is not migrated. It could be written by any program.
+- You are removed from `tss` when the old install record is there, and install says so.
+- What migration can't undo, and the docs say: a secret stored under the old agent may have been
+  read; a copy of an old key blob still works for anyone who later gets the TPM; the two bytes of
+  a key's record (`--always-ask`, `--only-when-unlocked`) come along as they were. Rotate what
+  matters and make new keys for it.
+
+### 15.9 Tests
+
+- **Portable (`go test ./...`, also on a Mac).** Everything install does goes through the seams
+  it has today (`sysRoot`, `sysCommand`, `systemctl`, `euid`), so no test touches a real unit,
+  polkit, udev or `~/.nazar`. The unit text, the file modes, the migration's refusal of links and
+  the record are tested there.
+- **The container has no systemd.** A root-owned launcher in the test image starts the nazartest
+  build of the agent as the `nazar` user with only `CAP_SYS_PTRACE` (`setpriv`), which is what the
+  unit does. The image gets the `nazar` user, `sudo` for that one launcher, and
+  `--cap-add SYS_PTRACE`. The end-to-end suite then runs with two uids: the agent as `nazar`, the
+  CLI, ssh, git, kubectl and the helper as `nazartest`.
+- **Tests that must fail without the fix:** the test user can't open the vault folder or an item;
+  a connection from a uid other than the served one is closed unread; the agent won't start as
+  root, as the served uid or without the capability; a `dialog` with no helper, a helper that
+  leaves, or an answer for another id is never Allow; `config.write` can't put a loosening in
+  force; migrated state is blocked until approved; the install never adds a person to `tss` and
+  the action's only owner is `nazar`.
+- **Not run by any test:** systemd itself (the units, ambient capabilities, `RuntimeDirectory`,
+  the specifiers), a real logind, a real polkit agent, real zenity or kdialog, a real TPM. Those
+  are the attended checks of docs/RELEASING.md, and Linux stays a preview until they are done.
+
+### 15.10 What stays weak
+
+1. **Code running as you, going through nazar.** It can connect and then exec an allowed program
+   (7.7), start or drive an allowed app, or write into one (`ptrace` where
+   `kernel.yama.ptrace_scope` is 0, a shell startup file, `LD_PRELOAD`). So a `gate: none` rule,
+   and an approval remembered for a session or an app, are open to it.
+2. **`dialog` does not stop it.** The helper and the window run as you (15.4). On X11 any program
+   can press Allow. On Wayland a program can run the helper against a display of its own, and some
+   compositors let programs send input.
+3. **`login` is the one gate that holds, with 7.18.** You type your password into a window a
+   program could imitate, and that password is usually your sudo password.
+4. **The lock state** is still what your session tells logind, and a program running as you can
+   set it (7.3).
+5. **The agent holds `CAP_SYS_PTRACE`.** A bug that gave an attacker the agent would be a route to
+   root. One `nazar` account serves every user, so only the agent's code keeps two users' vaults
+   apart.
+6. **Install and every upgrade run a file you can write as root.**
+7. **Migration takes the old state as it finds it** (15.8).
+8. **Whoever holds the machine holds the keys** (7.17), root reads everything, and anyone in
+   `tss` can clear the TPM.
+9. **A delivered secret** is in the receiver's memory, which code running as you can read (7.5).
+10. **Members of your primary group** can read your config, log and public keys. Where each user
+    has a private group (Debian, Ubuntu, Fedora, Arch) that is only you.
+11. **The pipe check** is still a snapshot (7.13), and needs Linux 5.14.
+12. **Nothing here has run under systemd, on a real desktop or on a real TPM** (15.9).
