@@ -1,21 +1,31 @@
 //go:build linux && linuxe2e
 
 // Package e2e drives nazar on Linux end to end in the test image
-// (test/linux): the real nazar-agent (its nazartest build, which takes its
-// outside things from NAZAR_TEST_* variables) on a software TPM, with the
-// image's polkitd answering through the test polkit agent, fakes for
-// logind and the notification server on a private bus and fakedialog in
-// place of zenity; the real nazar CLI (nazartest build: its k8s credential
-// dials NAZAR_TEST_CONTROL_SOCKET), the image's ssh, sshd, git and
-// kubectl. Each test has its own home, agent, TPM, bus and queue of
-// answers, and nothing reaches the host: container.Require fails the run
-// anywhere but the image.
+// (test/linux), with two users, as an install has them (design 15).
+//
+// nazar-agent runs as the system user nazar, with CAP_SYS_PTRACE and
+// nothing else: the image's root-owned launcher starts it that way through
+// sudo, which is what the systemd unit does. It is the nazartest build,
+// which takes its folders and its outside things from NAZAR_TEST_*
+// variables: a software TPM, the image's polkitd answered by the test
+// polkit agent, a fake logind on a private bus.
+//
+// Everything else runs as the test user nazartest, the user the agent
+// serves: the session helper (`nazar-agent session`) with fakedialog in
+// place of zenity and a fake notification server, the real nazar CLI
+// (nazartest build: it takes the same folders from NAZAR_TEST_*), and the
+// image's ssh, sshd, git and kubectl.
+//
+// Each test has its own home, folders, agent, helper, TPM, bus and queue
+// of answers, and nothing reaches the host: container.Require fails the
+// run anywhere but the image.
 package e2e
 
 import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/rand"
 	"crypto/sha256"
 	"crypto/x509"
 	"encoding/base64"
@@ -34,11 +44,11 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"syscall"
 	"testing"
 	"time"
 
 	"github.com/godbus/dbus/v5"
+	"golang.org/x/sys/unix"
 
 	"github.com/atas/nazar/core/control"
 	"github.com/atas/nazar/core/k8s/cluster"
@@ -54,13 +64,15 @@ import (
 	"github.com/atas/nazar/internal/linuxtest/fakenotify"
 	"github.com/atas/nazar/internal/linuxtest/polkitagent"
 	"github.com/atas/nazar/internal/linuxtest/swtpm"
+	"github.com/atas/nazar/loaders"
 )
 
 // The image's test user (test/linux/Dockerfile), whose password the test
-// polkit agent gives PAM on an allow.
+// polkit agent gives PAM on an allow, and the system user the agent runs as.
 const (
 	testUser     = "nazartest"
 	testPassword = "nazar-test-password"
+	agentUser    = "nazar"
 )
 
 // The programs under test and the image's, by absolute path.
@@ -69,24 +81,99 @@ const (
 	sshAddPath  = "/usr/bin/ssh-add"
 	gitPath     = "/usr/bin/git"
 	kubectlPath = "/usr/local/bin/kubectl"
+	sudoPath    = "/usr/bin/sudo"
+	// The image's two root-owned scripts, the only things sudo lets the
+	// test user run: the launcher that starts a program as the nazar user
+	// with CAP_SYS_PTRACE alone, and the one that makes a test's folders.
+	asAgentPath = "/usr/local/bin/nazar-test-as-agent"
+	worldPath   = "/usr/local/bin/nazar-test-world"
+	// worldBase is where nazar-test-world makes them.
+	worldBase = "/var/lib/nazar-test"
+	// policyFile is nazar's polkit action as installed in the image.
+	policyFile = "/usr/share/polkit-1/actions/dev.nazar.authenticate.policy"
 )
+
+// envReexec marks the test program's second run, from the copy the nazar
+// user can reach (testMain).
+const envReexec = "NAZAR_E2E_REEXEC"
 
 // termAppID is the desktop app id of the test's terminal app (installTerminalApp).
 const termAppID = "dev.nazar.E2ETerm"
 
-// bin holds nazar, nazar-agent, nazar-sign-git (a link to nazar) and
-// fakedialog, built once in TestMain.
+// bin holds what an install would put in /usr/lib/nazar, built once in
+// TestMain: nazar, nazar-agent, the loaders and the install record, and
+// beside them nazar-sign-git and git-credential-nazar (links to nazar),
+// fakedialog and peerprobe. nazar-test-world copies the first four into
+// each test's root-owned lib folder.
 var bin string
+
+// agentUID is the uid of the nazar user.
+var agentUID int
 
 func TestMain(m *testing.M) {
 	if err := container.Check(); err != nil {
 		fmt.Fprintln(os.Stderr, "FAIL:", err)
 		os.Exit(1)
 	}
+	os.Exit(testMain(m))
+}
+
+func testMain(m *testing.M) int {
+	fail := func(args ...any) int {
+		fmt.Println(args...)
+		return 1
+	}
+	u, err := user.Lookup(agentUser)
+	if err != nil {
+		return fail("the image has no nazar user:", err)
+	}
+	if agentUID, err = strconv.Atoi(u.Uid); err != nil || agentUID == 0 || agentUID == os.Getuid() {
+		return fail("the nazar user's uid:", u.Uid, err)
+	}
 	dir, err := os.MkdirTemp("/tmp", "nzbin")
 	if err != nil {
-		fmt.Fprintln(os.Stderr, err)
-		os.Exit(1)
+		return fail(err)
+	}
+	defer os.RemoveAll(dir)
+	// The nazar user runs peerprobe from here.
+	if err := os.Chmod(dir, 0o755); err != nil {
+		return fail(err)
+	}
+	// go test builds this test program in a folder only the test user can
+	// enter. The agent, another user, gives a program an identity only
+	// when it can reach its file by path (design 15.5), and some tests
+	// here are the program that runs nazar. So the test program runs
+	// again from a copy the nazar user can reach, as a user's own program
+	// would be after `setfacl -m u:nazar:x` on its folder.
+	if os.Getenv(envReexec) == "" {
+		self, err := os.Executable()
+		if err != nil {
+			return fail(err)
+		}
+		body, err := os.ReadFile(self)
+		if err != nil {
+			return fail(err)
+		}
+		again := filepath.Join(dir, "e2e.test")
+		if err := os.WriteFile(again, body, 0o755); err != nil {
+			return fail(err)
+		}
+		cmd := exec.Command(again, os.Args[1:]...)
+		cmd.Env = append(os.Environ(), envReexec+"=1")
+		cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
+		err = cmd.Run()
+		var ee *exec.ExitError
+		switch {
+		case errors.As(err, &ee):
+			return ee.ExitCode()
+		case err != nil:
+			return fail(err)
+		}
+		return 0
+	}
+	dir = filepath.Join(dir, "bin")
+	if err := os.Mkdir(dir, 0o755); err != nil {
+		return fail(err)
 	}
 	_, here, _, _ := runtime.Caller(0)
 	repo := filepath.Join(filepath.Dir(here), "..", "..", "..")
@@ -94,6 +181,7 @@ func TestMain(m *testing.M) {
 		{"nazar", "./cmd/nazar", "nazartest"},
 		{"nazar-agent", "./cmd/nazar-agent", "nazartest"},
 		{"fakedialog", "./internal/linuxtest/fakedialog", ""},
+		{"peerprobe", "./internal/linuxtest/peerprobe", ""},
 	} {
 		args := []string{"build", "-o", filepath.Join(dir, b[0])}
 		if b[2] != "" {
@@ -102,49 +190,152 @@ func TestMain(m *testing.M) {
 		cmd := exec.Command("go", append(args, b[1])...)
 		cmd.Dir = repo
 		if out, err := cmd.CombinedOutput(); err != nil {
-			fmt.Printf("build %s: %v\n%s", b[0], err, out)
-			os.RemoveAll(dir)
-			os.Exit(1)
+			return fail(fmt.Sprintf("build %s: %v\n%s", b[0], err, out))
 		}
 	}
 	// The links nazar install makes: git's signing program and its
 	// credential helper, both the CLI under another name.
 	for _, link := range []string{"nazar-sign-git", "git-credential-nazar"} {
 		if err := os.Symlink(filepath.Join(dir, "nazar"), filepath.Join(dir, link)); err != nil {
-			fmt.Println(err)
-			os.RemoveAll(dir)
-			os.Exit(1)
+			return fail(err)
 		}
 	}
+	// The loaders and the record, as the system install writes them.
+	if err := loaders.Install(filepath.Join(dir, "loaders")); err != nil {
+		return fail(err)
+	}
+	if err := writeRecord(dir, filepath.Join(dir, "nazar"), filepath.Join(dir, "nazar-agent")); err != nil {
+		return fail(err)
+	}
 	bin = dir
-	code := container.Require(m)
-	os.RemoveAll(dir)
-	os.Exit(code)
+
+	// The suite runs with the action's real owner, the nazar user alone.
+	// The image starts with the test user as an owner too, for the
+	// platform tests, and gets that back afterwards.
+	if out, err := exec.Command(sudoPath, "-n", worldPath, "policy", "nazar").CombinedOutput(); err != nil {
+		return fail(fmt.Sprintf("policy: %v\n%s", err, out))
+	}
+	defer exec.Command(sudoPath, "-n", worldPath, "policy", "both").Run()
+	if err := waitForOwners("unix-user:" + agentUser); err != nil {
+		return fail(err)
+	}
+	return container.Require(m)
 }
 
-// world is one test's nazar: a home, the agent on its own TPM and buses,
-// and the scripted user.
+// writeRecord writes the install record for the programs at cli and agent
+// into dir.
+func writeRecord(dir, cli, agent string) error {
+	rec := peertrust.Record{AgentUID: agentUID}
+	for _, b := range []struct {
+		path string
+		bin  *peertrust.Binary
+	}{{cli, &rec.CLI}, {agent, &rec.Agent}} {
+		sum, err := peertrust.HashFile(b.path)
+		if err != nil {
+			return err
+		}
+		*b.bin = peertrust.Binary{Path: filepath.Join(layout.SystemLib, filepath.Base(b.path)), SHA256: sum}
+	}
+	return peertrust.Write(dir, rec)
+}
+
+// actionOwners asks polkitd who owns nazar's action.
+func actionOwners() (string, error) {
+	conn, err := dbus.ConnectSystemBus()
+	if err != nil {
+		return "", err
+	}
+	defer conn.Close()
+	var actions []struct {
+		ID, Description, Message, Vendor, VendorURL, Icon string
+		ImplicitAny, ImplicitInactive, ImplicitActive     uint32
+		Annotations                                       map[string]string
+	}
+	obj := conn.Object("org.freedesktop.PolicyKit1", "/org/freedesktop/PolicyKit1/Authority")
+	if err := obj.Call("org.freedesktop.PolicyKit1.Authority.EnumerateActions", 0, "").Store(&actions); err != nil {
+		return "", err
+	}
+	for _, a := range actions {
+		if a.ID == polkit.ActionID {
+			return a.Annotations[polkit.OwnerAnnotation], nil
+		}
+	}
+	return "", errors.New("polkitd does not know " + polkit.ActionID)
+}
+
+// waitForOwners waits until polkitd has read the action with these owners.
+func waitForOwners(want string) error {
+	var got string
+	var err error
+	for deadline := time.Now().Add(30 * time.Second); time.Now().Before(deadline); time.Sleep(50 * time.Millisecond) {
+		if got, err = actionOwners(); err == nil && got == want {
+			return nil
+		}
+	}
+	return fmt.Errorf("polkitd says the action's owners are %q (%v), want %q", got, err, want)
+}
+
+// world is one test's nazar: a home, the agent's folders, the agent as the
+// nazar user on its own TPM and bus, the session helper and the scripted
+// user.
 type world struct {
 	t         *testing.T
 	home      string
-	kh        string // the known_hosts file of the test's ssh runs
-	dialogLog string // fakedialog's record of every window it stood for
+	name      string        // the folders' name under worldBase
+	sys       layout.System // the state, run and lib folders
+	kh        string        // ~/.ssh/known_hosts of the test's ssh runs, which the helper hands to the agent
+	dialogLog string        // fakedialog's record of every window it stood for
 	q         *answers.Queue
 	logind    *fakelogind.Logind
 	notify    *fakenotify.Server
 	pk        *polkitagent.Agent
-	tpm       string // the swtpm socket
-	bus       string // the private bus address
-	agent     *exec.Cmd
+	subject   polkit.Subject // the polkit subject the agent asks about: a process of the test user
+	tpm       string         // the swtpm socket
+	bus       string         // the private bus address
 	agentLog  string
+	helper    *exec.Cmd
+	helperLog string
 	// agentEnv is what a setup function adds to the agent's environment
 	// (a NAZAR_TEST_* variable of its own) before the agent starts.
 	agentEnv []string
+	// noHelper is set by a setup function for a world with no session
+	// helper: the user is not logged in to a desktop.
+	noHelper bool
 }
 
-// newWorld makes the home and the fakes, runs setup (anything that must be
-// in place before the agent starts), then starts the agent and waits for
-// its sockets.
+// noHelper is a setup function for newWorld.
+func noHelper(w *world) { w.noHelper = true }
+
+// sudo runs one of the image's two root-owned scripts.
+func sudo(t *testing.T, args ...string) string {
+	t.Helper()
+	out, err := exec.Command(sudoPath, append([]string{"-n"}, args...)...).CombinedOutput()
+	if err != nil {
+		t.Fatalf("sudo %v: %v\n%s", args, err, out)
+	}
+	return string(out)
+}
+
+// asNazar runs a program as the nazar user, with CAP_SYS_PTRACE alone, and
+// returns its output and exit code.
+func asNazar(t *testing.T, args ...string) (string, int) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	out, err := exec.CommandContext(ctx, sudoPath, append([]string{"-n", asAgentPath, "PATH=/usr/bin:/bin"}, args...)...).CombinedOutput()
+	var ee *exec.ExitError
+	switch {
+	case errors.As(err, &ee):
+		return string(out), ee.ExitCode()
+	case err != nil:
+		t.Fatalf("as nazar %v: %v\n%s", args, err, out)
+	}
+	return string(out), 0
+}
+
+// newWorld makes the home, the folders and the fakes, runs setup (anything
+// that must be in place before the agent starts), then starts the agent
+// and the helper and waits for both.
 func newWorld(t *testing.T, setup ...func(w *world)) *world {
 	t.Helper()
 	home, err := os.MkdirTemp("/tmp", "nze") // short: sun_path is 108 bytes
@@ -155,31 +346,38 @@ func newWorld(t *testing.T, setup ...func(w *world)) *world {
 	if home, err = filepath.EvalSymlinks(home); err != nil {
 		t.Fatal(err)
 	}
-	w := &world{t: t, home: home, kh: filepath.Join(home, "known_hosts"), dialogLog: filepath.Join(home, "dialogs.log"), agentLog: filepath.Join(home, "agent.log")}
+	// Others may pass through the home, as `setfacl -m u:nazar:x ~` lets
+	// the nazar user: the agent pins the programs nazar run starts and
+	// reads the test's desktop entries by path (design 15.5).
+	if err := os.Chmod(home, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	var rnd [6]byte
+	if _, err := rand.Read(rnd[:]); err != nil {
+		t.Fatal(err)
+	}
+	name := "w" + hex.EncodeToString(rnd[:])
+	base := filepath.Join(worldBase, name)
+	w := &world{t: t, home: home, name: name,
+		sys:       layout.System{State: filepath.Join(base, "state"), Run: filepath.Join(base, "run"), Lib: filepath.Join(base, "lib")},
+		kh:        filepath.Join(home, ".ssh", "known_hosts"),
+		dialogLog: filepath.Join(home, "dialogs.log"), agentLog: filepath.Join(home, "agent.log"), helperLog: filepath.Join(home, "helper.log")}
+	if err := os.Mkdir(filepath.Dir(w.kh), 0o700); err != nil {
+		t.Fatal(err)
+	}
 	if err := os.WriteFile(w.kh, nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
 
-	// The install record, as `nazar install` writes it: both binaries by hash.
-	rec := peertrust.Record{}
-	for _, b := range []struct {
-		name string
-		bin  *peertrust.Binary
-	}{{"nazar", &rec.CLI}, {"nazar-agent", &rec.Agent}} {
-		path := filepath.Join(bin, b.name)
-		sum, err := peertrust.HashFile(path)
-		if err != nil {
-			t.Fatal(err)
-		}
-		*b.bin = peertrust.Binary{Path: path, SHA256: sum}
-	}
-	if err := peertrust.Write(home, rec); err != nil {
-		t.Fatal(err)
-	}
+	// What `sudo nazar install --system` does: root's lib folder with the
+	// programs, the loaders and the record, the user's state folders and
+	// the run folder.
+	sudo(t, worldPath, "make", name, bin)
+	t.Cleanup(func() { sudo(t, worldPath, "rm", name) })
 
 	w.q = answers.NewQueue(t)
-	w.tpm = swtpm.Start(t)
-	w.bus = dbustest.Start(t)
+	w.tpm = swtpm.StartShared(t)
+	w.bus = dbustest.StartShared(t)
 	uid := os.Getuid()
 	w.logind = fakelogind.Serve(t, w.connect(), uid)
 	w.notify = fakenotify.Serve(t, w.connect())
@@ -196,68 +394,126 @@ func newWorld(t *testing.T, setup ...func(w *world)) *world {
 		f(w)
 	}
 
-	// The agent, with every outside thing named for it.
-	logf, err := os.Create(w.agentLog)
-	if err != nil {
+	// The polkit subject: a process of the test user, standing for the
+	// user's session. The agent asks polkit about it, and the test polkit
+	// agent answers for it from the queue with the test user's password.
+	session := exec.Command("/bin/sleep", "86400")
+	if err := session.Start(); err != nil {
 		t.Fatal(err)
 	}
-	w.agent = exec.Command(filepath.Join(bin, "nazar-agent"))
-	w.agent.Env = []string{
-		"HOME=" + home, "PATH=/usr/bin:/bin", "LANG=C.UTF-8", "DISPLAY=:0",
-		"NAZAR_TEST_HOME=" + home,
-		"NAZAR_TEST_SWTPM=" + w.tpm,
-		"NAZAR_TEST_LOGIND_BUS=" + w.bus,
-		"NAZAR_TEST_SESSION_BUS=" + w.bus,
-		"NAZAR_TEST_DIALOG=" + dialog,
-	}
-	w.agent.Env = append(w.agent.Env, w.agentEnv...)
-	w.agent.Stdout, w.agent.Stderr = logf, logf
-	if err := w.agent.Start(); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() {
-		w.agent.Process.Signal(syscall.SIGTERM)
-		done := make(chan struct{})
-		go func() { w.agent.Wait(); close(done) }()
-		select {
-		case <-done:
-		case <-time.After(5 * time.Second):
-			w.agent.Process.Kill()
-			<-done
-		}
-		logf.Close()
-		if t.Failed() {
-			t.Logf("nazar-agent log:\n%s", w.read(w.agentLog))
-			t.Logf("audit log:\n%s", w.read(layout.AuditLog(home)))
-			t.Logf("config.yaml:\n%s", w.read(layout.ConfigFile(home)))
-		}
-	})
-
-	// The test polkit agent, for the agent process: polkitd asks it, and it
-	// answers from the queue with the test user's password.
+	t.Cleanup(func() { session.Process.Kill(); session.Wait() })
 	system, err := dbus.ConnectSystemBus()
 	if err != nil {
 		t.Fatalf("system bus: %v", err)
 	}
 	t.Cleanup(func() { system.Close() })
-	st, err := procfs.ReadStat(w.agent.Process.Pid)
+	st, err := procfs.ReadStat(session.Process.Pid)
 	if err != nil {
-		t.Fatalf("the agent's process: %v\n%s", err, w.read(w.agentLog))
+		t.Fatal(err)
 	}
-	w.pk = polkitagent.Register(t, system, polkit.ProcessSubject(w.agent.Process.Pid, st.StartTicks, uid), testUser, testPassword, w.q)
+	w.subject = polkit.ProcessSubject(session.Process.Pid, st.StartTicks, uid)
+	w.pk = polkitagent.Register(t, system, w.subject, testUser, testPassword, w.q)
 
-	w.waitFor("the agent's sockets", func() bool {
-		if w.agent.ProcessState != nil {
-			t.Fatalf("nazar-agent exited: %v\n%s", w.agent.ProcessState, w.read(w.agentLog))
+	// The agent, as the nazar user, with every outside thing named for it.
+	// It ends when its stdin closes: the test can't signal another user's
+	// process.
+	logf, err := os.Create(w.agentLog)
+	if err != nil {
+		t.Fatal(err)
+	}
+	agent := exec.Command(sudoPath, append(append([]string{"-n", asAgentPath,
+		"PATH=/usr/bin:/bin", "LANG=C.UTF-8",
+		"NAZAR_TEST_HOME=" + home,
+		"NAZAR_TEST_STATE=" + w.sys.State, "NAZAR_TEST_RUN=" + w.sys.Run, "NAZAR_TEST_LIB=" + w.sys.Lib,
+		"NAZAR_TEST_SWTPM=" + w.tpm,
+		"NAZAR_TEST_LOGIND_BUS=" + w.bus,
+		"NAZAR_TEST_POLKIT_PID=" + strconv.Itoa(session.Process.Pid),
+		"NAZAR_TEST_APPS=" + filepath.Join(home, ".local", "share"),
+	}, w.agentEnv...), filepath.Join(w.sys.Lib, "nazar-agent"), strconv.Itoa(uid))...)
+	stdin, err := agent.StdinPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	agent.Stdout, agent.Stderr = logf, logf
+	if err := agent.Start(); err != nil {
+		t.Fatal(err)
+	}
+	exited := make(chan struct{})
+	go func() { agent.Wait(); close(exited) }()
+	t.Cleanup(func() {
+		stdin.Close()
+		select {
+		case <-exited:
+		case <-time.After(10 * time.Second):
+			t.Errorf("nazar-agent did not stop when its stdin closed")
+			sudo(t, worldPath, "rm", name) // kills it
+			<-exited
 		}
-		for _, p := range []string{layout.ControlSocket(home), layout.AgentSocket(home)} {
+		logf.Close()
+		if t.Failed() {
+			t.Logf("nazar-agent log:\n%s", w.read(w.agentLog))
+			t.Logf("helper log:\n%s", w.read(w.helperLog))
+			t.Logf("audit log:\n%s", w.read(w.sys.AuditLog()))
+			t.Logf("config.yaml:\n%s", w.read(w.sys.ConfigFile()))
+		}
+	})
+	w.waitFor("the agent's sockets", func() bool {
+		select {
+		case <-exited:
+			t.Fatalf("nazar-agent exited: %v\n%s", agent.ProcessState, w.read(w.agentLog))
+		default:
+		}
+		for _, p := range []string{w.sys.ControlSocket(), w.sys.AgentSocket(), w.sys.SessionSocket()} {
 			if _, err := os.Stat(p); err != nil {
 				return false
 			}
 		}
 		return true
 	})
+	if !w.noHelper {
+		w.startHelper()
+	}
 	return w
+}
+
+// startHelper starts the session helper as the test user, as the user unit
+// nazar-session.service does at desktop login, and waits until the agent
+// has taken it.
+func (w *world) startHelper() {
+	w.t.Helper()
+	before := strings.Count(w.read(w.agentLog), "session: a helper connected")
+	logf, err := os.OpenFile(w.helperLog, os.O_WRONLY|os.O_CREATE|os.O_APPEND, 0o600)
+	if err != nil {
+		w.t.Fatal(err)
+	}
+	h := exec.Command(filepath.Join(bin, "nazar-agent"), "session")
+	h.Env = []string{
+		"HOME=" + w.home, "PATH=/usr/bin:/bin", "LANG=C.UTF-8", "DISPLAY=:0",
+		"NAZAR_TEST_HOME=" + w.home,
+		"NAZAR_TEST_STATE=" + w.sys.State, "NAZAR_TEST_RUN=" + w.sys.Run, "NAZAR_TEST_LIB=" + w.sys.Lib,
+		"NAZAR_TEST_SESSION_BUS=" + w.bus,
+		"NAZAR_TEST_DIALOG=" + filepath.Join(w.home, "dialog"),
+	}
+	h.Stdout, h.Stderr = logf, logf
+	if err := h.Start(); err != nil {
+		w.t.Fatal(err)
+	}
+	w.helper = h
+	done := make(chan struct{})
+	go func() { h.Wait(); close(done) }()
+	w.t.Cleanup(func() {
+		h.Process.Kill()
+		<-done
+		logf.Close()
+	})
+	w.waitFor("the session helper", func() bool {
+		select {
+		case <-done:
+			w.t.Fatalf("the session helper exited: %v\n%s", h.ProcessState, w.read(w.helperLog))
+		default:
+		}
+		return strings.Count(w.read(w.agentLog), "session: a helper connected") > before
+	})
 }
 
 // connect opens one connection to the private bus, closed at cleanup.
@@ -287,14 +543,15 @@ func (w *world) waitFor(what string, cond func() bool) {
 	}
 }
 
-// env is the environment of every program the test runs: the test home
-// (so the CLI finds this agent's sockets and record), no SSH_AUTH_SOCK,
-// git without the user's config, the world's kubeconfig, and the control
-// socket only the nazartest build's k8s credential reads. No
-// NAZAR_TEST_PEER: the CLI checks the agent by hash, as shipped.
+// env is the environment of every program the test runs as the user: the
+// test home, the folders of this world's agent (the nazartest CLI finds
+// its sockets, config and record there, where a release CLI goes to
+// /run/nazar, /var/lib/nazar and /usr/lib/nazar), no SSH_AUTH_SOCK, git
+// without the user's config and the world's kubeconfig. No
+// NAZAR_TEST_PEER: the CLI checks the agent as shipped.
 func (w *world) env(extra ...string) []string {
 	return append([]string{"HOME=" + w.home, "PATH=/usr/bin:/bin:/usr/local/bin", "LC_ALL=C",
-		"NAZAR_TEST_CONTROL_SOCKET=" + layout.ControlSocket(w.home),
+		"NAZAR_TEST_STATE=" + w.sys.State, "NAZAR_TEST_RUN=" + w.sys.Run, "NAZAR_TEST_LIB=" + w.sys.Lib,
 		"KUBECONFIG=" + filepath.Join(w.home, "kubeconfig"),
 		"GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_NOSYSTEM=1"}, extra...)
 }
@@ -341,7 +598,7 @@ func (w *world) createKey(name string, flags ...string) string {
 	if code != 0 {
 		w.t.Fatalf("ssh-key create %s: exit %d\n%s", name, code, out)
 	}
-	pub := filepath.Join(layout.KeysDir(w.home), name+".pub")
+	pub := filepath.Join(w.sys.KeysDir(), name+".pub")
 	if _, err := os.Stat(pub); err != nil {
 		w.t.Fatalf("no public key file after create: %v\n%s", err, out)
 	}
@@ -359,19 +616,81 @@ func (w *world) configCheck() control.ConfigCheck {
 	return c
 }
 
-// approveConfig writes body as config.yaml and waits until the agent
-// enforces it: the daemon's poller stages the change and asks on the login
-// gate, which the test agent allows.
+// pty is a terminal for one command: the test holds the master, the
+// command gets the other end as its stdin.
+type pty struct {
+	master, slave *os.File
+}
+
+func openPTY(t *testing.T) *pty {
+	t.Helper()
+	ptmx, err := os.OpenFile("/dev/ptmx", os.O_RDWR|unix.O_NOCTTY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { ptmx.Close() })
+	if err := unix.IoctlSetPointerInt(int(ptmx.Fd()), unix.TIOCSPTLCK, 0); err != nil {
+		t.Fatal(err)
+	}
+	n, err := unix.IoctlGetInt(int(ptmx.Fd()), unix.TIOCGPTN)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pts, err := os.OpenFile(fmt.Sprintf("/dev/pts/%d", n), os.O_RDWR|unix.O_NOCTTY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { pts.Close() })
+	return &pty{master: ptmx, slave: pts}
+}
+
+// editConfig is `nazar config edit` at a terminal, with an editor that
+// replaces the file's content with body: the one way a person changes
+// config.yaml by hand, since the file is the agent's to write (design
+// 15.6). It returns the command's output and exit code.
+func (w *world) editConfig(body string) (string, int) {
+	w.t.Helper()
+	src := filepath.Join(w.home, "edit-body.yaml")
+	if err := os.WriteFile(src, []byte(body), 0o600); err != nil {
+		w.t.Fatal(err)
+	}
+	p := openPTY(w.t)
+	defer p.slave.Close()
+	defer p.master.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, filepath.Join(bin, "nazar"), "config", "edit")
+	// The editor is run by the shell with the copy as its argument.
+	cmd.Env = w.env("EDITOR=cp "+shellQuote([]string{src}), "XDG_RUNTIME_DIR="+w.home)
+	cmd.Stdin = p.slave
+	var out bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &out, &out
+	err := cmd.Run()
+	if ctx.Err() != nil {
+		w.t.Fatalf("nazar config edit hung: %s", out.String())
+	}
+	var ee *exec.ExitError
+	switch {
+	case errors.As(err, &ee):
+		return out.String(), ee.ExitCode()
+	case err != nil:
+		w.t.Fatal(err)
+	}
+	return out.String(), 0
+}
+
+// approveConfig makes body the config with `nazar config edit` and waits
+// until the agent enforces it: the edit stages the change, the daemon asks
+// on the login gate, and the test polkit agent allows it.
 func (w *world) approveConfig(body string) {
 	w.t.Helper()
 	before := w.configCheck().ActiveHash
 	w.q.Push(true)
-	p := layout.ConfigFile(w.home)
-	if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
-		w.t.Fatal(err)
+	if out, code := w.editConfig(body); code != control.ExitOK && code != control.ExitStaged {
+		w.t.Fatalf("nazar config edit: exit %d\n%s", code, out)
 	}
-	if err := os.WriteFile(p, []byte(body), 0o600); err != nil {
-		w.t.Fatal(err)
+	if got := w.read(w.sys.ConfigFile()); got != body {
+		w.t.Fatalf("config.yaml after the edit:\n%s\nwant:\n%s", got, body)
 	}
 	w.waitFor("the config in force", func() bool {
 		c := w.configCheck()
@@ -485,7 +804,7 @@ func (w *world) startSSHD(pubFile string) *sshd {
 // that reads its commands from a pipe does not eat the shell's next line.
 func (w *world) sshArgs(s *sshd, pubFile string) []string {
 	return []string{"-F", "/dev/null", "-T", "-n",
-		"-o", "IdentityAgent=" + layout.AgentSocket(w.home), "-o", "IdentitiesOnly=yes", "-i", pubFile,
+		"-o", "IdentityAgent=" + w.sys.AgentSocket(), "-o", "IdentitiesOnly=yes", "-i", pubFile,
 		"-o", "UserKnownHostsFile=" + w.kh, "-o", "GlobalKnownHostsFile=/dev/null", "-o", "StrictHostKeyChecking=yes",
 		"-o", "BatchMode=yes", "-o", "ControlMaster=no", "-o", "ControlPath=none", "-o", "ConnectTimeout=10",
 		"-p", fmt.Sprint(s.port), currentUser(w.t) + "@127.0.0.1"}
@@ -519,7 +838,7 @@ func TestSSHKeyCreateAndUse(t *testing.T) {
 		t.Fatal(err)
 	}
 	blob := strings.Fields(string(pubLine))[1]
-	out, code := w.run("", []string{"SSH_AUTH_SOCK=" + layout.AgentSocket(w.home)}, sshAddPath, "-L")
+	out, code := w.run("", []string{"SSH_AUTH_SOCK=" + w.sys.AgentSocket()}, sshAddPath, "-L")
 	if code != 0 || !strings.Contains(out, blob) {
 		t.Fatalf("ssh-add -L: exit %d\n%s\nwant the key %s", code, out, blob)
 	}
@@ -638,7 +957,7 @@ func TestSecretToRecordedCLIOnly(t *testing.T) {
 
 	// This test process on the control socket: the agent itself refuses
 	// the value to a peer that does not hash to the recorded CLI.
-	c := &control.Client{Socket: layout.ControlSocket(w.home), Verifier: control.SameUserVerifier{}}
+	c := &control.Client{Socket: w.sys.ControlSocket(), Verifier: control.VerifierFunc(func(*net.UnixConn) error { return nil })}
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	var got []string
@@ -671,7 +990,7 @@ func TestAlwaysAskEnforcedByNazar(t *testing.T) {
 	if code != 0 || !strings.Contains(out, "enforced by nazar") || strings.Contains(out, "chip") {
 		t.Fatalf("ssh-key create --always-ask: exit %d\n%s", code, out)
 	}
-	pub := filepath.Join(layout.KeysDir(w.home), "ci.pub")
+	pub := filepath.Join(w.sys.KeysDir(), "ci.pub")
 	// Only a rule that asks on every use may reach the key.
 	w.approveConfig(keyConfig("ci", "login", "use", sshPath))
 	out, code = w.nazar("ssh-key", "list")
@@ -982,7 +1301,9 @@ func TestKubectlCredential(t *testing.T) {
 		"      scope: use\n      gate: dialog\n")
 
 	// kubectl runs the exec entry ca create added to the kubeconfig: the
-	// nazartest CLI, which reaches this agent through NAZAR_TEST_CONTROL_SOCKET.
+	// nazartest CLI, which finds this agent's socket through NAZAR_TEST_RUN.
+	// The agent is another user: it finds who reads the plugin's output
+	// from fdinfo, which CAP_SYS_PTRACE opens to it (design 15.3).
 	w.q.Push(true)
 	out, code = w.run("", nil, kubectlPath, "--kubeconfig", kc, "--context", "hydra", "--request-timeout=30s", "get", "--raw", "/api/v1/namespaces/default/pods")
 	if code != 0 || !strings.Contains(out, "web-1") || !strings.Contains(out, `"k8stest/user":"admin"`) {
@@ -1001,6 +1322,37 @@ func TestKubectlCredential(t *testing.T) {
 	}
 	if approved := w.log("--decision", "approved"); !strings.Contains(approved, "target=k8s:hydra") || !strings.Contains(approved, "kubectl") {
 		t.Fatalf("the credential is not in the log with kubectl as the receiver:\n%s", approved)
+	}
+
+	// A shell that relays the plugin's output through another program: the
+	// pipe's reader is tee, not the program that ran nazar. The agent,
+	// another user, still sees that (fdinfo), refuses before any prompt
+	// and mints nothing.
+	info, err := json.Marshal(map[string]any{
+		"apiVersion": "client.authentication.k8s.io/v1", "kind": "ExecCredential",
+		"spec": map[string]any{"interactive": false, "cluster": map[string]any{
+			"server": srv.URL, "certificate-authority-data": base64.StdEncoding.EncodeToString(srv.CAPEM)}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	requests := len(srv.Seen())
+	w.q.Push(true)
+	out, code = w.run("", []string{"KUBERNETES_EXEC_INFO=" + string(info)}, "/bin/sh", "-c", filepath.Join(bin, "nazar")+" k8s credential hydra | tee /dev/null")
+	if strings.Contains(out, "PRIVATE KEY") || strings.Contains(out, "clientKeyData") || !strings.Contains(out, "the plugin's output does not go straight to the program that ran it") {
+		t.Fatalf("relayed through tee: exit %d\n%s", code, out)
+	}
+	if allow, ok := w.q.Pop(0); !ok || !allow {
+		t.Fatal("the relayed run consumed the queued answer: a prompt was shown")
+	}
+	if n := w.dialogs(); n != 1 {
+		t.Fatalf("%d dialogs shown, want still 1", n)
+	}
+	if n := len(srv.Seen()); n != requests {
+		t.Fatalf("the server saw %d more requests", n-requests)
+	}
+	if blocked := w.log("--decision", "blocked", "--target", "k8s:hydra"); !strings.Contains(blocked, "does not go straight") {
+		t.Fatalf("the refusal is not in the log:\n%s", blocked)
 	}
 }
 
@@ -1043,6 +1395,11 @@ func runWorld(t *testing.T, value string) (w *world, probe, report string) {
 	if dir, err = filepath.EvalSymlinks(dir); err != nil {
 		t.Fatal(err)
 	}
+	// The nazar user must be able to enter the folder: the agent pins the
+	// script by its path (design 15.5).
+	if err := os.Chmod(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
 	probe, report = filepath.Join(dir, "probe.py"), filepath.Join(dir, "report.json")
 	if err := os.WriteFile(probe, []byte(runProbe), 0o644); err != nil {
 		t.Fatal(err)
@@ -1077,7 +1434,8 @@ func readRunReport(t *testing.T, path string) (runReport, bool) {
 
 // TestRunDeliversLateEnv: `nazar run --secret` on Linux, through the real
 // agent and the real CLI with a real python3. The program has the value in
-// os.environ, set by the loader the agent wrote under ~/.nazar/loaders; its
+// os.environ, set by the loader in root's lib folder, which the agent, the
+// nazar user, checks and can't write; its
 // startup environment and command line never held it; one dialog was shown
 // and the log says late-env. Another command line is refused before any
 // prompt and runs nothing.
@@ -1116,14 +1474,25 @@ func TestRunDeliversLateEnv(t *testing.T) {
 	if approved := w.log("--decision", "approved", "--target", "secret:API_KEY"); !strings.Contains(approved, "delivery=late-env") {
 		t.Fatalf("the run is not in the log as late-env:\n%s", approved)
 	}
-	// The loaders are the agent's own, written under its ~/.nazar.
-	if _, err := os.Stat(filepath.Join(layout.LoaderDir(w.home), "python", "sitecustomize.py")); err != nil {
-		t.Fatal(err)
+	// The loaders are install's, in root's folder: root owns the folder
+	// and the file, and nobody else can write either.
+	for _, p := range []string{w.sys.LoaderDir(), filepath.Join(w.sys.LoaderDir(), "python"), filepath.Join(w.sys.LoaderDir(), "python", "sitecustomize.py")} {
+		var st unix.Stat_t
+		if err := unix.Lstat(p, &st); err != nil {
+			t.Fatal(err)
+		}
+		if st.Uid != 0 || st.Mode&0o022 != 0 {
+			t.Errorf("%s: owner %d, mode %o; want root's and not writable by others", p, st.Uid, st.Mode&0o7777)
+		}
 	}
-	// The run's socket is gone, and no file of the home holds the value.
-	ents, _ := os.ReadDir(layout.RunDir(w.home))
-	for _, e := range ents {
-		if n := e.Name(); n != "agent.sock" && n != "control.sock" {
+	// The run's socket is gone (the run folder is the agent's to list),
+	// and no file of the home holds the value.
+	ls, code := asNazar(t, "/bin/ls", "-A", w.sys.Run)
+	if code != 0 {
+		t.Fatalf("ls %s as nazar: exit %d\n%s", w.sys.Run, code, ls)
+	}
+	for _, n := range strings.Fields(ls) {
+		if n != "agent.sock" && n != "control.sock" && n != "session.sock" && n != "known_hosts" {
 			t.Errorf("run socket left: %s", n)
 		}
 	}
@@ -1181,13 +1550,14 @@ func TestRunFromASandboxRunsNothing(t *testing.T) {
 }
 
 // TestKubectlSurvivesUpgrade: the kubeconfig `nazar k8s ca create` writes
-// names the path the user ran nazar by, install.sh's link
-// ~/.local/bin/nazar, not the versioned file /proc/self/exe resolves to.
-// An upgrade then lays out a new version, moves the link, removes the old
-// folder and records the new hashes, as install.sh and `nazar install` do,
-// and kubectl keeps working with no edit to the kubeconfig. The agent is
-// byte-identical across this upgrade (the CLI is what changed), so the
-// running agent still matches the record.
+// names the path the user ran nazar by, the link ~/.local/bin/nazar, not
+// the versioned file /proc/self/exe resolves to. An upgrade then lays out
+// a new version, moves the link, removes the old folder, and `sudo nazar
+// install --system` records the new hashes in root's lib folder. kubectl
+// keeps working with no edit to the kubeconfig. The agent is byte-identical
+// across this upgrade (the CLI is what changed), so the running agent goes
+// on, and it takes the new CLI because the record names it. A copy of the
+// CLI outside /usr/lib/nazar passes when it is the same bytes.
 func TestKubectlSurvivesUpgrade(t *testing.T) {
 	if _, err := os.Stat(kubectlPath); err != nil {
 		t.Fatalf("no kubectl at %s, and the test image has one: %v", kubectlPath, err)
@@ -1204,8 +1574,9 @@ func TestKubectlSurvivesUpgrade(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// install lays one version out as install.sh does, and records it as
-	// `nazar install` does.
+	// install lays one version out as a package does, moves the user's
+	// link to it, and installs it for the machine: root's lib folder gets
+	// the programs, the loaders and the record.
 	install := func(version string, cli []byte) string {
 		t.Helper()
 		dir := filepath.Join(lib, version)
@@ -1214,29 +1585,22 @@ func TestKubectlSurvivesUpgrade(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		rec := peertrust.Record{}
-		for _, b := range []struct {
-			name string
-			body []byte
-			bin  *peertrust.Binary
-		}{{"nazar", cli, &rec.CLI}, {"nazar-agent", agentBody, &rec.Agent}} {
-			p := filepath.Join(dir, b.name)
-			if err := os.WriteFile(p, b.body, 0o755); err != nil {
+		for name, body := range map[string][]byte{"nazar": cli, "nazar-agent": agentBody} {
+			if err := os.WriteFile(filepath.Join(dir, name), body, 0o755); err != nil {
 				t.Fatal(err)
 			}
-			sum, err := peertrust.HashFile(p)
-			if err != nil {
-				t.Fatal(err)
-			}
-			*b.bin = peertrust.Binary{Path: p, SHA256: sum}
+		}
+		if err := loaders.Install(filepath.Join(dir, "loaders")); err != nil {
+			t.Fatal(err)
+		}
+		if err := writeRecord(dir, filepath.Join(dir, "nazar"), filepath.Join(dir, "nazar-agent")); err != nil {
+			t.Fatal(err)
 		}
 		os.Remove(link)
 		if err := os.Symlink(filepath.Join(dir, "nazar"), link); err != nil {
 			t.Fatal(err)
 		}
-		if err := peertrust.Write(w.home, rec); err != nil {
-			t.Fatal(err)
-		}
+		sudo(t, worldPath, "lib", w.name, dir)
 		return dir
 	}
 	old := install("1.0.0", cliBody)
