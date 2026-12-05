@@ -124,6 +124,40 @@ func parseStat(data []byte) (Stat, error) {
 	return Stat{PPID: ppid, StartTicks: start, State: fields[0][0]}, nil
 }
 
+// envRange is where the startup environment of pid lies in its memory:
+// env_start and env_end, fields 50 and 51 of /proc/<pid>/stat. The kernel
+// gives zeros to a reader that may not read the process. False when the
+// record can't be read or names no range.
+func envRange(pid int) (start, end uint64, ok bool) {
+	data, err := os.ReadFile(procPath(pid, "stat"))
+	if err != nil {
+		return 0, 0, false
+	}
+	return parseEnvRange(data)
+}
+
+// parseEnvRange takes env_start and env_end from a stat record. The fields
+// are counted from the last ')', as in parseStat: state is field 3.
+func parseEnvRange(data []byte) (start, end uint64, ok bool) {
+	i := bytes.LastIndexByte(data, ')')
+	if i < 0 {
+		return 0, 0, false
+	}
+	fields := bytes.Fields(data[i+1:])
+	if len(fields) < 49 {
+		return 0, 0, false
+	}
+	start, err := strconv.ParseUint(string(fields[47]), 10, 64)
+	if err != nil {
+		return 0, 0, false
+	}
+	end, err = strconv.ParseUint(string(fields[48]), 10, 64)
+	if err != nil {
+		return 0, 0, false
+	}
+	return start, end, start != 0 && end > start
+}
+
 // parseEUID takes the effective uid from the "Uid:" line of
 // /proc/<pid>/status (real, effective, saved, filesystem).
 func parseEUID(status []byte) (int, error) {

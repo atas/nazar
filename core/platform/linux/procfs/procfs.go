@@ -45,16 +45,19 @@ import (
 type Procs struct {
 	mu    sync.Mutex
 	cache map[hashKey][]byte // file hashes keyed by dev, ino, size, mtime, ctime
-	// uid is the user the agent runs as, and cacheOwner the one user whose
-	// files may be served from the hash cache (root; a file anyone else
-	// can write is hashed from its bytes every time). now is the clock the
-	// cache's settle time is measured by. Tests set all three.
+	// uid is the user the agent serves: the one whose processes call it
+	// and whose `systemd --user` ends a chain. It is the agent's own user
+	// unless the agent runs as a system user (NewFor). cacheOwner is the
+	// one user whose files may be served from the hash cache (root; a file
+	// anyone else can write is hashed from its bytes every time). now is
+	// the clock the cache's settle time is measured by. Tests set all
+	// three.
 	uid        int
 	cacheOwner int
 	now        func() time.Time
 
 	// managerExes are the executables of the user's service manager: a
-	// process whose parent is one of them, running `--user` as the same
+	// process whose parent is one of them, running `--user` as the served
 	// user, is at the top of its chain, as a process under launchd is on
 	// macOS. Tests override it.
 	managerExes []string
@@ -93,9 +96,15 @@ type Procs struct {
 // systemdExes are where distributions install the systemd binary.
 var systemdExes = []string{"/usr/lib/systemd/systemd", "/lib/systemd/systemd"}
 
-// New returns a Procs with an empty hash cache.
-func New() *Procs {
-	return &Procs{cache: map[hashKey][]byte{}, uid: os.Geteuid(), now: time.Now, managerExes: systemdExes}
+// New returns a Procs for the user this process runs as.
+func New() *Procs { return NewFor(os.Geteuid()) }
+
+// NewFor returns a Procs, with an empty hash cache, for an agent that
+// serves the user uid: the user whose processes and whose `systemd --user`
+// manager are meant. Reading another user's processes needs
+// CAP_SYS_PTRACE (design 15.3).
+func NewFor(uid int) *Procs {
+	return &Procs{cache: map[hashKey][]byte{}, uid: uid, now: time.Now, managerExes: systemdExes}
 }
 
 // Process answers the platform.Platform contract: given a full ref only
@@ -183,15 +192,15 @@ func check(ref platform.ProcessRef) (Stat, error) {
 
 // parent names the parent of the process behind st: PID-only, as the
 // kernel gives only its PID; zero at the top of the tree; {PID: 1} when
-// the parent is this user's service manager (`systemd --user`), so the
-// chain ends there as it ends at launchd on macOS. A parent that can't be
+// the parent is the served user's service manager (`systemd --user`), so
+// the chain ends there as it ends at launchd on macOS. A parent that can't be
 // read (gone, or another user's) is named by its PID anyway: core/caller
 // resolves and checks it.
 func (p *Procs) parent(st Stat) platform.ProcessRef {
 	if st.PPID <= 0 {
 		return platform.ProcessRef{}
 	}
-	if p.isUserManager(st.PPID, st.EUID) {
+	if p.isUserManager(st.PPID, p.uid) {
 		return platform.ProcessRef{PID: 1}
 	}
 	return platform.ProcessRef{PID: st.PPID}

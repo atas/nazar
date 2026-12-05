@@ -5,12 +5,12 @@ package procfs
 import (
 	"bytes"
 	"errors"
-	"io"
 	"os"
 	"sync"
 	"time"
 
 	"github.com/atas/nazar/core/platform"
+	"golang.org/x/sys/unix"
 )
 
 // platform.Exec on Linux, without root: the exec watch nazar run's late-env
@@ -42,8 +42,11 @@ import (
 // image with another process (clone with CLONE_VM, not what fork or
 // posix_spawn do) keeps the latch alive across its own exec, which is then
 // not seen until that process ends. Reading /proc/<pid>/maps needs no more
-// than reading /proc/<pid>/exe does (the same user, a dumpable process;
-// Yama does not restrict it).
+// than reading /proc/<pid>/exe does (the same user and a dumpable process,
+// or CAP_SYS_PTRACE; Yama does not restrict it). Reading the environment
+// needs more: process_vm_readv asks for the right to attach, which is
+// CAP_SYS_PTRACE, or the same user where kernel.yama.ptrace_scope is 0.
+// Without it the environment is unreadable and nazar run is refused.
 
 const (
 	// execPoll is how often a watch looks at its latch.
@@ -306,15 +309,38 @@ func (w *execWatch) read() (platform.ProcessInfo, []string) {
 // environ is the startup environment of pid, NAME=VALUE in order; nil when
 // it is empty, too large or can't be read. The kernel does not tell an
 // empty environment from one it hides, so neither is ever a list.
+//
+// It is read from the process's memory with process_vm_readv, over the
+// range /proc/<pid>/stat gives, which is what /proc/<pid>/environ shows.
+// That file is mode 0400 and the process's own, so an agent that runs as
+// another user with CAP_SYS_PTRACE can't open it (design 15.3). The read
+// goes by PID, not by an open file, so it is only good under the exec
+// latch: step checks the image is still the running one afterwards.
 func environ(pid int) []string {
-	f, err := os.Open(procPath(pid, "environ"))
-	if err != nil {
+	start, end, ok := envRange(pid)
+	if !ok {
 		return nil
 	}
-	defer f.Close()
-	data, err := io.ReadAll(io.LimitReader(f, maxEnviron+1))
-	if err != nil || len(data) == 0 || len(data) > maxEnviron {
+	return readEnviron(pid, start, end)
+}
+
+// readEnviron reads [start, end) of pid's memory as an environment. A
+// range with no start, an empty one and one larger than maxEnviron are
+// unreadable, and so is a read that comes back short.
+func readEnviron(pid int, start, end uint64) []string {
+	if start == 0 || end <= start || end-start > maxEnviron {
 		return nil
+	}
+	data := make([]byte, end-start)
+	for n := 0; n < len(data); {
+		local := []unix.Iovec{{Base: &data[n]}}
+		local[0].SetLen(len(data) - n)
+		remote := []unix.RemoteIovec{{Base: uintptr(start) + uintptr(n), Len: len(data) - n}}
+		got, err := unix.ProcessVMReadv(pid, local, remote, 0)
+		if err != nil || got <= 0 {
+			return nil
+		}
+		n += got
 	}
 	data = bytes.TrimSuffix(data, []byte{0})
 	parts := bytes.Split(data, []byte{0})
