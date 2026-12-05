@@ -4,8 +4,9 @@
 // refuses a run whose loader there is not byte for byte these: what runs in
 // a receiver is decided by the agent's own code, which the kernel holds to
 // its signature, not by the bundle's seal, which macOS checks only when
-// Gatekeeper first assesses the app. On Linux there is no bundle: the agent
-// writes the two files itself when it starts (Install).
+// Gatekeeper first assesses the app. On Linux there is no bundle: `sudo
+// nazar install --system` writes the two files into /usr/lib/nazar/loaders
+// (Install), root's, and the agent only reads them.
 package loaders
 
 import (
@@ -34,9 +35,10 @@ var files = []struct{ sub, name, body string }{
 // python/sitecustomize.py, and nothing else: the layout the agent requires
 // of its loader folder at every run. A folder that is already exactly that
 // is left alone; anything else at dir is removed and written again. Only
-// the Linux agent calls it, on a folder under its own ~/.nazar. The agent
-// still checks the files against its own copies at every run, so Install
-// is where the files come from, not why they are trusted.
+// the Linux system install calls it, as root, on /usr/lib/nazar/loaders,
+// and then sets the owner and the modes (0755 and 0644). The agent still
+// checks the files against its own copies at every run, so Install is
+// where the files come from, not why they are trusted.
 func Install(dir string) error {
 	if exact(dir) {
 		return nil
@@ -44,8 +46,8 @@ func Install(dir string) error {
 	if err := os.RemoveAll(dir); err != nil {
 		return err
 	}
-	// Mkdir, not MkdirAll: the folder above is the agent's own ~/.nazar,
-	// which must be there already.
+	// Mkdir, not MkdirAll: the folder above is the caller's, and must be
+	// there already.
 	if err := os.Mkdir(dir, 0o700); err != nil {
 		return err
 	}
