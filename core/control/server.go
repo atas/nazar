@@ -79,8 +79,13 @@ type Server struct {
 	// connected) can make it the one the token names and read the reply.
 	VerifyCLI func(fd int) (platform.ProcessRef, error)
 
-	// peerCheck gates every accepted connection before a byte is read; nil
-	// means unixsock.RequireSameUser. Tests swap it to prove the gate is
+	// CheckPeer gates every accepted connection before a byte is read. nil
+	// means unixsock.RequireSameUser. An agent that serves a user other
+	// than its own sets it to a check of that user's uid
+	// (unixsock.RequireUID).
+	CheckPeer func(c *net.UnixConn) error
+
+	// peerCheck, when set, replaces CheckPeer. Tests swap it to prove the gate is
 	// wired and fails closed.
 	peerCheck func(c *net.UnixConn) error
 
@@ -134,6 +139,9 @@ func (s *Server) logf(format string, args ...any) {
 func (s *Server) checkPeer(c *net.UnixConn) error {
 	if s.peerCheck != nil {
 		return s.peerCheck(c)
+	}
+	if s.CheckPeer != nil {
+		return s.CheckPeer(c)
 	}
 	return unixsock.RequireSameUser(c)
 }

@@ -1453,3 +1453,53 @@ func TestVerifierSelfErrorIsNotAboutThePeer(t *testing.T) {
 		t.Fatalf("problem %+v", p)
 	}
 }
+
+// CheckPeer is the daemon's own gate (the Linux agent serves a uid that is
+// not its own): a server that serves another uid closes a connection from
+// this test's uid before a byte is read, and serves this uid when asked to.
+func TestServerCheckPeerOption(t *testing.T) {
+	var resolved atomic.Int32
+	h := &stubHandler{fn: func(_ context.Context, _ Request, out Emitter) {
+		out.Emit(RevokeResult{TypeMeta: Meta(KindRevokeResult), Revoked: 1})
+	}}
+	ts := serveWith(t, h, func(s *Server) {
+		s.CheckPeer = func(c *net.UnixConn) error { return unixsock.RequireUID(c, os.Getuid()+1) }
+		resolve := s.Resolve
+		s.Resolve = func(fd int) *caller.Chain {
+			resolved.Add(1)
+			return resolve(fd)
+		}
+	})
+	conn, err := net.Dial("unix", ts.path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	asyncWrite(t, conn, []byte(mustJSON(t, NewRequest(CmdRevoke, map[string]string{"all": "true"}))+"\n"))
+	conn.SetReadDeadline(time.Now().Add(3 * time.Second))
+	b, err := io.ReadAll(conn)
+	if err != nil && !errors.Is(err, syscall.ECONNRESET) {
+		t.Fatalf("the server did not close a refused peer's connection promptly: %v", err)
+	}
+	if len(b) != 0 {
+		t.Fatalf("the server answered a refused peer: %q", b)
+	}
+	time.Sleep(50 * time.Millisecond)
+	if n := resolved.Load(); n != 0 {
+		t.Fatalf("Resolve ran %d times for a refused peer", n)
+	}
+	if n := h.calls.Load(); n != 0 {
+		t.Fatalf("handler ran %d times for a refused peer", n)
+	}
+
+	ts2 := serveWith(t, h, func(s *Server) {
+		s.CheckPeer = func(c *net.UnixConn) error { return unixsock.RequireUID(c, os.Getuid()) }
+	})
+	var res RevokeResult
+	if err := client(ts2.path).Call(context.Background(), NewRequest(CmdRevoke, nil), KindRevokeResult, &res); err != nil {
+		t.Fatal(err)
+	}
+	if res.Revoked != 1 {
+		t.Fatalf("%+v", res)
+	}
+}

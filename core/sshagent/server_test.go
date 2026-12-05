@@ -1998,3 +1998,50 @@ func TestUnprovedHostKeyNamesNothing(t *testing.T) {
 		t.Fatalf("remembered %+v, want the unbound and the proved login apart", l)
 	}
 }
+
+// CheckPeer is the daemon's own gate (the Linux agent serves a uid that is
+// not its own): a server that serves another uid closes a connection from
+// this test's uid before a byte is read, and serves this uid when asked to.
+func TestServeCheckPeerOption(t *testing.T) {
+	e := newEnv(t)
+	var peered atomic.Int32
+	e.f.PeerFunc = func(fd int) (platform.ProcessRef, error) {
+		peered.Add(1)
+		return e.peer, nil
+	}
+	e.srv.CheckPeer = func(c *net.UnixConn) error { return unixsock.RequireUID(c, os.Getuid()+1) }
+	path, _, _ := listenAgent(t, e)
+	conn, err := net.Dial("unix", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	conn.Write(frame([]byte{msgRequestIdentities}))
+	conn.SetReadDeadline(time.Now().Add(3 * time.Second))
+	b, err := io.ReadAll(conn)
+	if err != nil && !errors.Is(err, syscall.ECONNRESET) {
+		t.Fatalf("the server did not close a refused peer's connection promptly: %v", err)
+	}
+	if len(b) != 0 {
+		t.Fatalf("the server answered a refused peer: %x", b)
+	}
+	if n := peered.Load(); n != 0 {
+		t.Fatalf("PeerOf ran %d times for a refused peer", n)
+	}
+	if len(e.f.Shown()) != 0 || e.f.SignCalls() != 0 {
+		t.Fatal("a refused peer must never prompt or sign")
+	}
+
+	e2 := newEnv(t)
+	e2.f.PeerFunc = func(fd int) (platform.ProcessRef, error) { return e2.peer, nil }
+	e2.srv.CheckPeer = func(c *net.UnixConn) error { return unixsock.RequireUID(c, os.Getuid()) }
+	path2, _, _ := listenAgent(t, e2)
+	conn2, err := net.Dial("unix", path2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn2.Close()
+	if _, err := agent.NewClient(conn2).Sign(e2.pub, sshsig("git")); err != nil {
+		t.Fatalf("a peer of the served uid must be served: %v", err)
+	}
+}
