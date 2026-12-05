@@ -2,32 +2,51 @@
 
 // Command nazar-agent is nazar's agent on Linux: the unchanged core
 // (core/daemon) on the Linux platform (core/platform/linux), as
-// nazar-agent.app hosts it on macOS through bridge/. `nazar install` runs
-// it as a systemd user service (nazar-agent.service); it listens on
-// ~/.nazar/run/agent.sock and ~/.nazar/run/control.sock until SIGTERM or
-// SIGINT.
+// nazar-agent.app hosts it on macOS through bridge/. It has two modes
+// (design 15).
+//
+// `nazar-agent <uid>` is the system agent. It runs as the nazar system
+// user, started by the system unit nazar-agent@<uid>.service, and serves
+// the one user with that uid. Only the nazar user can read the vault, in
+// /var/lib/nazar/<uid>/vault, and reach the TPM, so a program running as
+// the served user has to go through the agent. The agent listens on
+// agent.sock, control.sock and session.sock in /run/nazar/<uid>, open to
+// connect, and closes any peer whose uid is not the served one before it
+// reads a byte. It tells callers apart from /proc, which it can read for
+// another user's processes because it holds CAP_SYS_PTRACE and nothing
+// else. It refuses to start as root, as the served user, for uid 0, for a
+// uid with no passwd entry, or without that capability. The served user's
+// home is a string to it: it opens no path under it. There is no per-user
+// agent any more.
+//
+// `nazar-agent session` is the session helper (session_linux.go). It runs
+// as the user, inside the desktop session, and does for the agent the
+// three things that need the session: the Allow/Deny window of the dialog
+// gate, the block notification and the text of ~/.ssh/known_hosts. It
+// holds no key and no secret.
 //
 // This is the one program that names the real outside things: /dev/tpmrm0,
-// the system bus (polkit, logind), the session bus (notifications), the
-// user's display session and the desktop's zenity or kdialog
-// (seams_release.go). The nazartest build takes each from a NAZAR_TEST_*
-// variable instead, for the end-to-end test (seams_nazartest.go); the
-// release build reads none of them. The agent refuses to run as root
-// (polkit approves root without asking, and the keys would be root's),
-// and its home is the user database's, never $HOME.
+// the system bus (polkit, logind), and for the helper the session bus and
+// the desktop's zenity or kdialog (seams_release.go). The nazartest build
+// takes each from a NAZAR_TEST_* variable instead, for the end-to-end test
+// (seams_nazartest.go); the release build reads none of them.
 package main
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"log"
 	"os"
 	"os/signal"
 	"os/user"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"syscall"
 
 	"github.com/godbus/dbus/v5"
@@ -38,33 +57,56 @@ import (
 	"github.com/atas/nazar/core/daemon"
 	"github.com/atas/nazar/core/layout"
 	"github.com/atas/nazar/core/peertrust"
+	"github.com/atas/nazar/core/platform"
 	"github.com/atas/nazar/core/platform/linux"
-	"github.com/atas/nazar/core/platform/linux/dialog"
 	"github.com/atas/nazar/core/platform/linux/polkit"
 	"github.com/atas/nazar/core/platform/linux/procfs"
+	"github.com/atas/nazar/core/platform/linux/sessionlink"
 	"github.com/atas/nazar/core/platform/linux/vault"
 	"github.com/atas/nazar/core/platform/mounts"
 	"github.com/atas/nazar/core/platform/pipes"
-	"github.com/atas/nazar/loaders"
+	"github.com/atas/nazar/core/unixsock"
 )
 
-// tpmDevice is the kernel's resource-managed TPM, which `nazar install
-// --system` makes readable to the user (the tss group and a udev rule).
+// tpmDevice is the kernel's resource-managed TPM. The udev rule of `nazar
+// install --system` gives it to the tss group, and the agent's unit puts
+// the nazar user in that group. No person is in it.
 const tpmDevice = "/dev/tpmrm0"
 
-// errRoot: the agent must run as the user whose keys it guards.
-var errRoot = errors.New("refusing to run as root: run nazar-agent as the user whose keys it guards (nazar install sets up the user service)")
+// capSysPtrace is CAP_SYS_PTRACE's number (linux/capability.h): the one
+// capability the agent holds, to read /proc for the served user's
+// processes.
+const capSysPtrace = 19
 
-// getuid and lookupHome are the process's uid and the home of a uid in
-// the user database. Variables for the tests, and the nazartest build
-// wraps lookupHome.
+const usageLine = "usage: nazar-agent <uid> (the system agent, started by nazar-agent@<uid>.service) or nazar-agent session (the session helper)"
+
 var (
-	getuid     = os.Getuid
-	lookupHome = passwdHome
+	errRoot       = errors.New("refusing to run as root: the agent runs as the nazar system user (sudo nazar install --system sets up nazar-agent@<uid>.service)")
+	errHelperRoot = errors.New("refusing to run the session helper as root: it runs as the user whose desktop session it is in")
+)
+
+// The start checks' view of the process and the machine. Variables for the
+// tests; the nazartest build wraps systemFor.
+var (
+	getuid        = os.Getuid
+	lookupHome    = passwdHome
+	effectiveCaps = procCaps
+	// systemFor gives the folders of the system layout for a served uid.
+	systemFor = layout.SystemFor
+	// trustDir is the install record's folder for a layout: root's.
+	trustDir = func(sys layout.System) peertrust.Dir {
+		d := peertrust.System()
+		d.Path = sys.Lib
+		return d
+	}
+	// stdinStops makes the agent stop when its stdin closes. Only the
+	// nazartest build sets it: a test can't signal an agent of another
+	// user.
+	stdinStops = false
 )
 
 // passwdHome is the home folder of uid in the user database (getpwuid),
-// never $HOME: the sockets, the vault and the audit log are the account's.
+// never $HOME. An error when the uid has no entry.
 func passwdHome(uid int) (string, error) {
 	u, err := user.LookupId(strconv.Itoa(uid))
 	if err != nil {
@@ -76,15 +118,33 @@ func passwdHome(uid int) (string, error) {
 	return u.HomeDir, nil
 }
 
+// procCaps is this process's effective capability set, from
+// /proc/self/status.
+func procCaps() (uint64, error) {
+	b, err := os.ReadFile("/proc/self/status")
+	if err != nil {
+		return 0, err
+	}
+	return parseCapEff(string(b))
+}
+
+// parseCapEff reads the CapEff line of a /proc/<pid>/status text.
+func parseCapEff(status string) (uint64, error) {
+	for _, line := range strings.Split(status, "\n") {
+		if v, ok := strings.CutPrefix(line, "CapEff:"); ok {
+			return strconv.ParseUint(strings.TrimSpace(v), 16, 64)
+		}
+	}
+	return 0, errors.New("no CapEff line in /proc/self/status")
+}
+
 // parts is everything the Platform is made of that lives outside this
-// process: openParts (one per build) opens them. Notify may be nil (no
-// warnings), Subject nil (the display session), Dialog zero (the dialog
-// gate errors).
+// process: openParts (one per build) opens them. Subject nil is the served
+// user's display session.
 type parts struct {
-	TPM                    transport.TPMCloser
-	Polkit, Logind, Notify *dbus.Conn
-	Subject                func() (polkit.Subject, error)
-	Dialog                 dialog.Dialog
+	TPM            transport.TPMCloser
+	Polkit, Logind *dbus.Conn
+	Subject        func() (polkit.Subject, error)
 	// DataDirs are the data dirs desktop entries are read from; nil is the
 	// system's (desktop.DefaultDataDirs). Only the nazartest build sets it.
 	DataDirs []string
@@ -96,23 +156,26 @@ type parts struct {
 // closeBuses closes the bus connections. The TPM is the platform's to
 // close once linux.New has it.
 func (p *parts) closeBuses() {
-	for _, c := range []*dbus.Conn{p.Polkit, p.Logind, p.Notify} {
+	for _, c := range []*dbus.Conn{p.Polkit, p.Logind} {
 		if c != nil {
 			c.Close()
 		}
 	}
 }
 
-// tpmError words a failure to open the device: the one fix is the
-// one-time system install, run with sudo, then a fresh login so the tss
-// group applies.
+// openParts opens the agent's outside things (openAgentParts, one per
+// build). A variable so the tests can see that a refusal comes before it.
+var openParts = openAgentParts
+
+// tpmError words a failure to open the device: the one fix is the system
+// install, which sets the device's group and the unit's.
 func tpmError(err error) error {
-	return fmt.Errorf("can't open %s: %v; run once, then log out and back in: sudo %s install --system", tpmDevice, err, cliPath())
+	return fmt.Errorf("can't open %s: %v; run: sudo %s install --system", tpmDevice, err, cliPath())
 }
 
-// cliPath is the nazar CLI installed next to this binary (the tarball and
-// install.sh put both in one folder), for the messages; "nazar" when this
-// binary's path cannot be read.
+// cliPath is the nazar CLI installed next to this binary (both are in
+// /usr/lib/nazar), for the messages; "nazar" when this binary's path
+// cannot be read.
 func cliPath() string {
 	exe, err := os.Executable()
 	if err != nil {
@@ -126,102 +189,263 @@ func cliPath() string {
 
 var logger = log.New(os.Stderr, "nazar-agent: ", log.LstdFlags)
 
-func main() { os.Exit(agentMain(os.Stderr)) }
+func main() { os.Exit(agentMain(os.Args[1:], os.Stderr)) }
 
-// agentMain is main as the tests call it: uid, home, the parts, then run
-// until a signal. Every refusal is one line on stderr and exit 1.
-func agentMain(stderr io.Writer) int {
-	uid := getuid()
-	if uid == 0 {
-		fmt.Fprintln(stderr, "nazar-agent:", errRoot)
+// servedUID reads the agent's one argument: a uid in plain digits.
+func servedUID(arg string) (int, bool) {
+	if arg == "" || len(arg) > 10 {
+		return 0, false
+	}
+	for _, c := range arg {
+		if c < '0' || c > '9' {
+			return 0, false
+		}
+	}
+	uid, err := strconv.ParseUint(arg, 10, 31)
+	return int(uid), err == nil
+}
+
+// agentMain is main as the tests call it. Every refusal is one line on
+// stderr and exit 1, and comes before anything outside the process is
+// opened.
+func agentMain(args []string, stderr io.Writer) int {
+	fail := func(err error) int {
+		fmt.Fprintln(stderr, "nazar-agent:", err)
 		return 1
+	}
+	if len(args) == 1 && args[0] == "session" {
+		return sessionMain(stderr)
+	}
+	if len(args) != 1 {
+		return fail(errors.New(usageLine))
+	}
+	uid, ok := servedUID(args[0])
+	if !ok {
+		return fail(errors.New(usageLine))
+	}
+	self := getuid()
+	switch {
+	case self == 0:
+		return fail(errRoot)
+	case uid == 0:
+		return fail(errors.New("refusing to serve uid 0: root has no agent"))
+	case uid == self:
+		return fail(fmt.Errorf("refusing to run as uid %d, the user it serves: the agent runs as the nazar system user, so that the user's programs can't read the vault (sudo nazar install --system)", uid))
 	}
 	home, err := lookupHome(uid)
 	if err != nil {
-		fmt.Fprintln(stderr, "nazar-agent:", err)
-		return 1
+		return fail(fmt.Errorf("refusing to serve uid %d: %v", uid, err))
 	}
-	p, err := openParts(home, uid)
+	if caps, err := effectiveCaps(); err != nil || caps&(1<<capSysPtrace) == 0 {
+		return fail(errors.New("refusing to start without CAP_SYS_PTRACE: the agent can't tell who calls it (nazar-agent@.service gives it; sudo nazar install --system)"))
+	}
+	sys := systemFor(uid)
+	p, err := openParts(sys, uid)
 	if err != nil {
-		fmt.Fprintln(stderr, "nazar-agent:", err)
-		return 1
+		return fail(err)
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
 	defer stop()
+	if stdinStops {
+		go func() {
+			io.Copy(io.Discard, os.Stdin)
+			stop()
+		}()
+	}
 	logger.SetOutput(stderr)
-	if err := run(ctx, home, uid, p, logger.Printf); err != nil {
-		fmt.Fprintln(stderr, "nazar-agent:", err)
-		return 1
+	if err := run(ctx, home, uid, sys, p, logger.Printf); err != nil {
+		return fail(err)
 	}
 	return 0
 }
 
-// loaderDir writes nazar run's loaders under ~/.nazar/loaders and returns
-// that folder by its real path (the daemon takes no path through a link).
-// "" when it can't: the daemon then refuses nazar run and nothing else.
-func loaderDir(home string, logf func(string, ...any)) string {
-	dir := layout.LoaderDir(home)
-	err := loaders.Install(dir)
-	if err == nil {
-		dir, err = filepath.EvalSymlinks(dir)
+// prepareState checks the folders install made for the served user and
+// makes the one that is the agent's alone: the vault, 0700. The config,
+// keys and log folders carry the user's group, which only root can give
+// them, so the agent never makes them.
+func prepareState(sys layout.System) error {
+	for _, dir := range []string{filepath.Dir(sys.ConfigFile()), sys.KeysDir(), filepath.Dir(sys.AuditLog()), sys.Run} {
+		fi, err := os.Lstat(dir)
+		if err == nil && !fi.IsDir() {
+			err = errors.New("not a folder")
+		}
+		if err != nil {
+			return fmt.Errorf("%s: %v; run: sudo %s install --system", dir, err, cliPath())
+		}
 	}
-	if err != nil {
-		logf("nazar run is off: its loaders can't be written: %v", err)
-		return ""
+	if err := os.Mkdir(sys.Vault(), 0o700); err != nil && !errors.Is(err, fs.ErrExist) {
+		return err
 	}
-	return dir
+	return nil
 }
 
-// run builds the platform and the daemon on p and serves until ctx ends,
-// then closes the platform (the TPM with it) and the buses. The vault is
-// the file vault under ~/.nazar/vault, the audit log the file under
-// ~/.nazar/log, and the control socket trusts the CLI `nazar install`
-// recorded (core/peertrust). For nazar run it gives the daemon the
-// platform's exec watch, the mount watch and the loaders it has just
-// written under ~/.nazar/loaders.
-func run(ctx context.Context, home string, uid int, p parts, logf func(string, ...any)) error {
+// purgeMigrated runs once after install migrated an old ~/.nazar (design
+// 15.8). Any program of the user could write that vault, so what it says
+// was approved is not believed: every item under config/ (the approved
+// config, the prompt record) and state/ (the app pins, the remembered
+// helpers) is deleted, and the marker after them. Keys and secrets stay.
+// The daemon then starts with nothing approved: every key is blocked until
+// one `nazar config apply`. An error stops the start.
+func purgeMigrated(sys layout.System, v platform.Vault, logf func(string, ...any)) error {
+	if _, err := os.Lstat(sys.Migrated()); err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil
+		}
+		return fmt.Errorf("migration: %w", err)
+	}
+	n := 0
+	for _, prefix := range []string{"config/", "state/"} {
+		names, err := v.List(prefix)
+		if err != nil {
+			return fmt.Errorf("migration: %w", err)
+		}
+		for _, name := range names {
+			if !strings.HasPrefix(name, prefix) {
+				continue
+			}
+			if err := v.Delete(name); err != nil && !errors.Is(err, platform.ErrNotFound) {
+				return fmt.Errorf("migration: %w", err)
+			}
+			n++
+		}
+	}
+	if err := os.Remove(sys.Migrated()); err != nil {
+		return fmt.Errorf("migration: %w", err)
+	}
+	logf("migration: dropped %d approved and remembered items of the old agent; every key is blocked until you run: nazar config apply", n)
+	return nil
+}
+
+// knownHostsCopy gives the daemon the known_hosts file to read at each
+// use. The agent can't read the user's home, so it asks the session helper
+// for the text (hosts), writes it 0600 in the run folder, replacing the
+// last copy whole, and returns that path. With no answer it returns a path
+// that does not exist, and the prompt names the host by its key's
+// fingerprint. The run folder is the agent's, so nobody else can put a
+// file at either path.
+func knownHostsCopy(sys layout.System, hosts func() ([]byte, bool), logf func(string, ...any)) func() string {
+	none := filepath.Join(sys.Run, "known_hosts.none")
+	return func() string {
+		data, ok := hosts()
+		if !ok {
+			return none
+		}
+		var rnd [8]byte
+		if _, err := rand.Read(rnd[:]); err != nil {
+			return none
+		}
+		tmp := filepath.Join(sys.Run, ".known_hosts.tmp-"+hex.EncodeToString(rnd[:]))
+		f, err := os.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL|syscall.O_NOFOLLOW, 0o600)
+		if err == nil {
+			_, err = f.Write(data)
+			if cerr := f.Close(); err == nil {
+				err = cerr
+			}
+			if err == nil {
+				err = os.Rename(tmp, sys.KnownHosts())
+			}
+			if err != nil {
+				os.Remove(tmp)
+			}
+		}
+		if err != nil {
+			logf("known_hosts: %v", err)
+			return none
+		}
+		return sys.KnownHosts()
+	}
+}
+
+// run builds the platform and the daemon on p and serves uid until ctx
+// ends, then closes the platform (the TPM with it) and the buses. The
+// vault is the file vault in the state folder, which only the agent's user
+// enters. The config file, the public keys and the log are in folders the
+// served user's group reads and only the agent writes. The control socket
+// trusts the CLI the system install recorded (core/peertrust), and the
+// session socket the helper it recorded. The dialog gate and the block
+// warning go to the helper, and the login gate to polkit for the served
+// user's display session. nazar run's loaders are install's, in root's lib
+// folder: the agent checks them and never writes them.
+func run(ctx context.Context, home string, uid int, sys layout.System, p parts, logf func(string, ...any)) error {
 	defer p.closeBuses()
-	if err := layout.Prepare(home); err != nil {
-		p.TPM.Close()
+	closeTPM := true
+	defer func() {
+		if closeTPM {
+			p.TPM.Close()
+		}
+	}()
+	if err := prepareState(sys); err != nil {
 		return err
 	}
-	v, err := vault.Open(layout.VaultDir(home))
+	v, err := vault.Open(sys.Vault())
 	if err != nil {
-		p.TPM.Close()
 		return err
 	}
+	if err := purgeMigrated(sys, v, logf); err != nil {
+		return err
+	}
+	record := trustDir(sys)
+	procs := procfs.NewFor(uid)
+
+	// The session helper's socket. A helper is taken only from the served
+	// user and only when it runs the recorded nazar-agent.
+	screen := sessionlink.NewServer(peertrust.HelperVerifier(record, procs, uid, logf))
+	sl, err := unixsock.ListenShared(sys.SessionSocket())
+	if err != nil {
+		return err
+	}
+	go screen.Serve(sl)
+	defer func() {
+		sl.Close()
+		screen.Close()
+	}()
+
 	plat, err := linux.New(linux.Options{
 		TPM:      p.TPM,
 		Vault:    v,
 		Polkit:   p.Polkit,
 		Logind:   p.Logind,
-		Notify:   p.Notify,
 		Subject:  p.Subject,
-		Dialog:   p.Dialog,
+		Screen:   screen,
 		DataDirs: p.DataDirs,
 		UID:      uid,
 	})
 	if err != nil {
-		p.TPM.Close()
 		return err
 	}
+	closeTPM = false
 	defer func() {
 		if err := plat.Close(); err != nil {
 			logf("close: %v", err)
 		}
 	}()
+	loaderDir, err := filepath.EvalSymlinks(sys.LoaderDir())
+	if err != nil {
+		logf("nazar run is off: no loaders in %s: %v", sys.LoaderDir(), err)
+		loaderDir = ""
+	}
 	d, err := daemon.New(daemon.Options{
-		Platform:  plat,
-		Vault:     v,
-		AuditSink: &audit.FileSink{Path: layout.AuditLog(home), MaxBytes: audit.DefaultFileMax},
-		Home:      home,
-		Logf:      logf,
-		VerifyCLI: peertrust.CLIVerifier(home, procfs.New(), uid, logf),
-		Pipes:     pipes.New(),
-		AWS:       p.AWS,
-		Exec:      plat,
-		Mounts:    mounts.New(),
-		LoaderDir: loaderDir(home, logf),
+		Platform:          plat,
+		Vault:             v,
+		AuditSink:         &audit.FileSink{Path: sys.AuditLog(), MaxBytes: audit.DefaultFileMax, Mode: 0o640},
+		Home:              home,
+		Logf:              logf,
+		VerifyCLI:         peertrust.CLIVerifier(record, procs, uid, logf),
+		Pipes:             pipes.New(),
+		AWS:               p.AWS,
+		Exec:              plat,
+		Mounts:            mounts.New(),
+		LoaderDir:         loaderDir,
+		UID:               uid,
+		SharedSockets:     true,
+		RunDir:            sys.Run,
+		ControlSocket:     sys.ControlSocket(),
+		AgentSocket:       sys.AgentSocket(),
+		ConfigPath:        sys.ConfigFile(),
+		PubKeyDir:         sys.KeysDir(),
+		ConfigFileMode:    0o640,
+		ConfigOverControl: true,
+		KnownHostsPath:    knownHostsCopy(sys, screen.KnownHosts, logf),
 	})
 	if err != nil {
 		return err
@@ -230,6 +454,6 @@ func run(ctx context.Context, home string, uid int, p parts, logf func(string, .
 	// macOS" 3): logind's Lock signal, a locked hint, or a lock state
 	// that became unknown.
 	plat.OnScreenLock(d.ScreenLocked)
-	logf("serving %s as uid %d", layout.Root(home), uid)
+	logf("serving uid %d: state %s, sockets %s", uid, sys.State, sys.Run)
 	return d.Run(ctx)
 }
