@@ -150,3 +150,28 @@ func TestSystemLayout(t *testing.T) {
 		t.Errorf("%s is longer than a socket path can be", p)
 	}
 }
+
+// The System type gives the same paths as the System functions, and the
+// rest of the layout from its three folders.
+func TestSystemFor(t *testing.T) {
+	s := SystemFor(1000)
+	for got, want := range map[string]string{
+		s.State:           SystemState(1000),
+		s.Run:             SystemRun(1000),
+		s.Lib:             SystemLib,
+		s.Vault():         SystemVault(1000),
+		s.ConfigFile():    SystemConfigFile(1000),
+		s.KeysDir():       SystemKeysDir(1000),
+		s.AuditLog():      SystemAuditLog(1000),
+		s.AgentSocket():   SystemAgentSocket(1000),
+		s.ControlSocket(): SystemControlSocket(1000),
+		s.SessionSocket(): SystemSessionSocket(1000),
+		s.Migrated():      "/var/lib/nazar/1000/migrated-v1",
+		s.KnownHosts():    "/run/nazar/1000/known_hosts",
+		s.LoaderDir():     "/usr/lib/nazar/loaders",
+	} {
+		if got != want {
+			t.Errorf("got %s, want %s", got, want)
+		}
+	}
+}

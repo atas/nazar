@@ -132,3 +132,46 @@ func SystemControlSocket(uid int) string { return filepath.Join(SystemRun(uid), 
 // SystemSessionSocket is /run/nazar/<uid>/session.sock, where the session
 // helper connects.
 func SystemSessionSocket(uid int) string { return filepath.Join(SystemRun(uid), "session.sock") }
+
+// System is the three folders of the Linux system layout for one user, and
+// the paths in them. SystemFor gives the real ones. The nazartest builds
+// name others, so a test never needs root's folders.
+type System struct {
+	State string // /var/lib/nazar/<uid>
+	Run   string // /run/nazar/<uid>
+	Lib   string // /usr/lib/nazar
+}
+
+// SystemFor is the system layout of the user with that uid.
+func SystemFor(uid int) System {
+	return System{State: SystemState(uid), Run: SystemRun(uid), Lib: SystemLib}
+}
+
+// Vault is the file vault's folder. Only the agent's user enters it.
+func (s System) Vault() string { return filepath.Join(s.State, "vault") }
+
+// ConfigFile is config.yaml.
+func (s System) ConfigFile() string { return filepath.Join(s.State, "config", "config.yaml") }
+
+// KeysDir holds the public keys and CA certificates.
+func (s System) KeysDir() string { return filepath.Join(s.State, "keys") }
+
+// AuditLog is the audit log.
+func (s System) AuditLog() string { return filepath.Join(s.State, "log", "audit.log") }
+
+// Migrated is the marker install leaves after it copied an old ~/.nazar
+// (design 15.8). The agent purges the approved state at its next start and
+// removes the marker.
+func (s System) Migrated() string { return filepath.Join(s.State, "migrated-v1") }
+
+// AgentSocket, ControlSocket and SessionSocket are the three sockets.
+func (s System) AgentSocket() string   { return filepath.Join(s.Run, "agent.sock") }
+func (s System) ControlSocket() string { return filepath.Join(s.Run, "control.sock") }
+func (s System) SessionSocket() string { return filepath.Join(s.Run, "session.sock") }
+
+// KnownHosts is the agent's copy of the user's ~/.ssh/known_hosts, which
+// the session helper hands over.
+func (s System) KnownHosts() string { return filepath.Join(s.Run, "known_hosts") }
+
+// LoaderDir holds nazar run's loaders. Install writes them, root owns them.
+func (s System) LoaderDir() string { return filepath.Join(s.Lib, "loaders") }
