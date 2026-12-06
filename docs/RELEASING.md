@@ -231,8 +231,9 @@ with the released CLI (spec 12).
 
    **Migration from 0.1.6.** On a machine with 0.1.6 installed, a key, a secret and a rule: the
    steps of [docs/CLI.md, Linux](CLI.md#linux), "Coming from 0.1.6". Check that the sudo line
-   refuses while the old agent runs; that it reports what it copied and that it took you out of
-   `tss`; that ssh is blocked before `nazar config apply` and works after it; that the secret
+   refuses while the old agent runs; that it reports what it copied, that it took you out of
+   `tss` and that it tells you to reboot (`systemd-run --user --pipe id -nG` still lists `tss`
+   before the reboot and not after it); that ssh is blocked before `nazar config apply` and works after it; that the secret
    reads; that `~/.nazar.v1` is the old folder.
 
    **Uninstall.**

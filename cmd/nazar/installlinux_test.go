@@ -1601,13 +1601,22 @@ func TestMigrationCopiesTheOldState(t *testing.T) {
 		t.Fatalf("gpasswd calls %q", gpasswd)
 	}
 	wantOut := "migrated 5 files from " + root + "\n" +
-		"  removed bob from the tss group: only the nazar user reaches the TPM now\n" +
+		"  removed bob from the tss group\n" +
+		"  reboot now: programs that are running, and your systemd user manager, which starts new ones, keep the tss group until then; with a copy of the old vault they can use the migrated keys with no prompt\n" +
 		"  every key is blocked until you run: nazar config apply\n" +
-		"  rotate the secrets that matter and make new keys for them: any program of yours could read the old vault\n" +
+		"  the migrated keys and secrets are the ones any program of yours could read and copy before: rotate the secrets that matter and make new keys\n" +
 		"  the audit log starts fresh\n" +
 		"next, as yourself: nazar install\n"
 	if !strings.HasSuffix(l.out.String(), wantOut) {
 		t.Fatalf("output:\n%s\nwant it to end:\n%s", l.out, wantOut)
+	}
+	// Leaving the group changes no running process, and the user's
+	// systemd manager outlives a logout. So install must not say the TPM
+	// is closed to the user's programs, and must not send them to a logout.
+	for _, claim := range []string{"only the nazar user", "reaches the TPM now", "log out"} {
+		if strings.Contains(l.out.String(), claim) {
+			t.Errorf("install says %q after taking bob out of tss:\n%s", claim, l.out)
+		}
 	}
 
 	// Once only: with a vault in the state, the home is not looked at

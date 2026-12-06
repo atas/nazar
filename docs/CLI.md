@@ -559,6 +559,7 @@ sudo "$(command -v nazar)" install --system           # copies ~/.nazar, takes y
 nazar install                                         # from Homebrew add --no-links
 nazar config apply                                    # every key is blocked until this
 rm -rf ~/.nazar.v1                                    # the old folder, once the new setup works
+sudo reboot                                           # only this takes tss from what already runs
 ```
 
 - The sudo line refuses while the old agent still answers.
@@ -566,8 +567,14 @@ rm -rf ~/.nazar.v1                                    # the old folder, once the
   config, the app pins or the log: any program of yours could have written them. So everything is
   blocked until `nazar config apply`, which shows every rule and pin and asks for your password.
   Read it.
-- It takes you out of the `tss` group. Programs that were already running keep the group until you
-  log out, so log out and back in once.
+- It takes you out of the `tss` group, and tells you to reboot. Do it. Programs that were already
+  running keep the group. Logging out is not enough: your systemd user manager keeps the group
+  while any session of yours is open (an ssh session, a second console) or lingering is on, and
+  every user service and `systemd-run --user` program it starts gets the group too. Until the
+  reboot such a program can still use the TPM.
+- The migrated keys are the old keys, the same TPM blobs. A program that copied the old vault and
+  still reaches the TPM uses them with no rule and no prompt. That ends at the reboot, for
+  everyone but root and members of `tss`.
 - `nazar install` moves the old folder to `~/.nazar.v1`. It still holds the old vault, which your
   programs can read: delete it.
 - Under the old agent any program running as you could read every secret and use every key.

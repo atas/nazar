@@ -251,12 +251,23 @@ type LinuxMigration struct {
 	Notes      []string `json:"notes"`
 }
 
-// migrationNotes are what the user must know after a migration.
+// migrationNotes are what the user must know after a migration. The
+// migrated keys are the old vault's own blobs, so a copy of that vault
+// still works on this TPM for whoever can reach it.
 var migrationNotes = []string{
 	"every key is blocked until you run: nazar config apply",
-	"rotate the secrets that matter and make new keys for them: any program of yours could read the old vault",
+	"the migrated keys and secrets are the ones any program of yours could read and copy before: rotate the secrets that matter and make new keys",
 	"the audit log starts fresh",
 }
+
+// tssRebootNote is the note of a migration that took the user out of tss.
+// Leaving the group changes no process that runs already. Logging out is
+// not enough either: the user's systemd manager keeps the groups it
+// started with while any session of the user is open or lingering is on,
+// and every user service and `systemd-run --user` program it starts later
+// gets them too. So the user is told to reboot, and nothing here says the
+// TPM is closed to them yet.
+const tssRebootNote = "reboot now: programs that are running, and your systemd user manager, which starts new ones, keep the tss group until then; with a copy of the old vault they can use the migrated keys with no prompt"
 
 // linuxInstallFlags are install's and uninstall's arguments on Linux.
 type linuxInstallFlags struct {
@@ -1053,7 +1064,7 @@ func (a *app) installSystem() int {
 				fmt.Fprintf(a.stdout, "  skipped %s\n", term(s))
 			}
 			if migrated.TSSRemoved {
-				fmt.Fprintf(a.stdout, "  removed %s from the tss group: only the %s user reaches the TPM now\n", term(who.name), agentUser)
+				fmt.Fprintf(a.stdout, "  removed %s from the tss group\n", term(who.name))
 			}
 			for _, n := range migrated.Notes {
 				fmt.Fprintf(a.stdout, "  %s\n", n)
@@ -1254,7 +1265,7 @@ func (m *migrator) folder(src *os.File, sub string, re *regexp.Regexp, dst *os.F
 // remembered state: any program of the user could have written those. A
 // run that stops halfway leaves no vault, so the next run migrates again.
 func (a *app) migrateOld(p *migrationPlan, who, nazar account, state *os.File) (*LinuxMigration, error) {
-	out := &LinuxMigration{From: p.from, Skipped: []string{}, Notes: migrationNotes}
+	out := &LinuxMigration{From: p.from, Skipped: []string{}, Notes: slices.Clone(migrationNotes)}
 	// The old install put the user in tss. Out again, before anything is
 	// copied, so a failure here is tried again by the next run.
 	if p.record {
@@ -1267,6 +1278,7 @@ func (a *app) migrateOld(p *migrationPlan, who, nazar account, state *os.File) (
 				return nil, fmt.Errorf("can't take %s out of the tss group, so nothing was migrated: %v", who.name, err)
 			}
 			out.TSSRemoved = true
+			out.Notes = slices.Insert(out.Notes, 0, tssRebootNote)
 		}
 	}
 	m := &migrator{a: a, uid: who.uid, from: p.from}

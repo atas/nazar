@@ -1620,17 +1620,25 @@ What install does about it:
   helpers and the prompt record. Any program could have written those. So every key, secret and
   CA is blocked until you run `nazar config apply` once, which shows every rule and pin and asks
   for your password. Read that prompt: `config.yaml` came from the old folder too.
-- It takes you out of `tss` when the old install's record is there, and says so. Programs that
-  were already running keep the group until you log out. Until then such a program can still use
-  the TPM, and with the blobs in the old folder it can still use the old keys. So log out and back
-  in once after a migration, and delete the old folder (below).
+- It takes you out of `tss` when the old install's record is there, says so, and tells you to
+  reboot. Leaving a group changes no process that runs already. Logging out is not enough either:
+  your systemd user manager keeps the groups it started with while any session of yours is open
+  (an ssh session, a second console, a login back within ten seconds) or lingering is on, and
+  every user service and `systemd-run --user` program it starts later gets `tss` too. Until the
+  reboot a program of yours can still use the TPM. Install does not claim otherwise, and it kills
+  nothing.
+- The migrated keys are the old keys: the vault is copied, so the blobs are the same. A program
+  that copied `~/.nazar/vault` before the migration and still reaches the TPM loads them and
+  signs with the keys nazar uses now, with no rule, no prompt and no log line. So reboot after a
+  migration, and delete the old folder (below).
 
 What it cannot undo:
 
 - **A secret stored under the old agent may have been read**, with no trace. Rotate the ones that
   matter.
-- **A copy of an old key blob still works** for anyone who later gets the TPM: root, a member of
-  `tss`, or whoever holds the machine (7.17). Make new keys for what matters and delete the old
+- **A copy of an old key blob still works** for anyone who reaches the TPM: before the reboot any
+  program of yours that kept `tss`, after it root, a member of `tss`, or whoever holds the machine
+  (7.17). The migrated keys are those blobs. Make new keys for what matters and delete the old
   ones.
 - **The two bytes of a key's record come as they were** (7.3). A program could have cleared
   `--always-ask` or `--only-when-unlocked` on a key before the migration. `nazar ssh-key list`

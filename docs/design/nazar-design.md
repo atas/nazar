@@ -2028,10 +2028,13 @@ below is the full list.
   program of yours could have written those. So after migration every key is blocked until you
   run `nazar config apply` once, which shows every rule and pin and asks for your password.
 - The audit log is not migrated. It could be written by any program.
-- You are removed from `tss` when the old install record is there, and install says so.
-  Programs that were already running keep the group until you log out. With the blobs in the old
-  folder they can still use the old keys until then, so the docs say to log out once and to delete
-  `~/.nazar.v1`.
+- You are removed from `tss` when the old install record is there, and install says so. It does
+  not say the TPM is closed to you yet. Programs that were already running keep the group. So
+  does your systemd user manager, which outlives a logout while any session of yours is open or
+  lingering is on, and gives the group to every program it starts later. The migrated keys are
+  the old vault's own blobs, so with a copy of that vault such a program still uses them with no
+  prompt. Install's first note after a removal is to reboot, and the docs say to reboot and to
+  delete `~/.nazar.v1`.
 - As built: migration runs only while the new state has no vault. It takes a file only when you
   own it and its name is one nazar gives (`<hex>.item`, `config.yaml`, `<name>.pub`, `<name>.crt`),
   at most 1 MiB each and 4096 files, and lists what it skipped. The vault is built under another
