@@ -163,8 +163,11 @@ func newLinuxInstall(t *testing.T) *linuxInstall {
 		l.owners = append(l.owners, ownerRec{fi, uid, gid})
 		return nil
 	}
-	h.a.oldAgentAnswers = func(sock string) bool {
-		l.probed = append(l.probed, sock)
+	h.a.oldAgentAnswers = func(old *os.File, uid int) bool {
+		if uid != l.uid {
+			t.Errorf("the old agent's socket is checked against uid %d, want the user's %d", uid, l.uid)
+		}
+		l.probed = append(l.probed, filepath.Join(old.Name(), "run", "control.sock"))
 		return l.oldAgent
 	}
 	return l

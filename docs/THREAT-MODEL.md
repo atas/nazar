@@ -1629,6 +1629,9 @@ cannot be trusted the way new state is.
 What install does about it:
 
 - It refuses while the old agent still answers, so the vault is not written while it is copied.
+  Root reaches that socket, `run/control.sock`, from the opened `~/.nazar` without following a
+  link, and only when it is a socket you own; a link there is not followed to another socket on
+  the machine, and counts as no old agent.
 - Root reads the old folder as data. It opens every folder and file without following links, and
   takes only regular files you own, with the names nazar gives its files, up to 1 MiB each and
   4096 files. It never writes into your home. It lists what it skipped.

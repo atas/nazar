@@ -10,7 +10,6 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
-	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -129,17 +128,6 @@ func runGetent(db, key string) (string, bool, error) {
 
 // chownFile gives an open file or folder to uid and gid.
 func chownFile(f *os.File, uid, gid int) error { return f.Chown(uid, gid) }
-
-// socketAnswers says whether something accepts a connection on the socket
-// at path. It sends nothing.
-func socketAnswers(path string) bool {
-	c, err := net.DialTimeout("unix", path, 2*time.Second)
-	if err != nil {
-		return false
-	}
-	c.Close()
-	return true
-}
 
 // account is one entry of the passwd database.
 type account struct {
@@ -1155,7 +1143,9 @@ type migrationPlan struct {
 // 15.8): ~/.nazar with that install's record or a real vault folder, while
 // the new state has no vault yet. It opens the home and ~/.nazar without
 // following a link and writes nothing. An old agent that still answers is
-// a refusal: it would go on writing the vault being copied.
+// a refusal: it would go on writing the vault being copied. Its socket is
+// reached from the open ~/.nazar, never by a path of the user's that root
+// would follow (socketAnswers).
 func (a *app) planMigration(who account, sys layout.System) (*migrationPlan, error) {
 	if _, err := os.Lstat(sys.Vault()); !errors.Is(err, fs.ErrNotExist) {
 		return nil, err
@@ -1177,7 +1167,7 @@ func (a *app) planMigration(who account, sys layout.System) (*migrationPlan, err
 		return nil, nil
 	}
 	from := layout.Root(who.home)
-	if a.oldAgentAnswers(layout.ControlSocket(who.home)) {
+	if a.oldAgentAnswers(src, who.uid) {
 		src.Close()
 		return nil, control.NewProblem(control.CodeError, "install --system: the old agent still runs for %s; stop the old agent first: systemctl --user disable --now %s", who.name, oldAgentService)
 	}

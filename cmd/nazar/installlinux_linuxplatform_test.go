@@ -61,21 +61,30 @@ func TestSocketAnswers(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer os.RemoveAll(dir)
-	sock := filepath.Join(dir, "control.sock")
-	if socketAnswers(sock) {
+	// The socket is run/control.sock under the open folder, and the user's.
+	if err := os.Mkdir(filepath.Join(dir, "run"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	old, err := openDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer old.Close()
+	sock := filepath.Join(dir, "run", "control.sock")
+	if socketAnswers(old, os.Getuid()) {
 		t.Fatal("a socket that is not there answers")
 	}
 	l, err := net.Listen("unix", sock)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !socketAnswers(sock) {
+	if !socketAnswers(old, os.Getuid()) {
 		t.Fatal("a listening socket does not answer")
 	}
 	// The agent stopped and left its socket file behind: nothing answers.
 	l.(*net.UnixListener).SetUnlinkOnClose(false)
 	l.Close()
-	if socketAnswers(sock) {
+	if socketAnswers(old, os.Getuid()) {
 		t.Fatal("a socket nobody listens on answers")
 	}
 }

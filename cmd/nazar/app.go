@@ -86,7 +86,8 @@ type app struct {
 	// absolute path (install --system); getent reads one entry of the
 	// passwd or group database; chown gives an open file or folder to a
 	// uid and gid; oldAgentAnswers says whether the per-user agent of the
-	// old install still accepts a connection on its control socket; euid
+	// old install still accepts a connection on its control socket, under
+	// the open ~/.nazar of the user with that uid (socketAnswers); euid
 	// is the effective user ID. sysRoot is the root install --system
 	// writes under: "" in production, a temporary folder in tests.
 	systemctl       func(args ...string) error
@@ -94,7 +95,7 @@ type app struct {
 	sysCommand      func(argv0 string, args ...string) error
 	getent          func(db, key string) (line string, found bool, err error)
 	chown           func(f *os.File, uid, gid int) error
-	oldAgentAnswers func(socket string) bool
+	oldAgentAnswers func(old *os.File, uid int) bool
 	sysRoot         string
 	euid            func() int
 	// openUI opens the app Launch Services has for a bundle id and
