@@ -680,6 +680,10 @@ func (r *Resolver) PinAbove(path string) ([]File, error) {
 // For another user (Resolver.UID) only the parent's owner and mode can be
 // read, so the answer leans to movable: it is not only when the parent is
 // someone else's and neither its group nor others can write it.
+// A POSIX ACL needs no reading of its own on Linux: a named user or group
+// writes only through the ACL's mask, and the kernel keeps the mask in the
+// mode's group bits (acl(5)), so the group bit answers for every named
+// entry (TestNamedACLWriteShowsInTheMode).
 func (r *Resolver) movable(dir string) bool {
 	parent := filepath.Dir(dir)
 	var st unix.Stat_t
