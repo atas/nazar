@@ -1836,7 +1836,10 @@ below is the full list.
   entry, or without `CAP_SYS_PTRACE` in its effective set.
 - The unit: `User=nazar`, `Group=nazar`, `SupplementaryGroups=tss`,
   `AmbientCapabilities=CAP_SYS_PTRACE`, `CapabilityBoundingSet=CAP_SYS_PTRACE`,
-  `NoNewPrivileges=yes`, `LimitCORE=0`, `UMask=0027`, `RuntimeDirectory=nazar/%i`,
+  `NoNewPrivileges=yes`, `LimitCORE=0`, `SystemCallFilter=~ptrace process_vm_writev`,
+  `SystemCallArchitectures=native`, `RestrictNamespaces=yes`, `LockPersonality=yes`,
+  `RestrictSUIDSGID=yes`, `RestrictRealtime=yes` (seccomp filters only: none makes a mount
+  namespace), `UMask=0027`, `RuntimeDirectory=nazar/%i`,
   `RuntimeDirectoryMode=0711`, `Restart=on-failure`, `RestartSec=2`, `After=dbus.socket`,
   `WantedBy=multi-user.target`.
 - The helper's unit: `ExecStart=/usr/lib/nazar/nazar-agent session`,

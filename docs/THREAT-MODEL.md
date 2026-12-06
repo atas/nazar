@@ -1587,15 +1587,25 @@ The agent is another user than its callers, so it needs a capability to read the
 the program file, the folder, the namespaces, the memory map, `fdinfo`, and the environment through
 `process_vm_readv`. It holds `CAP_SYS_PTRACE` for that and no other capability. The unit sets the
 bounding set to that one capability and `NoNewPrivileges`, and the agent refuses to start as root.
+The unit also filters system calls: `SystemCallFilter=~ptrace process_vm_writev` kills the agent if
+it ever calls either (reading with `process_vm_readv` stays allowed),
+`SystemCallArchitectures=native`, `RestrictNamespaces=yes`, `LockPersonality=yes`,
+`RestrictSUIDSGID=yes` and `RestrictRealtime=yes`. All six are seccomp filters and none gives the
+service a mount namespace, which `nazar run` could not work with. A test holds the unit to its keys
+and the sources to never naming `ptrace` or `process_vm_writev`.
 Verified in the test container: the running agent has that capability and nothing else in any set
-(`TestRunningAgentHasOneCapability`). Not run: that the unit gives exactly this (7.6).
+(`TestRunningAgentHasOneCapability`). Not run: that the unit gives exactly this, and the filters,
+which only systemd applies (7.6).
 
 What that costs:
 
 - **`CAP_SYS_PTRACE` is close to root.** A process that holds it can trace and write the memory of
   any process on the machine that is not protected from it, root's included. The agent never calls
-  `ptrace`. A bug that let an attacker run code in the agent would be a route to root. Before this
-  change such a bug gave the attacker your account, which they had already.
+  `ptrace`, and the unit's filter kills it if it calls `ptrace` or `process_vm_writev`. That
+  closes those two calls and not the capability: code running in the agent could still open
+  another process's `/proc/<pid>/mem` for writing, which no system call filter tells apart from
+  any other open. So a bug that let an attacker run code in the agent would still be a route to
+  root. Before this change such a bug gave the attacker your account, which they had already.
 - **The agent talks to code it does not trust.** It reads requests from any program of yours on
   three sockets, text from the session helper, and `/proc` files whose content other processes
   choose (command lines, environments). All of that is parsed by a process with the capability,

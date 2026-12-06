@@ -2,7 +2,10 @@ package linuxfiles
 
 import (
 	"encoding/xml"
+	"io/fs"
 	"os"
+	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -42,6 +45,13 @@ func unitKeys(t *testing.T, data []byte) []string {
 // would give /var/lib/nazar/<uid> to nazar:nazar at every start and take the
 // user's group off it. A second capability would be more privilege than the
 // agent needs. A new key is added here only with that in mind.
+//
+// The hardening keys are the ones systemd makes from a system call filter
+// alone (seccomp), with no namespace: the agent holds CAP_SYS_PTRACE, and
+// with these a bug in it can't call ptrace or process_vm_writev (it reads
+// with process_vm_readv, which stays allowed: TestAgentNeverCallsPtrace),
+// run a 32-bit system call the filter was not written for, or make a
+// namespace.
 func TestAgentUnitHasExactlyItsKeys(t *testing.T) {
 	want := []string{
 		"Unit.Description=nazar agent for uid %i (SSH keys, secrets and credentials in the TPM)",
@@ -54,6 +64,12 @@ func TestAgentUnitHasExactlyItsKeys(t *testing.T) {
 		"Service.CapabilityBoundingSet=CAP_SYS_PTRACE",
 		"Service.NoNewPrivileges=yes",
 		"Service.LimitCORE=0",
+		"Service.SystemCallFilter=~ptrace process_vm_writev",
+		"Service.SystemCallArchitectures=native",
+		"Service.RestrictNamespaces=yes",
+		"Service.LockPersonality=yes",
+		"Service.RestrictSUIDSGID=yes",
+		"Service.RestrictRealtime=yes",
 		"Service.UMask=0027",
 		"Service.RuntimeDirectory=nazar/%i",
 		"Service.RuntimeDirectoryMode=0711",
@@ -67,7 +83,9 @@ func TestAgentUnitHasExactlyItsKeys(t *testing.T) {
 	}
 	// Named one by one as well, so the reason is in the failure.
 	for _, key := range []string{"ProtectSystem", "ProtectHome", "PrivateTmp", "PrivateDevices", "PrivateMounts", "ReadOnlyPaths", "ReadWritePaths",
-		"InaccessiblePaths", "BindPaths", "BindReadOnlyPaths", "TemporaryFileSystem", "RootDirectory", "RootImage", "MountAPIVFS", "StateDirectory"} {
+		"InaccessiblePaths", "BindPaths", "BindReadOnlyPaths", "TemporaryFileSystem", "RootDirectory", "RootImage", "MountAPIVFS", "StateDirectory",
+		"ProtectKernelTunables", "ProtectKernelModules", "ProtectKernelLogs", "ProtectControlGroups", "ProtectProc", "ProtectClock", "ProtectHostname",
+		"PrivateUsers", "PrivateNetwork", "PrivateIPC", "PrivatePIDs", "DynamicUser"} {
 		if strings.Contains(string(AgentUnit), "\n"+key+"=") {
 			t.Errorf("the agent's unit sets %s: nazar run compares mount namespaces, and StateDirectory would re-own the state folder", key)
 		}
@@ -77,6 +95,48 @@ func TestAgentUnitHasExactlyItsKeys(t *testing.T) {
 	}
 	if strings.Contains(string(AgentUnit), "User=root") {
 		t.Error("the agent's unit runs as root")
+	}
+}
+
+// The unit's filter kills the agent at a ptrace or process_vm_writev call,
+// so no source of the agent, the CLI or the core may make one: neither
+// through a wrapper nor by number, and no child is started traced. Reading
+// (process_vm_readv) is what the agent does and what the filter leaves.
+func TestAgentNeverCallsPtrace(t *testing.T) {
+	filter := ""
+	for _, k := range unitKeys(t, AgentUnit) {
+		if v, ok := strings.CutPrefix(k, "Service.SystemCallFilter="); ok {
+			filter = v
+		}
+	}
+	if filter != "~ptrace process_vm_writev" {
+		t.Fatalf("SystemCallFilter=%q: a deny-list of ptrace and process_vm_writev, and nothing the agent calls", filter)
+	}
+	if strings.Contains(filter, "readv") || strings.Contains(filter, "@") {
+		t.Fatalf("SystemCallFilter=%q denies process_vm_readv or a whole group", filter)
+	}
+	// Whole words: CAP_SYS_PTRACE and capSysPtrace name the capability.
+	banned := regexp.MustCompile(`\b(Ptrace\w*|ProcessVMWritev|SYS_PTRACE|SYS_PROCESS_VM_WRITEV)\b`)
+	for _, root := range []string{"../../core", "../../cmd", "../../bridge", "../../internal"} {
+		err := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
+			if err != nil || d.IsDir() || !strings.HasSuffix(path, ".go") || strings.HasSuffix(path, "_test.go") {
+				return err
+			}
+			data, err := os.ReadFile(path)
+			if err != nil {
+				return err
+			}
+			for n, line := range strings.Split(string(data), "\n") {
+				code, _, _ := strings.Cut(line, "//")
+				if b := banned.FindString(code); b != "" {
+					t.Errorf("%s:%d names %s: the agent's unit kills a process that calls ptrace or process_vm_writev", path, n+1, b)
+				}
+			}
+			return nil
+		})
+		if err != nil && !os.IsNotExist(err) {
+			t.Fatal(err)
+		}
 	}
 }
 

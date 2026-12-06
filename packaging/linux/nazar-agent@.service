@@ -2,6 +2,10 @@
 # No option here may give the service its own mount namespace
 # (ProtectSystem, PrivateTmp and the like): nazar run compares a program's
 # mount namespace with the agent's. A test holds this file to its keys.
+# The last six options are system call filters (seccomp) and make no
+# namespace. The agent reads other processes with process_vm_readv and
+# /proc; it never calls ptrace or process_vm_writev, and is killed if it
+# does.
 [Unit]
 Description=nazar agent for uid %i (SSH keys, secrets and credentials in the TPM)
 After=dbus.socket
@@ -15,6 +19,12 @@ AmbientCapabilities=CAP_SYS_PTRACE
 CapabilityBoundingSet=CAP_SYS_PTRACE
 NoNewPrivileges=yes
 LimitCORE=0
+SystemCallFilter=~ptrace process_vm_writev
+SystemCallArchitectures=native
+RestrictNamespaces=yes
+LockPersonality=yes
+RestrictSUIDSGID=yes
+RestrictRealtime=yes
 UMask=0027
 RuntimeDirectory=nazar/%i
 RuntimeDirectoryMode=0711
