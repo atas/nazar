@@ -1040,8 +1040,8 @@ and can read when it is a secret.
 What holds:
 
 - **The vault and the TPM are closed to your own programs.** The vault is the `nazar` user's alone
-  (mode 0700), and no person is in the `tss` group that has `/dev/tpmrm0` (7.2). Root reads
-  everything (7.17).
+  (mode 0700), and install puts no person in the `tss` group that has `/dev/tpmrm0`; it warns
+  when someone is there already (7.2). Root reads everything (7.17).
 - **A key can't be copied off the machine.** It is made inside the TPM (`fixedTPM`, `fixedParent`,
   `sensitiveDataOrigin`) and only its TPM-wrapped blob is stored. It does not need you, though:
   whoever holds the machine can use every key from another OS booted on it, unless the disk is
@@ -1087,8 +1087,12 @@ That is closed:
 - **The vault is that user's alone.** It is `/var/lib/nazar/<uid>/vault`, mode 0700, owned by
   `nazar`. It holds the key blobs, the sealed secrets, the CAs, the approved config and the pins.
   Your programs cannot list it or open an item.
-- **No person is in `tss`.** The udev rule gives `/dev/tpmrm0` to the group `tss`, and only the
-  `nazar` user is put in it, by the unit. Install adds nobody to a group.
+- **nazar puts no person in `tss`.** The udev rule gives `/dev/tpmrm0` to the group `tss`, and
+  only the `nazar` user is put in it, by the unit. Install adds nobody to a group. It does not
+  empty the group either: on every run `install --system` reads the group's members and prints a
+  warning naming everyone but `nazar`, because any program of theirs can reach the TPM, clearing
+  it included (7.16). It still installs; taking them out is yours to do (`sudo gpasswd -d <name>
+  tss`). Someone whose primary group is `tss` is not in that list and is not named.
 - **The programs, units and loaders are root's.** The two programs, `nazar run`'s loaders and the
   install record are in `/usr/lib/nazar`. The units are in `/etc/systemd`. A program running as
   you can replace none of them.
@@ -1517,7 +1521,7 @@ file rotates at 10 MB with one older file kept.
   with a udev rule, makes the group when it is missing, and adds nobody to it. The agent's unit
   puts the `nazar` user in it. When install migrates a per-user install it takes that person out
   of `tss` and says so (7.20). It removes nobody else: a person an administrator or another
-  program put in `tss` stays there.
+  program put in `tss` stays there, and every `install --system` warns and names them (7.2).
 - **Root and every member of `tss` can clear the TPM.** The resource manager passes on every TPM
   command, not only nazar's. With the lockout authorization empty, as it ships on most machines,
   `TPM2_Clear` wipes the storage hierarchy: every user's nazar keys, secrets and CAs, and anything

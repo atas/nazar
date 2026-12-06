@@ -2093,3 +2093,53 @@ func TestPasswdAndGroupEntries(t *testing.T) {
 		t.Fatal("a missing group was found")
 	}
 }
+
+// install --system looks at who is in tss on every run, not only when it
+// migrates: a fresh install on a machine where people are in the group
+// (nazar 0.1.6 for another user, an administrator, other TPM software)
+// warns and names them, since any program of theirs can reach the TPM. It
+// installs all the same and takes nobody out. The nazar user itself, and an
+// empty group, are no warning.
+func TestInstallSystemWarnsOfTSSMembers(t *testing.T) {
+	const tail = " in the tss group: any program of theirs can reach the TPM, including clearing it, which loses every key and secret; take out whoever has no need with: sudo gpasswd -d <name> tss"
+	for _, c := range []struct {
+		group, want string
+	}{
+		{"tss:x:106:alice,bob", "alice, bob are" + tail},
+		{"tss:x:106:nazar,alice", "alice is" + tail},
+		{"tss:x:106:ev\x1b[2Jil", `"ev\x1b[2Jil" is` + tail},
+		{"tss:x:106:nazar", ""},
+		{"tss:x:106:", ""},
+	} {
+		l := newLinuxInstall(t)
+		l.db["group:tss"] = c.group
+		l.systemInstall()
+		line := "warning: " + c.want + "\nnext, as yourself: nazar install\n"
+		if c.want == "" {
+			if strings.Contains(l.out.String(), "warning") {
+				t.Errorf("%s: install warns:\n%s", c.group, l.out)
+			}
+		} else if !strings.HasSuffix(l.out.String(), line) {
+			t.Errorf("%s: output:\n%s\nwant it to end:\n%s", c.group, l.out, line)
+		}
+		if l.db["group:tss"] != c.group {
+			t.Errorf("%s: the group is now %q; a fresh install takes nobody out", c.group, l.db["group:tss"])
+		}
+		for _, call := range l.sys {
+			if strings.Contains(call, "gpasswd") {
+				t.Errorf("%s: ran %q", c.group, call)
+			}
+		}
+
+		l = newLinuxInstall(t)
+		l.db["group:tss"] = c.group
+		l.a.euid = func() int { return 0 }
+		if code := l.run("--json", "install", "--system"); code != 0 {
+			t.Fatalf("%s: exit %d %s", c.group, code, l.errb)
+		}
+		var out SystemInstallation
+		if err := json.Unmarshal(l.out.Bytes(), &out); err != nil || out.Warning != c.want {
+			t.Errorf("%s: --json warning %q, %v; want %q", c.group, out.Warning, err, c.want)
+		}
+	}
+}

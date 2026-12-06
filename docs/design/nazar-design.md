@@ -1886,6 +1886,8 @@ below is the full list.
   (`IdentityAgent ~/.nazar/run/agent.sock`, `IdentityFile ~/.nazar/keys/<name>.pub`). The CLI never
   uses them: it goes to `/run/nazar/<uid>` and `/var/lib/nazar/<uid>` by its own uid.
 - You are not put in `tss`. The human user has no access to `/dev/tpmrm0` and none to the vault.
+  Whoever is in `tss` already stays there: `install --system` warns and names them, and does not
+  refuse.
 - `ssh_agent.socket` can't be set on Linux: the agent would bind where a config told it to. Any
   value but the default is a config error.
 

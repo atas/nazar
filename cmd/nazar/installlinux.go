@@ -233,12 +233,14 @@ type SystemInstallation struct {
 	State string `json:"state,omitempty"`
 	Unit  string `json:"unit,omitempty"`
 	// Files are the files written, or removed by uninstall, outside Lib.
-	Files       []string        `json:"files"`
-	Links       []string        `json:"links"`
-	Migration   *LinuxMigration `json:"migration,omitempty"`
-	Next        string          `json:"next,omitempty"`
-	Kept        []string        `json:"kept,omitempty"`
-	Uninstalled bool            `json:"uninstalled"`
+	Files     []string        `json:"files"`
+	Links     []string        `json:"links"`
+	Migration *LinuxMigration `json:"migration,omitempty"`
+	// Warning: who else is in the tss group (tssWarning).
+	Warning     string   `json:"warning,omitempty"`
+	Next        string   `json:"next,omitempty"`
+	Kept        []string `json:"kept,omitempty"`
+	Uninstalled bool     `json:"uninstalled"`
 }
 
 // LinuxMigration is what install --system took from an old ~/.nazar.
@@ -268,6 +270,32 @@ var migrationNotes = []string{
 // gets them too. So the user is told to reboot, and nothing here says the
 // TPM is closed to them yet.
 const tssRebootNote = "reboot now: programs that are running, and your systemd user manager, which starts new ones, keep the tss group until then; with a copy of the old vault they can use the migrated keys with no prompt"
+
+// tssWarning is install --system's warning when the tss group lists
+// members other than the agent's user, or "". Install puts nobody in tss
+// and takes out only the person whose old install it migrates, so anyone
+// an administrator, another program or nazar 0.1.6 (for another user) put
+// there is still in it. It is a warning and not a refusal: other TPM
+// software has its reasons, and the keys stay closed to them (the vault is
+// not theirs to read). Names come from the group database and are quoted
+// when they are not plain.
+func tssWarning(members []string) string {
+	var others []string
+	for _, m := range members {
+		if m != agentUser {
+			others = append(others, term(m))
+		}
+	}
+	if len(others) == 0 {
+		return ""
+	}
+	verb := "is"
+	if len(others) > 1 {
+		verb = "are"
+	}
+	return fmt.Sprintf("%s %s in the tss group: any program of theirs can reach the TPM, including clearing it, which loses every key and secret; take out whoever has no need with: sudo gpasswd -d <name> tss",
+		strings.Join(others, ", "), verb)
+}
 
 // linuxInstallFlags are install's and uninstall's arguments on Linux.
 type linuxInstallFlags struct {
@@ -1038,6 +1066,13 @@ func (a *app) installSystem() int {
 		}
 	}
 
+	// Who else is in tss, after the migration took this person out.
+	tssMembers, _, err := a.groupMembers("tss")
+	if err != nil {
+		return fail(err)
+	}
+	warning := tssWarning(tssMembers)
+
 	// 6. The agents: every instance runs the new program, and this
 	// person's is enabled and started.
 	unit := agentInstance(who.uid)
@@ -1052,7 +1087,7 @@ func (a *app) installSystem() int {
 		}
 	}
 	const next = "next, as yourself: nazar install"
-	out := SystemInstallation{TypeMeta: control.Meta("SystemInstallation"), Lib: sys.Lib, State: sys.State, Unit: unit, Files: files, Links: links, Migration: migrated, Next: next}
+	out := SystemInstallation{TypeMeta: control.Meta("SystemInstallation"), Lib: sys.Lib, State: sys.State, Unit: unit, Files: files, Links: links, Migration: migrated, Warning: warning, Next: next}
 	return a.emit(out, func() {
 		fmt.Fprintf(a.stdout, "installed nazar in %s\n", term(sys.Lib))
 		fmt.Fprintf(a.stdout, "  agent %s, running as the %s user\n", term(unit), agentUser)
@@ -1069,6 +1104,9 @@ func (a *app) installSystem() int {
 			for _, n := range migrated.Notes {
 				fmt.Fprintf(a.stdout, "  %s\n", n)
 			}
+		}
+		if warning != "" {
+			fmt.Fprintf(a.stdout, "warning: %s\n", warning)
 		}
 		fmt.Fprintln(a.stdout, next)
 	})

@@ -518,7 +518,8 @@ You do not log out: install adds you to no group.
 - writes the agent's unit `nazar-agent@.service`, the session helper's user unit
   `nazar-session.service` and its autostart entry, the polkit action `dev.nazar.authenticate`
   (its only owner is the `nazar` user) and the udev rule that gives `/dev/tpmrm0` to the group
-  `tss`; it makes that group when missing and puts nobody in it;
+  `tss`; it makes that group when missing and puts nobody in it, and warns, naming them, when
+  other people are in it already (any program of theirs can reach the TPM, clearing it included);
 - makes your state folder `/var/lib/nazar/<uid>`;
 - copies an older install's `~/.nazar` into it (see Coming from 0.1.6);
 - restarts every user's agent and enables and starts yours, `nazar-agent@<uid>.service`. The agent
