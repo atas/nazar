@@ -652,7 +652,9 @@ check` refuses them.
 
 Entries come from `/usr/local/share/applications` and `/usr/share/applications`, the first folder
 winning. Your own entries in `~/.local/share/applications` do not count: a program running as you
-could write one. A process is the app when the file it was started from is the file the entry
+could write one. A system entry counts only while root owns its file and every folder above it and
+nobody else can write them, so an entry under a `/usr/local` that you own, or that a group can
+write, is no app. A process is the app when the file it was started from is the file the entry
 runs.
 
 - **After an app update** the file is new and the pin is the old hash, so the rule matches nothing:

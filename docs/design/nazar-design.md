@@ -1921,8 +1921,9 @@ below is the full list.
     process running as `nazar` can read the vault whatever its program is. The session helper
     checks the listener the same way.
 - App identity: desktop entries are read from `/usr/local/share/applications` and
-  `/usr/share/applications` only. Your own entries no longer count, so a program can no longer
-  register an id for itself (7.15).
+  `/usr/share/applications` only, and an entry counts only while root owns its file and every
+  folder above it and no group or other user can write them. Your own entries no longer count, so
+  a program can no longer register an id for itself (7.15).
 
 ### 15.4 How each gate reaches your screen
 

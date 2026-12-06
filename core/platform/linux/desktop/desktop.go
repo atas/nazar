@@ -69,6 +69,10 @@
 //     user cannot register an id for itself or take a system program's
 //     identity under a lower id (design 15.3). A Flatpak installed for one
 //     user exports under the home too, and is not looked at either.
+//   - A system entry counts only while root owns its file and every folder
+//     above it and nobody else can write them (ownerCheck). /usr/local is
+//     a person's own on some machines and group-writable on others; an
+//     entry there is then no app, and it hides no entry of /usr/share.
 package desktop
 
 import (
@@ -98,8 +102,8 @@ const rescanEvery = 2 * time.Second
 // Index is the desktop entries of a set of data dirs, read once and read
 // again when anything the scan looked at changes (an applications folder,
 // a subfolder, a desktop file, a program an entry names or a folder a bare
-// name is looked for in: its mtime, size or inode), checked at most every
-// rescanEvery. The zero value is not usable: NewIndex.
+// name is looked for in: its mtime, change time, size or inode), checked at
+// most every rescanEvery. The zero value is not usable: NewIndex.
 type Index struct {
 	dirs  []string
 	procs *procfs.Procs
@@ -108,6 +112,12 @@ type Index struct {
 	exports []string
 	// uid is the user whose processes Apps lists: the one the agent serves.
 	uid int
+	// owner is the uid that must own every desktop file and every folder
+	// above it, with nobody else able to write them (ownerCheck): root.
+	// Folders above top are not checked; "" checks up to the root. Tests
+	// set both, and AnyOwner turns the check off.
+	owner int
+	top   string
 	// now is the clock the rescan interval is measured by; serverExes and
 	// bins are the fixed tables of entry.go. Tests set them.
 	now        func() time.Time
@@ -130,6 +140,7 @@ type Index struct {
 // desktop file under it.
 type fileState struct {
 	mtime int64 // UnixNano
+	ctime int64 // UnixNano: a chown or chmod changes it and nothing else here
 	size  int64
 	ino   uint64
 }
@@ -149,7 +160,8 @@ type app struct {
 // NewIndex returns an Index over the applications folders of dataDirs, in
 // order of precedence, that reads processes through procs. uid is the user
 // the agent serves, whose processes Apps lists; it need not be the agent's
-// own.
+// own. An entry counts only when root owns its file and every folder above
+// it and nobody else can write them (ownerCheck).
 func NewIndex(dataDirs []string, procs *procfs.Procs, uid int) *Index {
 	return &Index{
 		dirs:       append([]string(nil), dataDirs...),
@@ -163,13 +175,72 @@ func NewIndex(dataDirs []string, procs *procfs.Procs, uid int) *Index {
 }
 
 // DefaultDataDirs are the data dirs whose applications folders hold the
-// desktop entries that count: the system's, which only root writes. The
-// user's own folder (~/.local/share) is left out, so the user's entries
+// desktop entries that count: the system's, which only root should write.
+// The index checks that (ownerCheck): /usr/local is the user's own on some
+// machines (a chown for npm or pip) and group-writable on others (Debian's
+// staff). The user's own folder (~/.local/share) is left out, so the user's entries
 // are no apps (design 15.3). The list is fixed: $XDG_DATA_DIRS is the
 // agent's own environment, which anything that starts the agent could set
 // to a folder of its own entries.
 func DefaultDataDirs() []string {
 	return []string{"/usr/local/share", "/usr/share"}
+}
+
+// anyOwner as an Index's owner: no owner or mode is checked.
+const anyOwner = -1
+
+// AnyOwner makes the index read its entries whoever owns them. It is for
+// tests and the nazartest build, whose entries are in a folder of the test
+// user's; nothing in a release build calls it.
+func (x *Index) AnyOwner() { x.owner = anyOwner }
+
+// ownerCheck is one scan's check that only the owner can change what a
+// path names: the file or folder and every folder above it belong to the
+// owner and are not writable by group or others, the way peertrust.Read
+// holds the install record. A link must be the owner's, in such a folder,
+// and what it leads to is held to the same. Without this a desktop file
+// in a /usr/local that a person owns, or that a group can write, would
+// give a program of theirs any app's id. POSIX ACLs are not read. Every
+// path looked at is noted in st, so a later chown or chmod is seen.
+type ownerCheck struct {
+	owner int
+	top   string
+	st    scanState
+	memo  map[string]bool
+}
+
+func (c *ownerCheck) ok(path string) bool {
+	if c.owner == anyOwner || path == c.top {
+		return true
+	}
+	if v, done := c.memo[path]; done {
+		return v
+	}
+	v := c.check(path)
+	c.memo[path] = v
+	return v
+}
+
+func (c *ownerCheck) check(path string) bool {
+	c.st.note(path)
+	fi, err := os.Lstat(path)
+	if err != nil {
+		return false
+	}
+	sys, isStat := fi.Sys().(*syscall.Stat_t)
+	if !isStat || int(sys.Uid) != c.owner {
+		return false
+	}
+	if parent := filepath.Dir(path); parent != path && !c.ok(parent) {
+		return false
+	}
+	if fi.Mode()&fs.ModeSymlink != 0 {
+		// A link's own mode means nothing. The resolved path has no
+		// link in it, so this ends.
+		target, err := filepath.EvalSymlinks(path)
+		return err == nil && c.ok(target)
+	}
+	return fi.Mode().Perm()&0o022 == 0
 }
 
 // exportDirs are the data dirs Flatpak and Snap export their apps'
@@ -380,6 +451,7 @@ func statState(path string) fileState {
 	fst := fileState{mtime: st.ModTime().UnixNano(), size: st.Size()}
 	if sys, ok := st.Sys().(*syscall.Stat_t); ok {
 		fst.ino = sys.Ino
+		fst.ctime = sys.Ctim.Nano()
 	}
 	return fst
 }
@@ -415,7 +487,10 @@ func (x *Index) folders() []string {
 // folder is that folder's, whatever it says: a hidden entry in the user's
 // folder removes the system's app, as the desktop does. The Flatpak and
 // Snap export folders come last and only fill noApp: an id first found
-// there is a Flatpak's or a Snap's, whatever its entry says.
+// there is a Flatpak's or a Snap's, whatever its entry says. A desktop
+// file that others than the owner can change (ownerCheck) is not read and
+// hides nothing: its id is the next folder's, and when no folder has it
+// noApp says why.
 func (x *Index) scan() (*table, map[string]fileState) {
 	tbl := &table{byID: map[string]app{}, byExe: map[string]string{}, noApp: map[string]string{}}
 	st := scanState{}
@@ -423,8 +498,10 @@ func (x *Index) scan() (*table, map[string]fileState) {
 		st.note(dir)
 	}
 	seen := map[string]bool{}
+	owned := &ownerCheck{owner: x.owner, top: x.top, st: st, memo: map[string]bool{}}
+	skipped := map[string]string{}
 	for _, folder := range x.folders() {
-		x.walk(folder, st, seen, func(id string, e entry) {
+		x.walk(folder, st, seen, owned, skipped, func(id string, e entry) {
 			if e.Terminal {
 				tbl.noApp[id] = "its entry runs in a terminal (Terminal=true), so it is a command-line program, not a desktop app"
 				return
@@ -441,9 +518,14 @@ func (x *Index) scan() (*table, map[string]fileState) {
 		})
 	}
 	for _, dir := range x.exports {
-		x.walk(filepath.Join(dir, "applications"), st, seen, func(id string, e entry) {
+		x.walk(filepath.Join(dir, "applications"), st, seen, owned, skipped, func(id string, e entry) {
 			tbl.noApp[id] = fmt.Sprintf("its entry is a Flatpak or Snap export, and the app runs inside flatpak or snap, so no process can match app:%s", q(id))
 		})
+	}
+	for id, path := range skipped {
+		if !seen[id] {
+			tbl.noApp[id] = fmt.Sprintf("its entry %s, or a folder above it, is not root's alone to write, so a program could have written it", q(path))
+		}
 	}
 	return tbl, st
 }
@@ -452,13 +534,17 @@ func (x *Index) scan() (*table, map[string]fileState) {
 // manager's), noting in st everything it looks at, and hands each shown
 // application entry whose id is valid and not seen yet to visit, in
 // WalkDir's order. An id is marked seen whatever its entry says, so a
-// later folder never fills in for a hidden or broken entry.
-func (x *Index) walk(folder string, st scanState, seen map[string]bool, visit func(id string, e entry)) {
+// later folder never fills in for a hidden or broken entry. A file that
+// fails owned (the file, a folder above it, or the folder as it was named,
+// before its links) is not read and its id not marked: it goes to skipped
+// with its path.
+func (x *Index) walk(folder string, st scanState, seen map[string]bool, owned *ownerCheck, skipped map[string]string, visit func(id string, e entry)) {
 	st.note(folder)
 	root, err := filepath.EvalSymlinks(folder)
 	if err != nil {
 		return
 	}
+	folderOK := owned.ok(folder)
 	filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return nil
@@ -477,6 +563,12 @@ func (x *Index) walk(folder string, st scanState, seen map[string]bool, visit fu
 		}
 		id := strings.TrimSuffix(strings.ReplaceAll(rel, string(filepath.Separator), "-"), ".desktop")
 		if !validID(id) || seen[id] {
+			return nil
+		}
+		if !folderOK || !owned.ok(path) {
+			if _, ok := skipped[id]; !ok {
+				skipped[id] = path
+			}
 			return nil
 		}
 		seen[id] = true

@@ -71,7 +71,10 @@ type Options struct {
 	// it and Dialog and Notify are ignored. nil: Dialog and Notify.
 	Screen Screen
 	// DataDirs are the data dirs whose applications folders hold the
-	// desktop entries. nil: desktop.DefaultDataDirs(), the system's only.
+	// desktop entries. nil: desktop.DefaultDataDirs(), the system's only,
+	// where an entry counts only when root alone can write it. Set (tests
+	// and the nazartest build, whose entries are the test user's): the
+	// entries are read whoever owns them (desktop.Index.AnyOwner).
 	DataDirs []string
 	// UID is the uid of the user the agent serves: the user whose
 	// processes call it (procfs.NewFor), whose apps are listed, whose
@@ -137,6 +140,9 @@ func New(o Options) (*Platform, error) {
 		dataDirs = desktop.DefaultDataDirs()
 	}
 	p.apps = desktop.NewIndex(dataDirs, p.procs, o.UID)
+	if o.DataDirs != nil {
+		p.apps.AnyOwner()
+	}
 	if o.Polkit != nil {
 		subject := o.Subject
 		if subject == nil {

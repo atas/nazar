@@ -1498,7 +1498,11 @@ file rotates at 10 MB with one older file kept.
 - **An id's meaning comes from the system's desktop entries**: `/usr/local/share/applications`,
   then `/usr/share/applications`. Your own entries in `~/.local/share/applications` no longer
   count, so a program running as you can no longer register an id for a file of its own or take a
-  system id over. An app installed only for you (a per-user Flatpak, an AppImage with an entry in
+  system id over. A system entry counts only while root owns its file and every folder above it
+  and no group or other user can write them. `/usr/local` is a person's own on some machines (a
+  `chown` for npm or pip) and writable by the group `staff` on Debian; an entry under it is then no
+  app, it hides no entry of `/usr/share/applications`, and `nazar apps list` says why. POSIX ACLs
+  on those folders are not read. An app installed only for you (a per-user Flatpak, an AppImage with an entry in
   your home) has no `app:` identity. The prompt names the file it pins, and the pin keeps only the
   hash, with no path, so a byte-identical copy of the app elsewhere matches too.
 - **The pin says which file was started, not which code runs** (7.1, 7.7).
