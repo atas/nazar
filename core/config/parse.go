@@ -1,7 +1,6 @@
 package config
 
 import (
-	"bytes"
 	"errors"
 	"fmt"
 	"io"
@@ -147,26 +146,20 @@ func (p *parser) parse(data []byte) *Config {
 // document decodes exactly one YAML document and returns its top-level
 // mapping, or nil after reporting why.
 func (p *parser) document(data []byte) *yaml.Node {
-	dec := yaml.NewDecoder(bytes.NewReader(data))
-	var doc yaml.Node
-	if err := dec.Decode(&doc); err != nil {
-		if errors.Is(err, io.EOF) {
-			p.errorf(nil, "apiVersion", "file is empty; it must start with apiVersion: %s", APIVersion)
-		} else {
-			p.errorf(nil, "", "invalid YAML: %v", err)
-		}
+	doc, extra, err := yamlnode.One(data)
+	switch {
+	case errors.Is(err, yamlnode.ErrSecond):
+		p.errorf(extra, "", "only one YAML document is allowed")
 		return nil
-	}
-	var extra yaml.Node
-	if err := dec.Decode(&extra); err == nil {
-		p.errorf(&extra, "", "only one YAML document is allowed")
+	case doc == nil && errors.Is(err, io.EOF):
+		p.errorf(nil, "apiVersion", "file is empty; it must start with apiVersion: %s", APIVersion)
 		return nil
-	} else if !errors.Is(err, io.EOF) {
+	case err != nil:
 		p.errorf(nil, "", "invalid YAML: %v", err)
 		return nil
 	}
-	p.doc = &doc
-	root := &doc
+	p.doc = doc
+	root := doc
 	if root.Kind == yaml.DocumentNode && len(root.Content) == 1 {
 		root = root.Content[0]
 	}

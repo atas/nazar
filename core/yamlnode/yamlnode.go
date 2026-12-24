@@ -2,7 +2,35 @@
 // and the kubeconfig editor share.
 package yamlnode
 
-import yaml "go.yaml.in/yaml/v3"
+import (
+	"bytes"
+	"errors"
+	"io"
+
+	yaml "go.yaml.in/yaml/v3"
+)
+
+// ErrSecond is One's error for data that holds a second document.
+var ErrSecond = errors.New("yamlnode: more than one YAML document")
+
+// One decodes data as exactly one YAML document. doc is nil when the first
+// document does not decode: err is io.EOF for data that holds none, else
+// the decoder's. With doc set, err is ErrSecond and second that document
+// when there is another, or the decoder's when what follows is not YAML.
+func One(data []byte) (doc, second *yaml.Node, err error) {
+	dec := yaml.NewDecoder(bytes.NewReader(data))
+	doc, second = new(yaml.Node), new(yaml.Node)
+	if err := dec.Decode(doc); err != nil {
+		return nil, nil, err
+	}
+	switch err := dec.Decode(second); {
+	case err == nil:
+		return doc, second, ErrSecond
+	case !errors.Is(err, io.EOF):
+		return doc, nil, err
+	}
+	return doc, nil, nil
+}
 
 // Index is the position in m.Content of the scalar key of mapping m (its
 // value is the next node), or -1: also when m is nil or not a mapping.

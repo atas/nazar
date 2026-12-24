@@ -1,10 +1,8 @@
 package config
 
 import (
-	"bytes"
 	"errors"
 	"fmt"
-	"io"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -513,21 +511,16 @@ func editEntry(src []byte, e Entry, create bool, fn func(k *yaml.Node) error) ([
 // mapping. A stream with more documents is refused, as Parse refuses it:
 // an edit that kept only the first would drop the rest.
 func decodeOne(src []byte) (*yaml.Node, error) {
-	dec := yaml.NewDecoder(bytes.NewReader(src))
-	var doc yaml.Node
-	if err := dec.Decode(&doc); err != nil {
-		return nil, fmt.Errorf("config: %w", err)
-	}
-	var extra yaml.Node
-	if err := dec.Decode(&extra); err == nil {
+	doc, _, err := yamlnode.One(src)
+	switch {
+	case errors.Is(err, yamlnode.ErrSecond):
 		return nil, errors.New("config: only one YAML document is allowed")
-	} else if !errors.Is(err, io.EOF) {
+	case err != nil:
 		return nil, fmt.Errorf("config: %w", err)
-	}
-	if doc.Kind != yaml.DocumentNode || len(doc.Content) != 1 || doc.Content[0].Kind != yaml.MappingNode {
+	case doc.Kind != yaml.DocumentNode || len(doc.Content) != 1 || doc.Content[0].Kind != yaml.MappingNode:
 		return nil, errors.New("config: the top level must be a mapping")
 	}
-	return &doc, nil
+	return doc, nil
 }
 
 // rulesOf returns the key's rules sequence, creating it when it is missing

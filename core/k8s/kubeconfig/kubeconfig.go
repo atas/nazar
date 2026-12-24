@@ -11,7 +11,6 @@
 package kubeconfig
 
 import (
-	"bytes"
 	"errors"
 	"fmt"
 	"io"
@@ -92,15 +91,13 @@ func Load(paths []string) (*Set, error) {
 // parse decodes exactly one YAML document whose top level is a mapping (nil
 // for an empty file) and refuses anchors, aliases and merge keys.
 func parse(raw []byte) (*yaml.Node, error) {
-	dec := yaml.NewDecoder(bytes.NewReader(raw))
-	var doc yaml.Node
-	if err := dec.Decode(&doc); errors.Is(err, io.EOF) {
+	doc, _, err := yamlnode.One(raw)
+	switch {
+	case doc == nil && errors.Is(err, io.EOF):
 		return nil, nil
-	} else if err != nil {
+	case doc == nil:
 		return nil, fmt.Errorf("not a kubeconfig: %v", err)
-	}
-	var more yaml.Node
-	if err := dec.Decode(&more); !errors.Is(err, io.EOF) {
+	case err != nil:
 		return nil, errors.New("more than one YAML document: nazar edits only single-document kubeconfigs")
 	}
 	if len(doc.Content) != 1 || doc.Content[0].Kind != yaml.MappingNode {
@@ -118,7 +115,7 @@ func parse(raw []byte) (*yaml.Node, error) {
 		}
 		return true
 	}
-	if !plain(&doc) {
+	if !plain(doc) {
 		return nil, errors.New("anchors, aliases and merge keys (&, *, <<) are not supported: write the values out")
 	}
 	// A key given twice reads one way here and another in kubectl (the
@@ -143,7 +140,7 @@ func parse(raw []byte) (*yaml.Node, error) {
 		}
 		return false
 	}
-	if dup(&doc) {
+	if dup(doc) {
 		return nil, errors.New("a key is given twice in one mapping: kubectl would read the last one; remove the other")
 	}
 	return doc.Content[0], nil
