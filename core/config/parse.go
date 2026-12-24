@@ -306,12 +306,60 @@ func (p *parser) str(n *yaml.Node, path string) string {
 	return n.Value
 }
 
+// text is str, with whether the scalar was read cleanly (absent is clean).
+func (p *parser) text(n *yaml.Node, path string) (string, bool) {
+	at := len(p.probs)
+	s := p.str(n, path)
+	return s, !p.errorsSince(at)
+}
+
+// entries reads the named entries of section n at path: each name must be
+// valid (badName says what a name is) and differ from the others in more
+// than letter case (dupName, a format that takes the earlier name); f reads
+// the entry.
+func (p *parser) entries(n *yaml.Node, path string, valid func(string) bool, badName, dupName string, f func(name string, v *yaml.Node, path string)) {
+	seenFold := map[string]string{}
+	for _, kv := range p.pairs(n, path) {
+		k, v := kv[0], kv[1]
+		at := path + "." + k.Value
+		if !valid(k.Value) {
+			p.errorf(k, at, "%s", badName)
+			continue
+		}
+		fold := strings.ToLower(k.Value)
+		if prev, dup := seenFold[fold]; dup {
+			p.errorf(k, at, dupName, prev)
+			continue
+		}
+		seenFold[fold] = k.Value
+		f(k.Value, v, at)
+	}
+}
+
+// durationIn reads the duration of field n of the entry at path: def when
+// the field is absent or wrong (reported), and it must be within min and
+// max.
+func (p *parser) durationIn(n *yaml.Node, path, field string, min, max, def time.Duration) time.Duration {
+	if n == nil {
+		return def
+	}
+	at := len(p.probs)
+	d := p.duration(n, join(path, field))
+	switch {
+	case p.errorsSince(at):
+	case d < min || d > max:
+		p.errorf(n, join(path, field), "%s must be between %s and %s, not %s", field, FormatDuration(min), FormatDuration(max), d)
+	default:
+		return d
+	}
+	return def
+}
+
 // duration parses a scalar with ParseDuration; 0 means absent or invalid
 // (already reported).
 func (p *parser) duration(n *yaml.Node, path string) time.Duration {
-	before := len(p.probs)
-	s := p.str(n, path)
-	if p.errorsSince(before) {
+	s, ok := p.text(n, path)
+	if !ok {
 		return 0
 	}
 	d, err := ParseDuration(s)
@@ -381,9 +429,8 @@ func (p *parser) trustedPath(n *yaml.Node, path string) ([]string, bool) {
 	before := len(p.probs)
 	var out []string
 	for _, it := range n.Content {
-		at := len(p.probs)
-		raw := p.str(it, path)
-		if p.errorsSince(at) {
+		raw, ok := p.text(it, path)
+		if !ok {
 			continue
 		}
 		d := p.expand(raw)
@@ -407,12 +454,11 @@ func (p *parser) audit(n *yaml.Node, c *Config) {
 		return
 	}
 	if a := f["args"]; a != nil {
-		before := len(p.probs)
-		v := ArgsMode(p.str(a, "audit.args"))
-		if p.errorsSince(before) {
+		t, ok := p.text(a, "audit.args")
+		if !ok {
 			return
 		}
-		switch v {
+		switch v := ArgsMode(t); v {
 		case ArgsRedacted, ArgsNone:
 			c.Audit.Args = v
 		default:
@@ -438,10 +484,9 @@ func (p *parser) policyFields(f map[string]*yaml.Node, n *yaml.Node, path string
 	pol := Policy{Scope: ScopeUse}
 	before := len(p.probs)
 	if g := f["gate"]; g != nil {
-		at := len(p.probs)
-		v := Gate(p.str(g, join(path, "gate")))
-		switch {
-		case p.errorsSince(at):
+		t, ok := p.text(g, join(path, "gate"))
+		switch v := Gate(t); {
+		case !ok:
 		case v == GateLogin, v == GateDialog, v == GateNone, v == GateBlock:
 			pol.Gate = v
 		default:
@@ -451,10 +496,9 @@ func (p *parser) policyFields(f map[string]*yaml.Node, n *yaml.Node, path string
 		p.errorf(n, join(path, "gate"), "missing gate (login, dialog, none or block)")
 	}
 	if s := f["scope"]; s != nil {
-		at := len(p.probs)
-		v := Scope(p.str(s, join(path, "scope")))
-		switch {
-		case p.errorsSince(at):
+		t, ok := p.text(s, join(path, "scope"))
+		switch v := Scope(t); {
+		case !ok:
 		case v == ScopeUse, v == ScopeSession, v == ScopeApp:
 			pol.Scope = v
 		default:
@@ -680,10 +724,10 @@ func (p *parser) sshAgent(n *yaml.Node, c *Config) {
 		return
 	}
 	if s := f["socket"]; s != nil {
-		before := len(p.probs)
-		sock := p.expand(p.str(s, "ssh_agent.socket"))
+		raw, ok := p.text(s, "ssh_agent.socket")
+		sock := p.expand(raw)
 		switch {
-		case p.errorsSince(before):
+		case !ok:
 		case !filepath.IsAbs(sock):
 			p.errorf(s, "ssh_agent.socket", "must be an absolute path or start with ~/")
 		case p.env.AgentSocket != "" && filepath.Clean(sock) != p.env.AgentSocket:
@@ -700,23 +744,14 @@ func (p *parser) sshAgent(n *yaml.Node, c *Config) {
 	// Key names become keys/<name>.pub on a case-insensitive APFS home, so
 	// "Github" and "github" would share one file while staying two Secure
 	// Enclave keys with different policies (whichever exports last wins).
-	seenFold := map[string]string{}
-	for _, kv := range p.pairs(kn, "ssh_agent.keys") {
-		k, v := kv[0], kv[1]
-		path := "ssh_agent.keys." + k.Value
-		if !ValidKeyName(k.Value) {
-			p.errorf(k, path, "key names must match %s (they become file names)", keyNameRE)
-			continue
-		}
-		if prev, dup := seenFold[strings.ToLower(k.Value)]; dup {
-			p.errorf(k, path, "key names must differ in more than letter case (keys/<name>.pub lives on a case-insensitive file system; %q already defined)", prev)
-			continue
-		}
-		seenFold[strings.ToLower(k.Value)] = k.Value
-		if key := p.key(k.Value, v, path, c); key != nil {
-			c.SSHAgent.Keys[k.Value] = key
-		}
-	}
+	p.entries(kn, "ssh_agent.keys", ValidKeyName,
+		fmt.Sprintf("key names must match %s (they become file names)", keyNameRE),
+		"key names must differ in more than letter case (keys/<name>.pub lives on a case-insensitive file system; %q already defined)",
+		func(name string, v *yaml.Node, path string) {
+			if key := p.key(name, v, path, c); key != nil {
+				c.SSHAgent.Keys[name] = key
+			}
+		})
 }
 
 // entryKind says whose rules are read: ssh keys, secrets and k8s contexts
@@ -793,24 +828,14 @@ func (p *parser) entry(f map[string]*yaml.Node, n *yaml.Node, path string, c *Co
 // ValidSecretName and, like key names, must differ in more than letter
 // case: the store compares names case-insensitively.
 func (p *parser) secrets(n *yaml.Node, c *Config) {
-	seenFold := map[string]string{}
-	for _, kv := range p.pairs(n, "secrets") {
-		k, v := kv[0], kv[1]
-		path := "secrets." + k.Value
-		if !ValidSecretName(k.Value) {
-			p.errorf(k, path, "secret names are letters, digits, _ . - and /, at most 64 bytes")
-			continue
-		}
-		fold := strings.ToLower(k.Value)
-		if prev, dup := seenFold[fold]; dup {
-			p.errorf(k, path, "secret names must differ in more than letter case (%q already defined)", prev)
-			continue
-		}
-		seenFold[fold] = k.Value
-		if s := p.secret(k.Value, v, path, c); s != nil {
-			c.Secrets[k.Value] = s
-		}
-	}
+	p.entries(n, "secrets", ValidSecretName,
+		"secret names are letters, digits, _ . - and /, at most 64 bytes",
+		"secret names must differ in more than letter case (%q already defined)",
+		func(name string, v *yaml.Node, path string) {
+			if s := p.secret(name, v, path, c); s != nil {
+				c.Secrets[name] = s
+			}
+		})
 	// One secret per host: git asks by host, so two would be a guess.
 	hosts := map[string]string{}
 	for _, kv := range p.pairs(n, "secrets") {
@@ -862,7 +887,7 @@ func (p *parser) helper(n *yaml.Node, path string) *Helper {
 	g := &GitHelper{}
 	if hn := gf["host"]; hn == nil {
 		p.errorf(gn, join(path, "git.host"), "host is required (the HTTPS host git asks for, such as github.com)")
-	} else if raw := p.str(hn, join(path, "git.host")); !p.errorsSince(before) {
+	} else if raw, ok := p.text(hn, join(path, "git.host")); ok {
 		h, ascii := asciiLower(raw)
 		if !ascii || !gitHostRE.MatchString(h) || !validPort(h) {
 			p.errorf(hn, join(path, "git.host"), "must be a host name, with an optional :port (no scheme, path or user), not %q", raw)
@@ -870,9 +895,8 @@ func (p *parser) helper(n *yaml.Node, path string) *Helper {
 		g.Host = h
 	}
 	if un := gf["username"]; un != nil {
-		at := len(p.probs)
-		u := p.str(un, join(path, "git.username"))
-		if !p.errorsSince(at) && !gitUserRE.MatchString(u) {
+		u, ok := p.text(un, join(path, "git.username"))
+		if ok && !gitUserRE.MatchString(u) {
 			p.errorf(un, join(path, "git.username"), "username must be 1 to 256 printable ASCII characters without =")
 		}
 		g.Username = u
@@ -998,9 +1022,8 @@ func (p *parser) envAllow(n *yaml.Node, path string) []string {
 	}
 	var out []string
 	for _, it := range n.Content {
-		at := len(p.probs)
-		name := p.str(it, path)
-		if p.errorsSince(at) {
+		name, ok := p.text(it, path)
+		if !ok {
 			continue
 		}
 		entry, denied := envpolicy.Denied(name)
@@ -1031,10 +1054,9 @@ func (p *parser) deliver(n *yaml.Node, path string) []Delivery {
 	}
 	var out []Delivery
 	for _, it := range n.Content {
-		before := len(p.probs)
-		d := Delivery(p.str(it, path))
-		switch {
-		case p.errorsSince(before):
+		t, ok := p.text(it, path)
+		switch d := Delivery(t); {
+		case !ok:
 		case slices.Contains(out, d):
 			p.errorf(it, path, "%s is listed twice", d)
 		case d.Built():

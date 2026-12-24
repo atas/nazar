@@ -114,28 +114,14 @@ const AWSNoClients = "aws entries have no clients: list; any program your rules 
 
 // aws parses the aws section: entry names to entries.
 func (p *parser) aws(n *yaml.Node, c *Config) {
-	if n.Kind != yaml.MappingNode {
-		p.errorf(n, "aws", "must be a mapping")
-		return
-	}
-	seenFold := map[string]string{}
-	for _, kv := range p.pairs(n, "aws") {
-		k, v := kv[0], kv[1]
-		path := "aws." + k.Value
-		if !ValidAWSName(k.Value) {
-			p.errorf(k, path, "aws entry names are letters, digits, . _ and -, at most 64 bytes")
-			continue
-		}
-		fold := strings.ToLower(k.Value)
-		if prev, dup := seenFold[fold]; dup {
-			p.errorf(k, path, "aws entry names must differ in more than letter case (aws-ca-<name>.crt lives on a case-insensitive file system; %q already defined)", prev)
-			continue
-		}
-		seenFold[fold] = k.Value
-		if e := p.awsEntry(k.Value, v, path, c); e != nil {
-			c.AWS[k.Value] = e
-		}
-	}
+	p.entries(n, "aws", ValidAWSName,
+		"aws entry names are letters, digits, . _ and -, at most 64 bytes",
+		"aws entry names must differ in more than letter case (aws-ca-<name>.crt lives on a case-insensitive file system; %q already defined)",
+		func(name string, v *yaml.Node, path string) {
+			if e := p.awsEntry(name, v, path, c); e != nil {
+				c.AWS[name] = e
+			}
+		})
 }
 
 // awsEntry parses one entry.
@@ -149,24 +135,14 @@ func (p *parser) awsEntry(name string, n *yaml.Node, path string, c *Config) *AW
 		return nil
 	}
 	before := len(p.probs)
-	e := &AWSEntry{Name: name, Duration: DefaultAWSDuration}
+	e := &AWSEntry{Name: name}
 	if in := f["identity"]; in == nil {
 		p.errorf(n, join(path, "identity"), "identity is required; nazar aws ca create %s writes it", name)
 	} else {
 		e.Identity = p.awsIdentity(in, join(path, "identity"))
 	}
 	p.awsARNs(f, n, path, e)
-	if dn := f["duration"]; dn != nil {
-		at := len(p.probs)
-		d := p.duration(dn, join(path, "duration"))
-		switch {
-		case p.errorsSince(at):
-		case d < MinAWSDuration || d > MaxAWSDuration:
-			p.errorf(dn, join(path, "duration"), "duration must be between 15m and 1h, not %s", d)
-		default:
-			e.Duration = d
-		}
-	}
+	e.Duration = p.durationIn(f["duration"], path, "duration", MinAWSDuration, MaxAWSDuration, DefaultAWSDuration)
 	if cn := f["clients"]; cn != nil {
 		p.errorf(cn, join(path, "clients"), "%s", AWSNoClients)
 	}
@@ -218,9 +194,8 @@ func (p *parser) awsARNs(f map[string]*yaml.Node, n *yaml.Node, path string, e *
 		if fn == nil {
 			return "", nil
 		}
-		at := len(p.probs)
-		s := p.str(fn, join(path, field))
-		if p.errorsSince(at) {
+		s, ok := p.text(fn, join(path, field))
+		if !ok {
 			return "", nil
 		}
 		return s, fn
