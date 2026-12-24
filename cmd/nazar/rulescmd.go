@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"errors"
+	"flag"
 	"fmt"
 	"strconv"
 	"strings"
@@ -58,13 +59,46 @@ type policyFlags struct {
 	noExpire            boolFlag
 }
 
+// register adds the four flags to fs.
+func (p *policyFlags) register(fs *flag.FlagSet) {
+	fs.Var(&p.scope, "scope", "")
+	fs.Var(&p.gate, "gate", "")
+	fs.Var(&p.expire, "expire", "")
+	fs.Var(&p.noExpire, "no-expire", "")
+}
+
+// any reports whether one of them was given.
+func (p *policyFlags) any() bool {
+	return p.scope.set || p.gate.set || p.expire.set || p.noExpire.set
+}
+
+// editFlags are the two flags every edit takes: --if-hash and
+// --allow-loosen-access.
+type editFlags struct {
+	ifHash      onceFlag
+	allowLoosen bool
+}
+
+func (e *editFlags) register(fs *flag.FlagSet) {
+	fs.Var(&e.ifHash, "if-hash", "")
+	fs.BoolVar(&e.allowLoosen, "allow-loosen-access", false, "") // =false is not given
+}
+
+// addTo adds the ones that were given to m, config.edit's arguments.
+func (e *editFlags) addTo(m map[string]string) {
+	if e.ifHash.set {
+		m["ifHash"] = e.ifHash.value
+	}
+	if e.allowLoosen {
+		m["allowLoosen"] = "true"
+	}
+}
+
 // args checks the flags that were given and adds them to m (expire "" for
 // --no-expire). allowNone says whether --gate none is allowed (rules yes,
 // a key's own gate no).
 func (p *policyFlags) args(cmd string, m map[string]string, allowNone bool) error {
-	usage := func(format string, a ...any) error {
-		return control.NewProblem(control.CodeUsage, cmd+": "+format, a...)
-	}
+	usage := func(format string, a ...any) error { return usagef(cmd, format, a...) }
 	if p.scope.set {
 		switch config.Scope(p.scope.value) {
 		case config.ScopeUse, config.ScopeSession, config.ScopeApp:
@@ -250,6 +284,83 @@ var (
 	ruleTargets = []ruleTarget{keyTarget, secretTarget, k8sTarget, awsTarget}
 )
 
+// ruleFlags are the flags of rule add, set and remove.
+type ruleFlags struct {
+	apps, to refsFlag
+	noTo     boolFlag
+	at       onceFlag
+	pol      policyFlags
+	edit     editFlags
+}
+
+// usagef is a usage problem of cmd.
+func usagef(cmd, format string, args ...any) error {
+	return control.NewProblem(control.CodeUsage, cmd+": "+format, args...)
+}
+
+// ruleAddArgs checks rule add's flags and adds its op and --at to m.
+func ruleAddArgs(cmd string, f *ruleFlags, m map[string]string) (err error) {
+	m["op"] = control.EditRuleAdd
+	if len(f.apps.refs) == 0 || !f.pol.gate.set {
+		return usagef(cmd, "--apps and --gate are required")
+	}
+	if f.pol.noExpire.set {
+		return usagef(cmd, "--no-expire is for rule set")
+	}
+	if f.at.set {
+		m["at"], err = ruleIndex(cmd, "--at", f.at.value)
+	}
+	return err
+}
+
+// ruleSetArgs checks rule set's flags and adds its op and rule number to m.
+func ruleSetArgs(cmd string, t ruleTarget, f *ruleFlags, number string, m map[string]string) (err error) {
+	m["op"] = control.EditRuleSet
+	if m["index"], err = ruleIndex(cmd, "the rule number", number); err != nil {
+		return err
+	}
+	if !f.apps.set && !f.to.set && !f.noTo.set && !f.pol.any() {
+		flags := "--apps, --to, --no-to, --scope, --gate, --expire, --no-expire"
+		if t.noTo != "" {
+			flags = "--apps, --scope, --gate, --expire, --no-expire"
+		}
+		return usagef(cmd, "give at least one of %s", flags)
+	}
+	if f.apps.set && len(f.apps.refs) == 0 {
+		return usagef(cmd, "--apps needs at least one matcher")
+	}
+	if f.to.set && f.noTo.set {
+		return usagef(cmd, "give --to or --no-to, not both")
+	}
+	return nil
+}
+
+// ruleRemoveArgs adds rule remove's op and rule number to m.
+func ruleRemoveArgs(cmd, number string, m map[string]string) (err error) {
+	m["op"] = control.EditRuleRemove
+	m["index"], err = ruleIndex(cmd, "the rule number", number)
+	return err
+}
+
+// args checks the matchers and the policy flags that were given and adds
+// them to m (to "" for --no-to).
+func (f *ruleFlags) args(cmd string, m map[string]string) (err error) {
+	if f.apps.set {
+		if m["apps"], err = refsArg(cmd, "apps", f.apps.refs); err != nil {
+			return err
+		}
+	}
+	if f.to.set {
+		if m["to"], err = refsArg(cmd, "to", f.to.refs); err != nil {
+			return err
+		}
+	}
+	if f.noTo.set {
+		m["to"] = ""
+	}
+	return f.pol.args(cmd, m, true)
+}
+
 // ruleEdit is `nazar ssh-key rule add|set|remove`, `nazar secret rule
 // add|set|remove`, `nazar k8s rule add|set|remove` and `nazar aws rule
 // add|set|remove`.
@@ -260,25 +371,18 @@ func (a *app) ruleEdit(t ruleTarget, args []string) int {
 	sub, args := args[0], args[1:]
 	cmd := t.cmd + " rule " + sub
 	fs := a.flags(cmd)
-	var apps, to refsFlag
-	var noTo boolFlag
-	var at, ifHash onceFlag
-	var pol policyFlags
-	fs.Var(&ifHash, "if-hash", "")
-	allowLoosen := fs.Bool("allow-loosen-access", false, "") // =false is not given
+	var f ruleFlags
+	f.edit.register(fs)
 	switch sub {
 	case "add", "set":
-		fs.Var(&apps, "apps", "")
-		fs.Var(&to, "to", "")
-		fs.Var(&pol.scope, "scope", "")
-		fs.Var(&pol.gate, "gate", "")
-		fs.Var(&pol.expire, "expire", "")
-		fs.Var(&pol.noExpire, "no-expire", "")
+		fs.Var(&f.apps, "apps", "")
+		fs.Var(&f.to, "to", "")
+		f.pol.register(fs)
 		if sub == "add" {
-			fs.Var(&at, "at", "")
+			fs.Var(&f.at, "at", "")
 		}
 		if sub == "set" || t.noTo != "" { // for k8s and aws, registered to be refused with the reason
-			fs.Var(&noTo, "no-to", "")
+			fs.Var(&f.noTo, "no-to", "")
 		}
 	case "remove":
 	default:
@@ -296,71 +400,26 @@ func (a *app) ruleEdit(t ruleTarget, args []string) int {
 	if !t.valid(name) {
 		return a.usageError("%s: invalid %s name %q", cmd, t.noun, name)
 	}
-	if t.noTo != "" && (to.set || noTo.set) {
+	if t.noTo != "" && (f.to.set || f.noTo.set) {
 		return a.usageError("%s: %s", cmd, t.noTo)
 	}
 	m := map[string]string{t.editArg(): name}
-	if ifHash.set {
-		m["ifHash"] = ifHash.value
-	}
-	if *allowLoosen {
-		m["allowLoosen"] = "true"
-	}
+	f.edit.addTo(m)
 	switch sub {
 	case "add":
-		m["op"] = control.EditRuleAdd
-		if len(apps.refs) == 0 || !pol.gate.set {
-			return a.usageError("%s: --apps and --gate are required", cmd)
-		}
-		if pol.noExpire.set {
-			return a.usageError("%s: --no-expire is for rule set", cmd)
-		}
-		if at.set {
-			if m["at"], err = ruleIndex(cmd, "--at", at.value); err != nil {
-				return a.fail(err)
-			}
-		}
+		err = ruleAddArgs(cmd, &f, m)
 	case "set":
-		m["op"] = control.EditRuleSet
-		if m["index"], err = ruleIndex(cmd, "the rule number", pos[1]); err != nil {
-			return a.fail(err)
-		}
-		if !apps.set && !to.set && !noTo.set && !pol.scope.set && !pol.gate.set && !pol.expire.set && !pol.noExpire.set {
-			flags := "--apps, --to, --no-to, --scope, --gate, --expire, --no-expire"
-			if t.noTo != "" {
-				flags = "--apps, --scope, --gate, --expire, --no-expire"
-			}
-			return a.usageError("%s: give at least one of %s", cmd, flags)
-		}
-		if apps.set && len(apps.refs) == 0 {
-			return a.usageError("%s: --apps needs at least one matcher", cmd)
-		}
-		if to.set && noTo.set {
-			return a.usageError("%s: give --to or --no-to, not both", cmd)
-		}
+		err = ruleSetArgs(cmd, t, &f, pos[1], m)
 	case "remove":
-		m["op"] = control.EditRuleRemove
-		if m["index"], err = ruleIndex(cmd, "the rule number", pos[1]); err != nil {
-			return a.fail(err)
-		}
+		err = ruleRemoveArgs(cmd, pos[1], m)
 	}
-	if apps.set {
-		if m["apps"], err = refsArg(cmd, "apps", apps.refs); err != nil {
-			return a.fail(err)
-		}
+	if err == nil {
+		err = f.args(cmd, m)
 	}
-	if to.set {
-		if m["to"], err = refsArg(cmd, "to", to.refs); err != nil {
-			return a.fail(err)
-		}
-	}
-	if noTo.set {
-		m["to"] = ""
-	}
-	if err := pol.args(cmd, m, true); err != nil {
+	if err != nil {
 		return a.fail(err)
 	}
-	return a.configEdit(m, *allowLoosen)
+	return a.configEdit(m, f.edit.allowLoosen)
 }
 
 // sshKeySet is `nazar ssh-key set <key>`: the key's own scope, gate and
@@ -369,13 +428,9 @@ func (a *app) sshKeySet(args []string) int {
 	cmd := "ssh-key set"
 	fs := a.flags(cmd)
 	var pol policyFlags
-	var ifHash onceFlag
-	fs.Var(&pol.scope, "scope", "")
-	fs.Var(&pol.gate, "gate", "")
-	fs.Var(&pol.expire, "expire", "")
-	fs.Var(&pol.noExpire, "no-expire", "")
-	fs.Var(&ifHash, "if-hash", "")
-	allowLoosen := fs.Bool("allow-loosen-access", false, "") // =false is not given
+	var edit editFlags
+	pol.register(fs)
+	edit.register(fs)
 	pos, err := a.parse(fs, args, 1)
 	if err != nil {
 		return a.fail(err)
@@ -383,20 +438,15 @@ func (a *app) sshKeySet(args []string) int {
 	if !config.ValidKeyName(pos[0]) {
 		return a.usageError("%s: invalid key name %q", cmd, pos[0])
 	}
-	if !pol.scope.set && !pol.gate.set && !pol.expire.set && !pol.noExpire.set {
+	if !pol.any() {
 		return a.usageError("%s: give at least one of --scope, --gate, --expire, --no-expire", cmd)
 	}
 	m := map[string]string{"op": control.EditKeySet, "key": pos[0]}
-	if ifHash.set {
-		m["ifHash"] = ifHash.value
-	}
-	if *allowLoosen {
-		m["allowLoosen"] = "true"
-	}
+	edit.addTo(m)
 	if err := pol.args(cmd, m, false); err != nil {
 		return a.fail(err)
 	}
-	return a.configEdit(m, *allowLoosen)
+	return a.configEdit(m, edit.allowLoosen)
 }
 
 // allowLoosenFlag is the flag that lets an edit loosen access.
