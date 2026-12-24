@@ -248,6 +248,14 @@ func (s *Server) serveConn(c net.Conn, isCLI func(Request, *caller.Chain) bool, 
 	if p != nil {
 		s.logf("control: %s", p.Message)
 		_ = out.Emit(p)
+		// A client still sending the line that was refused would have its
+		// write fail when c closes, and report that instead of the Problem.
+		// So the reply is ended first, and the rest of what the client
+		// sends is read and dropped until it closes or the request
+		// deadline passes.
+		if hc, ok := c.(interface{ CloseWrite() error }); ok && hc.CloseWrite() == nil {
+			_, _ = io.Copy(io.Discard, c)
+		}
 		return
 	}
 	if s.Handler == nil {
