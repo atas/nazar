@@ -223,3 +223,31 @@ func (a *Agent) converse(stdin io.WriteCloser, stdout io.Reader, cookie string) 
 	}
 	return fmt.Errorf("the helper ended without SUCCESS or FAILURE")
 }
+
+// Action is one entry of polkit's EnumerateActions.
+type Action struct {
+	ID               string
+	Description      string
+	Message          string
+	VendorName       string
+	VendorURL        string
+	IconName         string
+	ImplicitAny      uint32
+	ImplicitInactive uint32
+	ImplicitActive   uint32
+	Annotations      map[string]string
+}
+
+// FindAction asks polkitd, on conn (the system bus), for the action id.
+func FindAction(conn *dbus.Conn, id string) (Action, error) {
+	var actions []Action
+	if err := conn.Object(authorityName, authorityPath).Call(authorityIfc+".EnumerateActions", 0, "").Store(&actions); err != nil {
+		return Action{}, fmt.Errorf("EnumerateActions: %w", err)
+	}
+	for _, a := range actions {
+		if a.ID == id {
+			return a, nil
+		}
+	}
+	return Action{}, fmt.Errorf("polkit lists %d actions, none is %s", len(actions), id)
+}

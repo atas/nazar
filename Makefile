@@ -14,19 +14,15 @@ UI_APP := build/Nazar UI.app
 .PHONY: test vet vet-cross integration fuzz build clean swift-build swift-test archives conformance agent ui check-launchd integration-swift integration-run check release-prepare release release-zips release-tap linux-image linux linux-run linux-tarballs
 
 # Unit tests against the fake platform (no Mac hardware, no prompts), then
-# the bundle check's own tests and the agent's sources (Milestone 6).
+# the scripts' own tests: check-agent.sh against forged bundles (tiny C
+# programs, ad-hoc signed, in a temporary folder) and the tree's agent
+# sources (Milestone 6); nazar-agent is never started.
 # -count=1 so a restored build cache (CI) or an earlier local run never
 # reports a stale "(cached)" ok.
 test: vet
 	$(GO) test -race -count=1 $(PKGS)
 	@if [ "$$(uname)" = Darwin ]; then scripts/check-agent_test.sh && scripts/check-ui_test.sh && scripts/release_test.sh; else echo "check-agent_test, check-ui_test, release_test: skipped (need macOS codesign)"; fi
 	@if [ "$$(uname)" = Linux ]; then scripts/release-linux_test.sh && scripts/install_test.sh; fi
-
-# check-agent.sh against forged bundles (tiny C programs, ad-hoc signed, in
-# a temporary folder) and the tree's agent sources; never starts nazar-agent.
-.PHONY: check-agent-test
-check-agent-test:
-	scripts/check-agent_test.sh
 
 vet:
 	$(GO) vet $(PKGS)

@@ -14,12 +14,10 @@ const (
 	SessionUnitName = "nazar-session.service"
 )
 
-// PolicyOwner is the one owner of the polkit action: the system user the
-// agent runs as. polkitd takes a prompt's text only from an owner, so no
-// person's program can raise a prompt that looks like nazar's.
-const PolicyOwner = "unix-user:nazar"
-
-// Policy is the polkit action. Its only owner is PolicyOwner.
+// Policy is the polkit action. Its only owner is unix-user:nazar, the
+// system user the agent runs as: polkitd takes a prompt's text only from
+// an owner, so no person's program can raise a prompt that looks like
+// nazar's.
 //
 //go:embed dev.nazar.authenticate.policy
 var Policy []byte

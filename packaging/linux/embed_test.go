@@ -206,7 +206,7 @@ func TestPolicyOwnerIsNazarAlone(t *testing.T) {
 		}
 		owners = append(owners, strings.Fields(an.Value)...)
 	}
-	if !slices.Equal(owners, []string{"unix-user:nazar"}) || PolicyOwner != "unix-user:nazar" {
+	if !slices.Equal(owners, []string{"unix-user:nazar"}) {
 		t.Fatalf("the action's owners are %q, want unix-user:nazar alone", owners)
 	}
 	if n := strings.Count(string(Policy), "unix-"); n != 1 {

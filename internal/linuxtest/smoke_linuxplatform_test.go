@@ -17,6 +17,7 @@ import (
 	"github.com/atas/nazar/internal/linuxtest/answers"
 	"github.com/atas/nazar/internal/linuxtest/container"
 	"github.com/atas/nazar/internal/linuxtest/dbustest"
+	"github.com/atas/nazar/internal/linuxtest/polkitagent"
 	"github.com/atas/nazar/internal/linuxtest/swtpm"
 )
 
@@ -34,19 +35,6 @@ func TestSwtpmStarts(t *testing.T) {
 // polkit's ImplicitAuthorization: 1 is AuthenticationRequired (auth_self).
 const implicitAuthSelf = 1
 
-type polkitAction struct {
-	ActionID         string
-	Description      string
-	Message          string
-	VendorName       string
-	VendorURL        string
-	IconName         string
-	ImplicitAny      uint32
-	ImplicitInactive uint32
-	ImplicitActive   uint32
-	Annotations      map[string]string
-}
-
 func TestSystemBusHasPolkit(t *testing.T) {
 	conn, err := dbus.ConnectSystemBus()
 	if err != nil {
@@ -62,24 +50,16 @@ func TestSystemBusHasPolkit(t *testing.T) {
 		t.Fatal("org.freedesktop.PolicyKit1: empty owner")
 	}
 
-	var actions []polkitAction
-	authority := conn.Object("org.freedesktop.PolicyKit1", "/org/freedesktop/PolicyKit1/Authority")
-	if err := authority.Call("org.freedesktop.PolicyKit1.Authority.EnumerateActions", 0, "").Store(&actions); err != nil {
-		t.Fatalf("EnumerateActions: %v", err)
+	a, err := polkitagent.FindAction(conn, "dev.nazar.authenticate")
+	if err != nil {
+		t.Fatal(err)
 	}
-	for _, a := range actions {
-		if a.ActionID != "dev.nazar.authenticate" {
-			continue
-		}
-		if a.ImplicitAny != implicitAuthSelf || a.ImplicitInactive != implicitAuthSelf || a.ImplicitActive != implicitAuthSelf {
-			t.Fatalf("dev.nazar.authenticate defaults = %d/%d/%d, want auth_self (1) for all", a.ImplicitAny, a.ImplicitInactive, a.ImplicitActive)
-		}
-		if a.Message != "$(nazar.prompt)" {
-			t.Fatalf("dev.nazar.authenticate message = %q, want $(nazar.prompt)", a.Message)
-		}
-		return
+	if a.ImplicitAny != implicitAuthSelf || a.ImplicitInactive != implicitAuthSelf || a.ImplicitActive != implicitAuthSelf {
+		t.Fatalf("dev.nazar.authenticate defaults = %d/%d/%d, want auth_self (1) for all", a.ImplicitAny, a.ImplicitInactive, a.ImplicitActive)
 	}
-	t.Fatalf("polkit lists %d actions, none is dev.nazar.authenticate", len(actions))
+	if a.Message != "$(nazar.prompt)" {
+		t.Fatalf("dev.nazar.authenticate message = %q, want $(nazar.prompt)", a.Message)
+	}
 }
 
 func TestPrivateBus(t *testing.T) {

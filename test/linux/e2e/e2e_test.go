@@ -247,21 +247,11 @@ func actionOwners() (string, error) {
 		return "", err
 	}
 	defer conn.Close()
-	var actions []struct {
-		ID, Description, Message, Vendor, VendorURL, Icon string
-		ImplicitAny, ImplicitInactive, ImplicitActive     uint32
-		Annotations                                       map[string]string
-	}
-	obj := conn.Object("org.freedesktop.PolicyKit1", "/org/freedesktop/PolicyKit1/Authority")
-	if err := obj.Call("org.freedesktop.PolicyKit1.Authority.EnumerateActions", 0, "").Store(&actions); err != nil {
+	a, err := polkitagent.FindAction(conn, polkit.ActionID)
+	if err != nil {
 		return "", err
 	}
-	for _, a := range actions {
-		if a.ID == polkit.ActionID {
-			return a.Annotations[polkit.OwnerAnnotation], nil
-		}
-	}
-	return "", errors.New("polkitd does not know " + polkit.ActionID)
+	return a.Annotations[polkit.OwnerAnnotation], nil
 }
 
 // waitForOwners waits until polkitd has read the action with these owners.
