@@ -87,16 +87,7 @@ func newE2EWorld(t *testing.T, cfg func(w *e2eWorld) string) *e2eWorld {
 	top := testutil.ShortDir(t)
 	top, _ = filepath.EvalSymlinks(top)
 	loaders := filepath.Join(top, "loaders")
-	for _, f := range []string{"node/env.cjs", "python/sitecustomize.py"} {
-		b, err := os.ReadFile(filepath.Join(repo, "loaders", f))
-		if err != nil {
-			t.Fatal(err)
-		}
-		os.MkdirAll(filepath.Dir(filepath.Join(loaders, f)), 0o755)
-		if err := os.WriteFile(filepath.Join(loaders, f), b, 0o644); err != nil {
-			t.Fatal(err)
-		}
-	}
+	rune2e.CopyLoaders(t, filepath.Join(repo, "loaders"), loaders)
 	os.MkdirAll(w.rhome, 0o700)
 	me, err := user.Current()
 	if err != nil {

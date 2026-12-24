@@ -17,13 +17,11 @@ package main
 
 import (
 	"bytes"
-	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"io/fs"
-	"net"
 	"os"
 	"os/exec"
 	"os/user"
@@ -42,7 +40,6 @@ import (
 
 	"github.com/atas/nazar/bridge/cbridge"
 	"github.com/atas/nazar/core/audit"
-	"github.com/atas/nazar/core/codesign"
 	"github.com/atas/nazar/core/control"
 	"github.com/atas/nazar/core/daemon"
 	"github.com/atas/nazar/core/layout"
@@ -97,18 +94,14 @@ func (p *realProcs) ResponsibleFor(ref platform.ProcessRef) (platform.ProcessRef
 }
 func (p *realProcs) OnProcessExit(ref platform.ProcessRef, fn func()) { p.b.OnProcessExit(ref, fn) }
 
-var cdhashRE = regexp.MustCompile(`(?m)^CDHash=([0-9a-f]{40})$`)
-
-// e2eWorld is one test's daemon on realProcs, in this process, with the
-// bundle's CLI and loaders, a home for the CLI and one for the receiver.
+// e2eWorld is one test's daemon (daemonWorld) with the bundle's CLI and
+// loaders, a home for the CLI and one for the receiver.
 type e2eWorld struct {
-	rp                *realProcs
-	sink              *audit.MemorySink
-	log               rune2e.SyncBuf
-	app, cli, loaders string
-	tmp, home, rhome  string
-	ownLoaders        bool // loaders is a copy this test may change, not the bundle's
-	runs              int
+	*daemonWorld
+	app, loaders string
+	rhome        string
+	ownLoaders   bool // loaders is a copy this test may change, not the bundle's
+	runs         int
 }
 
 func newE2EWorld(t *testing.T, b *cbridge.Bridge, ownLoaders bool, cfg func(w *e2eWorld) string) *e2eWorld {
@@ -121,18 +114,13 @@ func newE2EWorld(t *testing.T, b *cbridge.Bridge, ownLoaders bool, cfg func(w *e
 	if ex == nil {
 		t.Fatal("the Swift layer offers no exec seam")
 	}
-	tmp, err := os.MkdirTemp("/tmp", "nze") // short: sun_path is 104 bytes
+	cli, err := filepath.EvalSymlinks(filepath.Join(app, "Contents", "MacOS", "nazar"))
 	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { os.RemoveAll(tmp) })
-	if tmp, err = filepath.EvalSymlinks(tmp); err != nil { // /private/tmp: the platform reports realpaths
-		t.Fatal(err)
-	}
-	w := &e2eWorld{app: app, tmp: tmp, home: filepath.Join(tmp, "home"), rhome: filepath.Join(tmp, "rhome"), ownLoaders: ownLoaders}
-	if w.cli, err = filepath.EvalSymlinks(filepath.Join(app, "Contents", "MacOS", "nazar")); err != nil {
 		t.Fatalf("the bundle's CLI: %v", err)
 	}
+	w := &e2eWorld{daemonWorld: newDaemonWorld(t, b, "nze", cli), app: app, ownLoaders: ownLoaders}
+	w.rhome = filepath.Join(w.tmp, "rhome")
+	w.env = w.cliEnv("/usr/bin:/bin")
 	if w.loaders, err = filepath.EvalSymlinks(filepath.Join(app, "Contents", "Resources", "loaders")); err != nil {
 		t.Fatalf("the bundle's loaders: %v", err)
 	}
@@ -149,75 +137,25 @@ func newE2EWorld(t *testing.T, b *cbridge.Bridge, ownLoaders bool, cfg func(w *e
 			t.Fatal(err)
 		}
 		own := filepath.Join(top, "loaders")
-		for _, f := range []string{"node/env.cjs", "python/sitecustomize.py"} {
-			body, err := os.ReadFile(filepath.Join(w.loaders, f))
-			if err != nil {
-				t.Fatal(err)
-			}
-			if err := os.MkdirAll(filepath.Dir(filepath.Join(own, f)), 0o755); err != nil {
-				t.Fatal(err)
-			}
-			if err := os.WriteFile(filepath.Join(own, f), body, 0o644); err != nil {
-				t.Fatal(err)
-			}
-		}
+		rune2e.CopyLoaders(t, w.loaders, own)
 		w.loaders = own
 	}
-	for _, d := range []string{w.home, w.rhome} {
-		if err := os.MkdirAll(d, 0o700); err != nil {
-			t.Fatal(err)
-		}
-	}
-	out, err := exec.Command("/usr/bin/codesign", "-dvvv", w.cli).CombinedOutput()
-	m := cdhashRE.FindSubmatch(out)
-	if m == nil {
-		t.Fatalf("no cdhash for %s: %v\n%s", w.cli, err, out)
-	}
-	req, err := codesign.CLIRequirement("", string(m[1]))
-	if err != nil {
-		t.Fatal(err)
-	}
-	f := fake.New(time.Now())
-	f.SetDefaults(fake.Answer{Allow: true}, fake.Answer{Allow: true}) // login (config apply) and dialog
-	w.rp = &realProcs{Fake: f, b: b}
-	vault := fake.NewVault()
-	if _, err := secrets.NewStore(w.rp, vault, nil).Add(e2eSecret, []byte(rune2e.Value), platform.AccessWhenUnlocked); err != nil {
+	if err := os.MkdirAll(w.rhome, 0o700); err != nil {
 		t.Fatal(err)
 	}
 	me, err := user.Current()
 	if err != nil {
 		t.Fatal(err)
 	}
-	w.sink = &audit.MemorySink{}
-	d, err := daemon.New(daemon.Options{
-		Platform: w.rp, Vault: vault, AuditSink: w.sink, Home: w.home,
-		PollInterval: 50 * time.Millisecond, GateTimeout: func() time.Duration { return time.Minute },
-		Logf:      func(format string, args ...any) { fmt.Fprintf(&w.log, format+"\n", args...) },
-		VerifyCLI: codesign.CLIVerifier(w.rp, req), Exec: ex, Mounts: mounts.New(), LoaderDir: w.loaders,
-		RunHost: func(int) (envpolicy.Host, error) {
-			return envpolicy.Host{Home: w.rhome, User: me.Username, TmpDir: tmp}, nil
-		},
-		RunExecTimeout: 30 * time.Second, RunHandoverTimeout: 2 * time.Minute,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	ctx, cancel := context.WithCancel(context.Background())
-	done := make(chan struct{})
-	go func() { defer close(done); d.Run(ctx) }()
-	t.Cleanup(func() {
-		cancel()
-		<-done
-		if t.Failed() {
-			t.Logf("daemon log:\n%s\naudit:\n%s", w.log.String(), w.auditDump())
+	w.start(t, func(o *daemon.Options) {
+		if _, err := secrets.NewStore(w.rp, o.Vault, nil).Add(e2eSecret, []byte(rune2e.Value), platform.AccessWhenUnlocked); err != nil {
+			t.Fatal(err)
 		}
-	})
-	w.waitUntil(t, "the control socket", func() bool {
-		c, err := net.Dial("unix", layout.ControlSocket(w.home))
-		if err == nil {
-			c.Close()
+		o.Exec, o.Mounts, o.LoaderDir = ex, mounts.New(), w.loaders
+		o.RunHost = func(int) (envpolicy.Host, error) {
+			return envpolicy.Host{Home: w.rhome, User: me.Username, TmpDir: w.tmp}, nil
 		}
-		return err == nil
+		o.RunExecTimeout, o.RunHandoverTimeout = 30*time.Second, 2*time.Minute
 	})
 	w.approve(t, cfg(w))
 	return w
@@ -236,56 +174,6 @@ func runConfig(command, dir string) string {
 func (w *e2eWorld) cliEnv(path string) []string {
 	return []string{"HOME=" + w.home, "PATH=" + path, "NAZAR_TEST_PEER=same-user",
 		"NAZAR_CONTROL_SOCKET=" + layout.ControlSocket(w.home)}
-}
-
-// nazar runs the bundle's CLI and returns its stdout and exit code.
-func (w *e2eWorld) nazar(t *testing.T, args ...string) (string, int) {
-	t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
-	defer cancel()
-	cmd := exec.CommandContext(ctx, w.cli, args...)
-	cmd.Env = w.cliEnv("/usr/bin:/bin")
-	var out bytes.Buffer
-	cmd.Stdout = &out
-	err := cmd.Run()
-	if ctx.Err() != nil {
-		t.Fatalf("nazar %v hung", args)
-	}
-	var ee *exec.ExitError
-	if errors.As(err, &ee) {
-		return out.String(), ee.ExitCode()
-	}
-	if err != nil {
-		t.Fatal(err)
-	}
-	return out.String(), 0
-}
-
-// approve writes body and waits until the daemon enforces it: it asks its
-// login gate (the fake's: allow) and applies it.
-func (w *e2eWorld) approve(t *testing.T, body string) {
-	t.Helper()
-	check := func() control.ConfigCheck {
-		out, _ := w.nazar(t, "--json", "config", "check")
-		var c control.ConfigCheck
-		json.Unmarshal([]byte(out), &c)
-		return c
-	}
-	before := check().ActiveHash
-	p := layout.ConfigFile(w.home)
-	if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(p, []byte(body), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	w.waitUntil(t, "the config in force", func() bool {
-		c := check()
-		if !c.Valid && len(c.Problems) > 0 {
-			t.Fatalf("config.yaml is not valid: %+v", c.Problems)
-		}
-		return c.Valid && c.Staged == nil && c.ActiveHash != before
-	})
 }
 
 // npmrc is the receiver's ~/.npmrc: npm reads its registry, cache and
@@ -449,8 +337,6 @@ func (w *e2eWorld) clean(t *testing.T) {
 	}
 }
 
-func (w *e2eWorld) auditDump() string { return strings.Join(w.sink.Lines(), "\n") }
-
 // auditHas reports whether an audit line of the secret holds s.
 func (w *e2eWorld) auditHas(s string) bool {
 	for _, l := range w.sink.Lines() {
@@ -476,17 +362,6 @@ func (w *e2eWorld) audited() (approved, refused int) {
 		}
 	}
 	return approved, refused
-}
-
-func (w *e2eWorld) waitUntil(t *testing.T, what string, cond func() bool) {
-	t.Helper()
-	deadline := time.Now().Add(30 * time.Second)
-	for !cond() {
-		if time.Now().After(deadline) {
-			t.Fatalf("timed out waiting for %s\naudit:\n%s", what, w.auditDump())
-		}
-		time.Sleep(50 * time.Millisecond)
-	}
 }
 
 func appendTo(t *testing.T, path, s string) {

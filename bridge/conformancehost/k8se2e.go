@@ -28,9 +28,7 @@ import (
 	"encoding/json"
 	"encoding/pem"
 	"errors"
-	"fmt"
 	"io"
-	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -44,8 +42,6 @@ import (
 
 	"github.com/atas/nazar/bridge/cbridge"
 	"github.com/atas/nazar/core/audit"
-	"github.com/atas/nazar/core/codesign"
-	"github.com/atas/nazar/core/control"
 	"github.com/atas/nazar/core/daemon"
 	"github.com/atas/nazar/core/k8s/cluster"
 	"github.com/atas/nazar/core/k8s/k8stest"
@@ -53,7 +49,6 @@ import (
 	"github.com/atas/nazar/core/platform/fake"
 	"github.com/atas/nazar/core/platform/pipes"
 	"github.com/atas/nazar/core/policy"
-	"github.com/atas/nazar/internal/rune2e"
 )
 
 // core/daemon's refusals of check 0 and of the stdout check.
@@ -71,15 +66,13 @@ sys.stdout.buffer.write(r.stdout)
 sys.exit(r.returncode)
 `
 
-// k8sWorld is one daemon on realProcs with a context hydra that every
+// k8sWorld is one daemon (daemonWorld) with a context hydra that every
 // caller may use through a dialog, and no program trusted.
 type k8sWorld struct {
-	rp              *realProcs
-	sink            *audit.MemorySink
-	log             rune2e.SyncBuf
-	tmp, home, sock string
-	cli, pin        string // the nazartest CLI and its cdhash
-	srv             *k8stest.Server
+	*daemonWorld
+	sock string
+	pin  string // the nazartest CLI's cdhash
+	srv  *k8stest.Server
 }
 
 func newK8sWorld(t *testing.T, b *cbridge.Bridge, kubectl string) *k8sWorld {
@@ -102,60 +95,33 @@ func newK8sWorld(t *testing.T, b *cbridge.Bridge, kubectl string) *k8sWorld {
 	if ps == nil {
 		t.Fatal("no stdout check on macOS: every k8s credential would be refused")
 	}
-	tmp, err := os.MkdirTemp("/tmp", "nzk") // short: sun_path is 104 bytes
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { os.RemoveAll(tmp) })
-	if tmp, err = filepath.EvalSymlinks(tmp); err != nil { // /private/tmp: the platform reports realpaths
-		t.Fatal(err)
-	}
-	w := &k8sWorld{tmp: tmp, home: filepath.Join(tmp, "home"), cli: cli, pin: cdhashOf(t, cli)}
+	w := &k8sWorld{daemonWorld: newDaemonWorld(t, b, "nzk", cli), pin: cdhashOf(t, cli)}
 	w.sock = layout.ControlSocket(w.home)
-	if err := os.MkdirAll(w.home, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	req, err := codesign.CLIRequirement("", w.pin)
-	if err != nil {
-		t.Fatal(err)
-	}
-	f := fake.New(time.Now())
-	f.SetDefaults(fake.Answer{Allow: true}, fake.Answer{Allow: true}) // login (trust, ca create, config) and dialog
-	w.rp = &realProcs{Fake: f, b: b}
-	w.sink = &audit.MemorySink{}
-	d, err := daemon.New(daemon.Options{
-		Platform: w.rp, Vault: fake.NewVault(), AuditSink: w.sink, Home: w.home,
-		PollInterval: 50 * time.Millisecond, GateTimeout: func() time.Duration { return time.Minute },
-		Logf:      func(format string, args ...any) { fmt.Fprintf(&w.log, format+"\n", args...) },
-		VerifyCLI: codesign.CLIVerifier(w.rp, req), Pipes: ps,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	ctx, cancel := context.WithCancel(context.Background())
-	done := make(chan struct{})
-	go func() { defer close(done); d.Run(ctx) }()
-	t.Cleanup(func() {
-		cancel()
-		<-done
-		if t.Failed() {
-			t.Logf("daemon log:\n%s\naudit:\n%s", w.log.String(), strings.Join(w.sink.Lines(), "\n"))
-		}
-	})
-	w.waitFor(t, "the control socket", func() bool {
-		c, err := net.Dial("unix", w.sock)
-		if err == nil {
-			c.Close()
-		}
-		return err == nil
-	})
+	w.env = w.cliEnv()
+	w.start(t, func(o *daemon.Options) { o.Pipes = ps })
 
-	// The server, the context set up with k8s ca create from a kubeconfig
-	// naming the server (a login prompt the fake allows), the server
+	// The server, the context set up with k8s ca create, the server
 	// trusting its CA, and last the context as this test wants it, pinned
 	// to that server. Nothing is trusted with nazar trust.
 	w.srv = k8stest.Start(t, nil)
-	seed := filepath.Join(tmp, "seed-kubeconfig")
+	w.srv.TrustClientCA(w.createHydraCA(t, kubectl))
+	pin, err := cluster.PinOf(cluster.Info{Server: w.srv.URL, CAData: w.srv.CAPEM})
+	if err != nil {
+		t.Fatal(err)
+	}
+	w.approve(t, "apiVersion: nazar/v1\nkind: Config\n"+
+		"k8s:\n  contexts:\n    hydra:\n      credential: ca-cert\n      identity: {user: admin, groups: [system:masters]}\n"+
+		"      cluster: {server: "+strconv.Quote(pin.Server)+", ca_sha256: "+pin.CASHA256+"}\n"+
+		"      scope: use\n      gate: dialog\n")
+	return w
+}
+
+// createHydraCA sets the context hydra up with k8s ca create, from a
+// kubeconfig naming the server (a login prompt the fake allows), and
+// returns the CA certificate nazar made for it.
+func (w *k8sWorld) createHydraCA(t *testing.T, kubectl string) *x509.Certificate {
+	t.Helper()
+	seed := filepath.Join(w.tmp, "seed-kubeconfig")
 	if err := os.WriteFile(seed, []byte("apiVersion: v1\nkind: Config\nclusters:\n- name: hydra-admin\n  cluster:\n    server: "+w.srv.URL+
 		"\n    certificate-authority-data: "+base64.StdEncoding.EncodeToString(w.srv.CAPEM)+"\n"), 0o600); err != nil {
 		t.Fatal(err)
@@ -185,16 +151,7 @@ func newK8sWorld(t *testing.T, b *cbridge.Bridge, kubectl string) *k8sWorld {
 	if err != nil {
 		t.Fatal(err)
 	}
-	w.srv.TrustClientCA(caCert)
-	pin, err := cluster.PinOf(cluster.Info{Server: w.srv.URL, CAData: w.srv.CAPEM})
-	if err != nil {
-		t.Fatal(err)
-	}
-	w.approve(t, "apiVersion: nazar/v1\nkind: Config\n"+
-		"k8s:\n  contexts:\n    hydra:\n      credential: ca-cert\n      identity: {user: admin, groups: [system:masters]}\n"+
-		"      cluster: {server: "+strconv.Quote(pin.Server)+", ca_sha256: "+pin.CASHA256+"}\n"+
-		"      scope: use\n      gate: dialog\n")
-	return w
+	return caCert
 }
 
 // cliEnv is the environment of every process the test starts: the test
@@ -230,51 +187,6 @@ func runCmd(t *testing.T, cmd *exec.Cmd) (int, string, string) {
 		t.Fatalf("%s: %v", cmd.Path, err)
 	}
 	return 0, out.String(), errb.String()
-}
-
-// nazar runs the nazartest CLI and returns its stdout and exit code.
-func (w *k8sWorld) nazar(t *testing.T, args ...string) (string, int) {
-	t.Helper()
-	code, out, _ := runCmd(t, w.command(t, w.cli, args...))
-	return out, code
-}
-
-func (w *k8sWorld) waitFor(t *testing.T, what string, cond func() bool) {
-	t.Helper()
-	deadline := time.Now().Add(30 * time.Second)
-	for !cond() {
-		if time.Now().After(deadline) {
-			t.Fatalf("timed out waiting for %s\ndaemon log:\n%s", what, w.log.String())
-		}
-		time.Sleep(50 * time.Millisecond)
-	}
-}
-
-// approve writes body and waits until the daemon enforces it (its login
-// gate is the fake's: allow), as e2eWorld.approve does for nazar run.
-func (w *k8sWorld) approve(t *testing.T, body string) {
-	t.Helper()
-	check := func() control.ConfigCheck {
-		out, _ := w.nazar(t, "--json", "config", "check")
-		var c control.ConfigCheck
-		json.Unmarshal([]byte(out), &c)
-		return c
-	}
-	before := check().ActiveHash
-	p := layout.ConfigFile(w.home)
-	if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(p, []byte(body), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	w.waitFor(t, "the config in force", func() bool {
-		c := check()
-		if !c.Valid && len(c.Problems) > 0 {
-			t.Fatalf("config.yaml is not valid: %+v", c.Problems)
-		}
-		return c.Valid && c.Staged == nil && c.ActiveHash != before
-	})
 }
 
 // kubeconfig writes a kubeconfig for the test server whose exec entry
@@ -417,16 +329,6 @@ func copyFile(t *testing.T, src, dst string) {
 	if err := os.WriteFile(dst, b, 0o755); err != nil {
 		t.Fatal(err)
 	}
-}
-
-func cdhashOf(t *testing.T, path string) string {
-	t.Helper()
-	out, err := exec.Command("/usr/bin/codesign", "-dvvv", path).CombinedOutput()
-	m := cdhashRE.FindSubmatch(out)
-	if m == nil {
-		t.Fatalf("no cdhash for %s: %v\n%s", path, err, out)
-	}
-	return string(m[1])
 }
 
 // signAdHoc re-signs path ad hoc (never an identity) as id, with no

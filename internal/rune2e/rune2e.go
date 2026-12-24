@@ -16,6 +16,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -46,6 +47,25 @@ type Report struct {
 func (r Report) Got() bool {
 	sum := sha256.Sum256([]byte(Value))
 	return r.Hash != nil && *r.Hash == hex.EncodeToString(sum[:])
+}
+
+// CopyLoaders copies nazar run's two loaders from the folder from to the
+// folder to, which it makes: a copy a test may change, and one Python can
+// write its __pycache__ next to.
+func CopyLoaders(t testing.TB, from, to string) {
+	t.Helper()
+	for _, f := range []string{"node/env.cjs", "python/sitecustomize.py"} {
+		body, err := os.ReadFile(filepath.Join(from, f))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.MkdirAll(filepath.Dir(filepath.Join(to, f)), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(to, f), body, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
 }
 
 // File is one file of a package tarball.
