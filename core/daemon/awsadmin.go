@@ -1,7 +1,6 @@
 package daemon
 
 import (
-	"fmt"
 
 	"github.com/atas/nazar/core/caller"
 	"github.com/atas/nazar/core/config"
@@ -51,7 +50,7 @@ func (d *Daemon) awsCACreate(args map[string]string, peer *caller.Chain, out con
 				"the program that runs credential_process (the AWS CLI, an SDK, terraform …) gets the credential when the rules allow whoever ran it",
 			}
 			if rule == nil {
-				lines = append(lines, "no rule yet: every caller is blocked until one is added (nazar aws rule add "+name+" …)")
+				lines = append(lines, noRuleLine("aws", name))
 			}
 			lines = append(lines, "not connected yet: you add the trust anchor, profile and role ARNs once AWS trusts the CA")
 			return append(lines, diff...)
@@ -90,10 +89,7 @@ func (d *Daemon) awsObj(name string, c *config.Config) control.AWSEntry {
 		o.Configured, o.Duration = true, shortDuration(e.Duration)
 		o.Identity = &control.AWSIdentity{User: e.Identity.User}
 		o.TrustAnchorArn, o.ProfileArn, o.RoleArn, o.Region = e.TrustAnchorArn, e.ProfileArn, e.RoleArn, e.Region
-		for _, r := range e.Rules {
-			o.Rules = append(o.Rules, fmt.Sprintf("%d: %s", r.Index, r.Canonical()))
-		}
-		o.Rules = append(o.Rules, "fallback: "+c.AWSFallback(name).String())
+		o.Rules = ruleLines(c, config.AWSRef(name))
 	}
 	st := d.caStatus(awsKind, name, o.Configured)
 	if st.state == control.AWSStateOK && !e.Connected() {

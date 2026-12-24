@@ -72,13 +72,8 @@ func (d *Daemon) secretObj(name string, info *secrets.Info, c *config.Config) co
 	for _, m := range c.Deliver(name) {
 		s.Deliver = append(s.Deliver, string(m))
 	}
-	if cs, ok := c.Secrets[name]; ok {
-		s.Configured = true
-		for _, r := range cs.Rules {
-			s.Rules = append(s.Rules, fmt.Sprintf("%d: %s", r.Index, r.Canonical()))
-		}
-	}
-	s.Rules = append(s.Rules, "fallback: "+c.SecretFallback(name).String())
+	_, s.Configured = c.Secrets[name]
+	s.Rules = ruleLines(c, config.SecretEntry(name))
 	// The structured rules are the config the window shows and edits (the
 	// staged change when there is one), as for a key.
 	shown, staged := d.shownConfig()
@@ -239,7 +234,7 @@ func (d *Daemon) secretAdd(args map[string]string, peer *caller.Chain, out contr
 	} else {
 		rule := ruleForPeer(peer, defaultRule)
 		if rule == nil {
-			lines = append(lines, "no rule yet: every caller is blocked until one is added (nazar secret rule add "+name+" …)")
+			lines = append(lines, noRuleLine("secret", name))
 		}
 		newData, err := config.AddSecret(data, name, rule)
 		if err != nil {

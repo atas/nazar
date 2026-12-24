@@ -121,14 +121,26 @@ func (d *Daemon) sshKey(info keys.Info) control.SSHKey {
 	shown, staged := d.shownConfig()
 	policy := entryRules(config.KeyEntry(info.Name), shown, staged)
 	k.Policy, k.Warnings, k.LastUsed = &policy, d.keyWarnings(info, shown), d.uses.last(info.Name)
-	if ck, ok := c.SSHAgent.Keys[info.Name]; ok {
-		k.Configured = true
-		for _, r := range ck.Rules {
-			k.Rules = append(k.Rules, fmt.Sprintf("%d: %s", r.Index, r.Canonical()))
-		}
-	}
-	k.Rules = append(k.Rules, "fallback: "+c.Fallback(info.Name).String())
+	_, k.Configured = c.SSHAgent.Keys[info.Name]
+	k.Rules = ruleLines(c, config.KeyEntry(info.Name))
 	return k
+}
+
+// ruleLines is e's rules in c as the lists show them: "N: rule" for each,
+// then the fallback for callers no rule matches.
+func ruleLines(c *config.Config, e config.Entry) []string {
+	p := c.EntryPolicy(e)
+	lines := make([]string, 0, len(p.Rules)+1)
+	for _, r := range p.Rules {
+		lines = append(lines, fmt.Sprintf("%d: %s", r.Index, r.Canonical()))
+	}
+	return append(lines, "fallback: "+p.Fallback.String())
+}
+
+// noRuleLine is the prompt's line for a new entry of kind ("ssh-key",
+// "secret", "k8s", "aws") that gets no rule.
+func noRuleLine(kind, name string) string {
+	return "no rule yet: every caller is blocked until one is added (nazar " + kind + " rule add " + name + " …)"
 }
 
 func (d *Daemon) sshKeyList(out control.Emitter) error {
@@ -336,7 +348,7 @@ func (d *Daemon) sshKeyCreate(args map[string]string, peer *caller.Chain, out co
 	} else if alwaysAsk {
 		lines = append(lines, "no rule yet: every caller is blocked until one is added, and only a rule that asks on every use can be (nazar ssh-key rule add "+name+" --apps … --gate login --scope use)")
 	} else {
-		lines = append(lines, "no rule yet: every caller is blocked until one is added (nazar ssh-key rule add "+name+" …)")
+		lines = append(lines, noRuleLine("ssh-key", name))
 	}
 	p, err := d.stager.Preview(newData)
 	if err != nil {

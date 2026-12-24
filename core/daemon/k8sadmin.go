@@ -1,7 +1,6 @@
 package daemon
 
 import (
-	"fmt"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -103,7 +102,7 @@ func (d *Daemon) k8sCACreate(args map[string]string, peer *caller.Chain, out con
 			}
 			lines = append(lines, "the program that runs the plugin (kubectl, helm, k9s …) gets the credential when the rules allow whoever ran it")
 			if rule == nil {
-				lines = append(lines, "no rule yet: every caller is blocked until one is added (nazar k8s rule add "+name+" …)")
+				lines = append(lines, noRuleLine("k8s", name))
 			}
 			lines = append(lines, diff...)
 			if kc := args["kubeconfig"]; kc != "" {
@@ -154,10 +153,7 @@ func (d *Daemon) k8sObj(name string, c *config.Config) control.K8sContext {
 		o.Configured, o.Credential, o.TTLCert = true, string(k.Credential), k.TTLCert.String()
 		o.Identity = &control.K8sIdentity{User: k.Identity.User, Groups: append([]string{}, k.Identity.Groups...)}
 		o.Cluster = &control.K8sCluster{Server: k.Cluster.Server, CASHA256: k.Cluster.CASHA256, TLSServerName: k.Cluster.TLSServerName, ProxyURL: k.Cluster.ProxyURL}
-		for _, r := range k.Rules {
-			o.Rules = append(o.Rules, fmt.Sprintf("%d: %s", r.Index, r.Canonical()))
-		}
-		o.Rules = append(o.Rules, "fallback: "+c.K8sFallback(name).String())
+		o.Rules = ruleLines(c, config.K8sEntry(name))
 	}
 	st := d.caStatus(k8sKind, name, o.Configured)
 	o.CA, o.State, o.CABroken, o.UnusableReason, o.Remedy = st.ca, st.state, st.broken, st.reason, st.remedy
