@@ -118,10 +118,7 @@ func newEnvWith(t *testing.T, src string) *env {
 // client starts ServeConn on one end of a pipe for chain and returns an
 // x/crypto agent client on the other.
 func (e *env) client(t *testing.T, peer platform.ProcessRef) (agent.ExtendedAgent, net.Conn) {
-	a, b := net.Pipe()
-	chain := e.srv.Resolver.Resolve(peer)
-	go func() { e.srv.ServeConn(a, chain); a.Close() }()
-	t.Cleanup(func() { b.Close() })
+	b := e.rawConn(t, peer)
 	return agent.NewClient(b), b
 }
 

@@ -3,20 +3,16 @@ package daemon
 import (
 	"encoding/hex"
 	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/atas/nazar/core/config"
-	"github.com/atas/nazar/core/configstage"
 	"github.com/atas/nazar/core/control"
 	"github.com/atas/nazar/core/k8s/cluster"
-	"github.com/atas/nazar/core/keys"
 	"github.com/atas/nazar/core/layout"
 	"github.com/atas/nazar/core/platform"
 	"github.com/atas/nazar/core/platform/fake"
 	"github.com/atas/nazar/core/secrets/envpolicy"
-	"github.com/atas/nazar/core/trust"
 	"github.com/atas/nazar/internal/testutil"
 )
 
@@ -491,20 +487,7 @@ func TestKeychainRemediesUnchanged(t *testing.T) {
 // files and the rm that removes one, never the Keychain; a key delete is
 // refused with the same fix.
 func TestLinuxUnreadableItemsNameTheVaultFiles(t *testing.T) {
-	var v *otherBuildVault
-	e := startWith(t, func(f *fake.Fake, o *Options) {
-		onLinux(f, o)
-		inner := o.Vault.(*fake.Vault)
-		for _, n := range []string{PromptsVaultItem, configstage.ApprovedVaultItem, trust.VaultItem, keys.VaultPrefix + "github"} {
-			inner.Put(n, []byte("unreadable"))
-		}
-		v = &otherBuildVault{Vault: inner, foreign: map[string]bool{PromptsVaultItem: true, configstage.ApprovedVaultItem: true,
-			trust.VaultItem: true, keys.VaultPrefix + "github": true}}
-		o.Vault = v
-		p := layout.ConfigFile(o.Home)
-		os.MkdirAll(filepath.Dir(p), 0o700)
-		os.WriteFile(p, []byte(keyConfig), 0o600)
-	})
+	e, v := startAfterRebuildWith(t, onLinux, func(string) string { return keyConfig })
 	st := e.status(t)
 	if len(st.Vault) != 4 {
 		t.Fatalf("vault problems %+v", st.Vault)

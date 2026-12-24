@@ -86,16 +86,16 @@ ssh_agent:
 // to another build, with keyConfig on disk (approved by that build).
 func startAfterRebuild(t *testing.T) (*env, *otherBuildVault) {
 	t.Helper()
-	return startAfterRebuildWith(t, func(string) string { return keyConfig })
+	return startAfterRebuildWith(t, withClock, func(string) string { return keyConfig })
 }
 
-// startAfterRebuildWith is startAfterRebuild with config.yaml made by cfg
-// from the test's home directory.
-func startAfterRebuildWith(t *testing.T, cfg func(home string) string) (*env, *otherBuildVault) {
+// startAfterRebuildWith is startAfterRebuild on the platform mod sets up,
+// with config.yaml made by cfg from the test's home directory.
+func startAfterRebuildWith(t *testing.T, mod func(*fake.Fake, *Options), cfg func(home string) string) (*env, *otherBuildVault) {
 	t.Helper()
 	var v *otherBuildVault
 	e := startWith(t, func(f *fake.Fake, o *Options) {
-		o.Now = f.Now
+		mod(f, o)
 		inner := o.Vault.(*fake.Vault)
 		for _, n := range []string{PromptsVaultItem, configstage.ApprovedVaultItem, trust.VaultItem, keys.VaultPrefix + "github"} {
 			inner.Put(n, []byte("written by the previous build"))
@@ -227,7 +227,7 @@ ssh_agent:
 // disk.
 func startAfterRebuildWithMatchers(t *testing.T) (*env, *otherBuildVault) {
 	t.Helper()
-	e, v := startAfterRebuildWith(t, matcherConfig)
+	e, v := startAfterRebuildWith(t, withClock, matcherConfig)
 	e.f.SetDefaults(fake.Answer{Allow: true}, fake.Answer{})
 	return e, v
 }

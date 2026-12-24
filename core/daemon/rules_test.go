@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/atas/nazar/core/audit"
+	"github.com/atas/nazar/core/config"
 	"github.com/atas/nazar/core/control"
 	"github.com/atas/nazar/core/platform"
 	"github.com/atas/nazar/core/platform/fake"
@@ -55,10 +56,17 @@ ssh_agent:
 // otherwise.
 func startEdit(t *testing.T) *env {
 	t.Helper()
-	e := startWith(t, func(f *fake.Fake, o *Options) { o.Now = f.Now })
+	return startEditOn(t, editBase, func(c *config.Config) bool { return c.SSHAgent.Keys["github"] != nil })
+}
+
+// startEditOn runs a daemon with every prompt allowed and body written as
+// config.yaml, and waits until the config in force is ready.
+func startEditOn(t *testing.T, body string, ready func(*config.Config) bool) *env {
+	t.Helper()
+	e := startWith(t, withClock)
 	e.f.SetDefaults(fake.Answer{Allow: true}, fake.Answer{Allow: true})
-	e.writeConfig(t, editBase)
-	waitFor(t, func() bool { return e.d.stager.Active().SSHAgent.Keys["github"] != nil })
+	e.writeConfig(t, body)
+	waitFor(t, func() bool { return ready(e.d.stager.Active()) })
 	return e
 }
 

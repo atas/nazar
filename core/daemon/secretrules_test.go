@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/atas/nazar/core/audit"
+	"github.com/atas/nazar/core/config"
 	"github.com/atas/nazar/core/control"
 	"github.com/atas/nazar/core/platform"
 	"github.com/atas/nazar/core/platform/fake"
@@ -45,11 +46,7 @@ secrets:
 // the assertions below: GH_TOKEN names its receiver, A has no rule.)
 func startSecretEdit(t *testing.T) *env {
 	t.Helper()
-	e := startWith(t, func(f *fake.Fake, o *Options) { o.Now = f.Now })
-	e.f.SetDefaults(fake.Answer{Allow: true}, fake.Answer{Allow: true})
-	e.writeConfig(t, secretEditBase)
-	waitFor(t, func() bool { return e.d.stager.Active().Secrets["GH_TOKEN"] != nil })
-	return e
+	return startEditOn(t, secretEditBase, func(c *config.Config) bool { return c.Secrets["GH_TOKEN"] != nil })
 }
 
 func (e *env) secretList(t *testing.T) map[string]control.Secret {

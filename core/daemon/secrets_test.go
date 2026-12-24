@@ -305,7 +305,7 @@ func TestSecretList(t *testing.T) {
 // the secret's remembered approvals; an absent or unreadable secret is
 // refused before any prompt.
 func TestSecretRm(t *testing.T) {
-	e, v := startAfterRebuildWith(t, func(string) string { return keyConfig })
+	e, v := startAfterRebuildWith(t, withClock, func(string) string { return keyConfig })
 	for _, item := range []string{PromptsVaultItem, trust.VaultItem, configstage.ApprovedVaultItem} {
 		v.securityDelete(item)
 	}
