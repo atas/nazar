@@ -16,7 +16,7 @@ import (
 // a little behind (k8s design 6.1).
 const backdate = time.Minute
 
-// Credential is what a provider returns (k8s design 4): a certificate and
+// Credential is what IssueCACert returns (k8s design 4): a certificate and
 // its key as PEM, and the certificate's own end. The caller clears KeyPEM
 // once it is sent.
 type Credential struct {
@@ -64,4 +64,25 @@ func (ca *CA) Issue(p platform.Platform, id config.K8sIdentity, ttl time.Duratio
 		KeyPEM:   pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: keyDER}),
 		NotAfter: leaf.Cert.NotAfter,
 	}, nil
+}
+
+// IssueInput is what IssueCACert is given once a request is allowed.
+type IssueInput struct {
+	Context  *config.K8sContext
+	Approval platform.ApprovalRef
+	Now      time.Time
+}
+
+// IssueCACert issues the credential of a ca-cert context (k8s design 4):
+// the context's CA from s, signed on p. A context of another kind is
+// refused.
+func IssueCACert(s *CAStore, p platform.Platform, in IssueInput) (Credential, error) {
+	if in.Context == nil || in.Context.Credential != config.CredentialCACert {
+		return Credential{}, errors.New("k8s: not a ca-cert context")
+	}
+	ca, err := s.Get(in.Context.Name)
+	if err != nil {
+		return Credential{}, err
+	}
+	return ca.Issue(p, in.Context.Identity, in.Context.TTLCert, in.Now, in.Approval)
 }

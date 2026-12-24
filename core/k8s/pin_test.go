@@ -372,13 +372,12 @@ func TestPinErrorTexts(t *testing.T) {
 	add(err, "k8s: the Mac is locked; the CA of hydra signs only while it's unlocked", platform.ErrLocked)
 	p.SetLocked(false)
 
-	// The provider.
-	pr := CACertProvider(s, p)
-	_, err = pr.Issue(IssueInput{Context: &config.K8sContext{Name: "hydra", Credential: "stored"}, Now: t0})
+	// IssueCACert.
+	_, err = IssueCACert(s, p, IssueInput{Context: &config.K8sContext{Name: "hydra", Credential: "stored"}, Now: t0})
 	add(err, "k8s: not a ca-cert context", nil)
-	_, err = pr.Issue(IssueInput{Now: t0})
+	_, err = IssueCACert(s, p, IssueInput{Now: t0})
 	add(err, "k8s: not a ca-cert context", nil)
-	_, err = pr.Issue(IssueInput{Context: &config.K8sContext{Name: "nope", Credential: config.CredentialCACert}, Now: t0})
+	_, err = IssueCACert(s, p, IssueInput{Context: &config.K8sContext{Name: "nope", Credential: config.CredentialCACert}, Now: t0})
 	add(err, "k8s: no CA of that name", ErrNotFound)
 
 	for i, c := range cases {

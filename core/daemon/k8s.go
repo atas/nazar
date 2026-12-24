@@ -19,16 +19,6 @@ import (
 // exec plugin's request: a value command, so Serve has checked its peer is
 // the genuine nazar CLI (check 0) before it gets here.
 
-// providers registers the credential providers by kind (k8s design 4):
-// Milestone 12 builds ca-cert only.
-func providers(s *k8s.CAStore, p platform.Platform) map[config.CredentialKind]k8s.Provider {
-	m := map[config.CredentialKind]k8s.Provider{}
-	for _, pr := range []k8s.Provider{k8s.CACertProvider(s, p)} {
-		m[pr.Kind()] = pr
-	}
-	return m
-}
-
 // refuseK8sNotCLI refuses k8s.credential from a peer that is not the
 // genuine nazar CLI: one blocked audit line with the caller's chain, no
 // prompt, nothing minted (k8s design 2.0).
@@ -102,11 +92,6 @@ func (d *Daemon) k8sCredential(args map[string]string, peer *caller.Chain, out c
 		d.logOp(target, audit.Error, "k8s credential: the context's CA is unusable: "+err.Error(), peer)
 		return control.NewProblem(control.CodeError, "the CA of %s can't be used by this nazar-agent; fix: %s", name, d.vault.k8sCAFix(name, err))
 	}
-	provider := d.k8sIssue[ctx.Credential]
-	if provider == nil {
-		d.logOp(target, audit.Error, "k8s credential: credential "+string(ctx.Credential)+" is not implemented yet", peer)
-		return control.NewProblem(control.CodeError, "credential %s is not implemented yet", ctx.Credential)
-	}
 	if peer == nil {
 		peer = &caller.Chain{Unknown: true}
 	}
@@ -145,7 +130,7 @@ func (d *Daemon) k8sCredential(args map[string]string, peer *caller.Chain, out c
 			if reason := d.k8sStdout(peer); reason != "" {
 				return errors.New(reason + "; nothing was minted")
 			}
-			c, err := provider.Issue(k8s.IssueInput{Context: now, Approval: ref, Now: d.o.Now()})
+			c, err := k8s.IssueCACert(d.k8sCA, d.o.Platform, k8s.IssueInput{Context: now, Approval: ref, Now: d.o.Now()})
 			cred = c
 			return err
 		},

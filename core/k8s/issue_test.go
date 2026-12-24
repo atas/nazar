@@ -217,13 +217,9 @@ func TestCACertProvider(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	pr := CACertProvider(s, p)
-	if pr.Kind() != config.CredentialCACert {
-		t.Fatal(pr.Kind())
-	}
 	ctx := &config.K8sContext{Name: "hydra", Credential: config.CredentialCACert, Identity: identity("admin", "system:masters"),
 		TTLCert: 20 * time.Minute, Cluster: cluster.Pin{Server: "https://hydra.example"}}
-	c, err := pr.Issue(IssueInput{Context: ctx, Approval: 9, Now: t0})
+	c, err := IssueCACert(s, p, IssueInput{Context: ctx, Approval: 9, Now: t0})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -232,11 +228,11 @@ func TestCACertProvider(t *testing.T) {
 		t.Fatalf("%v %v", cert.Subject, cert.NotAfter)
 	}
 	ctx.Name = "nope"
-	if _, err := pr.Issue(IssueInput{Context: ctx, Now: t0}); !errors.Is(err, ErrNotFound) {
+	if _, err := IssueCACert(s, p, IssueInput{Context: ctx, Now: t0}); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("no CA: %v", err)
 	}
 	ctx.Name, ctx.Credential = "hydra", "stored"
-	if _, err := pr.Issue(IssueInput{Context: ctx, Now: t0}); err == nil {
+	if _, err := IssueCACert(s, p, IssueInput{Context: ctx, Now: t0}); err == nil {
 		t.Fatal("another kind's context must be refused")
 	}
 }

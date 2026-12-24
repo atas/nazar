@@ -144,7 +144,6 @@ type Daemon struct {
 	keys     *keys.Registry
 	secrets  *secrets.Store
 	k8sCA    *k8s.CAStore // the k8s contexts' CAs
-	k8sIssue map[config.CredentialKind]k8s.Provider
 	awsCA    *certs.Store // the aws entries' CAs
 	cache    *approval.Cache
 	audit    *audit.Logger
@@ -583,7 +582,6 @@ func New(o Options) (*Daemon, error) {
 	d.keys = keys.NewRegistry(o.Platform, o.Vault, o.PubKeyDir, o.Now)
 	d.secrets = secrets.NewStore(o.Platform, o.Vault, o.Now)
 	d.k8sCA = k8s.NewCAStore(o.Platform, o.Vault, o.Now)
-	d.k8sIssue = providers(d.k8sCA, o.Platform)
 	d.awsCA = aws.NewCAStore(o.Platform, o.Vault, o.Now)
 	d.broker = broker.New(broker.Options{
 		Platform: o.Platform, Cache: d.cache, Audit: d.audit, Engine: d.engine.Load,
