@@ -447,14 +447,22 @@ func (w *lockWatch) sameLock() bool {
 	return same
 }
 
+// changedProps decodes a PropertiesChanged signal: the properties it gives
+// new values for and the names of those it only invalidates. Both are
+// empty for a signal that is too short.
+func changedProps(sig *dbus.Signal) (changed map[string]dbus.Variant, invalidated []string) {
+	if len(sig.Body) < 3 {
+		return nil, nil
+	}
+	changed, _ = sig.Body[1].(map[string]dbus.Variant)
+	invalidated, _ = sig.Body[2].([]string)
+	return changed, invalidated
+}
+
 // changes reports whether a PropertiesChanged signal changes or
 // invalidates one of the named properties.
 func changes(sig *dbus.Signal, names ...string) bool {
-	if len(sig.Body) < 3 {
-		return false
-	}
-	changed, _ := sig.Body[1].(map[string]dbus.Variant)
-	invalidated, _ := sig.Body[2].([]string)
+	changed, invalidated := changedProps(sig)
 	for _, name := range names {
 		if _, ok := changed[name]; ok || slices.Contains(invalidated, name) {
 			return true
@@ -485,83 +493,93 @@ func (w *lockWatch) handle(sig *dbus.Signal) {
 	case managerIface + ".SessionNew", managerIface + ".SessionRemoved":
 		w.resolve()
 	case propsIface + ".PropertiesChanged":
-		if len(sig.Body) < 1 {
-			return
-		}
-		switch iface, _ := sig.Body[0].(string); {
-		case iface == userIface && sig.Path == w.userPath:
-			// Only the user's sessions matter here; its idle hints change
-			// often and say nothing about which session is the display.
-			if changes(sig, "Display", "Sessions") {
-				w.resolve()
-			}
-		case iface == sessionIface && sig.Path == w.session:
-			if !w.known {
-				// logind is answering again after a lookup failed: find
-				// out where things stand rather than wait for the retry.
-				// The lookup reads the hint fresh, so the signal's value is
-				// not needed.
-				w.resolve()
-				return
-			}
-			hint, ok := w.changedHint(sig)
-			if !ok {
-				return
-			}
-			was := w.hint
-			w.hint = hint
-			switch {
-			case hint && !was:
-				fire = !w.sameLock()
-			case !hint:
-				// Unlocked: a Lock signal before this is answered or over.
-				w.lastLock = time.Time{}
-			}
-		}
+		fire = w.propertiesChanged(sig)
 	case sessionIface + ".Lock":
-		if sig.Path != w.session {
-			return
-		}
-		if !w.known {
-			w.resolve() // as for the hint above
-			return
-		}
-		if w.hint {
-			return
-		}
-		w.lastLock = time.Now()
-		fire = true
+		fire = w.lockSignal(sig)
 	}
 	if fire {
 		w.s.fireLock()
 	}
 }
 
+// propertiesChanged applies a PropertiesChanged signal of the user or of
+// the display session and reports whether it is a new lock.
+func (w *lockWatch) propertiesChanged(sig *dbus.Signal) bool {
+	if len(sig.Body) < 1 {
+		return false
+	}
+	switch iface, _ := sig.Body[0].(string); {
+	case iface == userIface && sig.Path == w.userPath:
+		// Only the user's sessions matter here; its idle hints change
+		// often and say nothing about which session is the display.
+		if changes(sig, "Display", "Sessions") {
+			w.resolve()
+		}
+	case iface == sessionIface && sig.Path == w.session:
+		if !w.known {
+			// logind is answering again after a lookup failed: find
+			// out where things stand rather than wait for the retry.
+			// The lookup reads the hint fresh, so the signal's value is
+			// not needed.
+			w.resolve()
+			return false
+		}
+		if hint, ok := w.changedHint(sig); ok {
+			return w.hintChanged(hint)
+		}
+	}
+	return false
+}
+
+// hintChanged records the display session's new LockedHint and reports
+// whether it is a new lock: the hint turned true, and not in answer to a
+// Lock signal reported just before.
+func (w *lockWatch) hintChanged(hint bool) bool {
+	was := w.hint
+	w.hint = hint
+	switch {
+	case hint && !was:
+		return !w.sameLock()
+	case !hint:
+		// Unlocked: a Lock signal before this is answered or over.
+		w.lastLock = time.Time{}
+	}
+	return false
+}
+
+// lockSignal applies a session's Lock signal and reports whether it is a
+// new lock: the display session's, known and not locked already.
+func (w *lockWatch) lockSignal(sig *dbus.Signal) bool {
+	if sig.Path != w.session {
+		return false
+	}
+	if !w.known {
+		w.resolve() // as for the hint in propertiesChanged
+		return false
+	}
+	if w.hint {
+		return false
+	}
+	w.lastLock = time.Now()
+	return true
+}
+
 // changedHint reads LockedHint out of a PropertiesChanged signal of the
 // display session: from its changed properties, or from logind when the
 // signal only invalidates it.
 func (w *lockWatch) changedHint(sig *dbus.Signal) (bool, bool) {
-	if len(sig.Body) < 3 {
+	changed, invalidated := changedProps(sig)
+	if v, ok := changed["LockedHint"]; ok {
+		hint, ok := v.Value().(bool)
+		return hint, ok
+	}
+	if !slices.Contains(invalidated, "LockedHint") {
 		return false, false
 	}
-	if changed, ok := sig.Body[1].(map[string]dbus.Variant); ok {
-		if v, ok := changed["LockedHint"]; ok {
-			hint, ok := v.Value().(bool)
-			return hint, ok
-		}
-	}
-	if invalidated, ok := sig.Body[2].([]string); ok {
-		for _, name := range invalidated {
-			if name != "LockedHint" {
-				continue
-			}
-			ctx, cancel := context.WithTimeout(context.Background(), callTimeout)
-			defer cancel()
-			hint, err := w.s.lockedHint(ctx, w.session)
-			return hint, err == nil
-		}
-	}
-	return false, false
+	ctx, cancel := context.WithTimeout(context.Background(), callTimeout)
+	defer cancel()
+	hint, err := w.s.lockedHint(ctx, w.session)
+	return hint, err == nil
 }
 
 // fireLock runs the callbacks, in registration order, unless closed. A
