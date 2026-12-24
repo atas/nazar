@@ -33,6 +33,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 
 	"github.com/atas/nazar/core/unixsock"
 )
@@ -180,3 +181,20 @@ func (s System) KnownHosts() string { return filepath.Join(s.Run, "known_hosts")
 
 // LoaderDir holds nazar run's loaders. Install writes them, root owns them.
 func (s System) LoaderDir() string { return filepath.Join(s.Lib, "loaders") }
+
+// Tilde shortens path with ~ when it is home or lies under it. A sibling
+// that merely shares home as a string prefix (/Users/uevil) is left alone,
+// and so is every path when home is empty or the root.
+func Tilde(home, path string) string {
+	home = strings.TrimRight(home, "/")
+	if home == "" {
+		return path
+	}
+	if path == home {
+		return "~"
+	}
+	if strings.HasPrefix(path, home+"/") {
+		return "~" + path[len(home):]
+	}
+	return path
+}

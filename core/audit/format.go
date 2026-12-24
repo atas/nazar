@@ -7,6 +7,8 @@ import (
 	"strconv"
 	"strings"
 	"unicode/utf8"
+
+	"github.com/atas/nazar/core/layout"
 )
 
 // ArgsMode mirrors config audit.args: "redacted" (default) or "none".
@@ -176,7 +178,7 @@ func (f Formatter) Format(e Event) string {
 		chain("matched", matched),
 		argv("receiver", e.Receiver),
 		argv("command", e.Command),
-		soft("cwd", f.cwd(e.Cwd), maxField),
+		soft("cwd", layout.Tilde(f.Home, e.Cwd), maxField),
 	}
 	for i := range fields {
 		if fields[i].val == `""` {
@@ -535,25 +537,6 @@ func receiverFrom(prog string, args []string, hidden, limit int) string {
 	}
 	q := func(s string) string { return quote(argQuote(s) + tail) }
 	return argQuote(clip(prog, limit, q)) + tail
-}
-
-// cwd shortens p with ~ when it is Home or lies under it. A sibling that
-// merely shares Home as a string prefix (/Users/uevil) is left alone.
-func (f Formatter) cwd(p string) string {
-	home := f.Home
-	if home != "" && home != "/" {
-		home = strings.TrimRight(home, "/")
-	}
-	if home == "" || home == "/" {
-		return p
-	}
-	if p == home {
-		return "~"
-	}
-	if strings.HasPrefix(p, home+"/") {
-		return "~" + p[len(home):]
-	}
-	return p
 }
 
 // ParseLine is the inverse of Format: it returns the fields of one message

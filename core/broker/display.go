@@ -52,22 +52,6 @@ func clean(s string, max int) string {
 	return b.String()
 }
 
-// tilde shortens p with ~ when it is Home or lies under it. A sibling that
-// merely shares Home as a string prefix (/Users/uevil) is left alone.
-func (b *Broker) tilde(p string) string {
-	home := strings.TrimRight(b.o.Home, "/")
-	if home == "" {
-		return p
-	}
-	if p == home {
-		return "~"
-	}
-	if strings.HasPrefix(p, home+"/") {
-		return "~" + p[len(home):]
-	}
-	return p
-}
-
 // appName is the chain's app name, cut and cleaned for a headline.
 func appName(c *caller.Chain) string {
 	return clean(c.AppName(), maxName)
@@ -89,7 +73,7 @@ func (b *Broker) commandLine(c *caller.Chain) string {
 		p, _ := c.Peer()
 		parts := audit.RedactArgs(p.Args)
 		if len(parts) > 0 {
-			parts[0] = clean(b.tilde(p.Path), maxFolder)
+			parts[0] = clean(layout.Tilde(b.o.Home, p.Path), maxFolder)
 		}
 		return clean(strings.Join(parts, " "), maxCommand) + "    in " + clean(p.Cwd, maxFolder)
 	}
@@ -103,7 +87,7 @@ func (b *Broker) commandLine(c *caller.Chain) string {
 	}
 	line := clean(strings.Join(parts, " "), maxCommand)
 	if cmd.Cwd != "" {
-		line += "    in " + clean(b.tilde(cmd.Cwd), maxFolder)
+		line += "    in " + clean(layout.Tilde(b.o.Home, cmd.Cwd), maxFolder)
 	}
 	return line
 }
@@ -246,21 +230,37 @@ func (b *Broker) alsoCovered(req Request, out policy.Outcome) []string {
 	return also
 }
 
+// requestLines opens the dialog and the block warning alike: what is asked
+// for, the command that would receive it, the chain, and the matched
+// process when the chain line does not show it.
+func (b *Broker) requestLines(req Request, out policy.Outcome) []string {
+	lines := []string{
+		clean(req.Summary, maxSummary),
+		b.commandLine(req.receiverChain()),
+		"chain: " + clean(req.Chain.Summary(), maxChain),
+	}
+	if m := matchedLine(out, req.Chain); m != "" {
+		lines = append(lines, m)
+	}
+	return lines
+}
+
+// cleanLines is lines, each cleaned as a whole line (a new slice).
+func cleanLines(lines []string) []string {
+	out := make([]string, len(lines))
+	for i, l := range lines {
+		out[i] = clean(l, maxLine)
+	}
+	return out
+}
+
 // prompt builds the dialog of spec 4.4. Every line is cleaned as a whole,
 // so exactly one line starts with "Scope:" whatever a caller names its
 // app, command, folder, matched process or destination, and the "Already
 // approved" line is one line whatever the scope's approvals are named.
 func (b *Broker) prompt(req Request, out policy.Outcome, timeout time.Duration) platform.Prompt {
 	c := req.Chain
-	lines := []string{
-		clean(req.Summary, maxSummary),
-		b.commandLine(req.receiverChain()),
-		"chain: " + clean(c.Summary(), maxChain),
-	}
-	if m := matchedLine(out, c); m != "" {
-		lines = append(lines, m)
-	}
-	lines = append(lines, "Scope: "+scopeText(out, c, req.Op.Text))
+	lines := append(b.requestLines(req, out), "Scope: "+scopeText(out, c, req.Op.Text))
 	if also := b.alsoCovered(req, out); len(also) > 0 {
 		lines = append(lines, "Already approved for "+scopeNoun(out, c)+": "+strings.Join(also, ", "))
 	}
@@ -269,12 +269,9 @@ func (b *Broker) prompt(req Request, out policy.Outcome, timeout time.Duration) 
 		lines = append([]string{"Unknown app: nazar could not tell which app started this."}, lines...)
 		command++
 	}
-	for i, l := range lines {
-		lines[i] = clean(l, maxLine)
-	}
 	return platform.Prompt{
 		Title:       clean(fmt.Sprintf("%s wants to use %s", appName(c), req.noun()), maxLine),
-		Lines:       lines,
+		Lines:       cleanLines(lines),
 		CommandLine: command,
 		Unknown:     c.Unknown,
 		Reason:      clean(fmt.Sprintf("use %s for %s (%s)", req.noun(), clean(req.Summary, maxFolder), appName(c)), maxLine),
@@ -417,16 +414,7 @@ func (b *Broker) warn(req Request, out policy.Outcome) {
 	id := fmt.Sprintf("%s|%d", dedup, st.first.UnixNano())
 	b.mu.Unlock()
 
-	why := blockedWhy(out, c)
-	lines := []string{
-		clean(req.Summary, maxSummary),
-		b.commandLine(req.receiverChain()),
-		"chain: " + clean(c.Summary(), maxChain),
-	}
-	if m := matchedLine(out, c); m != "" {
-		lines = append(lines, m)
-	}
-	lines = append(lines, why)
+	lines := append(b.requestLines(req, out), blockedWhy(out, c))
 	// No rule allows a method deliver: does not list. A secret's asker is
 	// always the nazar CLI, so a rule is drafted from the chain above it: a
 	// rule for the CLI would match every secret request from any script.
@@ -445,13 +433,10 @@ func (b *Broker) warn(req Request, out policy.Outcome) {
 			suggest = SuggestRule(c)
 		}
 	}
-	for i, l := range lines {
-		lines[i] = clean(l, maxLine)
-	}
 	b.o.Platform.ShowWarning(platform.Warning{
 		ID:            id,
 		Title:         clean(fmt.Sprintf("Blocked: %s tried to use %s", appName(c), req.noun()), maxLine),
-		Lines:         lines,
+		Lines:         cleanLines(lines),
 		CommandLine:   2, // after the summary
 		Count:         count,
 		SuggestedRule: suggest,

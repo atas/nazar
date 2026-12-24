@@ -663,11 +663,7 @@ func (b *Broker) Login(prompt platform.Prompt) (audit.Decision, string) {
 	}
 	prompt.Title = clean(prompt.Title, maxLine)
 	prompt.Reason = clean(prompt.Reason, maxLine)
-	lines := make([]string, len(prompt.Lines))
-	for i, l := range prompt.Lines {
-		lines[i] = clean(l, maxLine)
-	}
-	prompt.Lines = lines
+	prompt.Lines = cleanLines(prompt.Lines)
 	g := b.runGate(config.GateLogin, prompt)
 	b.release(g.ref)
 	if g.ok {
