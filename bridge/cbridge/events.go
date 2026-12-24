@@ -54,10 +54,3 @@ func ScreenLocked(token uint64) {
 		go fn()
 	}
 }
-
-// pendingExits is the number of exit callbacks not yet fired (tests).
-func pendingExits() int {
-	events.mu.Lock()
-	defer events.mu.Unlock()
-	return len(events.exits)
-}

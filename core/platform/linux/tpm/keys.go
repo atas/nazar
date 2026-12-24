@@ -230,17 +230,6 @@ func (k *Keys) use(handle []byte, purpose platform.Purpose, approval platform.Ap
 	return k.load(b, fn)
 }
 
-// withLoaded loads handle's key with no check but existence and runs fn
-// with it. For the tests, which read its public area and try to duplicate
-// it; Sign and KeyAgreement go through use.
-func (k *Keys) withLoaded(handle []byte, fn func(tr transport.TPM, obj tpm2.NamedHandle) error) error {
-	b, err := k.lookup(handle)
-	if err != nil {
-		return err
-	}
-	return k.load(b, fn)
-}
-
 // load loads b under the SRK, runs fn and flushes the object, all under
 // the mutex so no other command interleaves.
 func (k *Keys) load(b blob, fn func(tr transport.TPM, obj tpm2.NamedHandle) error) error {

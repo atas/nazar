@@ -290,7 +290,8 @@ func SelfTeamID() (string, error) {
 }
 
 // ParseRequirement checks that requirement is valid requirement-language
-// text (SecRequirementCreateWithString).
+// text (SecRequirementCreateWithString). Test-only: no shipped code calls
+// it. It is here because a test file can't use cgo.
 func ParseRequirement(requirement string) error {
 	r := C.CString(requirement)
 	defer C.free(unsafe.Pointer(r))
