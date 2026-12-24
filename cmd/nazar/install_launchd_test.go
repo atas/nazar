@@ -31,9 +31,7 @@ func TestInstallWithRealLaunchd(t *testing.T) {
 
 	macos := filepath.Join(home, "Nazar.app", "Contents", "MacOS")
 	os.MkdirAll(macos, 0o755)
-	if err := os.WriteFile(filepath.Join(macos, appExeName), []byte("#!/bin/sh\nexec /bin/sleep 600\n"), 0o755); err != nil {
-		t.Fatal(err)
-	}
+	testutil.WriteFile(t, filepath.Join(macos, appExeName), "#!/bin/sh\nexec /bin/sleep 600\n", 0o755)
 	cli := filepath.Join(macos, "nazar")
 	if out, err := exec.Command("go", "build", "-o", cli, ".").CombinedOutput(); err != nil {
 		t.Fatalf("build: %v %s", err, out)

@@ -13,6 +13,7 @@ import (
 	"github.com/atas/nazar/core/layout"
 	"github.com/atas/nazar/core/peertrust"
 	"github.com/atas/nazar/core/platform"
+	"github.com/atas/nazar/internal/testutil"
 )
 
 // These tests drive the CLI's Linux behaviour through a.linux, so they run
@@ -311,19 +312,12 @@ func TestInvokedPath(t *testing.T) {
 	link := filepath.Join(binDir, "nazar")
 	other := filepath.Join(root, "other", "nazar")
 	for _, p := range []string{versioned, other} {
-		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(p, []byte("#!/bin/sh\n"), 0o755); err != nil {
-			t.Fatal(err)
-		}
+		testutil.Script(t, p)
 	}
 	if err := os.MkdirAll(binDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Symlink(versioned, link); err != nil {
-		t.Fatal(err)
-	}
+	testutil.Symlink(t, versioned, link)
 	usrBin := filepath.Join(root, "usr", "bin")
 	if err := os.MkdirAll(usrBin, 0o755); err != nil {
 		t.Fatal(err)

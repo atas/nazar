@@ -15,6 +15,7 @@ import (
 
 	"github.com/atas/nazar/core/control"
 	"github.com/atas/nazar/core/layout"
+	"github.com/atas/nazar/internal/testutil"
 )
 
 // Vault items are named by the hex of their name.
@@ -29,14 +30,14 @@ const (
 func (l *linuxInstall) oldInstall() string {
 	l.t.Helper()
 	root := layout.Root(l.home)
-	l.write(filepath.Join(root, "install.json"), `{"cli":{},"agent":{}}`, 0o644)
-	l.write(filepath.Join(root, "vault", itemKey), "the key blob", 0o600)
-	l.write(filepath.Join(root, "vault", itemConfig), "the approved config", 0o600)
-	l.write(filepath.Join(root, "config", "config.yaml"), "version: 1\nssh: {}\n", 0o600)
-	l.write(filepath.Join(root, "keys", "github.pub"), "ecdsa-sha2-nistp256 AAAA github\n", 0o644)
-	l.write(filepath.Join(root, "keys", "k8s-ca-prod.crt"), "-----BEGIN CERTIFICATE-----\n", 0o644)
-	l.write(filepath.Join(root, "log", "audit.log"), "an entry any program could have written\n", 0o600)
-	l.write(filepath.Join(root, "loaders", "node", "env.cjs"), "// old\n", 0o600)
+	testutil.WriteFile(l.t, filepath.Join(root, "install.json"), `{"cli":{},"agent":{}}`, 0o644)
+	testutil.WriteFile(l.t, filepath.Join(root, "vault", itemKey), "the key blob", 0o600)
+	testutil.WriteFile(l.t, filepath.Join(root, "vault", itemConfig), "the approved config", 0o600)
+	testutil.WriteFile(l.t, filepath.Join(root, "config", "config.yaml"), "version: 1\nssh: {}\n", 0o600)
+	testutil.WriteFile(l.t, filepath.Join(root, "keys", "github.pub"), "ecdsa-sha2-nistp256 AAAA github\n", 0o644)
+	testutil.WriteFile(l.t, filepath.Join(root, "keys", "k8s-ca-prod.crt"), "-----BEGIN CERTIFICATE-----\n", 0o644)
+	testutil.WriteFile(l.t, filepath.Join(root, "log", "audit.log"), "an entry any program could have written\n", 0o600)
+	testutil.WriteFile(l.t, filepath.Join(root, "loaders", "node", "env.cjs"), "// old\n", 0o600)
 	if err := os.MkdirAll(filepath.Join(root, "run"), 0o700); err != nil {
 		l.t.Fatal(err)
 	}
@@ -137,7 +138,7 @@ func TestMigrationCopiesTheOldState(t *testing.T) {
 	if err := os.Remove(marker); err != nil {
 		t.Fatal(err)
 	}
-	l.write(filepath.Join(root, "vault", "aa.item"), "planted later", 0o600)
+	testutil.WriteFile(t, filepath.Join(root, "vault", "aa.item"), "planted later", 0o600)
 	l.sys, l.probed = nil, nil
 	l.systemInstall()
 	if _, err := os.Lstat(marker); !errors.Is(err, os.ErrNotExist) {
@@ -214,7 +215,7 @@ func TestMigrationReply(t *testing.T) {
 func TestMigrationDoesNotFollowLinks(t *testing.T) {
 	secret := func(l *linuxInstall) string {
 		p := filepath.Join(l.home, "roots-secret")
-		l.write(p, "root's secret", 0o600)
+		testutil.WriteFile(t, p, "root's secret", 0o600)
 		return p
 	}
 	t.Run("a link named like a file", func(t *testing.T) {
@@ -223,17 +224,13 @@ func TestMigrationDoesNotFollowLinks(t *testing.T) {
 		target := secret(l)
 		const linked = "aabbcc.item"
 		for _, p := range []string{filepath.Join(root, "vault", linked), filepath.Join(root, "keys", "evil.pub")} {
-			if err := os.Symlink(target, p); err != nil {
-				t.Fatal(err)
-			}
+			testutil.Symlink(t, target, p)
 		}
 		cfg := filepath.Join(root, "config", "config.yaml")
 		if err := os.Remove(cfg); err != nil {
 			t.Fatal(err)
 		}
-		if err := os.Symlink(target, cfg); err != nil {
-			t.Fatal(err)
-		}
+		testutil.Symlink(t, target, cfg)
 		l.systemInstall()
 		for _, rel := range []string{"vault/" + linked, "keys/evil.pub", "config/config.yaml"} {
 			if _, err := os.Lstat(filepath.Join(l.state(), rel)); !errors.Is(err, os.ErrNotExist) {
@@ -262,15 +259,13 @@ func TestMigrationDoesNotFollowLinks(t *testing.T) {
 		root := l.oldInstall()
 		// The vault folder is a link to a folder of item-named files.
 		elsewhere := filepath.Join(l.home, "elsewhere")
-		l.write(filepath.Join(elsewhere, "ddeeff.item"), "root's secret", 0o600)
-		l.write(filepath.Join(elsewhere, "x.pub"), "root's secret", 0o600)
+		testutil.WriteFile(t, filepath.Join(elsewhere, "ddeeff.item"), "root's secret", 0o600)
+		testutil.WriteFile(t, filepath.Join(elsewhere, "x.pub"), "root's secret", 0o600)
 		for _, n := range []string{"vault", "keys"} {
 			if err := os.RemoveAll(filepath.Join(root, n)); err != nil {
 				t.Fatal(err)
 			}
-			if err := os.Symlink(elsewhere, filepath.Join(root, n)); err != nil {
-				t.Fatal(err)
-			}
+			testutil.Symlink(t, elsewhere, filepath.Join(root, n))
 		}
 		l.systemInstall()
 		for _, rel := range []string{"vault/ddeeff.item", "keys/x.pub"} {
@@ -294,9 +289,7 @@ func TestMigrationDoesNotFollowLinks(t *testing.T) {
 		if err := os.Rename(root, real); err != nil {
 			t.Fatal(err)
 		}
-		if err := os.Symlink(real, root); err != nil {
-			t.Fatal(err)
-		}
+		testutil.Symlink(t, real, root)
 		l.systemInstall()
 		if strings.Contains(l.out.String(), "migrated") || len(l.probed) != 0 {
 			t.Fatalf("migrated through a linked ~/.nazar:\n%s", l.out)
@@ -339,14 +332,14 @@ func TestMigrationSkipsWhatIsNotTheUsersData(t *testing.T) {
 		l := newLinuxInstall(t)
 		root := l.oldInstall()
 		big := strings.Repeat("x", maxMigrateSize+1)
-		l.write(filepath.Join(root, "vault", "b16b16.item"), big, 0o600)
-		l.write(filepath.Join(root, "vault", "ffff.item"), strings.Repeat("y", maxMigrateSize), 0o600)
-		l.write(filepath.Join(root, "keys", "big.pub"), big, 0o644)
-		l.write(filepath.Join(root, "vault", "NOTHEX.item"), "x", 0o600)
-		l.write(filepath.Join(root, "vault", ".6b6579.tmp-0011"), "x", 0o600)
-		l.write(filepath.Join(root, "vault", "aa.item.bak"), "x", 0o600)
-		l.write(filepath.Join(root, "keys", "id_ed25519"), "a private key that was never nazar's", 0o600)
-		l.write(filepath.Join(root, "keys", ".hidden.pub"), "x", 0o644)
+		testutil.WriteFile(t, filepath.Join(root, "vault", "b16b16.item"), big, 0o600)
+		testutil.WriteFile(t, filepath.Join(root, "vault", "ffff.item"), strings.Repeat("y", maxMigrateSize), 0o600)
+		testutil.WriteFile(t, filepath.Join(root, "keys", "big.pub"), big, 0o644)
+		testutil.WriteFile(t, filepath.Join(root, "vault", "NOTHEX.item"), "x", 0o600)
+		testutil.WriteFile(t, filepath.Join(root, "vault", ".6b6579.tmp-0011"), "x", 0o600)
+		testutil.WriteFile(t, filepath.Join(root, "vault", "aa.item.bak"), "x", 0o600)
+		testutil.WriteFile(t, filepath.Join(root, "keys", "id_ed25519"), "a private key that was never nazar's", 0o600)
+		testutil.WriteFile(t, filepath.Join(root, "keys", ".hidden.pub"), "x", 0o644)
 		if err := os.Mkdir(filepath.Join(root, "vault", "abcd.item"), 0o700); err != nil {
 			t.Fatal(err)
 		}
@@ -388,7 +381,7 @@ func TestMigrationSkipsWhatIsNotTheUsersData(t *testing.T) {
 		l := newLinuxInstall(t)
 		root := l.oldInstall()
 		for i := 0; i < maxMigrateFiles+20; i++ {
-			l.write(filepath.Join(root, "vault", fmt.Sprintf("%08x.item", i)), "x", 0o600)
+			testutil.WriteFile(t, filepath.Join(root, "vault", fmt.Sprintf("%08x.item", i)), "x", 0o600)
 		}
 		l.systemInstall()
 		ents, _ := os.ReadDir(filepath.Join(l.state(), "vault"))

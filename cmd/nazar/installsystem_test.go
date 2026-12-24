@@ -14,6 +14,7 @@ import (
 
 	"github.com/atas/nazar/core/control"
 	"github.com/atas/nazar/core/peertrust"
+	"github.com/atas/nazar/internal/testutil"
 	"github.com/atas/nazar/loaders"
 	linuxfiles "github.com/atas/nazar/packaging/linux"
 )
@@ -158,7 +159,7 @@ func TestInstallSystemRecord(t *testing.T) {
 	}
 	// An upgrade: the sudo line again, from the new version's folder. The
 	// programs and the record are the new ones, and the state is kept.
-	l.write(filepath.Join(l.state(), "config", "config.yaml"), "version: 1\n", 0o640)
+	testutil.WriteFile(t, filepath.Join(l.state(), "config", "config.yaml"), "version: 1\n", 0o640)
 	l.cli, l.agent = l.programs(filepath.Join(filepath.Dir(filepath.Dir(l.cli)), "nazar-2.0"))
 	l.sys = nil
 	l.systemInstall()
@@ -239,9 +240,7 @@ func TestInstallSystemRefusesALinkedStateFolder(t *testing.T) {
 	if err := os.Remove(cfg); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Symlink(elsewhere, cfg); err != nil {
-		t.Fatal(err)
-	}
+	testutil.Symlink(t, elsewhere, cfg)
 	l.owners = nil
 	l.a.euid = func() int { return 0 }
 	if code := l.run("install", "--system"); code != control.ExitError || !strings.Contains(l.errb.String(), cfg) {
@@ -306,7 +305,7 @@ func TestInstallSystemAddsNoPersonToAGroup(t *testing.T) {
 	t.Run("over the old install's action", func(t *testing.T) {
 		l := newLinuxInstall(t)
 		old := strings.ReplaceAll(string(linuxfiles.Policy), "unix-user:nazar", "unix-user:alice unix-user:bob")
-		l.write(l.sysPath(testPolicyRel), old, 0o644)
+		testutil.WriteFile(t, l.sysPath(testPolicyRel), old, 0o644)
 		l.systemInstall()
 		check(t, l)
 	})
@@ -471,7 +470,7 @@ func TestInstallSystemNeedsTheAgentNextToIt(t *testing.T) {
 func TestInstallSystemLinkSlots(t *testing.T) {
 	l := newLinuxInstall(t)
 	mine := l.sysPath("usr/local/bin/nazar-sign-git")
-	l.write(mine, "the admin's script", 0o755)
+	testutil.WriteFile(t, mine, "the admin's script", 0o755)
 	l.a.euid = func() int { return 0 }
 	if code := l.run("install", "--system"); code != control.ExitError || !strings.Contains(l.errb.String(), "not a nazar link") || strings.Contains(l.errb.String(), "--bin-dir") {
 		t.Fatalf("exit %d %q", code, l.errb)
@@ -500,7 +499,7 @@ func TestInstallSystemRestartsEveryInstance(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	l.write(l.sysPath("var/lib/nazar/4000"), "a file, not a folder", 0o600)
+	testutil.WriteFile(t, l.sysPath("var/lib/nazar/4000"), "a file, not a folder", 0o600)
 	l.systemInstall()
 	uids := []int{77, other, l.uid}
 	slices.Sort(uids)
@@ -528,9 +527,7 @@ func TestUninstallSystem(t *testing.T) {
 	// A link of the admin's own in /usr/local/bin stays.
 	mine := l.sysPath("usr/local/bin/nazar-sign-git")
 	os.Remove(mine)
-	if err := os.Symlink("/opt/other/nazar", mine); err != nil {
-		t.Fatal(err)
-	}
+	testutil.Symlink(t, "/opt/other/nazar", mine)
 	stateBefore := fileTree(t, l.sysPath("var"))
 	l.sys, l.sysctl = nil, nil
 	// Not root: nothing goes.

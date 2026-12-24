@@ -5,7 +5,6 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
-	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
@@ -179,15 +178,11 @@ func TestGitRunsTheHelperThroughGitConfig(t *testing.T) {
 	}
 	dir := testutil.ShortDir(t)
 	bin := buildNazar(t, dir)
-	if err := os.Symlink(bin, filepath.Join(dir, "git-credential-nazar")); err != nil {
-		t.Fatal(err)
-	}
+	testutil.Symlink(t, bin, filepath.Join(dir, "git-credential-nazar"))
 	// The README's two lines, run against this file only: the empty helper
 	// clears any helper set before (the system's osxkeychain), then nazar.
 	gitconfig := filepath.Join(dir, "gitconfig")
-	if err := os.WriteFile(gitconfig, []byte("[credential]\n\thelper = \"!echo password=from-the-old-helper\"\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.WriteFile(t, gitconfig, "[credential]\n\thelper = \"!echo password=from-the-old-helper\"\n", 0o600)
 	for _, args := range [][]string{
 		{"config", "--global", "--replace-all", "credential.https://github.com.helper", ""},
 		{"config", "--global", "--add", "credential.https://github.com.helper", "nazar"},

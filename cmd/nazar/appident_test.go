@@ -9,6 +9,8 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+
+	"github.com/atas/nazar/internal/testutil"
 )
 
 func TestBundleOf(t *testing.T) {
@@ -74,9 +76,7 @@ func TestLocateAppRefusesWhatIsNotANazarBundle(t *testing.T) {
 	}
 	// A bundle path that is a symlink resolves to the real bundle.
 	link := filepath.Join(h.home, "Link.app")
-	if err := os.Symlink(h.app.Bundle, link); err != nil {
-		t.Fatal(err)
-	}
+	testutil.Symlink(t, h.app.Bundle, link)
 	h.a.plistProgram = func(string) (string, error) { return filepath.Join(link, "Contents/MacOS/nazar-agent"), nil }
 	if loc, err := h.a.locateApp(); err != nil || loc != h.app {
 		t.Fatalf("symlinked bundle: %+v, %v", loc, err)
@@ -247,9 +247,7 @@ func TestLocateAppRefusesIncompleteBundles(t *testing.T) {
 	if err := os.MkdirAll(noMain, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(noMain, cliExeName), []byte("#!/bin/sh\n"), 0o755); err != nil {
-		t.Fatal(err)
-	}
+	testutil.Script(t, filepath.Join(noMain, cliExeName))
 	h.a.executable = func() (string, error) { return filepath.Join(noMain, cliExeName), nil }
 	if loc, err := h.a.locateApp(); err == nil {
 		t.Errorf("bundle without %s: locateApp = %+v", appExeName, loc)
@@ -272,9 +270,7 @@ func TestLocateAppRefusesIncompleteBundles(t *testing.T) {
 	// The launch agent's program must be the app itself, not some other
 	// file in a Nazar bundle.
 	other := filepath.Join(filepath.Dir(h.app.MainExe), "Helper")
-	if err := os.WriteFile(other, []byte("#!/bin/sh\n"), 0o755); err != nil {
-		t.Fatal(err)
-	}
+	testutil.Script(t, other)
 	h.a.plistProgram = func(string) (string, error) { return other, nil }
 	if loc, err := h.a.locateApp(); err == nil {
 		t.Errorf("plist program %s: locateApp = %+v", other, loc)
@@ -318,9 +314,7 @@ func TestPlistProgram(t *testing.T) {
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict><key>Label</key><string>dev.nazar.test</string>` + args + `</dict></plist>
 `
-		if err := os.WriteFile(p, []byte(body), 0o600); err != nil {
-			t.Fatal(err)
-		}
+		testutil.WriteFile(t, p, body, 0o600)
 		return p
 	}
 	good := write("good.plist", `<key>ProgramArguments</key><array><string>/Applications/Nazar.app/Contents/MacOS/nazar-agent</string><string>--flag</string></array>`)
@@ -345,9 +339,7 @@ func TestPlistProgram(t *testing.T) {
 func TestIsFile(t *testing.T) {
 	dir := t.TempDir()
 	f := filepath.Join(dir, "f")
-	if err := os.WriteFile(f, nil, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.WriteFile(t, f, "", 0o600)
 	if !isFile(f) || isFile(dir) || isFile(filepath.Join(dir, "missing")) {
 		t.Fatal("isFile: a regular file only")
 	}

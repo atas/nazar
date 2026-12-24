@@ -13,6 +13,7 @@ import (
 	"github.com/atas/nazar/core/control"
 	"github.com/atas/nazar/core/layout"
 	"github.com/atas/nazar/core/peertrust"
+	"github.com/atas/nazar/internal/testutil"
 )
 
 // ~/.nazar is a private folder of four links into the state and run
@@ -58,9 +59,7 @@ func TestLinuxInstallMakesTheHomeLinks(t *testing.T) {
 	if err := os.Remove(filepath.Join(root, "keys")); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Symlink("/somewhere/else", filepath.Join(root, "keys")); err != nil {
-		t.Fatal(err)
-	}
+	testutil.Symlink(t, "/somewhere/else", filepath.Join(root, "keys"))
 	if err := os.Remove(filepath.Join(root, "run")); err != nil {
 		t.Fatal(err)
 	}
@@ -238,9 +237,7 @@ func TestLinuxInstallLinks(t *testing.T) {
 	for _, n := range []string{"nazar", "nazar-sign-git", "git-credential-nazar"} {
 		p := filepath.Join(l.binDir(), n)
 		os.Remove(p)
-		if err := os.Symlink("/home/bob/.local/lib/nazar/0.1.6/nazar", p); err != nil {
-			t.Fatal(err)
-		}
+		testutil.Symlink(t, "/home/bob/.local/lib/nazar/0.1.6/nazar", p)
 	}
 	l.mustRun(t, "install")
 	for _, n := range []string{"nazar", "nazar-sign-git", "git-credential-nazar"} {
@@ -322,8 +319,8 @@ func TestLinuxInstallRefusesAsRoot(t *testing.T) {
 // autostart entry go: design 15 has one mode.
 func TestLinuxInstallRemovesTheOldUserAgent(t *testing.T) {
 	l := newInstalledLinux(t)
-	l.write(l.oldUnitPath(), "[Service]\nExecStart=/old/nazar-agent\n", 0o644)
-	l.write(l.oldAutostartPath(), "[Desktop Entry]\n", 0o644)
+	testutil.WriteFile(t, l.oldUnitPath(), "[Service]\nExecStart=/old/nazar-agent\n", 0o644)
+	testutil.WriteFile(t, l.oldAutostartPath(), "[Desktop Entry]\n", 0o644)
 	l.mustRun(t, "install")
 	if len(l.systemctl) == 0 || l.systemctl[0] != "disable --now nazar-agent.service" {
 		t.Fatalf("systemctl --user %q", l.systemctl)
@@ -335,7 +332,7 @@ func TestLinuxInstallRemovesTheOldUserAgent(t *testing.T) {
 	}
 	// An old agent that can't be stopped still runs: nothing changes.
 	l = newInstalledLinux(t)
-	l.write(l.oldUnitPath(), "[Service]\n", 0o644)
+	testutil.WriteFile(t, l.oldUnitPath(), "[Service]\n", 0o644)
 	l.failOnCall = "disable --now nazar-agent.service"
 	if code := l.run("install"); code != control.ExitError || !strings.Contains(l.errb.String(), "can't stop the old nazar-agent.service") {
 		t.Fatalf("exit %d %q", code, l.errb)
@@ -360,10 +357,10 @@ func TestLinuxInstallRemovesTheOldUserAgent(t *testing.T) {
 func TestLinuxInstallMovesTheOldFolder(t *testing.T) {
 	l := newInstalledLinux(t)
 	root := layout.Root(l.home)
-	l.write(filepath.Join(root, "install.json"), "{}", 0o644)
-	l.write(filepath.Join(root, "vault", "6b6579.item"), "blob", 0o600)
-	l.write(filepath.Join(root, "config", "config.yaml"), "version: 1\n", 0o600)
-	l.write(filepath.Join(root, "keys", "github.pub"), "ssh-key", 0o644)
+	testutil.WriteFile(t, filepath.Join(root, "install.json"), "{}", 0o644)
+	testutil.WriteFile(t, filepath.Join(root, "vault", "6b6579.item"), "blob", 0o600)
+	testutil.WriteFile(t, filepath.Join(root, "config", "config.yaml"), "version: 1\n", 0o600)
+	testutil.WriteFile(t, filepath.Join(root, "keys", "github.pub"), "ssh-key", 0o644)
 	before := fileTree(t, root)
 	l.mustRun(t, "install")
 	moved := root + ".v1"
@@ -386,8 +383,8 @@ func TestLinuxInstallMovesTheOldFolder(t *testing.T) {
 	// ~/.nazar.v1 is taken: nothing is overwritten and nothing changes.
 	l = newInstalledLinux(t)
 	root = layout.Root(l.home)
-	l.write(filepath.Join(root, "vault", "6b6579.item"), "blob", 0o600)
-	l.write(filepath.Join(root+".v1", "keep"), "mine", 0o600)
+	testutil.WriteFile(t, filepath.Join(root, "vault", "6b6579.item"), "blob", 0o600)
+	testutil.WriteFile(t, filepath.Join(root+".v1", "keep"), "mine", 0o600)
 	before = fileTree(t, l.home)
 	if code := l.run("install"); code != control.ExitError || !strings.Contains(l.errb.String(), root+".v1 exists already") {
 		t.Fatalf("exit %d %q", code, l.errb)
@@ -407,7 +404,7 @@ func TestLinuxInstallReplacesOnlyLinks(t *testing.T) {
 	l := newInstalledLinux(t)
 	root := layout.Root(l.home)
 	l.mustRun(t, "install")
-	l.write(filepath.Join(root, "notes.txt"), "mine", 0o600)
+	testutil.WriteFile(t, filepath.Join(root, "notes.txt"), "mine", 0o600)
 	l.mustRun(t, "install")
 	if b, err := os.ReadFile(filepath.Join(root, "notes.txt")); err != nil || string(b) != "mine" {
 		t.Fatalf("the user's file: %q %v", b, err)
@@ -419,7 +416,7 @@ func TestLinuxInstallReplacesOnlyLinks(t *testing.T) {
 	if err := os.Remove(filepath.Join(root, "log")); err != nil {
 		t.Fatal(err)
 	}
-	l.write(filepath.Join(root, "log", "audit.log"), "old entries", 0o600)
+	testutil.WriteFile(t, filepath.Join(root, "log", "audit.log"), "old entries", 0o600)
 	l.mustRun(t, "install")
 	if b, err := os.ReadFile(filepath.Join(root+".v1", "log", "audit.log")); err != nil || string(b) != "old entries" {
 		t.Fatalf("the real folder was not kept: %q %v", b, err)
@@ -488,14 +485,12 @@ func TestLinuxUninstall(t *testing.T) {
 	l.mustRun(t, "install")
 	root := layout.Root(l.home)
 	// The state is the agent's: uninstall never touches it.
-	l.write(filepath.Join(l.state(), "config", "config.yaml"), "version: 1\n", 0o640)
+	testutil.WriteFile(t, filepath.Join(l.state(), "config", "config.yaml"), "version: 1\n", 0o640)
 	stateBefore := fileTree(t, l.sysPath("var"))
 	libBefore := fileTree(t, l.lib())
 	// Not ours, in the same folder: stays.
 	mine := filepath.Join(l.binDir(), "mine")
-	if err := os.Symlink(l.cli, mine); err != nil {
-		t.Fatal(err)
-	}
+	testutil.Symlink(t, l.cli, mine)
 	l.systemctl = nil
 	l.mustRun(t, "--json", "uninstall")
 	if want := "stop nazar-session.service"; strings.Join(l.systemctl, "|") != want {
@@ -534,8 +529,8 @@ func TestLinuxUninstall(t *testing.T) {
 	l = newInstalledLinux(t)
 	root = layout.Root(l.home)
 	l.mustRun(t, "install")
-	l.write(filepath.Join(root, "notes.txt"), "mine", 0o600)
-	l.write(filepath.Join(root+".v1", "vault", "6b6579.item"), "blob", 0o600)
+	testutil.WriteFile(t, filepath.Join(root, "notes.txt"), "mine", 0o600)
+	testutil.WriteFile(t, filepath.Join(root+".v1", "vault", "6b6579.item"), "blob", 0o600)
 	l.mustRun(t, "uninstall")
 	if ents, _ := os.ReadDir(root); len(ents) != 1 || ents[0].Name() != "notes.txt" {
 		t.Fatalf("~/.nazar holds %v", ents)
@@ -552,10 +547,8 @@ func TestLinuxUninstall(t *testing.T) {
 func TestLinuxUninstallRemovesOnlyLinks(t *testing.T) {
 	l := newInstalledLinux(t)
 	root := layout.Root(l.home)
-	l.write(filepath.Join(root, "config", "config.yaml"), "mine", 0o600)
-	if err := os.Symlink("/anywhere", filepath.Join(root, "keys")); err != nil {
-		t.Fatal(err)
-	}
+	testutil.WriteFile(t, filepath.Join(root, "config", "config.yaml"), "mine", 0o600)
+	testutil.Symlink(t, "/anywhere", filepath.Join(root, "keys"))
 	l.mustRun(t, "uninstall")
 	if b, err := os.ReadFile(filepath.Join(root, "config", "config.yaml")); err != nil || string(b) != "mine" {
 		t.Fatalf("a real file went: %q %v", b, err)
@@ -572,9 +565,7 @@ func TestLinuxUninstallLeavesTheUsersLinks(t *testing.T) {
 		t.Fatal(err)
 	}
 	mine := filepath.Join(l.binDir(), "nazar")
-	if err := os.Symlink("/usr/local/bin/other", mine); err != nil {
-		t.Fatal(err)
-	}
+	testutil.Symlink(t, "/usr/local/bin/other", mine)
 	l.mustRun(t, "uninstall")
 	if tgt, err := os.Readlink(mine); err != nil || tgt != "/usr/local/bin/other" {
 		t.Fatalf("%q %v", tgt, err)

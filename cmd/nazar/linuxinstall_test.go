@@ -205,20 +205,9 @@ func (l *linuxInstall) startAgent() {
 func (l *linuxInstall) programs(dir string) (cli, agent string) {
 	l.t.Helper()
 	cli, agent = filepath.Join(dir, "nazar"), filepath.Join(dir, "nazar-agent")
-	l.write(cli, "the cli "+dir, 0o755)
-	l.write(agent, "the agent "+dir, 0o755)
+	testutil.WriteFile(l.t, cli, "the cli "+dir, 0o755)
+	testutil.WriteFile(l.t, agent, "the agent "+dir, 0o755)
 	return cli, agent
-}
-
-// write makes a file and the folders above it.
-func (l *linuxInstall) write(path, body string, mode fs.FileMode) {
-	l.t.Helper()
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-		l.t.Fatal(err)
-	}
-	if err := os.WriteFile(path, []byte(body), mode); err != nil {
-		l.t.Fatal(err)
-	}
 }
 
 func (l *linuxInstall) sysPath(rel string) string { return filepath.Join(l.sysRoot, rel) }

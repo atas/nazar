@@ -65,15 +65,11 @@ contexts:
   context: {cluster: hydra-cluster, user: hydra-admin}
 current-context: hydra
 `
-	if err := os.WriteFile(w.kc, []byte(w.body), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.WriteFile(t, w.kc, w.body, 0o600)
 	bin := filepath.Join(t.TempDir(), "bin")
 	w.kubectl = filepath.Join(bin, "kubectl")
 	_ = os.MkdirAll(bin, 0o755)
-	if err := os.WriteFile(w.kubectl, []byte("#!/bin/sh\n"), 0o755); err != nil {
-		t.Fatal(err)
-	}
+	testutil.Script(t, w.kubectl)
 	h.env["KUBECONFIG"] = w.kc
 	h.env["PATH"] = "relative/bin:" + bin + ":/nonexistent"
 	h.a.selfPath = func() (string, error) { return "/Users/u/.local/bin/nazar", nil }
@@ -310,14 +306,14 @@ func TestK8sCACreateRefusals(t *testing.T) {
 	t.Run("insecure cluster", func(t *testing.T) {
 		w := kubeHarness(t)
 		w.body = strings.Replace(w.body, "    server: https://hydra.example:16443\n", "    server: https://hydra.example:16443\n    insecure-skip-tls-verify: true\n", 1)
-		_ = os.WriteFile(w.kc, []byte(w.body), 0o600)
+		testutil.WriteFile(t, w.kc, w.body, 0o600)
 		refused(t, w, control.ExitError, "insecure-skip-tls-verify", create...)
 	})
 	t.Run("two clusters, two CAs", func(t *testing.T) {
 		w := kubeHarness(t)
 		w.body = strings.Replace(w.body, "users:\n", "- name: evil\n  cluster:\n    server: https://hydra.example:16443\n    certificate-authority-data: "+
 			base64.StdEncoding.EncodeToString(testutil.CertPEM(t, "evil CA", nil, true))+"\nusers:\n", 1)
-		_ = os.WriteFile(w.kc, []byte(w.body), 0o600)
+		testutil.WriteFile(t, w.kc, w.body, 0o600)
 		refused(t, w, control.ExitError, "several clusters with that server differ", create...)
 	})
 	t.Run("a relative nazar", func(t *testing.T) {
@@ -328,7 +324,7 @@ func TestK8sCACreateRefusals(t *testing.T) {
 	t.Run("a cluster or user of nazar's name", func(t *testing.T) {
 		w := kubeHarness(t)
 		w.body = strings.Replace(w.body, "contexts:\n", "- name: nazar-hydra-nazar\n  user: {token: x}\ncontexts:\n", 1)
-		_ = os.WriteFile(w.kc, []byte(w.body), 0o600)
+		testutil.WriteFile(t, w.kc, w.body, 0o600)
 		refused(t, w, control.ExitError, `user "nazar-hydra-nazar"`, create...)
 	})
 }
@@ -394,7 +390,7 @@ func TestK8sCACreateAlreadySetUp(t *testing.T) {
 		t.Fatal("nothing rewritten")
 	}
 	// Another nazar's entry of that name: refused, never "set up".
-	_ = os.WriteFile(w.kc, []byte(strings.Replace(string(before), `command: "/Users/u/.local/bin/nazar"`, `command: "/opt/homebrew/bin/nazar"`, 1)), 0o600)
+	testutil.WriteFile(t, w.kc, strings.Replace(string(before), `command: "/Users/u/.local/bin/nazar"`, `command: "/opt/homebrew/bin/nazar"`, 1), 0o600)
 	if code := w.run("k8s", "ca", "create", "hydra-nazar", "https://hydra.example:16443"); code != control.ExitError || !strings.Contains(w.errb.String(), "nazar never changes an entry it did not write") {
 		t.Fatalf("another nazar: exit %d %s", code, w.errb)
 	}
@@ -477,7 +473,7 @@ func TestK8sCACreateAtATerminalWithACAFile(t *testing.T) {
 	w3 := kubeHarness(t)
 	w3.a.stdinTerminal = func() bool { return true }
 	keyFile := filepath.Join(t.TempDir(), "key")
-	_ = os.WriteFile(keyFile, []byte("-----BEGIN EC PRIVATE KEY-----\n"+hydraKeyData+"\n-----END EC PRIVATE KEY-----\n"), 0o600)
+	testutil.WriteFile(t, keyFile, "-----BEGIN EC PRIVATE KEY-----\n"+hydraKeyData+"\n-----END EC PRIVATE KEY-----\n", 0o600)
 	w3.a.stdin = strings.NewReader("lab\nhttps://10.0.0.5:16443\n" + keyFile + "\n")
 	if code := w3.run("k8s", "ca", "create"); code != control.ExitError || strings.Contains(w3.errb.String(), hydraKeyData) {
 		t.Fatalf("exit %d\n%s", code, w3.errb)
@@ -607,7 +603,7 @@ func TestK8sCACreateMakesAKubeconfig(t *testing.T) {
 	h := newHarness(t)
 	bin := filepath.Join(t.TempDir(), "bin")
 	_ = os.MkdirAll(bin, 0o755)
-	_ = os.WriteFile(filepath.Join(bin, "kubectl"), []byte("#!/bin/sh\n"), 0o755)
+	testutil.Script(t, filepath.Join(bin, "kubectl"))
 	h.env["PATH"] = bin
 	h.a.selfPath = func() (string, error) { return "/Users/u/.local/bin/nazar", nil }
 	h.serve(t, func(_ context.Context, req control.Request, out control.Emitter) {
@@ -775,7 +771,7 @@ func TestK8sForgetRemovesNazarsKubeconfigEntries(t *testing.T) {
 	}
 	b, _ := os.ReadFile(w2.kc)
 	changed := strings.Replace(string(b), "    user: \"nazar-hydra-nazar\"\n", "    user: \"nazar-hydra-nazar\"\n    namespace: prod\n", 1)
-	_ = os.WriteFile(w2.kc, []byte(changed), 0o600)
+	testutil.WriteFile(t, w2.kc, changed, 0o600)
 	if code := w2.run("k8s", "forget", "hydra-nazar"); code != control.ExitOK {
 		t.Fatal(code)
 	}

@@ -29,7 +29,7 @@ func writeAuditFile(t *testing.T, p, body string) {
 	if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	writeFile(t, p, body)
+	testutil.WriteFile(t, p, body, 0o600)
 }
 
 // noMacLog fails the test if the Linux path reaches anything of the macOS
@@ -162,7 +162,7 @@ func TestLinuxLogRotationWhileReading(t *testing.T) {
 			if err := os.Rename(p, p+".1"); err != nil {
 				t.Fatal(err)
 			}
-			writeFile(t, p, logLine(now, "decision=allowed target=ssh:newest"))
+			testutil.WriteFile(t, p, logLine(now, "decision=allowed target=ssh:newest"), 0o600)
 		}
 		return data, fi, err
 	}
@@ -409,7 +409,7 @@ func TestLinuxLogFollowFileCutOrRemoved(t *testing.T) {
 	writeAuditFile(t, p, logLine(now, "decision=allowed target=ssh:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"))
 	f := follow(t, h)
 	// Cut shorter than where the poll was, in place.
-	writeFile(t, p, logLine(now, "decision=allowed target=ssh:cut"))
+	testutil.WriteFile(t, p, logLine(now, "decision=allowed target=ssh:cut"), 0o600)
 	f.waitFor("ssh:cut")
 	// Removed, then made again. The .1 it did not come from is not printed.
 	writeAuditFile(t, p+".1", logLine(now, "decision=allowed target=ssh:stale"))
@@ -417,7 +417,7 @@ func TestLinuxLogFollowFileCutOrRemoved(t *testing.T) {
 		t.Fatal(err)
 	}
 	time.Sleep(2 * auditPoll)
-	writeFile(t, p, logLine(now, "decision=allowed target=ssh:again"))
+	testutil.WriteFile(t, p, logLine(now, "decision=allowed target=ssh:again"), 0o600)
 	out := f.waitFor("ssh:again")
 	if strings.Contains(out, "ssh:stale") {
 		t.Fatalf("%s", out)

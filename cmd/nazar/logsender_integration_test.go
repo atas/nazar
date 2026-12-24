@@ -13,6 +13,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/atas/nazar/internal/testutil"
 )
 
 // buildLogger compiles, at out, a tiny program that writes its second
@@ -26,9 +28,7 @@ func buildLogger(t *testing.T, dir, out, tag, variant string) {
 		"if CommandLine.arguments.count > 9 { print(\"" + tag + " " + variant + "\") }\n" +
 		"let log = OSLog(subsystem: CommandLine.arguments[1], category: \"audit\")\n" +
 		"os_log(.default, log: log, \"%{public}s\", CommandLine.arguments[2])\n"
-	if err := os.WriteFile(src, []byte(body), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.WriteFile(t, src, body, 0o600)
 	os.Remove(out)
 	if b, err := exec.Command("swiftc", "-o", out, src).CombinedOutput(); err != nil {
 		t.Fatalf("swiftc: %v\n%s", err, b)

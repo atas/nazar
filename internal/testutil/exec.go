@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"os/exec"
 	"os/user"
@@ -118,6 +119,35 @@ func CopyFile(t testing.TB, from, to string, extra ...byte) {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(to, append(data, extra...), 0o755); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// WriteFile writes body to path with exactly mode, and makes the folders
+// above it that are missing (0755).
+func WriteFile(t testing.TB, path, body string, mode fs.FileMode) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(body), mode); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(path, mode); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// Script writes an executable shell script that does nothing to path.
+func Script(t testing.TB, path string) {
+	t.Helper()
+	WriteFile(t, path, "#!/bin/sh\n", 0o755)
+}
+
+// Symlink makes path a link to target.
+func Symlink(t testing.TB, target, path string) {
+	t.Helper()
+	if err := os.Symlink(target, path); err != nil {
 		t.Fatal(err)
 	}
 }

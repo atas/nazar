@@ -1,11 +1,12 @@
 package main
 
 import (
-	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/atas/nazar/internal/testutil"
 )
 
 // shippedLinuxBrewBinDirs is the value main runs with: TestMain clears the
@@ -64,9 +65,7 @@ func TestLinuxBrewLink(t *testing.T) {
 
 	link := func(dir string) string {
 		p := filepath.Join(dir, signGitName)
-		if err := os.WriteFile(p, []byte("#!/bin/sh\n"), 0o755); err != nil {
-			t.Fatal(err)
-		}
+		testutil.Script(t, p)
 		return p
 	}
 	fix := func(p string) string { return "set it with `git config --global gpg.ssh.program " + p + "`" }

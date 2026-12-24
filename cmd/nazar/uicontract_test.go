@@ -178,16 +178,12 @@ func (w *uiWorld) addK8s(t *testing.T) {
 	b64 := base64.StdEncoding.EncodeToString(testutil.CertPEM(t, "cluster CA", nil, true))
 	kube := filepath.Join(w.h.home, ".kube", "config")
 	_ = os.MkdirAll(filepath.Dir(kube), 0o700)
-	if err := os.WriteFile(kube, []byte("apiVersion: v1\nkind: Config\nclusters:\n"+
+	testutil.WriteFile(t, kube, "apiVersion: v1\nkind: Config\nclusters:\n"+
 		"- name: hydra\n  cluster: {server: \"https://hydra.example:16443\", certificate-authority-data: "+b64+"}\n"+
-		"- name: loose\n  cluster: {server: \"https://loose.example\", certificate-authority-data: "+b64+"}\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+		"- name: loose\n  cluster: {server: \"https://loose.example\", certificate-authority-data: "+b64+"}\n", 0o600)
 	bin := filepath.Join(w.h.home, "bin")
 	_ = os.MkdirAll(bin, 0o700)
-	if err := os.WriteFile(filepath.Join(bin, "kubectl"), []byte("#!/bin/sh\n"), 0o755); err != nil {
-		t.Fatal(err)
-	}
+	testutil.Script(t, filepath.Join(bin, "kubectl"))
 	real, _ := filepath.EvalSymlinks(filepath.Join(bin, "kubectl"))
 	w.f.SetCodeHash(real, []byte{0x6b, 0x75, 0x62, 0x65})
 	w.h.env["PATH"] = bin
@@ -215,9 +211,7 @@ func fixtureSet(t *testing.T) map[string]string {
 	fx := map[string]string{}
 	fx["ssh-key-create"] = w.mustCLI(t, 0, "ssh-key", "create", "github")
 	cfg := layout.ConfigFile(w.h.home)
-	if err := os.WriteFile(cfg, []byte(uiConfig), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.WriteFile(t, cfg, uiConfig, 0o600)
 	fx["config-apply"] = w.mustCLI(t, 0, "config", "apply")
 	fx["config-check"] = w.mustCLI(t, 0, "config", "check")
 	w.sign(t)
@@ -506,9 +500,7 @@ func TestUIFixtures(t *testing.T) {
 	for _, n := range names {
 		p := filepath.Join(uiFixtures, n+".jsonl")
 		if update {
-			if err := os.WriteFile(p, []byte(fx[n]), 0o644); err != nil {
-				t.Fatal(err)
-			}
+			testutil.WriteFile(t, p, fx[n], 0o644)
 			continue
 		}
 		got, err := os.ReadFile(p)
@@ -538,9 +530,7 @@ func TestUIActionsAreRealCommands(t *testing.T) {
 	w := newUIWorld(t)
 	w.mustCLI(t, 0, "ssh-key", "create", "github")
 	cfg := layout.ConfigFile(w.h.home)
-	if err := os.WriteFile(cfg, []byte(uiConfig), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.WriteFile(t, cfg, uiConfig, 0o600)
 	w.mustCLI(t, 0, "config", "apply")
 	// The secret the Secrets tab's commands act on.
 	w.h.pipeIn(fixtureSecretValue + "\n")

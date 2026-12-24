@@ -12,6 +12,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/atas/nazar/core/control"
+	"github.com/atas/nazar/internal/testutil"
 )
 
 // The CLI's contract with scripts and agents: for every command path, with
@@ -327,9 +328,7 @@ func runContract(t *testing.T) string {
 func TestCLIContract(t *testing.T) {
 	got := runContract(t)
 	if *updateContract {
-		if err := os.WriteFile(contractGolden, []byte(got), 0o644); err != nil {
-			t.Fatal(err)
-		}
+		testutil.WriteFile(t, contractGolden, got, 0o644)
 		return
 	}
 	want, err := os.ReadFile(contractGolden)

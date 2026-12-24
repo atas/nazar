@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/atas/nazar/core/control"
+	"github.com/atas/nazar/internal/testutil"
 )
 
 // editFixture is a Linux CLI at a terminal with a stub agent that holds a
@@ -160,7 +161,7 @@ func TestLinuxConfigEditEditorFails(t *testing.T) {
 	f := newEditFixture(t, editConfig)
 	f.h.a.editor = func(path string) error {
 		f.edited = append(f.edited, path)
-		os.WriteFile(path, []byte("half an edit"), 0o600)
+		testutil.WriteFile(t, path, "half an edit", 0o600)
 		return errors.New("exit status 1")
 	}
 	if code := f.h.run("config", "edit"); code != control.ExitError || !strings.Contains(f.h.errb.String(), "exit status 1") {

@@ -99,9 +99,7 @@ func fakeBundle(t *testing.T, dir string) appLocation {
 		t.Fatal(err)
 	}
 	for _, n := range []string{appExeName, cliExeName} {
-		if err := os.WriteFile(filepath.Join(macos, n), []byte("#!/bin/sh\n"), 0o755); err != nil {
-			t.Fatal(err)
-		}
+		testutil.Script(t, filepath.Join(macos, n))
 	}
 	real, err := filepath.EvalSymlinks(filepath.Join(macos, cliExeName))
 	if err != nil {
@@ -560,9 +558,7 @@ func writeConfig(t *testing.T, h *harness, body string) {
 	if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(p, []byte(body), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.WriteFile(t, p, body, 0o600)
 }
 
 func TestConfigCheck(t *testing.T) {
@@ -607,7 +603,7 @@ func TestConfigCheckWithoutTheApp(t *testing.T) {
 	}
 	// NAZAR_CONFIG points at another file.
 	other := filepath.Join(h.home, "other.yaml")
-	os.WriteFile(other, []byte("kind: Config\n"), 0o600)
+	testutil.WriteFile(t, other, "kind: Config\n", 0o600)
 	h.env["NAZAR_CONFIG"] = other
 	if code := h.run("--json", "config", "check"); code != control.ExitError {
 		t.Fatalf("NAZAR_CONFIG with missing apiVersion: exit %d %s", code, h.out)
@@ -989,7 +985,7 @@ func TestSignGitInvalidConfigUsesDefaultSocket(t *testing.T) {
 	// Nor does a valid file named by NAZAR_CONFIG (the file on disk is
 	// never read for the socket).
 	other := filepath.Join(h.home, "other.yaml")
-	os.WriteFile(other, []byte("apiVersion: nazar/v1\nkind: Config\nssh_agent:\n  socket: ~/via-env.sock\n"), 0o600)
+	testutil.WriteFile(t, other, "apiVersion: nazar/v1\nkind: Config\nssh_agent:\n  socket: ~/via-env.sock\n", 0o600)
 	h.env["NAZAR_CONFIG"] = other
 	h.a.signGit([]string{"-Y", "sign"})
 	if got := strings.Join(h.execed, "|"); !strings.Contains(got, want) || strings.Contains(got, "via-env") {
@@ -1025,14 +1021,12 @@ func buildNazar(t *testing.T, dir string) string {
 func TestSignGitBinaryReachesNazarAgent(t *testing.T) {
 	dir := testutil.ShortDir(t)
 	bin := buildNazar(t, dir)
-	if err := os.Symlink(bin, filepath.Join(dir, "nazar-sign-git")); err != nil {
-		t.Fatal(err)
-	}
+	testutil.Symlink(t, bin, filepath.Join(dir, "nazar-sign-git"))
 	// A ssh-keygen on PATH that must never run.
 	fake := filepath.Join(dir, "fakebin")
 	os.Mkdir(fake, 0o700)
 	marker := filepath.Join(dir, "fake-ran")
-	os.WriteFile(filepath.Join(fake, "ssh-keygen"), []byte("#!/bin/sh\ntouch "+marker+"\nexit 0\n"), 0o700)
+	testutil.WriteFile(t, filepath.Join(fake, "ssh-keygen"), "#!/bin/sh\ntouch "+marker+"\nexit 0\n", 0o700)
 	// Throwaway key; only the public half stays, so ssh-keygen must use the agent.
 	key := filepath.Join(dir, "k")
 	if out, err := exec.Command("/usr/bin/ssh-keygen", "-q", "-t", "ecdsa", "-b", "256", "-N", "", "-C", "", "-f", key).CombinedOutput(); err != nil {
@@ -1040,7 +1034,7 @@ func TestSignGitBinaryReachesNazarAgent(t *testing.T) {
 	}
 	os.Remove(key)
 	buf := filepath.Join(dir, "buf")
-	os.WriteFile(buf, []byte("tree 0\n"), 0o600)
+	testutil.WriteFile(t, buf, "tree 0\n", 0o600)
 
 	for _, argv := range [][]string{
 		{filepath.Join(dir, "nazar-sign-git")},

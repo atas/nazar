@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"net"
-	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -12,6 +11,7 @@ import (
 
 	"github.com/atas/nazar/core/control"
 	"github.com/atas/nazar/core/layout"
+	"github.com/atas/nazar/internal/testutil"
 )
 
 // sign-git must not take the agent socket from config.yaml on disk:
@@ -126,7 +126,7 @@ func TestSignGitFallsBackToDefaultNotConfigFile(t *testing.T) {
 		{"app not running", func(*testing.T, *harness) {}},
 		{"app not running, NAZAR_CONFIG", func(t *testing.T, h *harness) {
 			p := filepath.Join(h.home, "other.yaml")
-			writeFile(t, p, evilCfg)
+			testutil.WriteFile(t, p, evilCfg, 0o600)
 			h.env["NAZAR_CONFIG"] = p
 		}},
 		{"app reports no socket", func(t *testing.T, h *harness) { h.serve(t, statusWith("")) }},
@@ -174,12 +174,5 @@ func TestSignGitStalledAppFallsBackToDefault(t *testing.T) {
 	})
 	if got := signGitOnce(t, h); got != defaultSock(h) {
 		t.Fatalf("SSH_AUTH_SOCK=%q, want the default %q", got, defaultSock(h))
-	}
-}
-
-func writeFile(t *testing.T, p, body string) {
-	t.Helper()
-	if err := os.WriteFile(p, []byte(body), 0o600); err != nil {
-		t.Fatal(err)
 	}
 }

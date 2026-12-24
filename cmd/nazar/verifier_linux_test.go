@@ -76,9 +76,7 @@ func childRequestsAt(t *testing.T, sock string) string {
 func otherBinary(t *testing.T, h *harness) string {
 	t.Helper()
 	p := filepath.Join(h.home, "other")
-	if err := os.WriteFile(p, []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
-		t.Fatal(err)
-	}
+	testutil.WriteFile(t, p, "#!/bin/sh\nexit 0\n", 0o755)
 	return p
 }
 

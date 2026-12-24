@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/atas/nazar/core/layout"
+	"github.com/atas/nazar/internal/testutil"
 )
 
 func plutil(t *testing.T, args ...string) string {
@@ -82,7 +83,7 @@ func TestInstallNeverClobbersTheUsersFiles(t *testing.T) {
 	bin := filepath.Join(h.home, "bin")
 	os.MkdirAll(bin, 0o755)
 	mine := filepath.Join(bin, "nazar")
-	os.WriteFile(mine, []byte("my script"), 0o755)
+	testutil.WriteFile(t, mine, "my script", 0o755)
 	if code := h.run("install", "--bin-dir", bin); code != 1 {
 		t.Fatalf("regular file replaced: exit %d", code)
 	}
@@ -90,12 +91,12 @@ func TestInstallNeverClobbersTheUsersFiles(t *testing.T) {
 		t.Fatal("the user's file changed")
 	}
 	os.Remove(mine)
-	os.Symlink("/usr/local/bin/other", mine)
+	testutil.Symlink(t, "/usr/local/bin/other", mine)
 	if code := h.run("install", "--bin-dir", bin); code != 1 {
 		t.Fatalf("foreign link replaced: exit %d", code)
 	}
 	os.Remove(mine)
-	os.Symlink("/Applications/Old Nazar.app/Contents/MacOS/nazar", mine) // an older install
+	testutil.Symlink(t, "/Applications/Old Nazar.app/Contents/MacOS/nazar", mine) // an older install
 	h.mustRun(t, "install", "--bin-dir", bin)
 	if len(h.launchctl) != 2 {
 		t.Fatalf("launchctl %q: refused installs must not touch launchd", h.launchctl)
@@ -114,7 +115,7 @@ func TestUninstallRemovesOnlyWhatInstallMade(t *testing.T) {
 	h := newHarness(t)
 	bin := filepath.Join(h.home, "bin")
 	h.mustRun(t, "install", "--bin-dir", bin)
-	os.WriteFile(filepath.Join(h.home, ".nazar", "keep"), nil, 0o600)
+	testutil.WriteFile(t, filepath.Join(h.home, ".nazar", "keep"), "", 0o600)
 	h.launchctl = nil
 	h.mustRun(t, "uninstall", "--bin-dir", bin)
 	if _, err := os.Stat(filepath.Join(h.home, "Library", "LaunchAgents", "dev.nazar.agent.plist")); !os.IsNotExist(err) {
@@ -132,7 +133,7 @@ func TestUninstallRemovesOnlyWhatInstallMade(t *testing.T) {
 		t.Fatalf("launchctl %q", h.launchctl)
 	}
 	// A link that isn't nazar's survives uninstall.
-	os.Symlink("/usr/local/bin/other", filepath.Join(bin, "nazar"))
+	testutil.Symlink(t, "/usr/local/bin/other", filepath.Join(bin, "nazar"))
 	h.run("uninstall", "--bin-dir", bin)
 	if _, err := os.Lstat(filepath.Join(bin, "nazar")); err != nil {
 		t.Fatal("a foreign link was removed")
@@ -331,7 +332,7 @@ func TestInstallRefusesADotNazarThatIsNotAPrivateDirectory(t *testing.T) {
 	dot := layout.Root(h.home)
 	elsewhere := filepath.Join(h.home, "elsewhere")
 	os.Mkdir(elsewhere, 0o700)
-	os.Symlink(elsewhere, dot)
+	testutil.Symlink(t, elsewhere, dot)
 	if code := h.run("install"); code != 1 {
 		t.Fatalf("symlinked ~/.nazar: exit %d %q", code, h.errb)
 	}
@@ -339,7 +340,7 @@ func TestInstallRefusesADotNazarThatIsNotAPrivateDirectory(t *testing.T) {
 		t.Fatalf("the user's link was replaced: %v %v", fi, err)
 	}
 	os.Remove(dot)
-	os.WriteFile(dot, []byte("x"), 0o600)
+	testutil.WriteFile(t, dot, "x", 0o600)
 	if code := h.run("install"); code != 1 {
 		t.Fatalf("file at ~/.nazar: exit %d %q", code, h.errb)
 	}
@@ -367,8 +368,8 @@ func TestInstallDoesNotWriteThroughASymlinkedPlist(t *testing.T) {
 	dir := filepath.Join(h.home, "Library", "LaunchAgents")
 	os.MkdirAll(dir, 0o755)
 	victim := filepath.Join(h.home, "victim")
-	os.WriteFile(victim, []byte("untouched"), 0o600)
-	os.Symlink(victim, filepath.Join(dir, "dev.nazar.agent.plist"))
+	testutil.WriteFile(t, victim, "untouched", 0o600)
+	testutil.Symlink(t, victim, filepath.Join(dir, "dev.nazar.agent.plist"))
 	h.mustRun(t, "install", "--bin-dir", filepath.Join(h.home, "bin"))
 	if b, _ := os.ReadFile(victim); string(b) != "untouched" {
 		t.Fatalf("install wrote through the link: %q", b)
@@ -479,11 +480,11 @@ func TestInstallRefusesEveryOtherExecutable(t *testing.T) {
 	h := newHarness(t)
 	noMain := filepath.Join(h.home, "Bare.app", "Contents", "MacOS")
 	os.MkdirAll(noMain, 0o755)
-	os.WriteFile(filepath.Join(noMain, "nazar"), []byte("#!/bin/sh\n"), 0o755)
+	testutil.Script(t, filepath.Join(noMain, "nazar"))
 	notBundle := filepath.Join(h.home, "x", "Contents", "MacOS")
 	os.MkdirAll(notBundle, 0o755)
-	os.WriteFile(filepath.Join(notBundle, "nazar"), []byte("#!/bin/sh\n"), 0o755)
-	os.WriteFile(filepath.Join(notBundle, appExeName), []byte("#!/bin/sh\n"), 0o755)
+	testutil.Script(t, filepath.Join(notBundle, "nazar"))
+	testutil.Script(t, filepath.Join(notBundle, appExeName))
 	for name, exe := range map[string]func() (string, error){
 		"bundle without nazar-agent":  func() (string, error) { return filepath.Join(noMain, "nazar"), nil },
 		"Contents/MacOS outside .app": func() (string, error) { return filepath.Join(notBundle, "nazar"), nil },
@@ -634,7 +635,7 @@ func TestUninstallKeepsEverythingThatIsNotANazarCLILink(t *testing.T) {
 	for _, l := range []string{"nazar", "nazar-sign-git"} {
 		p := filepath.Join(bin, l)
 		os.RemoveAll(p)
-		os.Symlink("/Applications/Old Nazar.app/Contents/MacOS/nazar", p)
+		testutil.Symlink(t, "/Applications/Old Nazar.app/Contents/MacOS/nazar", p)
 	}
 	h.mustRun(t, "uninstall", "--bin-dir", bin)
 	for _, l := range []string{"nazar", "nazar-sign-git"} {
@@ -651,8 +652,8 @@ func TestUninstallKeepsKeysAndConfig(t *testing.T) {
 	pub := filepath.Join(layout.KeysDir(h.home), "github.pub")
 	os.MkdirAll(layout.ConfigDir(h.home), 0o700)
 	os.MkdirAll(layout.KeysDir(h.home), 0o700)
-	os.WriteFile(layout.ConfigFile(h.home), []byte("version: 1\n"), 0o600)
-	os.WriteFile(pub, []byte("ecdsa"), 0o644)
+	testutil.WriteFile(t, layout.ConfigFile(h.home), "version: 1\n", 0o600)
+	testutil.WriteFile(t, pub, "ecdsa", 0o644)
 	h.mustRun(t, "uninstall", "--bin-dir", bin)
 	for _, p := range []string{layout.ConfigFile(h.home), pub} {
 		if _, err := os.Stat(p); err != nil {
@@ -708,13 +709,13 @@ func TestCheckLinkSlot(t *testing.T) {
 		"/Applications/Nazar.app/Contents/MacOS/../MacOS/nazar": false,
 	} {
 		os.Remove(slot)
-		os.Symlink(target, slot)
+		testutil.Symlink(t, target, slot)
 		if err := checkLinkSlot(slot, ours, fix); (err == nil) != ok {
 			t.Errorf("link to %q: err %v, want ok=%v", target, err, ok)
 		}
 	}
 	os.Remove(slot)
-	os.WriteFile(slot, []byte("x"), 0o755)
+	testutil.WriteFile(t, slot, "x", 0o755)
 	if err := checkLinkSlot(slot, ours, fix); err == nil || !strings.Contains(err.Error(), slot) {
 		t.Fatalf("regular file: %v", err)
 	}
@@ -728,7 +729,7 @@ func TestCheckLinkSlot(t *testing.T) {
 	os.Remove(slot)
 	real := filepath.Join(dir, "Nazar.app", "Contents", "MacOS")
 	os.MkdirAll(real, 0o755)
-	os.Symlink(real, slot)
+	testutil.Symlink(t, real, slot)
 	if err := checkLinkSlot(slot, ours, fix); err == nil {
 		t.Fatal("link to a bundle's MacOS folder accepted")
 	}

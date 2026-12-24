@@ -5,6 +5,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/atas/nazar/internal/testutil"
 )
 
 // Tests never read this Mac's Homebrew folders: a developer who installed
@@ -29,9 +31,7 @@ func TestProgramFixFindsHomebrewsLink(t *testing.T) {
 		t.Fatalf("no link anywhere: %q", got)
 	}
 	link := filepath.Join(brew, signGitName)
-	if err := os.WriteFile(link, []byte("#!/bin/sh\n"), 0o755); err != nil {
-		t.Fatal(err)
-	}
+	testutil.Script(t, link)
 	brewBinDirs = []string{brew}
 	if got, want := s.programFix(), "set it with `git config --global gpg.ssh.program "+link+"`"; got != want {
 		t.Fatalf("got %q, want %q", got, want)
