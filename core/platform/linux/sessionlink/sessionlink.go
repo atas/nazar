@@ -110,7 +110,8 @@ func (w *wirePrompt) prompt() platform.Prompt {
 		Reason: w.Reason, Timeout: time.Duration(w.TimeoutMS) * time.Millisecond}
 }
 
-// wireWarning is platform.Warning on the link.
+// wireWarning is platform.Warning on the link: the same fields, so each
+// converts to the other.
 type wireWarning struct {
 	ID            string   `json:"id"`
 	Title         string   `json:"title"`
@@ -150,6 +151,21 @@ func readLine(r *bufio.Reader, limit func() int) ([]byte, error) {
 	}
 }
 
+// lineWriter writes whole lines to a connection: one writer at a time, and
+// each write within writeWait.
+type lineWriter struct {
+	conn net.Conn
+	mu   sync.Mutex
+}
+
+func (w *lineWriter) write(line []byte) error {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.conn.SetWriteDeadline(time.Now().Add(writeWait))
+	_, err := w.conn.Write(line)
+	return err
+}
+
 // Server is the agent's side: it takes helpers on a listener and asks the
 // current one. One helper at a time. Every method may be called from any
 // goroutine.
@@ -180,8 +196,7 @@ func NewServer(verify func(*net.UnixConn) error) *Server {
 // the connection. Ids are per helper: a new helper can't answer what an
 // old one was asked.
 type helper struct {
-	conn net.Conn
-	wmu  sync.Mutex // one writer at a time
+	out lineWriter
 
 	mu    sync.Mutex
 	open  map[uint64]*pending
@@ -210,7 +225,7 @@ func (s *Server) Serve(l net.Listener) error {
 			conn.Close()
 			continue
 		}
-		h := &helper{conn: conn, open: map[uint64]*pending{}, done: make(chan struct{})}
+		h := &helper{out: lineWriter{conn: conn}, open: map[uint64]*pending{}, done: make(chan struct{})}
 		s.mu.Lock()
 		if s.closed {
 			s.mu.Unlock()
@@ -265,7 +280,7 @@ func (h *helper) close() {
 	h.open = nil
 	close(h.done)
 	h.mu.Unlock()
-	h.conn.Close()
+	h.out.conn.Close()
 }
 
 // drop ends h, and it is the helper no more. The Server forgets it first,
@@ -283,7 +298,7 @@ func (s *Server) drop(h *helper) {
 // line that is no answer.
 func (s *Server) read(h *helper) {
 	defer s.drop(h)
-	r := bufio.NewReaderSize(h.conn, 64<<10)
+	r := bufio.NewReaderSize(h.out.conn, 64<<10)
 	for {
 		line, err := readLine(r, h.lineCap)
 		if err != nil {
@@ -376,11 +391,7 @@ func (s *Server) ask(op string, fill func(*request), wait bool) (*helper, uint64
 		}
 		h.mu.Unlock()
 	}
-	h.wmu.Lock()
-	h.conn.SetWriteDeadline(time.Now().Add(writeWait))
-	_, err = h.conn.Write(line)
-	h.wmu.Unlock()
-	if err != nil {
+	if err := h.out.write(line); err != nil {
 		// A helper that can't be written to is no helper.
 		s.drop(h)
 		return nil, 0, nil, errHelperGone
@@ -450,10 +461,8 @@ func (s *Server) Confirm(prompt platform.Prompt) (bool, error) {
 // ShowWarning asks the helper to show the block warning. With no helper,
 // or one that can't be written to, the warning is dropped.
 func (s *Server) ShowWarning(w platform.Warning) {
-	s.ask(opWarn, func(m *request) {
-		m.Warning = &wireWarning{ID: w.ID, Title: w.Title, Lines: w.Lines, CommandLine: w.CommandLine,
-			Count: w.Count, SuggestedRule: w.SuggestedRule}
-	}, false)
+	ww := wireWarning(w)
+	s.ask(opWarn, func(m *request) { m.Warning = &ww }, false)
 }
 
 // KnownHosts asks the helper for the text of the user's known_hosts file.
@@ -515,20 +524,7 @@ func Run(ctx context.Context, conn net.Conn, h Handlers) error {
 	stop := context.AfterFunc(ctx, func() { conn.Close() })
 	defer stop()
 	defer conn.Close()
-	var wmu sync.Mutex
-	reply := func(a answer) {
-		line, err := json.Marshal(a)
-		if err != nil {
-			return
-		}
-		wmu.Lock()
-		defer wmu.Unlock()
-		conn.SetWriteDeadline(time.Now().Add(writeWait))
-		if _, err := conn.Write(append(line, '\n')); err != nil {
-			conn.Close()
-		}
-	}
-	fail := func(id uint64, text string) { reply(answer{ID: id, Error: &text}) }
+	s := &served{h: h, out: lineWriter{conn: conn}}
 	r := bufio.NewReaderSize(conn, 64<<10)
 	for {
 		line, err := readLine(r, func() int { return maxLine })
@@ -544,48 +540,81 @@ func Run(ctx context.Context, conn net.Conn, h Handlers) error {
 		}
 		switch m.Op {
 		case opConfirm:
-			if h.Confirm == nil || m.Prompt == nil {
-				fail(m.ID, "the session helper can't show a dialog")
-				continue
-			}
-			go func() {
-				ok, err := h.Confirm(m.Prompt.prompt())
-				switch {
-				case err == nil:
-					reply(answer{ID: m.ID, Allow: boolJSON(ok)})
-				case !ok && errors.Is(err, platform.ErrDenied):
-					reply(answer{ID: m.ID, Allow: boolJSON(false)})
-				default:
-					fail(m.ID, err.Error())
-				}
-			}()
+			s.confirm(m)
 		case opWarn:
-			if h.Warn != nil && m.Warning != nil {
-				w := m.Warning
-				h.Warn(platform.Warning{ID: w.ID, Title: w.Title, Lines: w.Lines, CommandLine: w.CommandLine,
-					Count: w.Count, SuggestedRule: w.SuggestedRule})
-			}
+			s.warn(m)
 		case opKnownHosts:
-			if h.KnownHosts == nil {
-				fail(m.ID, "the session helper can't read known_hosts")
-				continue
-			}
-			go func() {
-				data, err := h.KnownHosts()
-				switch {
-				case err != nil:
-					fail(m.ID, err.Error())
-				case len(data) > knownhosts.MaxFileSize:
-					fail(m.ID, "known_hosts is too large")
-				default:
-					text := base64.StdEncoding.EncodeToString(data)
-					reply(answer{ID: m.ID, Data: &text})
-				}
-			}()
+			s.knownHosts(m)
 		default:
-			fail(m.ID, "unknown op "+clip(m.Op))
+			s.fail(m.ID, "unknown op "+clip(m.Op))
 		}
 	}
+}
+
+// served is the helper's side of one link: what it does for the agent and
+// where its answers go.
+type served struct {
+	h   Handlers
+	out lineWriter
+}
+
+// reply sends one answer. A link that can't be written to is closed.
+func (s *served) reply(a answer) {
+	line, err := json.Marshal(a)
+	if err != nil {
+		return
+	}
+	if s.out.write(append(line, '\n')) != nil {
+		s.out.conn.Close()
+	}
+}
+
+func (s *served) fail(id uint64, text string) { s.reply(answer{ID: id, Error: &text}) }
+
+// confirm shows the window on a goroutine of its own and sends its answer.
+func (s *served) confirm(m request) {
+	if s.h.Confirm == nil || m.Prompt == nil {
+		s.fail(m.ID, "the session helper can't show a dialog")
+		return
+	}
+	go func() {
+		ok, err := s.h.Confirm(m.Prompt.prompt())
+		switch {
+		case err == nil:
+			s.reply(answer{ID: m.ID, Allow: boolJSON(ok)})
+		case !ok && errors.Is(err, platform.ErrDenied):
+			s.reply(answer{ID: m.ID, Allow: boolJSON(false)})
+		default:
+			s.fail(m.ID, err.Error())
+		}
+	}()
+}
+
+// warn shows the block warning. It gets no answer.
+func (s *served) warn(m request) {
+	if s.h.Warn != nil && m.Warning != nil {
+		s.h.Warn(platform.Warning(*m.Warning))
+	}
+}
+
+// knownHosts reads the file on a goroutine of its own and sends it.
+func (s *served) knownHosts(m request) {
+	if s.h.KnownHosts == nil {
+		s.fail(m.ID, "the session helper can't read known_hosts")
+		return
+	}
+	go func() {
+		data, err := s.h.KnownHosts()
+		switch {
+		case err != nil:
+			s.fail(m.ID, err.Error())
+		case len(data) > knownhosts.MaxFileSize:
+			s.fail(m.ID, "known_hosts is too large")
+		default:
+			text := base64.StdEncoding.EncodeToString(data)
+			s.reply(answer{ID: m.ID, Data: &text})
+		}
+	}()
 }
 
 func boolJSON(b bool) json.RawMessage {
