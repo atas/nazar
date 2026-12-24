@@ -62,8 +62,6 @@ type Serial struct {
 
 func NewSerial() (Serial, error)
 
-func (s Serial) Decimal() string
-
 func (s Serial) Hex() string
 
 type Store struct {

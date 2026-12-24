@@ -35,6 +35,31 @@ const (
 	GateBlock  Gate = "block"
 )
 
+// Strength orders the gates by what they prove (spec 4.2), from weakest to
+// strictest: none proves nothing, dialog that someone is there, login that
+// it's you, and block refuses. -1 for a gate nazar doesn't know. (A switch,
+// not a map: configstage calls it up to a million times per key on every
+// file change.)
+func (g Gate) Strength() int {
+	switch g {
+	case GateNone:
+		return 0
+	case GateDialog:
+		return 1
+	case GateLogin:
+		return 2
+	case GateBlock:
+		return 3
+	}
+	return -1
+}
+
+// ContentHash is the hex SHA-256 of a config file's content: Config.Hash.
+func ContentHash(data []byte) string {
+	sum := sha256.Sum256(data)
+	return hex.EncodeToString(sum[:])
+}
+
 // Prompts reports whether the gate asks the user (login or dialog).
 func (g Gate) Prompts() bool { return g == GateLogin || g == GateDialog }
 
@@ -241,17 +266,6 @@ func (c *Config) Policies(key string) []Policy {
 		ps = append(ps, r.Policy)
 	}
 	return append(ps, p.Fallback)
-}
-
-// Gates lists every gate that can apply to key: all its rules plus its fallback.
-func (c *Config) Gates(key string) []Gate {
-	var gs []Gate
-	if k, ok := c.SSHAgent.Keys[key]; ok {
-		for _, r := range k.Rules {
-			gs = append(gs, r.Policy.Gate)
-		}
-	}
-	return append(gs, c.Fallback(key).Gate)
 }
 
 // PresenceFits reports whether a user-presence key can serve every policy

@@ -97,8 +97,8 @@ func TestIssueTakesTheCallersSerial(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if leaf.Cert.SerialNumber.String() != sn.Decimal() || leaf.Cert.SerialNumber.Text(16) != strings.TrimLeft(sn.Hex(), "0") {
-		t.Fatalf("serial %v, want %s", leaf.Cert.SerialNumber, sn.Decimal())
+	if leaf.Cert.SerialNumber.Text(16) != strings.TrimLeft(sn.Hex(), "0") {
+		t.Fatalf("serial %v, want %s", leaf.Cert.SerialNumber.Text(16), sn.Hex())
 	}
 }
 
@@ -205,13 +205,13 @@ func TestSerial(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		h, d := sn.Hex(), sn.Decimal()
-		n, ok := new(big.Int).SetString(d, 10)
+		h := sn.Hex()
+		n, ok := new(big.Int).SetString(h, 16)
 		if !ok || n.Sign() <= 0 || n.BitLen() != 127 {
-			t.Fatalf("serial %s: positive, 127 bits", d)
+			t.Fatalf("serial %s: positive, 127 bits", h)
 		}
-		if len(h) != 32 || len(h)%2 != 0 || strings.ToLower(h) != h || n.Text(16) != strings.TrimLeft(h, "0") {
-			t.Fatalf("hex %q of %s", h, d)
+		if len(h) != 32 || len(h)%2 != 0 || strings.ToLower(h) != h {
+			t.Fatalf("hex %q", h)
 		}
 		if seen[h] {
 			t.Fatal("a repeated serial")
@@ -219,7 +219,7 @@ func TestSerial(t *testing.T) {
 		seen[h] = true
 	}
 	var zero Serial
-	if zero.Hex() != "" || zero.Decimal() != "" {
+	if zero.Hex() != "" {
 		t.Fatal("the zero serial has no text")
 	}
 }

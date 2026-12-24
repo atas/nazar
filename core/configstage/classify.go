@@ -238,23 +238,6 @@ func slotText(s slot) string {
 	return s.rule.Canonical()
 }
 
-// gateRank orders gates from weakest to strictest; -1 for one the package
-// doesn't know. (A switch, not a map: AtLeastAsStrict runs up to maxPairs
-// times per key on every file change.)
-func gateRank(g config.Gate) int {
-	switch g {
-	case config.GateNone:
-		return 0
-	case config.GateDialog:
-		return 1
-	case config.GateLogin:
-		return 2
-	case config.GateBlock:
-		return 3
-	}
-	return -1
-}
-
 // scopeBreadth orders scopes from narrowest to broadest; -1 when unknown.
 func scopeBreadth(s config.Scope) int {
 	switch s {
@@ -275,7 +258,7 @@ func scopeBreadth(s config.Scope) int {
 // its expiry is irrelevant. A gate or scope the package doesn't know is
 // never "at least as strict".
 func AtLeastAsStrict(n, o config.Policy) bool {
-	nr, or := gateRank(n.Gate), gateRank(o.Gate)
+	nr, or := n.Gate.Strength(), o.Gate.Strength()
 	if nr < 0 || or < 0 {
 		return false
 	}

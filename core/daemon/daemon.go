@@ -5,8 +5,6 @@ package daemon
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"io"
@@ -780,8 +778,7 @@ func contentHash(data []byte) string {
 	if data == nil {
 		return control.ConfigFileMissing
 	}
-	sum := sha256.Sum256(data)
-	return hex.EncodeToString(sum[:])
+	return config.ContentHash(data)
 }
 
 // Reload observes the config file if it changed since the last look. A

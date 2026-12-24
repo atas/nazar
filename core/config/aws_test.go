@@ -218,11 +218,13 @@ func TestAWSRuleOrderWarnings(t *testing.T) {
 }
 
 func TestAWSARNParts(t *testing.T) {
-	region, account, ok := ParseTrustAnchorArn(awsAnchor)
-	if !ok || region != "us-east-1" || account != "123456789012" {
-		t.Fatal(region, account, ok)
+	c, _ := mustParse(t, awsDev(""))
+	if e := c.AWS["dev"]; e.Region != "us-east-1" || e.Account != "123456789012" {
+		t.Fatal(e.Region, e.Account)
 	}
-	if _, _, ok := ParseTrustAnchorArn(awsProfile); ok {
-		t.Fatal("a profile is no trust anchor")
+	// A profile is no trust anchor.
+	profileAsAnchor := strings.Replace(awsDev(""), "trustAnchorArn: "+awsAnchor, "trustAnchorArn: "+awsProfile, 1)
+	if _, probs := Parse([]byte(profileAsAnchor), Env{Home: "/Users/u"}); !strings.Contains(probs.Error(), "trustAnchorArn must be arn:aws:rolesanywhere:<region>:<account>:trust-anchor/<id>") {
+		t.Fatalf("a profile is no trust anchor: %v", probs)
 	}
 }

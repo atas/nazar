@@ -907,14 +907,14 @@ ssh_agent:
 		"login-session": false, "own-login-app": false, "bare": false, "unconfigured": false}
 	for k, w := range want {
 		if got := c.NeedsUserPresence(k); got != w {
-			t.Errorf("NeedsUserPresence(%q) = %v, want %v (gates %v)", k, got, w, c.Gates(k))
+			t.Errorf("NeedsUserPresence(%q) = %v, want %v (gates %v)", k, got, w, gatesOf(c, k))
 		}
 	}
-	gs := c.Gates("own-login")
+	gs := gatesOf(c, "own-login")
 	if len(gs) != 2 || !containsGate(gs, GateLogin) || !containsGate(gs, GateBlock) {
 		t.Errorf("Gates(own-login) = %v", gs)
 	}
-	if gs := c.Gates("rules-login-fallback-dialog"); !containsGate(gs, GateDialog) {
+	if gs := gatesOf(c, "rules-login-fallback-dialog"); !containsGate(gs, GateDialog) {
 		t.Errorf("Gates must include defaults.fallback: %v", gs)
 	}
 	if b := c.SSHAgent.Keys["bare"]; b == nil || len(b.Rules) != 0 || b.Own != nil {
@@ -997,18 +997,28 @@ ssh_agent:
 	}
 	for k, w := range want {
 		if got := c.NeedsUserPresence(k); got != w {
-			t.Errorf("NeedsUserPresence(%q) = %v, want %v (gates %v)", k, got, w, c.Gates(k))
+			t.Errorf("NeedsUserPresence(%q) = %v, want %v (gates %v)", k, got, w, gatesOf(c, k))
 		}
 	}
 	// The trap the amendment closes: the gates alone say "all login".
-	for _, g := range c.Gates("rules-use-fallback-session") {
+	for _, g := range gatesOf(c, "rules-use-fallback-session") {
 		if g != GateLogin {
-			t.Fatalf("test setup: rules-use-fallback-session gates %v must all be login", c.Gates("rules-use-fallback-session"))
+			t.Fatalf("test setup: rules-use-fallback-session gates %v must all be login", gatesOf(c, "rules-use-fallback-session"))
 		}
 	}
 	if warned := presenceWarnings(probs); len(warned) != 0 {
 		t.Errorf("no key here can be reached by dialog or none, so no user-presence warning: %v", warned)
 	}
+}
+
+// gatesOf lists every gate that can apply to key: all its rules plus its
+// fallback.
+func gatesOf(c *Config, key string) []Gate {
+	var gs []Gate
+	for _, p := range c.Policies(key) {
+		gs = append(gs, p.Gate)
+	}
+	return gs
 }
 
 func containsGate(gs []Gate, g Gate) bool {

@@ -86,16 +86,6 @@ var (
 	regionRE       = regexp.MustCompile(`^[a-z]{2}-[a-z]+-[0-9]$`)
 )
 
-// ParseTrustAnchorArn returns the region and account of a trust anchor ARN
-// config accepts.
-func ParseTrustAnchorArn(arn string) (region, account string, ok bool) {
-	m := trustAnchorRE.FindStringSubmatch(arn)
-	if m == nil || !regionRE.MatchString(m[1]) {
-		return "", "", false
-	}
-	return m[1], m[2], true
-}
-
 // AWSNames returns the configured entry names, sorted.
 func (c *Config) AWSNames() []string {
 	return slices.Sorted(maps.Keys(c.AWS))

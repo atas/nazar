@@ -8,21 +8,6 @@ package config
 // config is the user's choice); config check warns on
 // rule j, naming rule i.
 
-// gateStrength orders the gates by what they prove (spec 4.2): block
-// refuses, login proves it's you, dialog proves someone is there, none
-// proves nothing. A rule is weaker than another when its gate proves less.
-func gateStrength(g Gate) int {
-	switch g {
-	case GateBlock:
-		return 3
-	case GateLogin:
-		return 2
-	case GateDialog:
-		return 1
-	}
-	return 0
-}
-
 // ftRule is a rule reduced to what the fall-through check needs, with the
 // matchers interned so that a file at MaxFileSize costs integer compares.
 type ftRule struct {
@@ -73,7 +58,7 @@ func fallThroughs(rules []Rule, shadowed []int) []int {
 	in := interner{}
 	x := make([]ftRule, len(rules))
 	for k, r := range rules {
-		f := ftRule{strength: gateStrength(r.Policy.Gate), toOpen: len(r.To) == 0 || hasKind(r.To, MatchAny), apps: in.ids(r.Apps), to: in.ids(r.To)}
+		f := ftRule{strength: r.Policy.Gate.Strength(), toOpen: len(r.To) == 0 || hasKind(r.To, MatchAny), apps: in.ids(r.Apps), to: in.ids(r.To)}
 		for _, m := range r.Apps {
 			switch m.Kind {
 			case MatchAny:
@@ -133,7 +118,7 @@ func aboveUnknown(rules []Rule, shadowed []int) []int {
 			continue
 		}
 		r := rules[j]
-		s := gateStrength(r.Policy.Gate)
+		s := r.Policy.Gate.Strength()
 		if hasKind(r.Apps, MatchSigned) || hasKind(r.Apps, MatchPath) {
 			for t := s + 1; t < len(next); t++ {
 				if next[t] >= 0 && (out[j] < 0 || next[t] < out[j]) {
@@ -141,7 +126,7 @@ func aboveUnknown(rules []Rule, shadowed []int) []int {
 				}
 			}
 		}
-		if hasKind(r.Apps, MatchUnknown) {
+		if s >= 0 && hasKind(r.Apps, MatchUnknown) {
 			next[s] = j
 		}
 	}

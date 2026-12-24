@@ -111,14 +111,6 @@ func (s *Server) SetClock(now func() time.Time) {
 	s.mu.Unlock()
 }
 
-// SetProfileDuration sets the profile's durationSeconds: the session lasts
-// the smaller of it and the request's.
-func (s *Server) SetProfileDuration(d time.Duration) {
-	s.mu.Lock()
-	s.profile = d
-	s.mu.Unlock()
-}
-
 // SetReply makes the fake answer an accepted request with fn instead of
 // its credentials, when fn returns true (an error shape, a slow or odd
 // reply). nil restores the default.

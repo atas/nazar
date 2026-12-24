@@ -2,8 +2,6 @@ package config
 
 import (
 	"bytes"
-	"crypto/sha256"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -32,9 +30,8 @@ func read(p *parser, data []byte) (*Config, Problems) {
 	if p.probs.HasErrors() {
 		return nil, p.probs
 	}
-	sum := sha256.Sum256(data)
 	c.Raw = append([]byte(nil), data...)
-	c.Hash = hex.EncodeToString(sum[:])
+	c.Hash = ContentHash(data)
 	return c, p.probs
 }
 

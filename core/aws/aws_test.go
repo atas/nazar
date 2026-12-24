@@ -160,7 +160,7 @@ func TestLeafProfile(t *testing.T) {
 	if _, err := Issue(r.ca, r.p, "you-nazar", certs.Serial{}, now, 0); err == nil {
 		t.Fatal("a leaf needs its serial")
 	}
-	if l, err := Issue(r.ca, r.p, "you-nazar", s, now, 0); err != nil || l.Cert.SerialNumber.String() != s.Decimal() {
+	if l, err := Issue(r.ca, r.p, "you-nazar", s, now, 0); err != nil || l.Cert.SerialNumber.Text(16) != strings.TrimLeft(s.Hex(), "0") {
 		t.Fatal(err)
 	}
 }

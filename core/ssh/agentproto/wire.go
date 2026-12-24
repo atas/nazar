@@ -12,22 +12,13 @@ import (
 
 // Message numbers (draft-miller-ssh-agent section 5.1).
 const (
-	MsgFailure                 = 5
-	MsgSuccess                 = 6
-	MsgRequestIdentities       = 11
-	MsgIdentitiesAnswer        = 12
-	MsgSignRequest             = 13
-	MsgSignResponse            = 14
-	MsgAddIdentity             = 17
-	MsgRemoveIdentity          = 18
-	MsgRemoveAllIdentities     = 19
-	MsgAddSmartcardKey         = 20
-	MsgRemoveSmartcardKey      = 21
-	MsgLock                    = 22
-	MsgUnlock                  = 23
-	MsgAddIDConstrained        = 25
-	MsgAddSmartcardConstrained = 26
-	MsgExtension               = 27
+	MsgFailure           = 5
+	MsgSuccess           = 6
+	MsgRequestIdentities = 11
+	MsgIdentitiesAnswer  = 12
+	MsgSignRequest       = 13
+	MsgSignResponse      = 14
+	MsgExtension         = 27
 )
 
 // MaxMessageLen is the largest message accepted (OpenSSH's AGENT_MAX_LEN).

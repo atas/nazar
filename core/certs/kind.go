@@ -94,12 +94,3 @@ func (s Serial) Hex() string {
 	b := make([]byte, 16)
 	return hex.EncodeToString(s.n.FillBytes(b))
 }
-
-// Decimal is the serial in decimal: the Credential= of an X509 SigV4
-// header. The zero Serial's is empty.
-func (s Serial) Decimal() string {
-	if s.n == nil {
-		return ""
-	}
-	return s.n.String()
-}

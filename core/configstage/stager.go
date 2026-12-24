@@ -2,8 +2,6 @@ package configstage
 
 import (
 	"bytes"
-	"crypto/sha256"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"sync"
@@ -123,7 +121,7 @@ func OpenWithTrust(env config.Env, v platform.Vault, pins PinStore, apps AppReso
 	default:
 		// A record that can't be read is no record.
 		mark, markErr := v.Get(PathsApprovedVaultItem)
-		pathsOK := markErr == nil && string(mark) == contentHash(b)
+		pathsOK := markErr == nil && string(mark) == config.ContentHash(b)
 		c, probs := config.Parse(b, env)
 		if probs.HasErrors() {
 			// An approved config in old forms (config.Migrate): rewritten
@@ -170,12 +168,6 @@ func migrateApproved(v platform.Vault, c *config.Config, pathsOK bool) {
 		}
 	}
 	_ = v.Put(ApprovedVaultItem, c.Raw)
-}
-
-// contentHash is the hex SHA-256 of b, as config.Parse sets Config.Hash.
-func contentHash(b []byte) string {
-	sum := sha256.Sum256(b)
-	return hex.EncodeToString(sum[:])
 }
 
 // OpenOrDefault is OpenWithTrust for Nazar.app's start (since Milestone
