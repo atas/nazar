@@ -31,18 +31,17 @@ import (
 // the predicate alone would also return entries another process forged under
 // dev.nazar/audit. Each entry is therefore kept only when its process image
 // and its sender image are one and the same image, and that image is
-// Nazar.app's main executable: either today's build (by Mach-O LC_UUID,
+// nazar-agent's main executable: either today's build (by Mach-O LC_UUID,
 // fromSender) or any earlier build that ran from the same installed path
 // (fromNazar). The log identifies images by UUID and reports each UUID under
 // the path it first saw it at, so an image's path in the log is where that
 // build first ran; it can't filter on UUIDs or image paths in a predicate,
-// so the check is done here (until Milestone 5, entries written by the
-// build before a rebuild went missing from `nazar log`;
-// TestLogKeepsOnlyNazarsOwnEntries and TestLogKeepsEveryBuildAtTheInstalledPath
-// run it against the real log store).
+// so the check is done here (TestLogKeepsOnlyNazarsOwnEntries and
+// TestLogKeepsEveryBuildAtTheInstalledPath run it against the real log
+// store).
 // Known limits: a program built to carry the LC_UUID of any build of Nazar
 // that ran from the installed path still passes, and so does a program run
-// from that path itself (which could replace Nazar.app outright); this stops
+// from that path itself (which could replace nazar-agent outright); this stops
 // forgery by any ordinary program, not by one crafted for it.
 const logPredicate = `subsystem == "dev.nazar" AND category == "audit"`
 
@@ -85,13 +84,13 @@ type logEntry struct {
 }
 
 // trustedSender is the image `nazar log` accepts entries from: the LC_UUID
-// of today's Nazar.app executable and the path it is installed at.
+// of today's nazar-agent executable and the path it is installed at.
 type trustedSender struct {
 	UUID string
 	Path string
 }
 
-// fromNazar reports whether e was written by Nazar.app: by today's build
+// fromNazar reports whether e was written by nazar-agent: by today's build
 // (fromSender), or by an earlier build that ran from the installed path,
 // where the process image and the sender image are the same image (same
 // UUID) at exactly that path (compared byte for byte: no cleaning, no case

@@ -455,7 +455,7 @@ func TestRuleIndexAndRefsArg(t *testing.T) {
 	}
 }
 
-// Hostile or malformed input is refused locally: nothing reaches Nazar.app,
+// Hostile or malformed input is refused locally: nothing reaches nazar-agent,
 // and the usage error escapes what it echoes.
 func TestRuleCommandAttackInputsSendNothing(t *testing.T) {
 	h := newHarness(t)
@@ -659,7 +659,7 @@ func TestEditRefusedWhileStagedEndToEnd(t *testing.T) {
 // sends the config.apply bound to that change's hash, which it never
 // prints; with nothing staged it sends no hash. A staged hash that is not
 // a content hash is refused in the CLI and never sent back. The old
-// `--hash` flag is gone: a usage error that reaches Nazar.app not at all.
+// `--hash` flag is gone: a usage error that reaches nazar-agent not at all.
 func TestConfigApplyShowsAndBindsTheStagedChange(t *testing.T) {
 	h := newHarness(t)
 	var mu sync.Mutex

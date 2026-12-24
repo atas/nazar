@@ -13,7 +13,7 @@ import (
 // sshKeygen is run by absolute path, never via $PATH.
 const sshKeygen = "/usr/bin/ssh-keygen"
 
-// statusTimeout bounds the one-shot status call that asks Nazar.app for its
+// statusTimeout bounds the one-shot status call that asks nazar-agent for its
 // agent socket: a stalled app must not hang `git commit`.
 const statusTimeout = 3 * time.Second
 
@@ -34,7 +34,7 @@ func (a *app) signGit(args []string) int {
 }
 
 // agentSocket is $NAZAR_AGENT_SOCK, else the agent socket the running
-// Nazar.app reports (Status.AgentPath over the verified control socket: the
+// nazar-agent reports (Status.AgentPath over the verified control socket: the
 // socket of the approved config), else ~/.nazar/run/agent.sock. The config file
 // on disk is never read for it: that file is not approved (spec 4.8), so
 // anything able to write it could point git's signing at its own agent. No

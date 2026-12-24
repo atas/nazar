@@ -128,7 +128,7 @@ func TestLogKeepsOnlyNazarsOwnEntries(t *testing.T) {
 // TestLogKeepsEveryBuildAtTheInstalledPath runs the Milestone 5
 // sender check against the real unified log: two builds of the same
 // program, run one after the other from the same path (an ad-hoc rebuild
-// of Nazar.app reinstalled in place), are both kept with today's identity
+// of nazar-agent reinstalled in place), are both kept with today's identity
 // (the second build's LC_UUID and that path); a third program run from
 // another path is dropped. A test subsystem is used, so nothing is ever
 // written under the real dev.nazar subsystem.

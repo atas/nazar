@@ -1,4 +1,4 @@
-// Command nazar is the CLI for Nazar.app (spec 6). It is a thin client of
+// Command nazar is the CLI for nazar-agent (spec 6). It is a thin client of
 // the control socket: it never touches keys, and reads stdin only for the
 // value of `nazar secret add`, git's request to its credential helper and
 // the answers `nazar k8s ca create` asks for at a terminal.

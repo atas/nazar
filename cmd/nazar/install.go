@@ -39,7 +39,7 @@ func runProgram(label, argv0 string, args ...string) error {
 // runLaunchctl runs /bin/launchctl.
 func runLaunchctl(args ...string) error { return runProgram("launchctl", "/bin/launchctl", args...) }
 
-// launchAgentPlist is the user LaunchAgent that starts Nazar.app at login
+// launchAgentPlist is the user LaunchAgent that starts nazar-agent at login
 // (spec 4, 12) and restarts it if it crashes.
 func launchAgentPlist(label, program string) []byte {
 	esc := func(s string) string {

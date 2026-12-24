@@ -55,7 +55,7 @@ func TestStatusAndListShowUnreadableItems(t *testing.T) {
 }
 
 // create sends the name and nothing else; a flag is a usage error
-// that never reaches Nazar.app.
+// that never reaches nazar-agent.
 func TestCreateSendsOnlyGivenFlags(t *testing.T) {
 	h := newHarness(t)
 	h.serve(t, replyFor)

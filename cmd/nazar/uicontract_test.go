@@ -419,7 +419,7 @@ func fixtureSet(t *testing.T) map[string]string {
 	}
 	fx["status-follow"] = strings.ReplaceAll(s.out.String(), s.home, w.h.home)
 
-	// Nazar.app not running.
+	// nazar-agent not running.
 	n := newHarness(t)
 	if code := n.run("--json", "ssh-key", "list"); code != control.ExitUnavailable {
 		t.Fatalf("unavailable: %d", code)

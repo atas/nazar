@@ -18,7 +18,7 @@ import (
 
 // The commands behind the Nazar window (spec 6, 6.1; Milestone 5): reading
 // a key's rules and the top-level apps, editing rules and a key's own gate,
-// and opening the window. An edit is made by Nazar.app (config.edit), which
+// and opening the window. An edit is made by nazar-agent (config.edit), which
 // writes config.yaml and stages it: a tightening is in force at once (exit
 // 0); a loosening is written only with --allow-loosen-access, and then the
 // CLI sends at once the config.apply bound to it that shows the login gate

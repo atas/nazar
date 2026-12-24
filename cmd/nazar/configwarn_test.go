@@ -10,7 +10,7 @@ import (
 	"github.com/atas/nazar/core/control"
 )
 
-// `nazar config check` shows Nazar.app's problems too (unpinned
+// `nazar config check` shows nazar-agent's problems too (unpinned
 // app: matchers, keys whose Secure Enclave policy no longer fits their
 // gates), not only what the local parse found. A problem both report is
 // shown once. Warnings never change the exit code.
@@ -91,7 +91,7 @@ func TestConfigCheckShowsDaemonProblems(t *testing.T) {
 	}
 }
 
-// Nazar.app parses the same file and reports the same parse warnings: they
+// nazar-agent parses the same file and reports the same parse warnings: they
 // are shown once, not twice.
 func TestConfigCheckShowsEachProblemOnce(t *testing.T) {
 	h := newHarness(t)
@@ -136,7 +136,7 @@ func TestConfigCheckShowsEachProblemOnce(t *testing.T) {
 	}
 }
 
-// A staged change still exits 4, and Nazar.app's problems are shown with it.
+// A staged change still exits 4, and nazar-agent's problems are shown with it.
 func TestConfigCheckShowsDaemonProblemsWhileStaged(t *testing.T) {
 	h := newHarness(t)
 	writeConfig(t, h, cleanCfg)
@@ -150,7 +150,7 @@ func TestConfigCheckShowsDaemonProblemsWhileStaged(t *testing.T) {
 	}
 }
 
-// Nazar.app's problems carry config-derived names; the human view escapes
+// nazar-agent's problems carry config-derived names; the human view escapes
 // them like everything else it prints (the local file is clean here, so
 // only the remote problem can carry the hostile string).
 func TestConfigCheckEscapesDaemonProblems(t *testing.T) {
@@ -168,7 +168,7 @@ func TestConfigCheckEscapesDaemonProblems(t *testing.T) {
 	}
 }
 
-// A clean config with a clean Nazar.app prints no warning at all.
+// A clean config with a clean nazar-agent prints no warning at all.
 func TestConfigCheckCleanPrintsNoWarning(t *testing.T) {
 	h := newHarness(t)
 	writeConfig(t, h, cleanCfg)
@@ -185,7 +185,7 @@ func TestConfigCheckCleanPrintsNoWarning(t *testing.T) {
 	}
 }
 
-// status prints Nazar.app's key advice so the user can tell which key it is
+// status prints nazar-agent's key advice so the user can tell which key it is
 // about (the message names it).
 func TestStatusShowsKeyAdvice(t *testing.T) {
 	h := newHarness(t)

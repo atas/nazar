@@ -152,7 +152,7 @@ func credentialServer(t *testing.T, reply func(control.Request) any) (dir string
 	return dir, &got, dials
 }
 
-// serve runs a stub Nazar.app control server.
+// serve runs a stub nazar-agent control server.
 func (h *harness) serve(t *testing.T, fn handlerFunc) {
 	t.Helper()
 	serveControl(t, h.env["NAZAR_CONTROL_SOCKET"], func(ctx context.Context, req control.Request, out control.Emitter) {
@@ -251,7 +251,7 @@ func TestUsageAndHelp(t *testing.T) {
 	}
 }
 
-// Usage errors are decided before anything is sent to Nazar.app.
+// Usage errors are decided before anything is sent to nazar-agent.
 func TestUsageErrorsSendNothing(t *testing.T) {
 	h := newHarness(t)
 	h.serve(t, replyFor)
@@ -365,7 +365,7 @@ func TestUnavailableIsExit5(t *testing.T) {
 	}
 }
 
-// Every command that needs Nazar.app exits 5 when nothing listens.
+// Every command that needs nazar-agent exits 5 when nothing listens.
 func TestEveryControlCommandIsExit5WhenNotRunning(t *testing.T) {
 	h := newHarness(t)
 	for _, args := range [][]string{
@@ -678,7 +678,7 @@ func TestStatusFollowStreamsLines(t *testing.T) {
 	}
 }
 
-// The human status and --follow views don't rely on Nazar.app having
+// The human status and --follow views don't rely on nazar-agent having
 // escaped a value: a non-printing rune in a target, scope id, chain or
 // reason is shown escaped, while a printable chain ("iTerm2 → ssh") is kept.
 func TestStatusHumanOutputIsEscaped(t *testing.T) {
@@ -758,7 +758,7 @@ func TestVerifierRunsForEveryControlCommand(t *testing.T) {
 }
 
 // With no verifier set (what main() does), the CLI checks that the peer is
-// Nazar.app. The stub server here is this test binary, not the
+// nazar-agent. The stub server here is this test binary, not the
 // trusted bundle (the harness's bundle is two shell scripts), so it is
 // refused before any request is sent; NAZAR_TEST_PEER=same-user restores
 // the same-user check and says so. The positive case (a signed bundle
@@ -785,7 +785,7 @@ func TestDefaultVerifier(t *testing.T) {
 	}
 }
 
-// The refusal is the ordinary "not Nazar.app" error (exit 1), every
+// The refusal is the ordinary "not nazar-agent" error (exit 1), every
 // control command is refused the same way, and nothing reaches the peer.
 func TestDefaultVerifierRefusesEveryCommand(t *testing.T) {
 	h := newHarness(t)
@@ -1105,10 +1105,10 @@ func TestSignGitBinaryReachesNazarAgent(t *testing.T) {
 	}
 }
 
-// testAppUUID is the LC_UUID the test harness reports for Nazar.app.
+// testAppUUID is the LC_UUID the test harness reports for nazar-agent.
 const testAppUUID = "11111111-2222-3333-4444-555555555555"
 
-// fromApp is the sender fields of an entry Nazar.app wrote.
+// fromApp is the sender fields of an entry nazar-agent wrote.
 const fromApp = `,"processImageUUID":"11111111-2222-3333-4444-555555555555","senderImageUUID":"11111111-2222-3333-4444-555555555555"}`
 
 func auditLines() []string {
@@ -1406,7 +1406,7 @@ func TestYesIsAccepted(t *testing.T) {
 }
 
 // The CLI must never read the terminal for an approval: human approval
-// only happens on Nazar.app's own gate (spec 6). Three entry points read
+// only happens on nazar-agent's own gate (spec 6). Three entry points read
 // stdin, and never for a yes or no: `secret add`, for the value (secrets
 // design 7.1), which must never be an argument; the git credential
 // helper's readCredential, for git's request; and `k8s ca create`
@@ -1626,7 +1626,7 @@ func hostileReplies(_ context.Context, req control.Request, out control.Emitter)
 
 // Every human view escapes what it prints itself: a config-derived name,
 // a path, a problem message or a reply field with a control, ESC, CR or
-// bidi rune is rendered visibly, never relied on Nazar.app to have escaped
+// bidi rune is rendered visibly, never relied on nazar-agent to have escaped
 // it. The same runs with --json stay valid JSON.
 func TestHumanOutputEscapesHostileStrings(t *testing.T) {
 	h := newHarness(t)
@@ -1670,7 +1670,7 @@ func TestHumanOutputEscapesHostileStrings(t *testing.T) {
 			t.Errorf("--json %v: wrote to stderr: %q", c.args, h.errb)
 		}
 	}
-	// Without Nazar.app, config check still prints the file's own problem.
+	// Without nazar-agent, config check still prints the file's own problem.
 	h.env["NAZAR_CONTROL_SOCKET"] = filepath.Join(h.home, "absent.sock")
 	if code := h.run("config", "check"); code != control.ExitError {
 		t.Fatalf("exit %d\n%s", code, h.out)

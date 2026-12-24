@@ -59,7 +59,7 @@ func (a *app) status(args []string) int {
 
 func (a *app) printStatus(s control.Status) {
 	fmt.Fprintf(a.stdout, "agent socket: %s\n", term(s.AgentPath))
-	// Vault items Nazar.app runs without, in the order to fix them.
+	// Vault items nazar-agent runs without, in the order to fix them.
 	for _, v := range s.Vault {
 		fmt.Fprintf(a.stdout, "vault: %s\n  %s\n  effect: %s\n  fix: %s\n", term(v.Item), term(v.Reason), term(v.Effect), term(v.Remedy))
 	}

@@ -60,7 +60,7 @@ type app struct {
 	verifier      control.PeerVerifier // nil = a.defaultVerifier()
 	// executable returns the CLI's own path with symlinks resolved, and
 	// plistProgram ProgramArguments[0] of a LaunchAgent plist; together
-	// they locate the Nazar.app to trust (appident.go).
+	// they locate the nazar-agent.app to trust (appident.go).
 	executable   func() (string, error)
 	plistProgram func(plist string) (string, error)
 	// selfTeam is the team of the CLI's own signature ("" ad hoc) and
@@ -446,7 +446,7 @@ func (a *app) fail(err error) int {
 
 // term renders one untrusted string for the terminal: a config-derived
 // name or path, an app id, a problem message, a process name, a reply
-// field. Nazar.app escapes what it sends (caller.Chain.Summary quotes every
+// field. nazar-agent escapes what it sends (caller.Chain.Summary quotes every
 // hop; the audit formatter quotes every value), but the CLI never relies on
 // that: a value is printed unchanged only when every rune is printable,
 // otherwise it is Go-quoted ASCII-only, so a control, ESC, CR, bidi or

@@ -195,8 +195,8 @@ func checkStagedHash(hash string) error {
 	return nil
 }
 
-// configCheck validates the file locally (so it works without Nazar.app),
-// then asks Nazar.app for the staged diff. Exit: 1 invalid (beats staged),
+// configCheck validates the file locally (so it works without nazar-agent),
+// then asks nazar-agent for the staged diff. Exit: 1 invalid (beats staged),
 // 4 staged, 0 ok.
 func (a *app) configCheck() int {
 	path := a.configPath()
@@ -231,9 +231,9 @@ func (a *app) configCheck() int {
 		}
 		running = false
 	} else if filepath.Clean(remote.Path) == filepath.Clean(path) {
-		// The staged diff and Nazar.app's problems (unpinned app: matchers,
+		// The staged diff and nazar-agent's problems (unpinned app: matchers,
 		// keys whose Secure Enclave policy no longer fits their gates) only
-		// mean something for the file we validated. Nazar.app parses the
+		// mean something for the file we validated. nazar-agent parses the
 		// same file, so a parse problem it repeats is shown once.
 		res.Staged, res.ActiveHash = remote.Staged, remote.ActiveHash
 		res.Problems = mergeProblems(res.Problems, remote.Problems)
@@ -301,7 +301,7 @@ func (a *app) printConfigCheck(res control.ConfigCheck, running bool) {
 // <bundle id>`, the fix every unpinned-app message names). Anything else,
 // a path among them (a path: rule needs no trust, spec 4.2), is decided
 // locally as a usage error and reaches nothing. It is a loosening:
-// Nazar.app shows the login gate.
+// nazar-agent shows the login gate.
 func (a *app) trust(args []string) int {
 	fs := a.flags("trust")
 	var appID onceFlag
@@ -321,7 +321,7 @@ func (a *app) trust(args []string) int {
 	return a.trustApp(appID.value)
 }
 
-// trustApp sends `trust --app`. Every field of the reply is Nazar.app's
+// trustApp sends `trust --app`. Every field of the reply is nazar-agent's
 // reading of the config and the disk, so the human view prints it through
 // term.
 func (a *app) trustApp(bundleID string) int {
