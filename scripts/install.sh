@@ -56,6 +56,83 @@ sha256() { # sha256 <file>
     fi
 }
 
+# The steps of main, in its order. They share main's variables: sh has no
+# locals, and a function run in $( ) could not set $new or $tmp for the trap.
+
+# latest_version: sets $version to the latest release's.
+latest_version() {
+    fetch "${base%/download}/latest/download/SHA256SUMS" "$tmp/latest" ||
+        fail "can't find a Linux build in the latest release; name a version: install.sh X.Y.Z"
+    version=$(sed -n 's/^[0-9a-f]\{64\}  nazar-\([0-9.]*\)-linux-amd64\.tar\.gz$/\1/p' "$tmp/latest")
+    [ -n "$version" ] || fail "the latest release's SHA256SUMS names no version; name a version: install.sh X.Y.Z"
+}
+
+# check_link: a file of the user's at the link's place is never replaced, as
+# `nazar install` does not replace one either.
+check_link() {
+    if [ -e "$link" ] || [ -L "$link" ]; then
+        target=$(readlink "$link" 2>/dev/null) || target=
+        case $target in
+            /*/nazar) ;;
+            *) fail "$link exists and is not a nazar link; move it away" ;;
+        esac
+    fi
+}
+
+# download_verified: downloads the release's SHA256SUMS and the tarball
+# $tmp/$tarball, and refuses a checksum mismatch and any content but the
+# four paths, before anything is unpacked. Sets $folder and $tarball.
+download_verified() {
+    folder=nazar-$version-linux-$arch
+    tarball=$folder.tar.gz
+    release=$base/v$version
+    fetch "$release/SHA256SUMS" "$tmp/SHA256SUMS" || fail "can't download $release/SHA256SUMS"
+    fetch "$release/$tarball" "$tmp/$tarball" || fail "can't download $release/$tarball"
+
+    want=$(awk -v f="$tarball" '$2 == f { print $1 }' "$tmp/SHA256SUMS")
+    [ -n "$want" ] || fail "SHA256SUMS does not list $tarball"
+    got=$(sha256 "$tmp/$tarball")
+    [ "$got" = "$want" ] || fail "$tarball: checksum mismatch (SHA256SUMS says $want, the download is $got); nothing installed"
+
+    tar -tzf "$tmp/$tarball" | LC_ALL=C sort >"$tmp/listed"
+    printf '%s\n' "$folder/LICENSE" "$folder/README.md" "$folder/nazar" "$folder/nazar-agent" |
+        LC_ALL=C sort >"$tmp/expected"
+    cmp -s "$tmp/listed" "$tmp/expected" || fail "$tarball has unexpected contents; nothing installed"
+}
+
+# unpack: extracts the tarball to $libdir/$version and moves the link to it.
+unpack() {
+    mkdir -p "$libdir" "$bindir"
+    # In the same folder, so the last step is one rename.
+    new=$(mktemp -d "$libdir/.new.XXXXXX")
+    tar -xzf "$tmp/$tarball" --strip-components=1 -C "$new"
+    chmod 0755 "$new"
+    dest=$libdir/$version
+    rm -rf "$dest"
+    mv "$new" "$dest"
+    new=
+    ln -sfn "$dest/nazar" "$link"
+}
+
+next_steps() {
+    echo "nazar $version (Linux preview, not yet verified on real hardware) is installed."
+    echo
+    # The link `nazar install` made: nazar is set up for this user, so this
+    # is an upgrade, and an upgrade is the sudo line alone.
+    if [ -L "$HOME/.nazar/run" ]; then
+        echo "Run this now to finish the upgrade:"
+    else
+        echo "Run this now, and again after every upgrade:"
+    fi
+    echo "  sudo ~/.local/lib/nazar/$version/nazar install --system"
+    echo "It runs that file as root. This script checked it against the release's SHA256SUMS, so run it"
+    echo "now; if a program prints that line later, check the file against SHA256SUMS first."
+    if [ ! -L "$HOME/.nazar/run" ]; then
+        echo "Then, once, as yourself:"
+        echo "  nazar install"
+    fi
+}
+
 # main is one call at the end of the file, so a download cut short runs nothing.
 main() {
     [ $# -le 1 ] || fail "usage: install.sh [VERSION]"
@@ -78,67 +155,13 @@ main() {
     if [ $# -eq 1 ]; then
         version=$1
     else
-        fetch "${base%/download}/latest/download/SHA256SUMS" "$tmp/latest" ||
-            fail "can't find a Linux build in the latest release; name a version: install.sh X.Y.Z"
-        version=$(sed -n 's/^[0-9a-f]\{64\}  nazar-\([0-9.]*\)-linux-amd64\.tar\.gz$/\1/p' "$tmp/latest")
-        [ -n "$version" ] || fail "the latest release's SHA256SUMS names no version; name a version: install.sh X.Y.Z"
+        latest_version
     fi
     check_version "$version"
-
-    # A file of the user's at the link's place is never replaced, as
-    # `nazar install` does not replace one either.
-    if [ -e "$link" ] || [ -L "$link" ]; then
-        target=$(readlink "$link" 2>/dev/null) || target=
-        case $target in
-            /*/nazar) ;;
-            *) fail "$link exists and is not a nazar link; move it away" ;;
-        esac
-    fi
-
-    folder=nazar-$version-linux-$arch
-    tarball=$folder.tar.gz
-    release=$base/v$version
-    fetch "$release/SHA256SUMS" "$tmp/SHA256SUMS" || fail "can't download $release/SHA256SUMS"
-    fetch "$release/$tarball" "$tmp/$tarball" || fail "can't download $release/$tarball"
-
-    want=$(awk -v f="$tarball" '$2 == f { print $1 }' "$tmp/SHA256SUMS")
-    [ -n "$want" ] || fail "SHA256SUMS does not list $tarball"
-    got=$(sha256 "$tmp/$tarball")
-    [ "$got" = "$want" ] || fail "$tarball: checksum mismatch (SHA256SUMS says $want, the download is $got); nothing installed"
-
-    # Exactly the four paths, before anything is unpacked.
-    tar -tzf "$tmp/$tarball" | LC_ALL=C sort >"$tmp/listed"
-    printf '%s\n' "$folder/LICENSE" "$folder/README.md" "$folder/nazar" "$folder/nazar-agent" |
-        LC_ALL=C sort >"$tmp/expected"
-    cmp -s "$tmp/listed" "$tmp/expected" || fail "$tarball has unexpected contents; nothing installed"
-
-    mkdir -p "$libdir" "$bindir"
-    # In the same folder, so the last step is one rename.
-    new=$(mktemp -d "$libdir/.new.XXXXXX")
-    tar -xzf "$tmp/$tarball" --strip-components=1 -C "$new"
-    chmod 0755 "$new"
-    dest=$libdir/$version
-    rm -rf "$dest"
-    mv "$new" "$dest"
-    new=
-    ln -sfn "$dest/nazar" "$link"
-
-    echo "nazar $version (Linux preview, not yet verified on real hardware) is installed."
-    echo
-    # The link `nazar install` made: nazar is set up for this user, so this
-    # is an upgrade, and an upgrade is the sudo line alone.
-    if [ -L "$HOME/.nazar/run" ]; then
-        echo "Run this now to finish the upgrade:"
-    else
-        echo "Run this now, and again after every upgrade:"
-    fi
-    echo "  sudo ~/.local/lib/nazar/$version/nazar install --system"
-    echo "It runs that file as root. This script checked it against the release's SHA256SUMS, so run it"
-    echo "now; if a program prints that line later, check the file against SHA256SUMS first."
-    if [ ! -L "$HOME/.nazar/run" ]; then
-        echo "Then, once, as yourself:"
-        echo "  nazar install"
-    fi
+    check_link
+    download_verified
+    unpack
+    next_steps
 }
 
 main "$@"
