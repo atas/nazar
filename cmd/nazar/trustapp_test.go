@@ -165,11 +165,23 @@ func startDaemon(t *testing.T, h *harness) (*fake.Fake, *audit.MemorySink) {
 	tab := f.ITermTab(platform.ProcessRef{})
 	f.SetDefaultPeer(tab.Peer())
 	sink := &audit.MemorySink{}
-	// The daemon runs on the fake's clock, so a test can cross the cooldown
-	// that follows a denied prompt without sleeping.
-	d, err := daemon.New(daemon.Options{Platform: f, Vault: fake.NewVault(), AuditSink: sink, Home: h.home,
-		ControlSocket: h.env["NAZAR_CONTROL_SOCKET"], PollInterval: 20 * time.Millisecond, Now: f.Now,
-		GateTimeout: func() time.Duration { return 2 * time.Second }})
+	runDaemon(t, h, daemon.Options{Platform: f, Vault: fake.NewVault(), AuditSink: sink, PollInterval: 20 * time.Millisecond})
+	return f, sink
+}
+
+// runDaemon starts the real daemon behind the harness's control socket and
+// waits until it listens; it ends with the test. opts names the fake
+// platform, the vault, the audit sink and the poll interval; the home, the
+// socket and a two-second gate come from here, and the clock is the fake's,
+// so a test can cross the cooldown that follows a denied prompt without
+// sleeping.
+func runDaemon(t *testing.T, h *harness, opts daemon.Options) *daemon.Daemon {
+	t.Helper()
+	opts.Home = h.home
+	opts.ControlSocket = h.env["NAZAR_CONTROL_SOCKET"]
+	opts.Now = opts.Platform.(*fake.Fake).Now
+	opts.GateTimeout = func() time.Duration { return 2 * time.Second }
+	d, err := daemon.New(opts)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -178,10 +190,10 @@ func startDaemon(t *testing.T, h *harness) (*fake.Fake, *audit.MemorySink) {
 	go func() { done <- d.Run(ctx) }()
 	t.Cleanup(func() { cancel(); <-done })
 	testutil.WaitFor(t, 10*time.Second, "the daemon to listen", func() bool {
-		_, err := os.Stat(h.env["NAZAR_CONTROL_SOCKET"])
+		_, err := os.Stat(opts.ControlSocket)
 		return err == nil
 	})
-	return f, sink
+	return d
 }
 
 // End to end: the CLI against the real daemon with the fake platform.

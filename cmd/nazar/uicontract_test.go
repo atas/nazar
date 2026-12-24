@@ -25,7 +25,6 @@ import (
 	"github.com/atas/nazar/core/layout"
 	"github.com/atas/nazar/core/platform"
 	"github.com/atas/nazar/core/platform/fake"
-	"github.com/atas/nazar/internal/testutil"
 )
 
 // The Nazar window (macos/Sources/NazarUI, spec 6.1) runs this CLI and
@@ -71,22 +70,9 @@ func newUIWorld(t *testing.T) *uiWorld {
 	v := fake.NewVault()
 	// A key record that does not decode: listed as broken, unusable.
 	v.Put(keys.VaultPrefix+"old", []byte("{written by a build that is gone"))
-	d, err := daemon.New(daemon.Options{Platform: f, Vault: v, AuditSink: &audit.MemorySink{}, Home: h.home,
-		// The poller never runs: only the commands below look at config.yaml,
-		// so no background prompt races them and the output is reproducible.
-		ControlSocket: h.env["NAZAR_CONTROL_SOCKET"], PollInterval: time.Hour, Now: f.Now,
-		GateTimeout: func() time.Duration { return 2 * time.Second }})
-	if err != nil {
-		t.Fatal(err)
-	}
-	ctx, cancel := context.WithCancel(context.Background())
-	done := make(chan error, 1)
-	go func() { done <- d.Run(ctx) }()
-	t.Cleanup(func() { cancel(); <-done })
-	testutil.WaitFor(t, 10*time.Second, "the daemon to listen", func() bool {
-		_, err := os.Stat(h.env["NAZAR_CONTROL_SOCKET"])
-		return err == nil
-	})
+	// The poller never runs: only the commands below look at config.yaml,
+	// so no background prompt races them and the output is reproducible.
+	d := runDaemon(t, h, daemon.Options{Platform: f, Vault: v, AuditSink: &audit.MemorySink{}, PollInterval: time.Hour})
 	return &uiWorld{h: h, f: f, d: d, v: v, tab: tab}
 }
 
@@ -572,9 +558,9 @@ func TestUIActionsAreRealCommands(t *testing.T) {
 				follow = true
 				args = append(args, word)
 			case word == "<hash>" && args[0] == "k8s":
-				args = append(args, k8sHash(t, w, "hydra"))
+				args = append(args, policyHash(t, w, "k8s", "hydra"))
 			case word == "<hash>" && args[0] == "secret":
-				args = append(args, secretHash(t, w, "GH_TOKEN"))
+				args = append(args, policyHash(t, w, "secret", "GH_TOKEN"))
 			case word == "<secret>" && len(args) == 2 && args[0] == "secret" && args[1] == "add":
 				// A new name, its value on stdin as the window writes it.
 				name := "NEW_SECRET"
@@ -626,38 +612,25 @@ func TestUIActionsAreRealCommands(t *testing.T) {
 	}
 }
 
-// secretHash is the configHash of secret name's rules as `secret list`
-// shows them, what the window passes to --if-hash.
-func secretHash(t *testing.T, w *uiWorld, name string) string {
+// policyHash is the configHash of name's rules as `<cmd> list` shows them
+// (secret or k8s), what the window passes to --if-hash.
+func policyHash(t *testing.T, w *uiWorld, cmd, name string) string {
 	t.Helper()
-	var l control.SecretList
-	out, _ := w.cli(t, "secret", "list")
-	if err := json.Unmarshal([]byte(strings.SplitN(out, "\n", 2)[0]), &l); err != nil {
-		t.Fatalf("secret list: %v\n%s", err, out)
+	var l struct {
+		Items []struct {
+			Name   string               `json:"name"`
+			Policy *control.SSHKeyRules `json:"policy"`
+		} `json:"items"`
 	}
-	for _, s := range l.Items {
-		if s.Name == name && s.Policy != nil {
-			return s.Policy.ConfigHash
+	out, _ := w.cli(t, cmd, "list")
+	if err := json.Unmarshal([]byte(strings.SplitN(out, "\n", 2)[0]), &l); err != nil {
+		t.Fatalf("%s list: %v\n%s", cmd, err, out)
+	}
+	for _, item := range l.Items {
+		if item.Name == name && item.Policy != nil {
+			return item.Policy.ConfigHash
 		}
 	}
-	t.Fatalf("no secret %s with rules in %s", name, out)
-	return ""
-}
-
-// k8sHash is the configHash of context name's rules as `k8s list` shows
-// them, what the window passes to --if-hash.
-func k8sHash(t *testing.T, w *uiWorld, name string) string {
-	t.Helper()
-	var l control.K8sContextList
-	out, _ := w.cli(t, "k8s", "list")
-	if err := json.Unmarshal([]byte(strings.SplitN(out, "\n", 2)[0]), &l); err != nil {
-		t.Fatalf("k8s list: %v\n%s", err, out)
-	}
-	for _, c := range l.Items {
-		if c.Name == name && c.Policy != nil {
-			return c.Policy.ConfigHash
-		}
-	}
-	t.Fatalf("no context %s with rules in %s", name, out)
+	t.Fatalf("%s list: no %s with rules in %s", cmd, name, out)
 	return ""
 }
