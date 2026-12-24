@@ -146,44 +146,76 @@ let escapePress = KeyPress(keyCode: KeyPress.escapeKeyCode)
     }
 }
 
-@Suite(.serialized) struct DialogGateTests {
-    let q = DispatchQueue(label: "test.ui")
+/// A DialogGate over fakes on a private UI queue: its key source, its
+/// Secure Event Input, the views it made and the prompts they got. A test
+/// about another key source, Secure Event Input or view passes it in (the
+/// harness's own then stay unused).
+final class DialogHarness {
+    let q: DispatchQueue
+    let keys = FakeKeys()
+    let secureInput = FakeSecureInput()
+    let views = Box<[FakeView]>([])
+    let prompts = Box<[PromptSpec]>([])
+    private(set) var gate: DialogGate! = nil
 
     /// armDelay 0 unless a test is about arming.
-    func gate(_ keys: FakeKeys, _ si: FakeSecureInput, _ views: Box<[FakeView]>, armDelay: TimeInterval = 0) -> DialogGate {
-        DialogGate(makeView: { _, a in let v = FakeView(a); views.value.append(v); return v },
-                   keys: keys, secureInput: si, uiQueue: q, armDelay: armDelay)
+    init(_ q: DispatchQueue, armDelay: TimeInterval = 0, keySource: KeySource? = nil, secureInput: SecureInput? = nil,
+         makeView: ((PromptSpec, ConfirmActions) -> ConfirmView)? = nil) {
+        self.q = q
+        let (views, prompts) = (views, prompts)
+        gate = DialogGate(makeView: makeView ?? { p, a in
+            prompts.value.append(p)
+            let v = FakeView(a)
+            views.value.append(v)
+            return v
+        }, keys: keySource ?? keys, secureInput: secureInput ?? self.secureInput, uiQueue: q, armDelay: armDelay)
     }
 
-    func answer(_ g: DialogGate, _ p: PromptSpec) -> (DispatchSemaphore, Box<Bool?>) {
-        let done = DispatchSemaphore(value: 0), out = Box<Bool?>(nil)
-        DispatchQueue.global().async { out.value = try? g.confirm(p); done.signal() }
+    /// Asks on another thread: the semaphore fires once out holds the answer.
+    func ask<T>(_ call: @escaping @Sendable (DialogGate) throws -> T) -> (DispatchSemaphore, Box<T?>) {
+        let done = DispatchSemaphore(value: 0), out = Box<T?>(nil), g = gate!
+        DispatchQueue.global().async { out.value = try? call(g); done.signal() }
         return (done, out)
     }
 
-    func waitActive(_ k: FakeKeys) {
-        let end = Date().addingTimeInterval(openWait)
-        while !k.active && Date() < end { Thread.sleep(forTimeInterval: 0.005) }
+    /// confirm(p), on another thread.
+    func answer(_ p: PromptSpec) -> (DispatchSemaphore, Box<Bool?>) { ask { try $0.confirm(p) } }
+
+    /// answer(p), on another thread: how the dialog ended.
+    func outcome(_ p: PromptSpec) -> (DispatchSemaphore, Box<ConfirmOutcome?>) { ask { try $0.answer(p) } }
+
+    /// Waits until the gate listens for keys: a dialog is open.
+    func waitActive() {
+        waitUntil(timeout: openWait) { keys.active }
     }
 
     /// Waits for the dialog to be open and returns its view.
-    func opened(_ keys: FakeKeys, _ views: Box<[FakeView]>) -> FakeView {
-        waitActive(keys)
+    func opened() -> FakeView {
+        waitActive()
         if let v = q.sync(execute: { views.value.last }) { return v }
         Issue.record("the dialog did not open in \(openWait) s")
         return FakeView(ConfirmActions(deny: {}, allow: { _ in }, keyChanged: { _, _ in }))
+    }
+
+    /// confirm(p) on another thread, once its dialog is open: the view, the
+    /// semaphore and the answer.
+    func open(_ p: PromptSpec) -> (FakeView, DispatchSemaphore, Box<Bool?>) {
+        let (done, out) = answer(p)
+        return (opened(), done, out)
     }
 
     /// Waits for `cond` (read on the UI queue) for at most `seconds`.
     func eventually(_ seconds: TimeInterval = openWait, _ cond: () -> Bool) -> Bool {
         waitUntil(timeout: seconds, interval: 0.01) { q.sync(execute: cond) }
     }
+}
+
+@Suite(.serialized) struct DialogGateTests {
+    let q = DispatchQueue(label: "test.ui")
 
     @Test func hardwareClickAfterArmingAllowsAndEverythingIsTornDown() {
-        let keys = FakeKeys(), si = FakeSecureInput(), views = Box<[FakeView]>([])
-        let g = gate(keys, si, views)
-        let (done, out) = answer(g, PromptSpec(title: "t", timeoutMillis: 30000))
-        let v = opened(keys, views)
+        let h = DialogHarness(q)
+        let (v, done, out) = h.open(PromptSpec(title: "t", timeoutMillis: 30000))
         v.key(true, on: q)
         v.click(Click(hardware: false, downAt: uptime()), on: q) // synthetic: ignored
         q.sync {}
@@ -192,8 +224,8 @@ let escapePress = KeyPress(keyCode: KeyPress.escapeKeyCode)
         done.wait()
         #expect(out.value == true)
         q.sync {}
-        #expect(si.enabled == 1 && si.disabled == 1 && keys.stops == 1 && !keys.active)
-        #expect(views.value.count == 1 && v.shown == 1 && v.closed == 1)
+        #expect(h.secureInput.enabled == 1 && h.secureInput.disabled == 1 && h.keys.stops == 1 && !h.keys.active)
+        #expect(h.views.value.count == 1 && v.shown == 1 && v.closed == 1)
         #expect(v.lastIgnored == 1)
         #expect(v.allowCalls.first == false) // told Allow is off before anything else
     }
@@ -202,19 +234,17 @@ let escapePress = KeyPress(keyCode: KeyPress.escapeKeyCode)
     /// while the panel is up but not key, and not before keySince + armDelay;
     /// then it is enabled without waiting for a click.
     @Test func allowIsDisabledUntilKeyForTheArmDelay() {
-        let keys = FakeKeys(), si = FakeSecureInput(), views = Box<[FakeView]>([])
-        let g = gate(keys, si, views, armDelay: 0.4)
-        let (done, out) = answer(g, PromptSpec(title: "t", timeoutMillis: 30000))
-        let v = opened(keys, views)
+        let h = DialogHarness(q, armDelay: 0.4)
+        let (v, done, out) = h.open(PromptSpec(title: "t", timeoutMillis: 30000))
         Thread.sleep(forTimeInterval: 0.6) // up, never key: longer than armDelay
         #expect(q.sync { !v.allowEnabled && v.enabledAt.isEmpty })
         let since = uptime()
         v.key(true, at: since, on: q)
         Thread.sleep(forTimeInterval: 0.15)
         #expect(q.sync { !v.allowEnabled })
-        #expect(eventually { v.allowEnabled })
+        #expect(h.eventually { v.allowEnabled })
         #expect(q.sync { v.enabledAt.allSatisfy { $0 >= since + 0.4 } }, "enabled at \(v.enabledAt), key since \(since)")
-        keys.press(escapePress, on: q)
+        h.keys.press(escapePress, on: q)
         done.wait()
         #expect(out.value == false)
     }
@@ -231,13 +261,11 @@ let escapePress = KeyPress(keyCode: KeyPress.escapeKeyCode)
     /// is key again, Allow stays off for a full armDelay, and a click that
     /// went down before that is ignored, even one after the first arming.
     @Test func resignKeyDisablesAllowAndRestartsTheClock() {
-        let keys = FakeKeys(), si = FakeSecureInput(), views = Box<[FakeView]>([])
-        let g = gate(keys, si, views, armDelay: 0.3)
-        let (done, out) = answer(g, PromptSpec(title: "t", timeoutMillis: 30000))
-        let v = opened(keys, views)
+        let h = DialogHarness(q, armDelay: 0.3)
+        let (v, done, out) = h.open(PromptSpec(title: "t", timeoutMillis: 30000))
         let first = uptime()
         v.key(true, at: first, on: q)
-        #expect(eventually { v.allowEnabled })
+        #expect(h.eventually { v.allowEnabled })
         v.key(false, on: q)
         #expect(q.sync { !v.allowEnabled })
         v.clickNow(on: q) // not key: ignored
@@ -251,7 +279,7 @@ let escapePress = KeyPress(keyCode: KeyPress.escapeKeyCode)
         v.click(Click(hardware: true, downAt: first + 0.31), on: q) // armed by the first clock only
         q.sync {}
         #expect(out.value == nil && q.sync { v.closed } == 0)
-        #expect(eventually { v.allowEnabled })
+        #expect(h.eventually { v.allowEnabled })
         #expect(q.sync { v.enabledAt.last! >= again + 0.3 })
         v.clickNow(on: q)
         done.wait()
@@ -261,14 +289,12 @@ let escapePress = KeyPress(keyCode: KeyPress.escapeKeyCode)
 
     /// A repeated "became key" while already key does not restart the clock.
     @Test func aRepeatedKeyReportKeepsTheClock() {
-        let keys = FakeKeys(), si = FakeSecureInput(), views = Box<[FakeView]>([])
-        let g = gate(keys, si, views, armDelay: 0.4)
-        let (done, out) = answer(g, PromptSpec(title: "t", timeoutMillis: 30000))
-        let v = opened(keys, views)
+        let h = DialogHarness(q, armDelay: 0.4)
+        let (v, done, out) = h.open(PromptSpec(title: "t", timeoutMillis: 30000))
         let since = uptime()
         v.key(true, at: since, on: q)
         v.key(true, at: since + 0.2, on: q)
-        #expect(eventually { v.allowEnabled })
+        #expect(h.eventually { v.allowEnabled })
         // Went down after the first report's arming, before the second's.
         v.click(Click(hardware: true, downAt: since + 0.41), on: q)
         done.wait()
@@ -280,14 +306,12 @@ let escapePress = KeyPress(keyCode: KeyPress.escapeKeyCode)
     /// or after it became key but inside armDelay, is ignored even when the
     /// UI queue handles it late; so is a hardware click with no down time.
     @Test func aClickThatWentDownBeforeArmingIsIgnored() {
-        let keys = FakeKeys(), si = FakeSecureInput(), views = Box<[FakeView]>([])
-        let g = gate(keys, si, views, armDelay: 0.3)
-        let (done, out) = answer(g, PromptSpec(title: "t", timeoutMillis: 30000))
-        let v = opened(keys, views)
+        let h = DialogHarness(q, armDelay: 0.3)
+        let (v, done, out) = h.open(PromptSpec(title: "t", timeoutMillis: 30000))
         let since = uptime()
         v.key(true, at: since, on: q)
         Thread.sleep(forTimeInterval: 0.5) // armed by the time the clicks are handled
-        #expect(eventually { v.allowEnabled })
+        #expect(h.eventually { v.allowEnabled })
         for down: TimeInterval? in [since - 1, since - 0.001, since, since + 0.1, since + 0.299, nil, 0] {
             v.click(Click(hardware: true, downAt: down), on: q)
         }
@@ -302,10 +326,8 @@ let escapePress = KeyPress(keyCode: KeyPress.escapeKeyCode)
     /// While the panel is not key, no click allows, even with armDelay 0;
     /// the dialog runs into its timeout.
     @Test func aClickWhileNotKeyIsIgnored() {
-        let keys = FakeKeys(), si = FakeSecureInput(), views = Box<[FakeView]>([])
-        let g = gate(keys, si, views)
-        let (done, out) = answer(g, PromptSpec(title: "t", timeoutMillis: scaled(700)))
-        let v = opened(keys, views)
+        let h = DialogHarness(q)
+        let (v, done, out) = h.open(PromptSpec(title: "t", timeoutMillis: scaled(700)))
         v.clickNow(on: q) // never key
         v.key(true, on: q)
         v.key(false, on: q)
@@ -313,19 +335,17 @@ let escapePress = KeyPress(keyCode: KeyPress.escapeKeyCode)
         done.wait()
         #expect(out.value == false)
         q.sync {}
-        #expect(v.lastIgnored == 0 && v.closed == 1 && si.disabled == 1)
+        #expect(v.lastIgnored == 0 && v.closed == 1 && h.secureInput.disabled == 1)
     }
 
     /// A click that did not come from the mouse or trackpad (performClick,
     /// an Accessibility press, an injected event) is ignored and counted,
     /// even with the panel key and armed, and the countdown row reports it.
     @Test func syntheticClicksAreIgnoredAndCounted() {
-        let keys = FakeKeys(), si = FakeSecureInput(), views = Box<[FakeView]>([])
-        let g = gate(keys, si, views)
-        let (done, out) = answer(g, PromptSpec(title: "t", timeoutMillis: scaled(800)))
-        let v = opened(keys, views)
+        let h = DialogHarness(q)
+        let (v, done, out) = h.open(PromptSpec(title: "t", timeoutMillis: scaled(800)))
         v.key(true, at: uptime() - 10, on: q)
-        #expect(eventually { v.allowEnabled })
+        #expect(h.eventually { v.allowEnabled })
         v.click(Click(hardware: false, downAt: uptime()), on: q)
         v.click(Click(hardware: false, downAt: nil), on: q)
         v.click(Click(hardware: false, downAt: uptime() + 100), on: q)
@@ -340,130 +360,117 @@ let escapePress = KeyPress(keyCode: KeyPress.escapeKeyCode)
     /// Escape denies at once, from any source (the key source does not tell
     /// them apart: denying is always safe), before the panel is key or armed.
     @Test func escapeDeniesAtOnce() {
-        let keys = FakeKeys(), si = FakeSecureInput(), views = Box<[FakeView]>([])
-        let g = gate(keys, si, views, armDelay: 5)
+        let h = DialogHarness(q, armDelay: 5)
         for armed in [false, true] {
             let start = Date()
-            let (done, out) = answer(g, PromptSpec(title: "t", timeoutMillis: 30000))
-            let v = opened(keys, views)
+            let (v, done, out) = h.open(PromptSpec(title: "t", timeoutMillis: 30000))
             if armed { v.key(true, at: uptime() - 10, on: q) }
-            keys.press(escapePress, on: q)
+            h.keys.press(escapePress, on: q)
             done.wait()
             // Half the timeout, whatever the load: a gate that ignored
             // Escape would answer no too, but only when the 30 s ran out.
             #expect(out.value == false && Date().timeIntervalSince(start) < 15, "armed \(armed)")
         }
         q.sync {}
-        #expect(si.enabled == 2 && si.disabled == 2 && !keys.active && views.value.allSatisfy { $0.closed == 1 })
+        #expect(h.secureInput.enabled == 2 && h.secureInput.disabled == 2 && !h.keys.active && h.views.value.allSatisfy { $0.closed == 1 })
     }
 
     /// Every key but Escape does nothing: it neither allows nor denies, and
     /// the dialog runs into its timeout.
     @Test func otherKeysAreIgnoredAndRunIntoTheTimeout() {
-        let keys = FakeKeys(), si = FakeSecureInput(), views = Box<[FakeView]>([])
-        let g = gate(keys, si, views)
-        let (done, out) = answer(g, PromptSpec(title: "t", timeoutMillis: scaled(700)))
-        let v = opened(keys, views)
+        let h = DialogHarness(q)
+        let (v, done, out) = h.open(PromptSpec(title: "t", timeoutMillis: scaled(700)))
         v.key(true, on: q)
         for code: UInt16 in [36, 49, 40, 0, 48, 126, 76, 51, 117] { // Return, Space, k, a, Tab, ↑, Enter, ⌫, ⌦
-            keys.press(KeyPress(keyCode: code), on: q)
+            h.keys.press(KeyPress(keyCode: code), on: q)
         }
         q.sync {}
-        #expect(out.value == nil && keys.active)
+        #expect(out.value == nil && h.keys.active)
         done.wait()
         #expect(out.value == false)
         q.sync {}
-        #expect(v.lastIgnored == 0 && si.enabled == 1 && si.disabled == 1 && !keys.active)
+        #expect(v.lastIgnored == 0 && h.secureInput.enabled == 1 && h.secureInput.disabled == 1 && !h.keys.active)
     }
 
     /// Type-through (spec 8): a burst of typing that lands in the dialog,
     /// before or after Allow is armed, never allows: keys cannot press a
     /// button, and the monitor swallows them.
     @Test func aTypingBurstNeverAllows() {
-        let keys = FakeKeys(), si = FakeSecureInput(), views = Box<[FakeView]>([])
-        let g = gate(keys, si, views, armDelay: 0.2)
-        let (done, out) = answer(g, PromptSpec(title: "t", timeoutMillis: scaled(900)))
-        let v = opened(keys, views)
+        let h = DialogHarness(q, armDelay: 0.2)
+        let (v, done, out) = h.open(PromptSpec(title: "t", timeoutMillis: scaled(900)))
         let burst: [UInt16] = [8, 45, 3, 15, 46, 36, 49, 40, 0, 36]
-        for c in burst { keys.press(KeyPress(keyCode: c), on: q) }
+        for c in burst { h.keys.press(KeyPress(keyCode: c), on: q) }
         v.key(true, on: q)
-        for c in burst { keys.press(KeyPress(keyCode: c), on: q) }
-        #expect(eventually { v.allowEnabled })
-        for c in burst { keys.press(KeyPress(keyCode: c), on: q) }
+        for c in burst { h.keys.press(KeyPress(keyCode: c), on: q) }
+        #expect(h.eventually { v.allowEnabled })
+        for c in burst { h.keys.press(KeyPress(keyCode: c), on: q) }
         done.wait()
         #expect(out.value == false)
         q.sync {}
-        #expect(si.enabled == si.disabled && !keys.active)
+        #expect(h.secureInput.enabled == h.secureInput.disabled && !h.keys.active)
     }
 
     /// Deny answers no at once, armed or not; the timeout answers no.
     @Test func denyAndTimeoutAnswerNo() {
-        let keys = FakeKeys(), si = FakeSecureInput(), views = Box<[FakeView]>([])
-        let g = gate(keys, si, views)
+        let h = DialogHarness(q)
         for armed in [false, true] {
-            let (done, out) = answer(g, PromptSpec(title: "t", timeoutMillis: 30000))
-            let v = opened(keys, views)
-            if armed { v.key(true, on: q); #expect(eventually { v.allowEnabled }) }
+            let (v, done, out) = h.open(PromptSpec(title: "t", timeoutMillis: 30000))
+            if armed { v.key(true, on: q); #expect(h.eventually { v.allowEnabled }) }
             v.deny(on: q)
             done.wait()
             #expect(out.value == false, "armed \(armed)")
         }
         let start = Date()
-        let (done, out) = answer(g, PromptSpec(title: "t", timeoutMillis: scaled(300)))
+        let (done, out) = h.answer(PromptSpec(title: "t", timeoutMillis: scaled(300)))
         done.wait()
         #expect(out.value == false && Date().timeIntervalSince(start) < 2 * loadFactor())
         q.sync {}
-        #expect(si.enabled == 3 && si.disabled == 3 && views.value.allSatisfy { $0.closed == 1 })
+        #expect(h.secureInput.enabled == 3 && h.secureInput.disabled == 3 && h.views.value.allSatisfy { $0.closed == 1 })
     }
 
     @Test func oneDialogAtATime() {
-        let keys = FakeKeys(), si = FakeSecureInput(), views = Box<[FakeView]>([])
-        let g = gate(keys, si, views)
-        let (d1, o1) = answer(g, PromptSpec(title: "first", timeoutMillis: 30000))
-        let v1 = opened(keys, views)
-        let (d2, o2) = answer(g, PromptSpec(title: "second", timeoutMillis: scaled(200))) // times out while queued
+        let h = DialogHarness(q)
+        let (v1, d1, o1) = h.open(PromptSpec(title: "first", timeoutMillis: 30000))
+        let (d2, o2) = h.answer(PromptSpec(title: "second", timeoutMillis: scaled(200))) // times out while queued
         d2.wait()
-        #expect(o2.value == false && q.sync { views.value.count } == 1)
-        #expect(q.sync { si.enabled } == 1) // the queued caller never turned Secure Event Input on
+        #expect(o2.value == false && q.sync { h.views.value.count } == 1)
+        #expect(q.sync { h.secureInput.enabled } == 1) // the queued caller never turned Secure Event Input on
         v1.key(true, on: q)
         v1.clickNow(on: q)
         d1.wait()
         #expect(o1.value == true)
         // The gate is free again: the next caller gets its own dialog.
-        let (d3, o3) = answer(g, PromptSpec(title: "third", timeoutMillis: 30000))
-        let v3 = opened(keys, views)
+        let (v3, d3, o3) = h.open(PromptSpec(title: "third", timeoutMillis: 30000))
         #expect(v3 !== v1)
         v3.key(true, on: q)
         v3.clickNow(on: q)
         d3.wait()
-        #expect(o3.value == true && q.sync { views.value.count } == 2)
+        #expect(o3.value == true && q.sync { h.views.value.count } == 2)
         q.sync {}
-        #expect(si.enabled == 2 && si.disabled == 2)
+        #expect(h.secureInput.enabled == 2 && h.secureInput.disabled == 2)
     }
 
     @Test func refusesTheMainThread() async {
-        let keys = FakeKeys(), si = FakeSecureInput(), views = Box<[FakeView]>([])
-        let g = gate(keys, si, views)
+        let h = DialogHarness(q)
         await MainActor.run {
-            #expect(throws: PlatformError.failed("confirm called on the main thread")) { try g.confirm(PromptSpec(title: "t")) }
+            #expect(throws: PlatformError.failed("confirm called on the main thread")) { try h.gate.confirm(PromptSpec(title: "t")) }
         }
         q.sync {}
-        #expect(views.value.isEmpty && si.enabled == 0 && keys.starts == 0)
+        #expect(h.views.value.isEmpty && h.secureInput.enabled == 0 && h.keys.starts == 0)
     }
 
     /// Arming is per dialog: the previous dialog's key state does not carry
     /// over, and its late actions do not answer the next one.
     @Test func eachDialogArmsOnItsOwn() {
-        let keys = FakeKeys(), si = FakeSecureInput(), views = Box<[FakeView]>([])
-        let g = gate(keys, si, views)
-        var (done, out) = answer(g, PromptSpec(title: "t", timeoutMillis: 30000))
-        let v1 = opened(keys, views)
+        let h = DialogHarness(q)
+        var (done, out) = h.answer(PromptSpec(title: "t", timeoutMillis: 30000))
+        let v1 = h.opened()
         v1.key(true, on: q)
         v1.clickNow(on: q)
         done.wait()
         #expect(out.value == true)
-        (done, out) = answer(g, PromptSpec(title: "t", timeoutMillis: scaled(600)))
-        let v2 = opened(keys, views)
+        (done, out) = h.answer(PromptSpec(title: "t", timeoutMillis: scaled(600)))
+        let v2 = h.opened()
         v1.key(true, on: q)  // the old panel's actions
         v1.clickNow(on: q)
         v2.clickNow(on: q)   // the new panel was never key
@@ -474,15 +481,13 @@ let escapePress = KeyPress(keyCode: KeyPress.escapeKeyCode)
 
     /// The prompt reaches the view unchanged.
     @Test func viewGetsThePrompt() {
-        let keys = FakeKeys(), si = FakeSecureInput(), got = Box<[PromptSpec]>([]), views = Box<[FakeView]>([])
-        let g = DialogGate(makeView: { p, a in got.value.append(p); let v = FakeView(a); views.value.append(v); return v },
-                           keys: keys, secureInput: si, uiQueue: q, armDelay: 0)
+        let h = DialogHarness(q)
         let p = PromptSpec(title: "iTerm2 wants to use key \"github\"", lines: ["login to github.com"], unknown: true,
                            reason: "r", timeoutMillis: 30000)
-        let (done, _) = answer(g, p)
-        opened(keys, views).deny(on: q)
+        let (v, done, _) = h.open(p)
+        v.deny(on: q)
         done.wait()
-        #expect(q.sync { got.value } == [p])
+        #expect(q.sync { h.prompts.value } == [p])
     }
 
     /// Secure Event Input is on, the key source listening and Allow off
@@ -493,11 +498,10 @@ let escapePress = KeyPress(keyCode: KeyPress.escapeKeyCode)
         q.setSpecific(key: tag, value: true)
         defer { q.setSpecific(key: tag, value: nil) }
         let probe = QueueProbe(tag: tag)
-        let g = DialogGate(makeView: { _, a in probe.note("makeView"); probe.actions = a; return probe },
-                           keys: probe, secureInput: probe, uiQueue: q, armDelay: 0)
-        let (done, out) = answer(g, PromptSpec(title: "t", timeoutMillis: 30000))
-        let end = Date().addingTimeInterval(openWait)
-        while !probe.listening && Date() < end { Thread.sleep(forTimeInterval: 0.005) }
+        let h = DialogHarness(q, keySource: probe, secureInput: probe,
+                              makeView: { _, a in probe.note("makeView"); probe.actions = a; return probe })
+        let (done, out) = h.answer(PromptSpec(title: "t", timeoutMillis: 30000))
+        waitUntil(timeout: openWait) { probe.listening }
         q.async { probe.actions?.keyChanged(true, uptime()) }
         q.async { probe.actions?.allow(Click(hardware: true, downAt: uptime())) }
         done.wait()
@@ -511,25 +515,24 @@ let escapePress = KeyPress(keyCode: KeyPress.escapeKeyCode)
     /// Many callers at once: never more than one dialog on screen, each
     /// gets its own answer, and Secure Event Input is balanced.
     @Test func concurrentCallersSeeOneDialogAtATime() {
-        let keys = FakeKeys(), si = FakeSecureInput()
         let open = Box(0), maxOpen = Box(0), made = Box(0), latest = Box<ConfirmActions?>(nil)
-        let g = DialogGate(makeView: { _, a in
+        let h = DialogHarness(q, makeView: { _, a in
             made.value += 1
             latest.value = a
             return CountingView(onShow: { open.value += 1; maxOpen.value = max(maxOpen.value, open.value) },
                                 onClose: { open.value -= 1 })
-        }, keys: keys, secureInput: si, uiQueue: q, armDelay: 0)
+        })
+        let (keys, si) = (h.keys, h.secureInput)
         let n = 4
-        let calls = (0..<n).map { i in answer(g, PromptSpec(title: "c\(i)", timeoutMillis: 30000)) }
+        let calls = (0..<n).map { i in h.answer(PromptSpec(title: "c\(i)", timeoutMillis: 30000)) }
         for _ in 0..<n {
-            waitActive(keys)
+            h.waitActive()
             q.async {
                 latest.value?.keyChanged(true, uptime())
                 latest.value?.allow(Click(hardware: true, downAt: uptime()))
             }
             q.sync {}
-            let end = Date().addingTimeInterval(openWait)
-            while keys.active && Date() < end { Thread.sleep(forTimeInterval: 0.005) }
+            waitUntil(timeout: openWait) { !keys.active }
         }
         for (done, out) in calls {
             done.wait()
@@ -543,13 +546,11 @@ let escapePress = KeyPress(keyCode: KeyPress.escapeKeyCode)
     /// A caller's deadline counts from its call, not from when its dialog
     /// opens: waiting in the queue uses up its time.
     @Test func queuedCallersDeadlineCountsFromTheCall() {
-        let keys = FakeKeys(), si = FakeSecureInput(), views = Box<[FakeView]>([])
-        let g = gate(keys, si, views)
+        let h = DialogHarness(q)
         let second = scaled(1200)
-        let (d1, o1) = answer(g, PromptSpec(title: "first", timeoutMillis: max(30000, 3 * second)))
-        let v1 = opened(keys, views)
+        let (v1, d1, o1) = h.open(PromptSpec(title: "first", timeoutMillis: max(30000, 3 * second)))
         let start = Date()
-        let (d2, o2) = answer(g, PromptSpec(title: "second", timeoutMillis: second))
+        let (d2, o2) = h.answer(PromptSpec(title: "second", timeoutMillis: second))
         // In the queue for 5/6 of its timeout, scaled with it: counted from
         // the call it ends at 1x the timeout, counted from the dialog opening
         // at about 1.8x, whatever the load. Where the caller's own 5 s margin
@@ -565,19 +566,18 @@ let escapePress = KeyPress(keyCode: KeyPress.escapeKeyCode)
         #expect(o2.value == false)
         #expect(took < 1.5 * Double(second) / 1000, "second caller took \(took) s; its 1.2 s ran from its call")
         q.sync {}
-        #expect(si.enabled == si.disabled)
+        #expect(h.secureInput.enabled == h.secureInput.disabled)
     }
 
     /// Once answered, nothing changes the answer: a Deny click, Allow
     /// clicks, key changes and key presses that arrive late (a monitor still
     /// delivering after stop) are no-ops, and teardown happens once.
     @Test func answerIsFinalAndTeardownHappensOnce() {
-        let keys = LateKeys(), si = FakeSecureInput(), views = Box<[FakeView]>([])
-        let g = DialogGate(makeView: { _, a in let v = FakeView(a); views.value.append(v); return v },
-                           keys: keys, secureInput: si, uiQueue: q, armDelay: 0)
-        let (done, out) = answer(g, PromptSpec(title: "t", timeoutMillis: 30000))
-        let end = Date().addingTimeInterval(openWait)
-        while q.sync(execute: { keys.last == nil }) && Date() < end { Thread.sleep(forTimeInterval: 0.005) }
+        let keys = LateKeys()
+        let h = DialogHarness(q, keySource: keys)
+        let (si, views) = (h.secureInput, h.views)
+        let (done, out) = h.answer(PromptSpec(title: "t", timeoutMillis: 30000))
+        waitUntil(timeout: openWait) { q.sync { keys.last != nil } }
         let v = q.sync { views.value[0] }
         v.key(true, on: q)
         v.clickNow(on: q)
@@ -603,29 +603,26 @@ let escapePress = KeyPress(keyCode: KeyPress.escapeKeyCode)
     /// comes back the late dialog cleans up: Secure Event Input is never
     /// left on.
     @Test func stuckUIQueueAnswersNoAndNeverLeavesSecureInputOn() {
-        let keys = FakeKeys(), si = FakeSecureInput(), views = Box<[FakeView]>([])
-        let g = gate(keys, si, views)
+        let h = DialogHarness(q)
         let release = DispatchSemaphore(value: 0)
         q.async { release.wait() } // the UI queue is stuck
         let start = Date()
-        let (done, out) = answer(g, PromptSpec(title: "t", timeoutMillis: scaled(300)))
+        let (done, out) = h.answer(PromptSpec(title: "t", timeoutMillis: scaled(300)))
         done.wait()
         let took = Date().timeIntervalSince(start)
         #expect(out.value == false)
         #expect(took < 8 * loadFactor(), "confirm took \(took) s with a stuck UI queue")
         release.signal()
-        #expect(eventually { si.enabled == si.disabled && !keys.active && views.value.allSatisfy { $0.closed == $0.shown } })
+        #expect(h.eventually { h.secureInput.enabled == h.secureInput.disabled && !h.keys.active && h.views.value.allSatisfy { $0.closed == $0.shown } })
     }
 
     /// The countdown the view shows is positive and never more than the
     /// prompt's timeout.
     @Test func remainingTimeShownIsWithinTheTimeout() {
-        let keys = FakeKeys(), si = FakeSecureInput()
         let remaining = Box<[TimeInterval]>([])
-        let g = DialogGate(makeView: { _, _ in RemainingView(remaining) },
-                           keys: keys, secureInput: si, uiQueue: q, armDelay: 0)
+        let h = DialogHarness(q, makeView: { _, _ in RemainingView(remaining) })
         let timeout = scaled(800)
-        let (done, out) = answer(g, PromptSpec(title: "t", timeoutMillis: timeout))
+        let (done, out) = h.answer(PromptSpec(title: "t", timeoutMillis: timeout))
         done.wait()
         #expect(out.value == false)
         q.sync {}
