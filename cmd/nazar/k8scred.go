@@ -35,22 +35,33 @@ func (a *app) k8sCredential(args []string) int {
 	case len(info) > k8s.MaxExecInfo:
 		return a.credFail(control.NewProblem(control.CodeUsage, "KUBERNETES_EXEC_INFO is larger than 48 KiB"))
 	}
+	return serveCredential(a, k8sTarget, control.CmdK8sCredential, control.KindK8sCredential, map[string]string{"name": name, "execInfo": info},
+		func(c control.K8sCredential) string { return c.Name },
+		func(c control.K8sCredential) ([]byte, error) {
+			keyPEM := []byte(c.ClientKeyData)
+			defer clear(keyPEM)
+			return k8s.EncodeExecCredential([]byte(c.ClientCertificateData), keyPEM, c.ExpirationTimestamp)
+		})
+}
+
+// serveCredential is what `k8s credential` and `aws credential` share: it
+// asks nazar-agent for the credential args name, checks that the reply is
+// for that name, and writes its encoding to stdout in one write.
+func serveCredential[T any](a *app, t ruleTarget, cmd, kind string, args map[string]string, nameOf func(T) string, encode func(T) ([]byte, error)) int {
 	c, err := a.credentialClient()
 	if err != nil {
 		return a.credFail(err)
 	}
-	var cred control.K8sCredential
-	if err := c.Call(context.Background(), control.NewRequest(control.CmdK8sCredential, map[string]string{"name": name, "execInfo": info}), control.KindK8sCredential, &cred); err != nil {
+	var cred T
+	if err := c.Call(context.Background(), control.NewRequest(cmd, args), kind, &cred); err != nil {
 		return a.credFail(err)
 	}
-	if cred.Name != name {
-		return a.credFail(control.NewProblem(control.CodeError, "k8s credential: a credential for another context came back"))
+	if nameOf(cred) != args["name"] {
+		return a.credFail(control.NewProblem(control.CodeError, "%s credential: a credential for another %s came back", t.cmd, t.noun))
 	}
-	keyPEM := []byte(cred.ClientKeyData)
-	defer clear(keyPEM)
-	out, err := k8s.EncodeExecCredential([]byte(cred.ClientCertificateData), keyPEM, cred.ExpirationTimestamp)
+	out, err := encode(cred)
 	if err != nil {
-		return a.credFail(control.NewProblem(control.CodeError, "k8s credential: a malformed credential came back"))
+		return a.credFail(control.NewProblem(control.CodeError, "%s credential: a malformed credential came back", t.cmd))
 	}
 	return a.writeCredential(out)
 }

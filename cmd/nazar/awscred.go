@@ -1,7 +1,6 @@
 package main
 
 import (
-	"context"
 	"encoding/json"
 	"regexp"
 	"time"
@@ -22,22 +21,8 @@ func (a *app) awsCredential(args []string) int {
 	if err != nil {
 		return a.credFail(err)
 	}
-	c, err := a.credentialClient()
-	if err != nil {
-		return a.credFail(err)
-	}
-	var cred control.AWSCredential
-	if err := c.Call(context.Background(), control.NewRequest(control.CmdAWSCredential, map[string]string{"name": name}), control.KindAWSCredential, &cred); err != nil {
-		return a.credFail(err)
-	}
-	if cred.Name != name {
-		return a.credFail(control.NewProblem(control.CodeError, "aws credential: a credential for another entry came back"))
-	}
-	out, err := encodeProcessCredential(cred)
-	if err != nil {
-		return a.credFail(control.NewProblem(control.CodeError, "aws credential: a malformed credential came back"))
-	}
-	return a.writeCredential(out)
+	return serveCredential(a, awsTarget, control.CmdAWSCredential, control.KindAWSCredential, map[string]string{"name": name},
+		func(c control.AWSCredential) string { return c.Name }, encodeProcessCredential)
 }
 
 // processCredential is the credential_process reply (aws design 3.5), in
