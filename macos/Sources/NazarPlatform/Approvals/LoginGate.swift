@@ -24,16 +24,12 @@ public final class LAEvaluator: LoginEvaluator, @unchecked Sendable {
         let done = DispatchSemaphore(value: 0)
 
         func finish(_ ok: Bool, _ err: Error?) {
-            lock.lock()
-            outcome = ok ? .success(()) : .failure(err ?? PlatformError.denied)
-            lock.unlock()
+            lock.withLock { outcome = ok ? .success(()) : .failure(err ?? PlatformError.denied) }
             done.signal()
         }
 
         var result: Result<Void, Error> {
-            lock.lock()
-            defer { lock.unlock() }
-            return outcome
+            lock.withLock { outcome }
         }
     }
 

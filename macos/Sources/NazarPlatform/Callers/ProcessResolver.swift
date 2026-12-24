@@ -171,8 +171,6 @@ public final class ProcessResolver: @unchecked Sendable {
     }
 
     private func token(_ ref: ProcessRef) -> audit_token_t? {
-        lock.lock()
-        defer { lock.unlock() }
-        return tokens[ref]
+        lock.withLock { tokens[ref] }
     }
 }

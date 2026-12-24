@@ -20,10 +20,10 @@ public final class BufferLedger: @unchecked Sendable {
     public func allocate(_ data: Data) -> (UnsafeMutablePointer<UInt8>, Int) {
         let p = malloc(max(data.count, 1))!.assumingMemoryBound(to: UInt8.self)
         data.copyBytes(to: p, count: data.count)
-        lock.lock()
-        allocations += 1
-        live.insert(UInt(bitPattern: p))
-        lock.unlock()
+        lock.withLock {
+            allocations += 1
+            live.insert(UInt(bitPattern: p))
+        }
         return (p, data.count)
     }
 
@@ -31,16 +31,15 @@ public final class BufferLedger: @unchecked Sendable {
     /// or double free is counted and never passed to free(3).
     public func free(_ p: UnsafeMutablePointer<UInt8>?) {
         guard let p else { return }
-        lock.lock()
-        let mine = live.remove(UInt(bitPattern: p)) != nil
-        if mine { frees += 1 } else { badFrees += 1 }
-        lock.unlock()
+        let mine = lock.withLock {
+            let mine = live.remove(UInt(bitPattern: p)) != nil
+            if mine { frees += 1 } else { badFrees += 1 }
+            return mine
+        }
         if mine { Darwin.free(p) }
     }
 
     public var liveCount: Int {
-        lock.lock()
-        defer { lock.unlock() }
-        return live.count
+        lock.withLock { live.count }
     }
 }

@@ -45,17 +45,13 @@ public enum NazarBridge {
 
     /// The installed runtime, or nil before install().
     static var current: Runtime? {
-        lock.lock()
-        defer { lock.unlock() }
-        return runtime
+        lock.withLock { runtime }
     }
 
     /// Installs the runtime and returns a callbacks table that lives for
     /// the rest of the process (Go keeps a copy; the original is never freed).
     public static func install(_ r: Runtime) -> UnsafeMutablePointer<NazarCallbacks> {
-        lock.lock()
-        runtime = r
-        lock.unlock()
+        lock.withLock { runtime = r }
         let p = UnsafeMutablePointer<NazarCallbacks>.allocate(capacity: 1)
         p.initialize(to: table(r))
         return p

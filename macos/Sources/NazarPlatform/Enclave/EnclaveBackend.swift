@@ -78,33 +78,29 @@ public final class SecureEnclaveBackend: EnclaveBackend, @unchecked Sendable {
     }
 
     public func sign(blob: Data, message: Data, context: AuthContext?) throws -> Data {
-        let k: SecureEnclave.P256.Signing.PrivateKey
-        do {
-            k = try SecureEnclave.P256.Signing.PrivateKey(dataRepresentation: blob,
-                                                          authenticationContext: Self.operationContext(context))
-        } catch {
-            throw PlatformError.notFound
+        let k = try Self.opened {
+            try SecureEnclave.P256.Signing.PrivateKey(dataRepresentation: blob, authenticationContext: Self.operationContext(context))
         }
-        do {
-            return try k.signature(for: message).derRepresentation
-        } catch {
-            throw Self.mapOperationError(error)
-        }
+        return try Self.operated { try k.signature(for: message).derRepresentation }
     }
 
     public func agree(blob: Data, peer: P256.KeyAgreement.PublicKey, context: AuthContext?) throws -> Data {
-        let k: SecureEnclave.P256.KeyAgreement.PrivateKey
-        do {
-            k = try SecureEnclave.P256.KeyAgreement.PrivateKey(dataRepresentation: blob,
-                                                               authenticationContext: Self.operationContext(context))
-        } catch {
-            throw PlatformError.notFound
+        let k = try Self.opened {
+            try SecureEnclave.P256.KeyAgreement.PrivateKey(dataRepresentation: blob, authenticationContext: Self.operationContext(context))
         }
-        do {
-            return try k.sharedSecretFromKeyAgreement(with: peer).withUnsafeBytes { Data($0) }
-        } catch {
-            throw Self.mapOperationError(error)
-        }
+        return try Self.operated { try k.sharedSecretFromKeyAgreement(with: peer).withUnsafeBytes { Data($0) } }
+    }
+
+    /// Opens a key from its blob: a blob that is no key of this chip is
+    /// .notFound, whatever the error.
+    private static func opened<T>(_ f: () throws -> T) throws -> T {
+        do { return try f() } catch { throw PlatformError.notFound }
+    }
+
+    /// One operation with an opened key; its error goes through
+    /// mapOperationError.
+    private static func operated<T>(_ f: () throws -> T) throws -> T {
+        do { return try f() } catch { throw mapOperationError(error) }
     }
 
     /// A LocalAuthentication error during a key operation means the
@@ -138,22 +134,16 @@ public final class SoftwareEnclaveBackend: EnclaveBackend, @unchecked Sendable {
     public init() {}
 
     public var signCalls: Int {
-        lock.lock()
-        defer { lock.unlock() }
-        return _signCalls
+        lock.withLock { _signCalls }
     }
 
     public var agreeCalls: Int {
-        lock.lock()
-        defer { lock.unlock() }
-        return _agreeCalls
+        lock.withLock { _agreeCalls }
     }
 
     /// The contexts passed to sign/agree, in order (tests).
     public var contexts: [AuthContext?] {
-        lock.lock()
-        defer { lock.unlock() }
-        return _contexts
+        lock.withLock { _contexts }
     }
 
     public func create(purpose: KeyPurpose, userPresence: Bool, whileLocked: Bool) throws -> (blob: Data, publicKey: Data) {
@@ -168,17 +158,15 @@ public final class SoftwareEnclaveBackend: EnclaveBackend, @unchecked Sendable {
             let k = P256.KeyAgreement.PrivateKey()
             (blob, pub) = (k.rawRepresentation + [purpose.rawValue], k.publicKey.x963Representation)
         }
-        lock.lock()
-        if !whileLocked { _unlockedOnly.insert(blob) }
-        lock.unlock()
+        if !whileLocked { lock.withLock { _ = _unlockedOnly.insert(blob) } }
         return (blob, pub)
     }
 
     /// Makes the software Mac locked or unlocked: while locked, a key
     /// without whileLocked can't be made or used (.locked), as on the chip.
     public var locked: Bool {
-        get { lock.lock(); defer { lock.unlock() }; return _locked }
-        set { lock.lock(); _locked = newValue; lock.unlock() }
+        get { lock.withLock { _locked } }
+        set { lock.withLock { _locked = newValue } }
     }
 
     private func refuseWhileLocked(_ blob: Data) throws {
@@ -193,10 +181,10 @@ public final class SoftwareEnclaveBackend: EnclaveBackend, @unchecked Sendable {
     }
 
     public func sign(blob: Data, message: Data, context: AuthContext?) throws -> Data {
-        lock.lock()
-        _signCalls += 1
-        _contexts.append(context)
-        lock.unlock()
+        lock.withLock {
+            _signCalls += 1
+            _contexts.append(context)
+        }
         guard isKey(blob, purpose: .sign), let k = try? P256.Signing.PrivateKey(rawRepresentation: blob.prefix(32)) else {
             throw PlatformError.notFound
         }
@@ -205,10 +193,10 @@ public final class SoftwareEnclaveBackend: EnclaveBackend, @unchecked Sendable {
     }
 
     public func agree(blob: Data, peer: P256.KeyAgreement.PublicKey, context: AuthContext?) throws -> Data {
-        lock.lock()
-        _agreeCalls += 1
-        _contexts.append(context)
-        lock.unlock()
+        lock.withLock {
+            _agreeCalls += 1
+            _contexts.append(context)
+        }
         guard isKey(blob, purpose: .keyAgreement),
               let k = try? P256.KeyAgreement.PrivateKey(rawRepresentation: blob.prefix(32)) else {
             throw PlatformError.notFound
