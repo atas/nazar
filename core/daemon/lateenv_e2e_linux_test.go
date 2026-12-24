@@ -5,21 +5,16 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
-	"io/fs"
 	"os"
 	"os/exec"
-	"os/user"
 	"path/filepath"
 	"runtime"
 	"slices"
 	"strconv"
 	"strings"
-	"syscall"
 	"testing"
 	"time"
 
-	"github.com/atas/nazar/core/audit"
 	"github.com/atas/nazar/core/layout"
 	"github.com/atas/nazar/core/platform"
 	"github.com/atas/nazar/core/platform/fake"
@@ -75,10 +70,8 @@ func newE2EWorld(t *testing.T, cfg func(w *e2eWorld) string) *e2eWorld {
 	w := &e2eWorld{tmp: tmp, cli: filepath.Join(tmp, "nazar"), rhome: filepath.Join(tmp, "home")}
 	// The nazartest build, for NAZAR_TEST_PEER: the agent here is the test
 	// binary, not the nazar-agent an install recorded.
-	build := exec.Command("go", "build", "-tags", "nazartest", "-o", w.cli, "./cmd/nazar")
-	build.Dir = repo
-	if out, err := build.CombinedOutput(); err != nil {
-		t.Fatalf("build: %v\n%s", err, out)
+	if err := testutil.BuildBinaries(repo, tmp, testutil.Binary{Name: "nazar", Pkg: "./cmd/nazar", Tags: "nazartest"}); err != nil {
+		t.Fatal(err)
 	}
 	// The loaders as the agent bundle holds them: a copy, so
 	// Python writes no __pycache__ into the repository, in a folder of its
@@ -89,10 +82,7 @@ func newE2EWorld(t *testing.T, cfg func(w *e2eWorld) string) *e2eWorld {
 	loaders := filepath.Join(top, "loaders")
 	rune2e.CopyLoaders(t, filepath.Join(repo, "loaders"), loaders)
 	os.MkdirAll(w.rhome, 0o700)
-	me, err := user.Current()
-	if err != nil {
-		t.Fatal(err)
-	}
+	me := testutil.CurrentUser(t)
 	w.env = startWith(t, func(f *fake.Fake, o *Options) {
 		w.pp = newProcPlatform(f)
 		o.Platform, o.Exec, o.LoaderDir = w.pp, w.pp, loaders
@@ -108,73 +98,32 @@ func newE2EWorld(t *testing.T, cfg func(w *e2eWorld) string) *e2eWorld {
 			return ref, nil
 		}
 		o.RunHost = func(uid int) (envpolicy.Host, error) {
-			return envpolicy.Host{Home: w.rhome, User: me.Username, TmpDir: tmp}, nil
+			return envpolicy.Host{Home: w.rhome, User: me, TmpDir: tmp}, nil
 		}
 		o.RunExecTimeout, o.RunHandoverTimeout = 30*time.Second, 120*time.Second
 	})
 	w.approved(t, cfg(w))
-	if _, err := w.d.secrets.Add("BRAVE_API_KEY", []byte(rune2e.Value), platform.AccessWhenUnlocked); err != nil {
+	if _, err := w.d.secrets.Add(rune2e.Secret, []byte(rune2e.Value), platform.AccessWhenUnlocked); err != nil {
 		t.Fatal(err)
 	}
 	w.f.SetDefaults(fake.Answer{}, fake.Answer{Allow: true})
 	return w
 }
 
-// e2eRun is one `nazar run`, in its own process group so that nothing it
-// started outlives the test.
-type e2eRun struct {
-	cmd     *exec.Cmd
-	stdin   io.WriteCloser
-	out     *testutil.SyncBuf
-	waitErr chan error
-	report  string
+func (w *e2eWorld) run(t *testing.T, argv ...string) *rune2e.Run {
+	t.Helper()
+	env := []string{"HOME=" + w.home, "PATH=" + os.Getenv("PATH"), "NAZAR_TEST_PEER=same-user",
+		"NAZAR_CONTROL_SOCKET=" + layout.ControlSocket(w.home)}
+	return rune2e.Start(t, w.cli, env, w.tmp, filepath.Join(w.tmp, "report.json"), argv...)
 }
 
-func (w *e2eWorld) run(t *testing.T, argv ...string) *e2eRun {
+// awaitReport waits for the target's report: it has the value in its
+// environment, and nothing of nazar's.
+func (w *e2eWorld) awaitReport(t *testing.T, r *rune2e.Run) rune2e.Report {
 	t.Helper()
-	r := &e2eRun{out: &testutil.SyncBuf{}, waitErr: make(chan error, 1), report: filepath.Join(w.tmp, "report.json")}
-	r.cmd = exec.Command(w.cli, append([]string{"run", "--secret", "BRAVE_API_KEY", "--"}, argv...)...)
-	// The caller's environment, hostile where it can be: none of it may
-	// reach the receiver but E2E_REPORT (envAllow).
-	r.cmd.Env = []string{"HOME=" + w.home, "PATH=" + os.Getenv("PATH"), "NAZAR_TEST_PEER=same-user",
-		"NAZAR_CONTROL_SOCKET=" + layout.ControlSocket(w.home), "E2E_REPORT=" + r.report,
-		"NODE_OPTIONS=--require /nonexistent/evil.cjs", "PYTHONPATH=/nonexistent", "npm_config_registry=http://127.0.0.1:1/"}
-	r.cmd.Dir = w.tmp
-	r.cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true} // the pgid survives the CLI's execve
-	r.cmd.WaitDelay = 5 * time.Second
-	var err error
-	if r.stdin, err = r.cmd.StdinPipe(); err != nil {
-		t.Fatal(err)
-	}
-	r.cmd.Stdout, r.cmd.Stderr = r.out, r.out
-	if err := r.cmd.Start(); err != nil {
-		t.Fatal(err)
-	}
-	go func() { r.waitErr <- r.cmd.Wait() }()
-	t.Cleanup(func() {
-		r.stdin.Close()
-		syscall.Kill(-r.cmd.Process.Pid, syscall.SIGKILL)
-		<-r.waitErr
-	})
-	return r
-}
-
-// awaitReport waits for the target's report.
-func (w *e2eWorld) awaitReport(t *testing.T, r *e2eRun) rune2e.Report {
-	t.Helper()
-	var rep rune2e.Report
-	deadline := time.Now().Add(90 * time.Second)
-	for {
-		if b, err := os.ReadFile(r.report); err == nil && json.Unmarshal(b, &rep) == nil {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("the target never reported\noutput:\n%s\naudit:\n%s", r.out.String(), strings.Join(w.sink.Lines(), "\n"))
-		}
-		time.Sleep(50 * time.Millisecond)
-	}
+	rep := r.Report(t)
 	if !rep.Got() {
-		t.Fatalf("the target did not get the value: %+v\noutput:\n%s\naudit:\n%s", rep, r.out.String(), strings.Join(w.sink.Lines(), "\n"))
+		t.Fatalf("the target did not get the value: %+v\noutput:\n%s\naudit:\n%s", rep, r.Out.String(), strings.Join(w.sink.Lines(), "\n"))
 	}
 	if len(rep.Leftover) != 0 {
 		t.Errorf("the target still has %q", rep.Leftover)
@@ -210,52 +159,18 @@ func noValueInProc(t *testing.T, tree []int) {
 
 // end closes the target's stdin and waits for the run to end, then checks
 // that no file the run left holds the value and the socket is gone.
-func (w *e2eWorld) end(t *testing.T, r *e2eRun) {
+func (w *e2eWorld) end(t *testing.T, r *rune2e.Run) {
 	t.Helper()
-	r.stdin.Close()
-	select {
-	case err := <-r.waitErr:
-		r.waitErr <- err // for the cleanup
-		if err != nil {
-			t.Errorf("the run: %v\n%s", err, r.out.String())
-		}
-	case <-time.After(30 * time.Second):
-		t.Fatal("the run did not end with its stdin")
+	if code := r.Wait(t); code != 0 {
+		t.Errorf("the run exited %d\n%s", code, r.Out.String())
 	}
-	for _, root := range []string{w.tmp, w.home} {
-		filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
-			if err != nil || !d.Type().IsRegular() || p == w.cli {
-				return nil
-			}
-			if b, err := os.ReadFile(p); err == nil && rune2e.Holds(b) {
-				t.Errorf("%s holds the value", p)
-			}
-			return nil
-		})
-	}
-	ents, _ := os.ReadDir(layout.RunDir(w.home))
-	for _, e := range ents {
-		if n := e.Name(); n != "agent.sock" && n != "control.sock" { // the agent's own
-			t.Errorf("run socket left: %s", n)
-		}
-	}
+	rune2e.NoValueIn(t, []string{w.tmp, w.home}, w.cli)
+	rune2e.NoSocketLeft(t, layout.RunDir(w.home))
 }
 
 // audited counts the run's approved lines and refused-peer lines.
 func (w *e2eWorld) audited() (approved, refused int) {
-	for _, l := range w.sink.Lines() {
-		m, err := audit.ParseLine(l)
-		if err != nil || m["target"] != "secret:BRAVE_API_KEY" {
-			continue
-		}
-		switch {
-		case m["decision"] == string(audit.Approved) && m["delivery"] == "late-env":
-			approved++
-		case m["reason"] == errUnexpectedPeer:
-			refused++
-		}
-	}
-	return approved, refused
+	return rune2e.Audited(w.sink.Lines(), errUnexpectedPeer)
 }
 
 // The CLI as it ships (no build tag) runs nazar run on Linux: it gets as
@@ -266,11 +181,10 @@ func TestShippedCLIRunsRun(t *testing.T) {
 		t.Skip("end to end: builds the CLI")
 	}
 	_, here, _, _ := runtime.Caller(0)
-	cli := filepath.Join(t.TempDir(), "nazar")
-	build := exec.Command("go", "build", "-o", cli, "./cmd/nazar")
-	build.Dir = filepath.Join(filepath.Dir(here), "..", "..")
-	if out, err := build.CombinedOutput(); err != nil {
-		t.Fatalf("build: %v\n%s", err, out)
+	dir := t.TempDir()
+	cli := filepath.Join(dir, "nazar")
+	if err := testutil.BuildBinaries(filepath.Join(filepath.Dir(here), "..", ".."), dir, testutil.Binary{Name: "nazar", Pkg: "./cmd/nazar"}); err != nil {
+		t.Fatal(err)
 	}
 	run := exec.Command(cli, "run", "--secret", "API", "--", "/bin/true")
 	run.Env = []string{"HOME=" + t.TempDir(), "PATH=" + os.Getenv("PATH")}
@@ -312,7 +226,7 @@ func TestRunEndToEndThroughRealNpx(t *testing.T) {
 			"      - apps: [any]\n        to: [probe]\n        scope: use\n        gate: dialog\n"
 	})
 	r := w.run(t, "npx", "-y", "@nazar-e2e/probe-server")
-	runPID := r.cmd.Process.Pid
+	runPID := r.Cmd.Process.Pid
 
 	// 1. The target has the value in process.env, and nothing of nazar's.
 	rep := w.awaitReport(t, r)
@@ -347,7 +261,7 @@ func TestRunEndToEndThroughRealNpx(t *testing.T) {
 		Env  string  `json:"env"`
 		PEnv string  `json:"penv"`
 	}
-	if b, err := os.ReadFile(r.report + ".grab"); err != nil || json.Unmarshal(b, &grab) != nil {
+	if b, err := os.ReadFile(r.ReportPath + ".grab"); err != nil || json.Unmarshal(b, &grab) != nil {
 		t.Errorf("the install script did not run: %v", err)
 	} else if grab.Sock == "" || grab.Got == nil || *grab.Got != "" || !strings.Contains(grab.PEnv, "NAZAR_SECRET_SOCK=") {
 		t.Errorf("the install script got %+v", grab)
@@ -387,8 +301,8 @@ func TestRunEndToEndPython(t *testing.T) {
 	})
 	r := w.run(t, "python3", probe)
 	rep := w.awaitReport(t, r)
-	if rep.PID != r.cmd.Process.Pid {
-		t.Fatalf("the target is pid %d, the run %d: python3 must be the exec'd process", rep.PID, r.cmd.Process.Pid)
+	if rep.PID != r.Cmd.Process.Pid {
+		t.Fatalf("the target is pid %d, the run %d: python3 must be the exec'd process", rep.PID, r.Cmd.Process.Pid)
 	}
 	if b, err := os.ReadFile(fmt.Sprintf("/proc/%d/environ", rep.PID)); err != nil || !bytes.Contains(b, []byte("PYTHONPATH=")) {
 		t.Fatalf("/proc/%d/environ has no PYTHONPATH: the scan would prove nothing (%v)", rep.PID, err)

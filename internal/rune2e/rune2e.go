@@ -1,6 +1,6 @@
 // Package rune2e is what the end-to-end tests of nazar run share (on
-// Linux and on the Mac): the value, a local npm registry and the
-// probe programs. Test support only: imported by core/daemon's Linux test
+// Linux and on the Mac): the value, one run of the CLI and the checks of
+// what it left, a local npm registry and the probe programs. Test support only: imported by core/daemon's Linux test
 // and by the conformance host, never by a shipped binary.
 package rune2e
 
@@ -14,16 +14,28 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
+	"io"
+	"io/fs"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
+
+	"github.com/atas/nazar/core/audit"
+	"github.com/atas/nazar/internal/testutil"
 )
+
+// Secret is the name of the secret every end-to-end run asks for: the
+// variable the probes read.
+const Secret = "BRAVE_API_KEY"
 
 // Value is the secret every end-to-end run hands over.
 const Value = "BSA-e2e-7f3c1a9d2b6e4f08a5c7"
@@ -47,6 +59,131 @@ type Report struct {
 func (r Report) Got() bool {
 	sum := sha256.Sum256([]byte(Value))
 	return r.Hash != nil && *r.Hash == hex.EncodeToString(sum[:])
+}
+
+// Run is one `nazar run`, in its own process group so that nothing it
+// started outlives the test.
+type Run struct {
+	Cmd        *exec.Cmd
+	Out        *testutil.SyncBuf // stdout and stderr
+	ReportPath string            // where the probe writes its Report
+	stdin      io.WriteCloser
+	waitErr    chan error
+}
+
+// Start runs `cli run --secret Secret -- argv...` in dir with env, the
+// probe's report path and a caller's environment that is hostile where it
+// can be: none of it may reach the receiver but E2E_REPORT (envAllow). The
+// run's process group is killed at t's cleanup.
+func Start(t testing.TB, cli string, env []string, dir, report string, argv ...string) *Run {
+	t.Helper()
+	r := &Run{Out: &testutil.SyncBuf{}, ReportPath: report, waitErr: make(chan error, 1)}
+	r.Cmd = exec.Command(cli, append([]string{"run", "--secret", Secret, "--"}, argv...)...)
+	r.Cmd.Env = append(slices.Clone(env), "E2E_REPORT="+report,
+		"NODE_OPTIONS=--require /nonexistent/evil.cjs", "PYTHONPATH=/nonexistent", "npm_config_registry=http://127.0.0.1:1/")
+	r.Cmd.Dir = dir
+	r.Cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true} // the group survives the CLI's execve
+	r.Cmd.WaitDelay = 5 * time.Second
+	var err error
+	if r.stdin, err = r.Cmd.StdinPipe(); err != nil {
+		t.Fatal(err)
+	}
+	r.Cmd.Stdout, r.Cmd.Stderr = r.Out, r.Out
+	if err := r.Cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	go func() { r.waitErr <- r.Cmd.Wait() }()
+	t.Cleanup(func() {
+		r.stdin.Close()
+		syscall.Kill(-r.Cmd.Process.Pid, syscall.SIGKILL)
+		<-r.waitErr
+	})
+	return r
+}
+
+// Report waits for the target's report.
+func (r *Run) Report(t testing.TB) Report {
+	t.Helper()
+	deadline := time.Now().Add(90 * time.Second)
+	for {
+		var rep Report
+		if b, err := os.ReadFile(r.ReportPath); err == nil && json.Unmarshal(b, &rep) == nil {
+			return rep
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("the target never reported\noutput:\n%s", r.Out.String())
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+}
+
+// Wait closes the run's stdin and returns its exit code.
+func (r *Run) Wait(t testing.TB) int {
+	t.Helper()
+	r.stdin.Close()
+	select {
+	case err := <-r.waitErr:
+		r.waitErr <- err // for the cleanup
+		var ee *exec.ExitError
+		if errors.As(err, &ee) {
+			return ee.ExitCode()
+		}
+		if err != nil {
+			t.Fatalf("the run: %v", err)
+		}
+		return 0
+	case <-time.After(30 * time.Second):
+		t.Fatalf("the run did not end with its stdin\n%s", r.Out.String())
+	}
+	return -1
+}
+
+// NoValueIn checks that no regular file under roots holds the value: npm's
+// cache and logs, the homes, the reports. The files named in skip are not
+// read.
+func NoValueIn(t testing.TB, roots []string, skip ...string) {
+	t.Helper()
+	for _, root := range roots {
+		filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
+			if err != nil || !d.Type().IsRegular() || slices.Contains(skip, p) {
+				return nil
+			}
+			if b, err := os.ReadFile(p); err == nil && Holds(b) {
+				t.Errorf("%s holds the value", p)
+			}
+			return nil
+		})
+	}
+}
+
+// NoSocketLeft checks that runDir holds no run socket, only the agent's own
+// two.
+func NoSocketLeft(t testing.TB, runDir string) {
+	t.Helper()
+	ents, _ := os.ReadDir(runDir)
+	for _, e := range ents {
+		if n := e.Name(); n != "agent.sock" && n != "control.sock" {
+			t.Errorf("run socket left: %s", n)
+		}
+	}
+}
+
+// Audited counts, in the audit lines of the secret, the late-env deliveries
+// approved and the socket peers refused with refusedReason.
+func Audited(lines []string, refusedReason string) (approved, refused int) {
+	for _, l := range lines {
+		m, err := audit.ParseLine(l)
+		if err != nil || m["target"] != "secret:"+Secret {
+			continue
+		}
+		switch {
+		case m["decision"] == string(audit.Approved) && m["delivery"] == "late-env":
+			approved++
+		case m["reason"] == refusedReason:
+			refused++
+		}
+	}
+	return approved, refused
 }
 
 // CopyLoaders copies nazar run's two loaders from the folder from to the
