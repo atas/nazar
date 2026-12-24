@@ -141,21 +141,7 @@ func (p *parser) k8sContext(name string, n *yaml.Node, path string, c *Config) *
 			p.errorf(f[field], join(path, field), "the %s: field is not in this version", field)
 		}
 	}
-	ctx := &K8sContext{Name: name}
-	if cr := f["credential"]; cr == nil {
-		p.errorf(n, join(path, "credential"), "credential is required (credential: ca-cert)")
-	} else if s := p.str(cr, join(path, "credential")); !p.errorsSince(before) {
-		switch CredentialKind(s) {
-		case CredentialCACert:
-			ctx.Credential = CredentialCACert
-		case CredentialStored:
-			p.errorf(cr, join(path, "credential"), "stored is not in this version (ca-cert is)")
-		case CredentialJWT:
-			p.errorf(cr, join(path, "credential"), "jwt is not planned; use ca-cert")
-		default:
-			p.errorf(cr, join(path, "credential"), "credential must be ca-cert, not %q", s)
-		}
-	}
+	ctx := &K8sContext{Name: name, Credential: p.k8sCredential(f["credential"], n, path, before)}
 	if in := f["identity"]; in == nil {
 		p.errorf(n, join(path, "identity"), "identity is required (identity: {user: …, groups: […]})")
 	} else {
@@ -192,18 +178,48 @@ func (p *parser) k8sContext(name string, n *yaml.Node, path string, c *Config) *
 	if p.errorsSince(before) {
 		return nil
 	}
-	host := strings.ToLower(ctx.Cluster.Server)
-	if u := strings.TrimPrefix(host, "https://"); u != host {
-		h, _, _ := strings.Cut(u, "/")
-		h, _, _ = strings.Cut(h, ":")
-		for _, s := range managedSuffixes {
-			if strings.HasSuffix(h, s) {
-				p.warnf(f["cluster"], join(path, "cluster.server"), "managed clusters can't trust a nazar CA (their client CA can't be changed); this context will not work there")
-				break
-			}
-		}
-	}
+	p.warnManaged(ctx.Cluster.Server, f["cluster"], path)
 	return ctx
+}
+
+// k8sCredential reads a context's credential: (cr; n is the context),
+// which must be ca-cert. Its value is not judged when the context has an
+// error already (since before).
+func (p *parser) k8sCredential(cr, n *yaml.Node, path string, before int) CredentialKind {
+	if cr == nil {
+		p.errorf(n, join(path, "credential"), "credential is required (credential: ca-cert)")
+		return ""
+	}
+	s := p.str(cr, join(path, "credential"))
+	if p.errorsSince(before) {
+		return ""
+	}
+	switch CredentialKind(s) {
+	case CredentialCACert:
+		return CredentialCACert
+	case CredentialStored:
+		p.errorf(cr, join(path, "credential"), "stored is not in this version (ca-cert is)")
+	case CredentialJWT:
+		p.errorf(cr, join(path, "credential"), "jwt is not planned; use ca-cert")
+	default:
+		p.errorf(cr, join(path, "credential"), "credential must be ca-cert, not %q", s)
+	}
+	return ""
+}
+
+// warnManaged warns when server, the context's cluster (at cl), is a
+// managed cluster's: none of them takes a client CA.
+func (p *parser) warnManaged(server string, cl *yaml.Node, path string) {
+	host := strings.ToLower(server)
+	u := strings.TrimPrefix(host, "https://")
+	if u == host {
+		return
+	}
+	h, _, _ := strings.Cut(u, "/")
+	h, _, _ = strings.Cut(h, ":")
+	if slices.ContainsFunc(managedSuffixes, func(s string) bool { return strings.HasSuffix(h, s) }) {
+		p.warnf(cl, join(path, "cluster.server"), "managed clusters can't trust a nazar CA (their client CA can't be changed); this context will not work there")
+	}
 }
 
 // ruleNamesProgram refuses a rule naming prog, the program that asks for

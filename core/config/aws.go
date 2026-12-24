@@ -175,35 +175,38 @@ func (p *parser) awsIdentity(n *yaml.Node, path string) AWSIdentity {
 // awsARNs reads the three ARNs: all or none, of the aws partition, the
 // profile in the trust anchor's region.
 func (p *parser) awsARNs(f map[string]*yaml.Node, n *yaml.Node, path string, e *AWSEntry) {
-	read := func(field string) (string, *yaml.Node) {
+	if arns, nodes, ok := p.arnsGiven(f, n, path); ok {
+		p.checkARNs(arns, nodes, path, e)
+	}
+}
+
+// arnsGiven reads trustAnchorArn, profileArn and roleArn, in that order,
+// with their nodes: ok when all three are there, as strings. None is no
+// error, and one or two are.
+func (p *parser) arnsGiven(f map[string]*yaml.Node, n *yaml.Node, path string) (arns [3]string, nodes [3]*yaml.Node, ok bool) {
+	set, read := 0, 0
+	for i, field := range [...]string{"trustAnchorArn", "profileArn", "roleArn"} {
 		fn := f[field]
 		if fn == nil {
-			return "", nil
+			continue
 		}
-		s, ok := p.text(fn, join(path, field))
-		if !ok {
-			return "", nil
-		}
-		return s, fn
-	}
-	anchor, an := read("trustAnchorArn")
-	profile, pn := read("profileArn")
-	role, rn := read("roleArn")
-	set := 0
-	for _, fn := range []*yaml.Node{f["trustAnchorArn"], f["profileArn"], f["roleArn"]} {
-		if fn != nil {
-			set++
+		set++
+		if s, ok := p.text(fn, join(path, field)); ok {
+			arns[i], nodes[i] = s, fn
+			read++
 		}
 	}
-	switch {
-	case set == 0:
-		return
-	case set != 3:
+	if set != 0 && set != 3 {
 		p.errorf(n, path, "trustAnchorArn, profileArn and roleArn go together: give all three (or none, before AWS is set up)")
-		return
-	case an == nil || pn == nil || rn == nil:
-		return // not strings: reported
 	}
+	return arns, nodes, read == 3
+}
+
+// checkARNs checks the three ARNs arnsGiven read and records them in e
+// with their region and account.
+func (p *parser) checkARNs(arns [3]string, nodes [3]*yaml.Node, path string, e *AWSEntry) {
+	anchor, profile, role := arns[0], arns[1], arns[2]
+	an, pn, rn := nodes[0], nodes[1], nodes[2]
 	before := len(p.probs)
 	for _, a := range []struct {
 		arn  string
