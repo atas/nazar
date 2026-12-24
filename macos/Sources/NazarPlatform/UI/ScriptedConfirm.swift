@@ -15,15 +15,15 @@ public final class ScriptedConfirmer: Confirmer, @unchecked Sendable {
         set { answers.defaultAnswer = newValue }
     }
 
-    /// Every prompt confirm() was asked, in order.
+    /// Every prompt it was asked, in order.
     public var prompts: [PromptSpec] { lock.withLock { _prompts } }
 
     public func push(_ allow: Bool) { answers.push(allow) }
 
-    public func confirm(_ prompt: PromptSpec) throws -> Bool {
+    public func answer(_ prompt: PromptSpec) throws -> ConfirmOutcome {
         lock.withLock {
             _prompts.append(prompt)
-            return answers.next()
+            return answers.next() ? .allowed : .denied
         }
     }
 }

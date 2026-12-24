@@ -46,7 +46,7 @@ final class AnswerQueue: LoginEvaluator, Confirmer, @unchecked Sendable {
         guard answers.next() else { throw PlatformError.denied }
         return ScriptedAuthContext()
     }
-    func confirm(_ prompt: PromptSpec) throws -> Bool { answers.next() }
+    func answer(_ prompt: PromptSpec) throws -> ConfirmOutcome { answers.next() ? .allowed : .denied }
 }
 
 let answers = AnswerQueue()

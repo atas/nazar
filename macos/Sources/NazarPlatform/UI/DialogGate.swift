@@ -50,15 +50,9 @@ public enum ConfirmOutcome: Int32, Sendable {
 
 /// Platform.Confirm (`gate: dialog`).
 public protocol Confirmer: AnyObject {
-    func confirm(_ prompt: PromptSpec) throws -> Bool
-    /// The answer with how the dialog ended; `.allowed` exactly when
-    /// confirm would answer true.
+    /// The answer with how the dialog ended; only `.allowed` allows. A
+    /// confirmer that can't tell how it was denied answers `.denied`.
     func answer(_ prompt: PromptSpec) throws -> ConfirmOutcome
-}
-
-public extension Confirmer {
-    /// A confirmer that can't tell how it was denied.
-    func answer(_ prompt: PromptSpec) throws -> ConfirmOutcome { try confirm(prompt) ? .allowed : .denied }
 }
 
 /// The real dialog gate. One dialog at a time, with two buttons, Deny and
@@ -94,7 +88,7 @@ public final class DialogGate: Confirmer, @unchecked Sendable {
     let armDelay: TimeInterval
     /// One caller holds the turn from before its dialog opens until after
     /// it is closed.
-    private let turn = DispatchSemaphore(value: 1)
+    private let turn = PromptTurn()
     /// The dialog on screen, if any. Touched only on uiQueue.
     private var current: Session?
 
@@ -107,17 +101,16 @@ public final class DialogGate: Confirmer, @unchecked Sendable {
         self.armDelay = max(0, armDelay)
     }
 
-    public func confirm(_ prompt: PromptSpec) throws -> Bool { try answer(prompt) == .allowed }
-
     public func answer(_ prompt: PromptSpec) throws -> ConfirmOutcome {
         guard !Thread.isMainThread else { throw PlatformError.failed("confirm called on the main thread") }
-        let deadline = Date().addingTimeInterval(prompt.timeout)
-        // Waiting for another dialog used up the whole deadline.
-        guard turn.wait(timeout: .now() + prompt.timeout) == .success else { return .timedOut }
-        defer { turn.signal() }
-        let remaining = deadline.timeIntervalSinceNow
-        guard remaining > 0 else { return .timedOut }
+        // nil: waiting for another dialog used up the whole deadline.
+        return turn.run(timeout: prompt.timeout) { remaining in ask(prompt, remaining: remaining) } ?? .timedOut
+    }
 
+    /// Shows the dialog on uiQueue and waits for its answer; the caller
+    /// holds the turn and has `remaining` of its deadline left.
+    private func ask(_ prompt: PromptSpec, remaining: TimeInterval) -> ConfirmOutcome {
+        let deadline = Date().addingTimeInterval(remaining)
         let done = DispatchSemaphore(value: 0)
         let answer = Answer()
         uiQueue.async { [self] in

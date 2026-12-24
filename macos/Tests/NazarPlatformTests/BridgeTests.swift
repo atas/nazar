@@ -20,7 +20,7 @@ final class ThrowingConfirmer: Confirmer, @unchecked Sendable {
     let error: PlatformError
     private(set) var calls = 0
     init(_ error: PlatformError) { self.error = error }
-    func confirm(_ prompt: PromptSpec) throws -> Bool {
+    func answer(_ prompt: PromptSpec) throws -> ConfirmOutcome {
         calls += 1
         throw error
     }

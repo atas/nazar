@@ -80,3 +80,8 @@ final class RawChild {
 
     deinit { reap() }
 }
+
+extension Confirmer {
+    /// Whether the dialog allowed: the tests' short form of answer.
+    func confirm(_ prompt: PromptSpec) throws -> Bool { try answer(prompt) == .allowed }
+}

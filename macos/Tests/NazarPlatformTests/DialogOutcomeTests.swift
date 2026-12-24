@@ -12,7 +12,6 @@ import Testing
 final class OutcomeConfirmer: Confirmer, @unchecked Sendable {
     let outcome: ConfirmOutcome
     init(_ o: ConfirmOutcome) { outcome = o }
-    func confirm(_ prompt: PromptSpec) throws -> Bool { outcome == .allowed }
     func answer(_ prompt: PromptSpec) throws -> ConfirmOutcome { outcome }
 }
 
