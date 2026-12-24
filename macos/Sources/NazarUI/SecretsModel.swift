@@ -7,7 +7,8 @@ import Foundation
 /// a value: add takes a CLIInput, which goes to `nazar secret add`'s stdin
 /// and is wiped when that run ends.
 @MainActor
-public final class SecretsModel: ObservableObject {
+public final class SecretsModel: ObservableObject, RuleEditing {
+    public typealias Holder = Secret
     public let client: CLIClient
     public let changes: ChangeRunner
     @Published public private(set) var secrets: [Secret] = []
@@ -36,9 +37,6 @@ public final class SecretsModel: ObservableObject {
         secrets.first { $0.name == name && ($0.policy?.rules.isEmpty ?? true) }
     }
 
-    /// The hash of the config the secret's rules were read from (--if-hash).
-    func hash(_ s: Secret) -> String { s.policy?.configHash ?? "" }
-
     /// `nazar secret add NAME` with value on its stdin; value is wiped when
     /// this returns, whatever the outcome, and is never sent again.
     /// onlyWhenUnlocked adds --only-when-unlocked.
@@ -52,30 +50,9 @@ public final class SecretsModel: ObservableObject {
         await change(.removeSecret(name: s.name), done: "Deleted \(s.name)")
     }
 
-    @discardableResult
-    public func addRule(to s: Secret, _ rule: RuleDraft) async -> ChangeResult {
-        await change(.addRule(.secret(s.name), rule: rule, ifHash: hash(s)), done: "Rule added to \(s.name)")
-    }
-
-    @discardableResult
-    public func updateRule(of s: Secret, index: Int, _ rule: RuleDraft) async -> ChangeResult {
-        await change(.setRule(.secret(s.name), index: index, rule: rule, ifHash: hash(s)), done: "Rule \(index) of \(s.name) changed")
-    }
-
-    @discardableResult
-    public func removeRule(of s: Secret, index: Int) async -> ChangeResult {
-        await change(.removeRule(.secret(s.name), index: index, ifHash: hash(s)), done: "Rule \(index) of \(s.name) removed")
-    }
-
     /// A secret's audit target.
     public static func target(_ name: String) -> String { "secret:" + name }
     /// The audit lines read for name, newest first; nil until read.
     public func activity(for name: String) -> [AuditEvent]? { activityLog.events(for: Self.target(name)) }
     public func loadActivity(_ name: String) async { await activityLog.load(Self.target(name)) }
-
-    private func change(_ action: UIAction, input: CLIInput? = nil, done: String) async -> ChangeResult {
-        let r = await changes.perform(action, input: input, done: done)
-        await refresh()
-        return r
-    }
 }
