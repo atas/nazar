@@ -155,16 +155,34 @@ type Execer struct {
 	Next func() Image
 }
 
+// NewEnv makes the Env of one subtest: a fresh platform and its hooks.
+type NewEnv func(t *testing.T) Env
+
+// subtest is one named subtest of a group.
+type subtest struct {
+	name string
+	run  func(*testing.T, NewEnv)
+}
+
+// group runs subs in order, each as a subtest of t.
+func group(t *testing.T, newEnv NewEnv, subs ...subtest) {
+	for _, s := range subs {
+		t.Run(s.name, func(t *testing.T) { s.run(t, newEnv) })
+	}
+}
+
 // Run runs the whole suite. newEnv is called once per subtest that needs a
 // platform, so every subtest starts from a fresh one.
-func Run(t *testing.T, newEnv func(t *testing.T) Env) {
-	t.Run("keys", func(t *testing.T) { keys(t, newEnv) })
-	t.Run("approvals", func(t *testing.T) { approvals(t, newEnv) })
-	t.Run("processes", func(t *testing.T) { processes(t, newEnv) })
-	t.Run("events", func(t *testing.T) { events(t, newEnv) })
-	t.Run("exec", func(t *testing.T) { execs(t, newEnv) })
-	t.Run("mounts", func(t *testing.T) { mountsGroup(t, newEnv) })
-	t.Run("pipes", func(t *testing.T) { pipesGroup(t, newEnv) })
+func Run(t *testing.T, newEnv NewEnv) {
+	group(t, newEnv,
+		subtest{"keys", keys},
+		subtest{"approvals", approvals},
+		subtest{"processes", processes},
+		subtest{"events", events},
+		subtest{"exec", execs},
+		subtest{"mounts", mountsGroup},
+		subtest{"pipes", pipesGroup},
+	)
 }
 
 // eventWait bounds how long the suite waits for a callback that must run.
@@ -179,22 +197,24 @@ var prompt = platform.Prompt{
 
 // ---- keys ------------------------------------------------------------------
 
-func keys(t *testing.T, newEnv func(t *testing.T) Env) {
-	t.Run("create-and-sign", func(t *testing.T) { keyCreateAndSign(t, newEnv) })
-	t.Run("unknown-handles", func(t *testing.T) { keyUnknownHandles(t, newEnv) })
-	t.Run("delete", func(t *testing.T) { keyDelete(t, newEnv) })
-	t.Run("purpose", func(t *testing.T) { keyPurpose(t, newEnv) })
-	t.Run("key-agreement", func(t *testing.T) { keyAgreement(t, newEnv) })
-	t.Run("sealed-secret", func(t *testing.T) { keySealedSecret(t, newEnv) })
-	// A Kubernetes CA as nazar-agent makes and uses it. AuthNone,
-	// so the real Secure Enclave run makes one with nothing on screen.
-	t.Run("k8s-ca", func(t *testing.T) { k8sCA(t, newEnv(t).P) })
-	t.Run("out-of-range", func(t *testing.T) { keyOutOfRange(t, newEnv) })
-	t.Run("access", func(t *testing.T) { keyAccess(t, newEnv) })
-	t.Run("user-presence-needs-approval", func(t *testing.T) { keyUserPresenceNeedsApproval(t, newEnv) })
+func keys(t *testing.T, newEnv NewEnv) {
+	group(t, newEnv,
+		subtest{"create-and-sign", keyCreateAndSign},
+		subtest{"unknown-handles", keyUnknownHandles},
+		subtest{"delete", keyDelete},
+		subtest{"purpose", keyPurpose},
+		subtest{"key-agreement", keyAgreement},
+		subtest{"sealed-secret", keySealedSecret},
+		// A Kubernetes CA as nazar-agent makes and uses it. AuthNone,
+		// so the real Secure Enclave run makes one with nothing on screen.
+		subtest{"k8s-ca", func(t *testing.T, newEnv NewEnv) { k8sCA(t, newEnv(t).P) }},
+		subtest{"out-of-range", keyOutOfRange},
+		subtest{"access", keyAccess},
+		subtest{"user-presence-needs-approval", keyUserPresenceNeedsApproval},
+	)
 }
 
-func keyCreateAndSign(t *testing.T, newEnv func(t *testing.T) Env) {
+func keyCreateAndSign(t *testing.T, newEnv NewEnv) {
 	p := newEnv(t).P
 	handle, pub := createKey(t, p, platform.PurposeSign, platform.AuthNone)
 	msg := []byte("conformance: sign me")
@@ -214,7 +234,7 @@ func keyCreateAndSign(t *testing.T, newEnv func(t *testing.T) Env) {
 	verify(t, pub, msg, sig)
 }
 
-func keyUnknownHandles(t *testing.T, newEnv func(t *testing.T) Env) {
+func keyUnknownHandles(t *testing.T, newEnv NewEnv) {
 	p := newEnv(t).P
 	for name, h := range map[string][]byte{"nil": nil, "empty": {}, "random": randomBytes(t, 32), "short": {1, 2, 3}} {
 		wantSignErr(t, p, h, 0, platform.ErrNotFound)
@@ -225,7 +245,7 @@ func keyUnknownHandles(t *testing.T, newEnv func(t *testing.T) Env) {
 	}
 }
 
-func keyDelete(t *testing.T, newEnv func(t *testing.T) Env) {
+func keyDelete(t *testing.T, newEnv NewEnv) {
 	p := newEnv(t).P
 	handle, _ := createKey(t, p, platform.PurposeSign, platform.AuthNone)
 	if err := p.DeleteKey(handle); err != nil {
@@ -237,7 +257,7 @@ func keyDelete(t *testing.T, newEnv func(t *testing.T) Env) {
 	}
 }
 
-func keyPurpose(t *testing.T, newEnv func(t *testing.T) Env) {
+func keyPurpose(t *testing.T, newEnv NewEnv) {
 	p := newEnv(t).P
 	signH, _ := createKey(t, p, platform.PurposeSign, platform.AuthNone)
 	kaH, _ := createKey(t, p, platform.PurposeKeyAgreement, platform.AuthNone)
@@ -245,7 +265,7 @@ func keyPurpose(t *testing.T, newEnv func(t *testing.T) Env) {
 	wantSignErr(t, p, kaH, 0, nil)
 }
 
-func keyAgreement(t *testing.T, newEnv func(t *testing.T) Env) {
+func keyAgreement(t *testing.T, newEnv NewEnv) {
 	p := newEnv(t).P
 	handle, pub := createKey(t, p, platform.PurposeKeyAgreement, platform.AuthNone)
 	local, err := ecdh.P256().GenerateKey(rand.Reader)
@@ -279,7 +299,7 @@ func keyAgreement(t *testing.T, newEnv func(t *testing.T) Env) {
 	}
 }
 
-func keySealedSecret(t *testing.T, newEnv func(t *testing.T) Env) {
+func keySealedSecret(t *testing.T, newEnv NewEnv) {
 	// Milestone 8: a secret sealed with HPKE to a key-agreement
 	// key opens through KeyAgreement (the enclave's ECDH is what
 	// DHKEM(P-256, HKDF-SHA256) needs), not through another key, and not
@@ -313,7 +333,7 @@ func keySealedSecret(t *testing.T, newEnv func(t *testing.T) Env) {
 	}
 }
 
-func keyOutOfRange(t *testing.T, newEnv func(t *testing.T) Env) {
+func keyOutOfRange(t *testing.T, newEnv NewEnv) {
 	env := newEnv(t)
 	p := env.P
 	for _, purpose := range []platform.Purpose{0, 3, -1, math.MaxInt32} {
@@ -341,7 +361,7 @@ func keyOutOfRange(t *testing.T, newEnv func(t *testing.T) Env) {
 // makes them on the chip; nothing here locks the Mac). Run while the
 // Mac is locked, the chip makes no when-unlocked key: ErrLocked, and
 // that part is skipped.
-func keyAccess(t *testing.T, newEnv func(t *testing.T) Env) {
+func keyAccess(t *testing.T, newEnv NewEnv) {
 	p := newEnv(t).P
 	for _, access := range []platform.Access{platform.AccessWhenUnlocked, platform.AccessAfterFirstUnlock} {
 		h, pub, err := p.CreateKey(platform.PurposeSign, platform.AuthNone, access)
@@ -371,7 +391,7 @@ func keyAccess(t *testing.T, newEnv func(t *testing.T) Env) {
 	}
 }
 
-func keyUserPresenceNeedsApproval(t *testing.T, newEnv func(t *testing.T) Env) {
+func keyUserPresenceNeedsApproval(t *testing.T, newEnv NewEnv) {
 	env := newEnv(t)
 	if env.SkipUserPresenceKeys {
 		t.Skip("SkipUserPresenceKeys")
@@ -452,17 +472,19 @@ func k8sCA(t *testing.T, p platform.Platform) {
 
 // ---- approvals ---------------------------------------------------------------
 
-func approvals(t *testing.T, newEnv func(t *testing.T) Env) {
-	t.Run("live-ref-signs", func(t *testing.T) { approvalLiveRefSigns(t, newEnv) })
-	t.Run("released-ref-is-no-approval", func(t *testing.T) { approvalReleased(t, newEnv) })
-	t.Run("unknown-refs-are-no-approval", func(t *testing.T) { approvalUnknownRefs(t, newEnv) })
-	t.Run("release-one-leaves-others", func(t *testing.T) { approvalReleaseOne(t, newEnv) })
-	t.Run("refs-never-reused", func(t *testing.T) { approvalRefsNeverReused(t, newEnv) })
-	t.Run("denied", func(t *testing.T) { approvalDenied(t, newEnv) })
-	t.Run("confirm", func(t *testing.T) { approvalConfirm(t, newEnv) })
+func approvals(t *testing.T, newEnv NewEnv) {
+	group(t, newEnv,
+		subtest{"live-ref-signs", approvalLiveRefSigns},
+		subtest{"released-ref-is-no-approval", approvalReleased},
+		subtest{"unknown-refs-are-no-approval", approvalUnknownRefs},
+		subtest{"release-one-leaves-others", approvalReleaseOne},
+		subtest{"refs-never-reused", approvalRefsNeverReused},
+		subtest{"denied", approvalDenied},
+		subtest{"confirm", approvalConfirm},
+	)
 }
 
-func approvalLiveRefSigns(t *testing.T, newEnv func(t *testing.T) Env) {
+func approvalLiveRefSigns(t *testing.T, newEnv NewEnv) {
 	env := needAnswer(t, newEnv)
 	handle, pub := createKey(t, env.P, platform.PurposeSign, platform.AuthUserPresence)
 	ref := authenticate(t, env)
@@ -479,7 +501,7 @@ func approvalLiveRefSigns(t *testing.T, newEnv func(t *testing.T) Env) {
 	env.P.ReleaseApproval(ref)
 }
 
-func approvalReleased(t *testing.T, newEnv func(t *testing.T) Env) {
+func approvalReleased(t *testing.T, newEnv NewEnv) {
 	env := needAnswer(t, newEnv)
 	handle, _ := createKey(t, env.P, platform.PurposeSign, platform.AuthUserPresence)
 	kaH, _ := createKey(t, env.P, platform.PurposeKeyAgreement, platform.AuthUserPresence)
@@ -495,7 +517,7 @@ func approvalReleased(t *testing.T, newEnv func(t *testing.T) Env) {
 	}
 }
 
-func approvalUnknownRefs(t *testing.T, newEnv func(t *testing.T) Env) {
+func approvalUnknownRefs(t *testing.T, newEnv NewEnv) {
 	env := needAnswer(t, newEnv)
 	handle, _ := createKey(t, env.P, platform.PurposeSign, platform.AuthUserPresence)
 	live := authenticate(t, env)
@@ -514,7 +536,7 @@ func approvalUnknownRefs(t *testing.T, newEnv func(t *testing.T) Env) {
 	env.P.ReleaseApproval(live)
 }
 
-func approvalReleaseOne(t *testing.T, newEnv func(t *testing.T) Env) {
+func approvalReleaseOne(t *testing.T, newEnv NewEnv) {
 	env := needAnswer(t, newEnv)
 	handle, _ := createKey(t, env.P, platform.PurposeSign, platform.AuthUserPresence)
 	a := authenticate(t, env)
@@ -530,7 +552,7 @@ func approvalReleaseOne(t *testing.T, newEnv func(t *testing.T) Env) {
 	env.P.ReleaseApproval(b)
 }
 
-func approvalRefsNeverReused(t *testing.T, newEnv func(t *testing.T) Env) {
+func approvalRefsNeverReused(t *testing.T, newEnv NewEnv) {
 	env := needAnswer(t, newEnv)
 	seen := map[platform.ApprovalRef]int{}
 	for i := 0; i < 6; i++ {
@@ -573,7 +595,7 @@ func approvalRefsNeverReused(t *testing.T, newEnv func(t *testing.T) Env) {
 	}
 }
 
-func approvalDenied(t *testing.T, newEnv func(t *testing.T) Env) {
+func approvalDenied(t *testing.T, newEnv NewEnv) {
 	env := needAnswer(t, newEnv)
 	env.Answer(false)
 	ref, err := env.P.Authenticate(platform.AuthUserPresence, prompt)
@@ -582,7 +604,7 @@ func approvalDenied(t *testing.T, newEnv func(t *testing.T) Env) {
 	}
 }
 
-func approvalConfirm(t *testing.T, newEnv func(t *testing.T) Env) {
+func approvalConfirm(t *testing.T, newEnv NewEnv) {
 	env := needAnswer(t, newEnv)
 	for _, want := range []bool{false, true, false} {
 		env.Answer(want)
@@ -597,17 +619,19 @@ func approvalConfirm(t *testing.T, newEnv func(t *testing.T) Env) {
 
 // ---- processes ---------------------------------------------------------------
 
-func processes(t *testing.T, newEnv func(t *testing.T) Env) {
-	t.Run("peer", func(t *testing.T) { processPeer(t, newEnv) })
-	t.Run("live-ref", func(t *testing.T) { processLiveRef(t, newEnv) })
-	t.Run("parent", func(t *testing.T) { processParent(t, newEnv) })
-	t.Run("exited", func(t *testing.T) { processExited(t, newEnv) })
-	t.Run("zero-and-bad-pids", func(t *testing.T) { processBadPIDs(t, newEnv) })
-	t.Run("appfor", func(t *testing.T) { processAppFor(t, newEnv) })
-	t.Run("unknown-inputs", func(t *testing.T) { processUnknownInputs(t, newEnv) })
+func processes(t *testing.T, newEnv NewEnv) {
+	group(t, newEnv,
+		subtest{"peer", processPeer},
+		subtest{"live-ref", processLiveRef},
+		subtest{"parent", processParent},
+		subtest{"exited", processExited},
+		subtest{"zero-and-bad-pids", processBadPIDs},
+		subtest{"appfor", processAppFor},
+		subtest{"unknown-inputs", processUnknownInputs},
+	)
 }
 
-func processPeer(t *testing.T, newEnv func(t *testing.T) Env) {
+func processPeer(t *testing.T, newEnv NewEnv) {
 	env := newEnv(t)
 	if env.Peer == nil {
 		t.Skip("no Peer hook")
@@ -633,7 +657,7 @@ func processPeer(t *testing.T, newEnv func(t *testing.T) Env) {
 	}
 }
 
-func processLiveRef(t *testing.T, newEnv func(t *testing.T) Env) {
+func processLiveRef(t *testing.T, newEnv NewEnv) {
 	env := needSpawn(t, newEnv)
 	ref := env.Spawn()
 	if ref.IsZero() || ref.Generation == 0 {
@@ -670,7 +694,7 @@ func processLiveRef(t *testing.T, newEnv func(t *testing.T) Env) {
 	}
 }
 
-func processParent(t *testing.T, newEnv func(t *testing.T) Env) {
+func processParent(t *testing.T, newEnv NewEnv) {
 	env := needSpawn(t, newEnv)
 	ref := env.Spawn()
 	info, err := env.P.Process(ref)
@@ -695,7 +719,7 @@ func processParent(t *testing.T, newEnv func(t *testing.T) Env) {
 	}
 }
 
-func processExited(t *testing.T, newEnv func(t *testing.T) Env) {
+func processExited(t *testing.T, newEnv NewEnv) {
 	env := needSpawn(t, newEnv)
 	needExit(t, env)
 	ref := env.Spawn()
@@ -710,7 +734,7 @@ func processExited(t *testing.T, newEnv func(t *testing.T) Env) {
 	}
 }
 
-func processBadPIDs(t *testing.T, newEnv func(t *testing.T) Env) {
+func processBadPIDs(t *testing.T, newEnv NewEnv) {
 	p := newEnv(t).P
 	for name, ref := range map[string]platform.ProcessRef{
 		"zero":                {},
@@ -729,7 +753,7 @@ func processBadPIDs(t *testing.T, newEnv func(t *testing.T) Env) {
 	}
 }
 
-func processAppFor(t *testing.T, newEnv func(t *testing.T) Env) {
+func processAppFor(t *testing.T, newEnv NewEnv) {
 	env := newEnv(t)
 	if app, ok := env.P.AppFor(nil); ok {
 		t.Errorf("AppFor(nil) = %+v, true", app)
@@ -791,7 +815,7 @@ func processAppFor(t *testing.T, newEnv func(t *testing.T) Env) {
 	}
 }
 
-func processUnknownInputs(t *testing.T, newEnv func(t *testing.T) Env) {
+func processUnknownInputs(t *testing.T, newEnv NewEnv) {
 	p := newEnv(t).P
 	for name, ref := range map[string]platform.ProcessRef{"zero": {}, "absent": {PID: math.MaxInt32, Generation: 1}, "absent pid-only": {PID: math.MaxInt32}} {
 		if r, ok := p.ResponsibleFor(ref); ok {
@@ -810,72 +834,79 @@ func processUnknownInputs(t *testing.T, newEnv func(t *testing.T) Env) {
 
 // ---- events ------------------------------------------------------------------
 
-func events(t *testing.T, newEnv func(t *testing.T) Env) {
-	t.Run("exit-once", func(t *testing.T) {
-		env := needSpawn(t, newEnv)
-		needExit(t, env)
-		ref := env.Spawn()
+func events(t *testing.T, newEnv NewEnv) {
+	group(t, newEnv,
+		subtest{"exit-once", eventExitOnce},
+		subtest{"exit-gone-promptly", eventExitGonePromptly},
+		subtest{"exit-never-existed", eventExitNeverExisted},
+		subtest{"non-blocking", eventNonBlocking},
+	)
+}
+
+func eventExitOnce(t *testing.T, newEnv NewEnv) {
+	env := needSpawn(t, newEnv)
+	needExit(t, env)
+	ref := env.Spawn()
+	fired := make(chan struct{}, 16)
+	env.P.OnProcessExit(ref, func() { fired <- struct{}{} })
+	select {
+	case <-fired:
+		t.Fatalf("exit callback for live %v ran before Exit", ref)
+	case <-time.After(50 * time.Millisecond):
+	}
+	env.Exit(ref)
+	waitFired(t, fired, "exit callback after Exit")
+	notAgain(t, fired, "exit callback")
+}
+
+func eventExitGonePromptly(t *testing.T, newEnv NewEnv) {
+	env := needSpawn(t, newEnv)
+	needExit(t, env)
+	ref := env.Spawn()
+	env.Exit(ref)
+	fired := make(chan struct{}, 16)
+	env.P.OnProcessExit(ref, func() { fired <- struct{}{} })
+	waitFired(t, fired, "exit callback registered on an exited process")
+	notAgain(t, fired, "exit callback")
+}
+
+func eventExitNeverExisted(t *testing.T, newEnv NewEnv) {
+	env := newEnv(t)
+	refs := []platform.ProcessRef{{PID: math.MaxInt32, Generation: 1}}
+	if env.Spawn != nil {
+		live := env.Spawn()
+		refs = append(refs, platform.ProcessRef{PID: live.PID, Generation: live.Generation + 1})
+	}
+	for _, ref := range refs {
 		fired := make(chan struct{}, 16)
 		env.P.OnProcessExit(ref, func() { fired <- struct{}{} })
+		waitFired(t, fired, "exit callback registered on a ref that names no process")
+	}
+}
+
+func eventNonBlocking(t *testing.T, newEnv NewEnv) {
+	p := newEnv(t).P
+	done := make(chan string, 2)
+	go func() {
+		p.OnScreenLock(func() {})
+		done <- "OnScreenLock"
+	}()
+	go func() {
+		p.ShowWarning(platform.Warning{ID: "conformance", Title: "conformance", Lines: []string{"non-modal"}, Count: 1})
+		done <- "ShowWarning"
+	}()
+	for i := 0; i < 2; i++ {
 		select {
-		case <-fired:
-			t.Fatalf("exit callback for live %v ran before Exit", ref)
-		case <-time.After(50 * time.Millisecond):
+		case <-done:
+		case <-time.After(eventWait):
+			t.Fatal("OnScreenLock or ShowWarning did not return")
 		}
-		env.Exit(ref)
-		waitFired(t, fired, "exit callback after Exit")
-		notAgain(t, fired, "exit callback")
-	})
-
-	t.Run("exit-gone-promptly", func(t *testing.T) {
-		env := needSpawn(t, newEnv)
-		needExit(t, env)
-		ref := env.Spawn()
-		env.Exit(ref)
-		fired := make(chan struct{}, 16)
-		env.P.OnProcessExit(ref, func() { fired <- struct{}{} })
-		waitFired(t, fired, "exit callback registered on an exited process")
-		notAgain(t, fired, "exit callback")
-	})
-
-	t.Run("exit-never-existed", func(t *testing.T) {
-		env := newEnv(t)
-		refs := []platform.ProcessRef{{PID: math.MaxInt32, Generation: 1}}
-		if env.Spawn != nil {
-			live := env.Spawn()
-			refs = append(refs, platform.ProcessRef{PID: live.PID, Generation: live.Generation + 1})
-		}
-		for _, ref := range refs {
-			fired := make(chan struct{}, 16)
-			env.P.OnProcessExit(ref, func() { fired <- struct{}{} })
-			waitFired(t, fired, "exit callback registered on a ref that names no process")
-		}
-	})
-
-	t.Run("non-blocking", func(t *testing.T) {
-		p := newEnv(t).P
-		done := make(chan string, 2)
-		go func() {
-			p.OnScreenLock(func() {})
-			done <- "OnScreenLock"
-		}()
-		go func() {
-			p.ShowWarning(platform.Warning{ID: "conformance", Title: "conformance", Lines: []string{"non-modal"}, Count: 1})
-			done <- "ShowWarning"
-		}()
-		for i := 0; i < 2; i++ {
-			select {
-			case <-done:
-			case <-time.After(eventWait):
-				t.Fatal("OnScreenLock or ShowWarning did not return")
-			}
-		}
-	})
+	}
 }
 
 // ---- helpers -----------------------------------------------------------------
 
-func needAnswer(t *testing.T, newEnv func(t *testing.T) Env) Env {
+func needAnswer(t *testing.T, newEnv NewEnv) Env {
 	t.Helper()
 	env := newEnv(t)
 	if env.Answer == nil {
@@ -938,7 +969,7 @@ func notAgain(t *testing.T, ch <-chan struct{}, what string) {
 	}
 }
 
-func needSpawn(t *testing.T, newEnv func(t *testing.T) Env) Env {
+func needSpawn(t *testing.T, newEnv NewEnv) Env {
 	t.Helper()
 	env := newEnv(t)
 	if env.Spawn == nil {
@@ -1093,7 +1124,7 @@ func (r *execRec) none(t *testing.T, what string) {
 	}
 }
 
-func needExecer(t *testing.T, newEnv func(t *testing.T) Env) (Env, Execer) {
+func needExecer(t *testing.T, newEnv NewEnv) (Env, Execer) {
 	t.Helper()
 	env := newEnv(t)
 	if env.Exec == nil || env.Execer == nil {
@@ -1102,19 +1133,21 @@ func needExecer(t *testing.T, newEnv func(t *testing.T) Env) (Env, Execer) {
 	return env, env.Execer(slices.Clone(execEnv))
 }
 
-func execs(t *testing.T, newEnv func(t *testing.T) Env) {
-	t.Run("every-exec", func(t *testing.T) { execEvery(t, newEnv) })
-	t.Run("environment", func(t *testing.T) { execEnvironment(t, newEnv) })
-	t.Run("seen-before-environment", func(t *testing.T) { execSeenBeforeEnvironment(t, newEnv) })
-	t.Run("cancel", func(t *testing.T) { execCancel(t, newEnv) })
-	t.Run("refs", func(t *testing.T) { execRefs(t, newEnv) })
+func execs(t *testing.T, newEnv NewEnv) {
+	group(t, newEnv,
+		subtest{"every-exec", execEvery},
+		subtest{"environment", execEnvironment},
+		subtest{"seen-before-environment", execSeenBeforeEnvironment},
+		subtest{"cancel", execCancel},
+		subtest{"refs", execRefs},
+	)
 }
 
 // Every exec is reported, in order, as read at the exec: the same ref
 // (an exec keeps the instance), the new image's realpath and argv, the
 // folder, and the live code identity, which is the file's CodeHash
 // (the daemon compares the two, secrets design 6.3 step 6).
-func execEvery(t *testing.T, newEnv func(t *testing.T) Env) {
+func execEvery(t *testing.T, newEnv NewEnv) {
 	env, e := needExecer(t, newEnv)
 	w, _ := watchExec(t, env.Exec, e.Ref)
 	for i := 1; i <= 3; i++ {
@@ -1136,7 +1169,7 @@ func execEvery(t *testing.T, newEnv func(t *testing.T) Env) {
 // The startup environment as the last watched exec gave it, exactly;
 // ErrUnreadable before any watched exec and for a hidden image, never
 // a list in its place; ErrNoProcess once the process is gone.
-func execEnvironment(t *testing.T, newEnv func(t *testing.T) Env) {
+func execEnvironment(t *testing.T, newEnv NewEnv) {
 	env, e := needExecer(t, newEnv)
 	x := env.Exec
 	if got, err := x.Environment(e.Ref); !errors.Is(err, platform.ErrUnreadable) {
@@ -1174,7 +1207,7 @@ func execEnvironment(t *testing.T, newEnv func(t *testing.T) Env) {
 // every fn by then: once Environment answers for the first exec, its
 // event is already there (a caller never compares an image's
 // environment without having seen its exec).
-func execSeenBeforeEnvironment(t *testing.T, newEnv func(t *testing.T) Env) {
+func execSeenBeforeEnvironment(t *testing.T, newEnv NewEnv) {
 	env, e := needExecer(t, newEnv)
 	w, _ := watchExec(t, env.Exec, e.Ref)
 	e.Next()
@@ -1200,7 +1233,7 @@ func execSeenBeforeEnvironment(t *testing.T, newEnv func(t *testing.T) Env) {
 // fn is never called after cancel returns, even with an event on its
 // way; another watch of the same process keeps working; after the last
 // cancel the environment is ErrUnreadable (never a stale read).
-func execCancel(t *testing.T, newEnv func(t *testing.T) Env) {
+func execCancel(t *testing.T, newEnv NewEnv) {
 	env, e := needExecer(t, newEnv)
 	var after, late atomic.Int32
 	cancel, err := env.Exec.OnProcessExec(e.Ref, func(platform.ProcessInfo) {
@@ -1232,7 +1265,7 @@ func execCancel(t *testing.T, newEnv func(t *testing.T) Env) {
 // PID-only ref, another generation of the live PID, an absent PID and
 // an exited process (whose PID may be reused) are refused, and their
 // environment is ErrNoProcess.
-func execRefs(t *testing.T, newEnv func(t *testing.T) Env) {
+func execRefs(t *testing.T, newEnv NewEnv) {
 	env, e := needExecer(t, newEnv)
 	bad := map[string]platform.ProcessRef{
 		"zero":         {},
@@ -1264,7 +1297,7 @@ func execRefs(t *testing.T, newEnv func(t *testing.T) Env) {
 
 // ---- mounts (platform.Mounts) ----------------------------------------------
 
-func needMounts(t *testing.T, newEnv func(t *testing.T) Env) Env {
+func needMounts(t *testing.T, newEnv NewEnv) Env {
 	t.Helper()
 	env := newEnv(t)
 	if env.Mounts == nil || env.Mount == nil {
@@ -1283,62 +1316,70 @@ func watchMounts(t *testing.T, m platform.Mounts) (func() bool, func()) {
 	return changed, stop
 }
 
-func mountsGroup(t *testing.T, newEnv func(t *testing.T) Env) {
-	// A volume mounted and unmounted during a watch is seen by every watch
-	// on, and stays seen.
-	t.Run("a mount is seen by every watch and stays seen", func(t *testing.T) {
-		env := needMounts(t, newEnv)
-		a, _ := watchMounts(t, env.Mounts)
-		b, _ := watchMounts(t, env.Mounts)
-		env.Mount(t)
-		if !a() || !b() {
-			t.Fatal("a volume mounted and unmounted during the watch was not seen")
-		}
-		if !a() {
-			t.Fatal("changed forgot the mount on its second call")
-		}
-	})
-	// Nothing but a mount counts: a mount before the watch began, files
-	// written, renamed and removed, a process started and ended. (A volume
-	// the system mounts meanwhile fails this too: run again.)
-	t.Run("nothing else is a mount", func(t *testing.T) {
-		env := needMounts(t, newEnv)
-		env.Mount(t)
-		changed, _ := watchMounts(t, env.Mounts)
-		dir := t.TempDir()
-		p := filepath.Join(dir, "f")
-		if err := os.WriteFile(p, []byte("x"), 0o600); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.Rename(p, p+"2"); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.Mkdir(filepath.Join(dir, "d"), 0o700); err != nil {
-			t.Fatal(err)
-		}
-		os.RemoveAll(dir)
-		if env.Spawn != nil && env.Exit != nil {
-			env.Exit(env.Spawn())
-		}
-		if changed() {
-			t.Fatal("a watch reported a mount although none happened during it")
-		}
-	})
-	// Fail closed: a stopped watch reports a change; stop twice is harmless.
-	t.Run("a stopped watch reports a change", func(t *testing.T) {
-		env := needMounts(t, newEnv)
-		changed, stop := watchMounts(t, env.Mounts)
-		stop()
-		stop()
-		if !changed() {
-			t.Fatal("changed after stop must be true")
-		}
-	})
+func mountsGroup(t *testing.T, newEnv NewEnv) {
+	group(t, newEnv,
+		subtest{"a mount is seen by every watch and stays seen", mountSeen},
+		subtest{"nothing else is a mount", mountNothingElse},
+		subtest{"a stopped watch reports a change", mountStoppedWatch},
+	)
+}
+
+// A volume mounted and unmounted during a watch is seen by every watch
+// on, and stays seen.
+func mountSeen(t *testing.T, newEnv NewEnv) {
+	env := needMounts(t, newEnv)
+	a, _ := watchMounts(t, env.Mounts)
+	b, _ := watchMounts(t, env.Mounts)
+	env.Mount(t)
+	if !a() || !b() {
+		t.Fatal("a volume mounted and unmounted during the watch was not seen")
+	}
+	if !a() {
+		t.Fatal("changed forgot the mount on its second call")
+	}
+}
+
+// Nothing but a mount counts: a mount before the watch began, files
+// written, renamed and removed, a process started and ended. (A volume
+// the system mounts meanwhile fails this too: run again.)
+func mountNothingElse(t *testing.T, newEnv NewEnv) {
+	env := needMounts(t, newEnv)
+	env.Mount(t)
+	changed, _ := watchMounts(t, env.Mounts)
+	dir := t.TempDir()
+	p := filepath.Join(dir, "f")
+	if err := os.WriteFile(p, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(p, p+"2"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(filepath.Join(dir, "d"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	os.RemoveAll(dir)
+	if env.Spawn != nil && env.Exit != nil {
+		env.Exit(env.Spawn())
+	}
+	if changed() {
+		t.Fatal("a watch reported a mount although none happened during it")
+	}
+}
+
+// Fail closed: a stopped watch reports a change; stop twice is harmless.
+func mountStoppedWatch(t *testing.T, newEnv NewEnv) {
+	env := needMounts(t, newEnv)
+	changed, stop := watchMounts(t, env.Mounts)
+	stop()
+	stop()
+	if !changed() {
+		t.Fatal("changed after stop must be true")
+	}
 }
 
 // ---- pipes (platform.Pipes) ------------------------------------------------
 
-func needPipes(t *testing.T, newEnv func(t *testing.T) Env) Env {
+func needPipes(t *testing.T, newEnv NewEnv) Env {
 	t.Helper()
 	env := newEnv(t)
 	if env.Pipes == nil || env.Stdout == nil {
@@ -1364,17 +1405,8 @@ func stdoutCase(t *testing.T, env Env, c StdoutCase) (writer, reader platform.Pr
 	return writer, reader
 }
 
-func pipesGroup(t *testing.T, newEnv func(t *testing.T) Env) {
-	// The one yes: a pipe whose read end the parent holds, asked twice.
-	t.Run("piped", func(t *testing.T) {
-		env := needPipes(t, newEnv)
-		w, r := stdoutCase(t, env, StdoutPiped)
-		for i := range 2 {
-			if ok, err := env.Pipes.StdoutReadBy(w, r); !ok || err != nil {
-				t.Fatalf("StdoutReadBy of a pipe the parent reads (call %d) = %v, %v; want true", i+1, ok, err)
-			}
-		}
-	})
+func pipesGroup(t *testing.T, newEnv NewEnv) {
+	subs := []subtest{{"piped", pipePiped}}
 	// Every other fd 1 is a plain no: the pipe is matched by identity, not
 	// by "fd 1 is some pipe" or "the parent holds some pipe's read end",
 	// a read end someone else holds as well is no pipe to the reader
@@ -1382,49 +1414,66 @@ func pipesGroup(t *testing.T, newEnv func(t *testing.T) Env) {
 	// writer alone, one the reader inherited is no pipe it opened, and a
 	// socket, a terminal or the wrong end is no pipe to it.
 	for _, c := range []StdoutCase{StdoutPipedElsewhere, StdoutSharedReadEnd, StdoutSharedWriteEnd, StdoutInheritedReadEnd, StdoutRelayed, StdoutFile, StdoutTerminal, StdoutSocket, StdoutReadEnd, StdoutClosed} {
-		t.Run(string(c), func(t *testing.T) {
-			env := needPipes(t, newEnv)
-			w, r := stdoutCase(t, env, c)
-			if ok, err := env.Pipes.StdoutReadBy(w, r); ok || err != nil {
-				t.Fatalf("StdoutReadBy with fd 1 %s = %v, %v; want false and no error", c, ok, err)
-			}
-		})
+		subs = append(subs, subtest{string(c), func(t *testing.T, newEnv NewEnv) { pipeNotPiped(t, newEnv, c) }})
 	}
-	// A writer that has exited is ErrNoProcess, never an answer.
-	t.Run("gone", func(t *testing.T) {
-		env := needPipes(t, newEnv)
-		w, r := stdoutCase(t, env, StdoutGone)
-		if ok, err := env.Pipes.StdoutReadBy(w, r); ok || !errors.Is(err, platform.ErrNoProcess) {
-			t.Fatalf("StdoutReadBy of an exited writer = %v, %v; want ErrNoProcess", ok, err)
-		}
-	})
-	// Only the live instances the full refs name are asked about: a stale
-	// generation, a PID-only ref or the zero ref of either side is
-	// ErrNoProcess, and the question is not symmetric.
-	t.Run("refs", func(t *testing.T) {
-		env := needPipes(t, newEnv)
-		w, r := stdoutCase(t, env, StdoutPiped)
-		stale := func(ref platform.ProcessRef) platform.ProcessRef {
-			return platform.ProcessRef{PID: ref.PID, Generation: ref.Generation + 1}
-		}
-		for name, refs := range map[string][2]platform.ProcessRef{
-			"writer's generation tampered": {stale(w), r},
-			"reader's generation tampered": {w, stale(r)},
-			"writer PID-only":              {{PID: w.PID}, r},
-			"reader PID-only":              {w, {PID: r.PID}},
-			"zero writer":                  {{}, r},
-			"zero reader":                  {w, {}},
-		} {
-			if ok, err := env.Pipes.StdoutReadBy(refs[0], refs[1]); ok || !errors.Is(err, platform.ErrNoProcess) {
-				t.Errorf("StdoutReadBy(%s) = %v, %v; want ErrNoProcess", name, ok, err)
-			}
-		}
-		if ok, err := env.Pipes.StdoutReadBy(r, w); ok || err != nil {
-			t.Errorf("StdoutReadBy(reader, writer) = %v, %v; want false and no error", ok, err)
-		}
-		// The refusals left the true answer as it was.
+	group(t, newEnv, append(subs, subtest{"gone", pipeGone}, subtest{"refs", pipeRefs})...)
+}
+
+// The one yes: a pipe whose read end the parent holds, asked twice.
+func pipePiped(t *testing.T, newEnv NewEnv) {
+	env := needPipes(t, newEnv)
+	w, r := stdoutCase(t, env, StdoutPiped)
+	for i := range 2 {
 		if ok, err := env.Pipes.StdoutReadBy(w, r); !ok || err != nil {
-			t.Fatalf("StdoutReadBy after the refusals = %v, %v; want true", ok, err)
+			t.Fatalf("StdoutReadBy of a pipe the parent reads (call %d) = %v, %v; want true", i+1, ok, err)
 		}
-	})
+	}
+}
+
+// pipeNotPiped: with fd 1 as c makes it, the answer is no, with no error.
+func pipeNotPiped(t *testing.T, newEnv NewEnv, c StdoutCase) {
+	env := needPipes(t, newEnv)
+	w, r := stdoutCase(t, env, c)
+	if ok, err := env.Pipes.StdoutReadBy(w, r); ok || err != nil {
+		t.Fatalf("StdoutReadBy with fd 1 %s = %v, %v; want false and no error", c, ok, err)
+	}
+}
+
+// A writer that has exited is ErrNoProcess, never an answer.
+func pipeGone(t *testing.T, newEnv NewEnv) {
+	env := needPipes(t, newEnv)
+	w, r := stdoutCase(t, env, StdoutGone)
+	if ok, err := env.Pipes.StdoutReadBy(w, r); ok || !errors.Is(err, platform.ErrNoProcess) {
+		t.Fatalf("StdoutReadBy of an exited writer = %v, %v; want ErrNoProcess", ok, err)
+	}
+}
+
+// Only the live instances the full refs name are asked about: a stale
+// generation, a PID-only ref or the zero ref of either side is
+// ErrNoProcess, and the question is not symmetric.
+func pipeRefs(t *testing.T, newEnv NewEnv) {
+	env := needPipes(t, newEnv)
+	w, r := stdoutCase(t, env, StdoutPiped)
+	stale := func(ref platform.ProcessRef) platform.ProcessRef {
+		return platform.ProcessRef{PID: ref.PID, Generation: ref.Generation + 1}
+	}
+	for name, refs := range map[string][2]platform.ProcessRef{
+		"writer's generation tampered": {stale(w), r},
+		"reader's generation tampered": {w, stale(r)},
+		"writer PID-only":              {{PID: w.PID}, r},
+		"reader PID-only":              {w, {PID: r.PID}},
+		"zero writer":                  {{}, r},
+		"zero reader":                  {w, {}},
+	} {
+		if ok, err := env.Pipes.StdoutReadBy(refs[0], refs[1]); ok || !errors.Is(err, platform.ErrNoProcess) {
+			t.Errorf("StdoutReadBy(%s) = %v, %v; want ErrNoProcess", name, ok, err)
+		}
+	}
+	if ok, err := env.Pipes.StdoutReadBy(r, w); ok || err != nil {
+		t.Errorf("StdoutReadBy(reader, writer) = %v, %v; want false and no error", ok, err)
+	}
+	// The refusals left the true answer as it was.
+	if ok, err := env.Pipes.StdoutReadBy(w, r); !ok || err != nil {
+		t.Fatalf("StdoutReadBy after the refusals = %v, %v; want true", ok, err)
+	}
 }
