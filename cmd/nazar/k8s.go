@@ -78,7 +78,7 @@ func (a *app) k8sCA(args []string) int {
 			return a.fail(err)
 		}
 		if !plainCertPEM(ca.CertPEM) {
-			return a.fail(control.NewProblem(control.CodeError, "k8s ca show: a malformed certificate came back"))
+			return a.errorf("k8s ca show: a malformed certificate came back")
 		}
 		return a.emit(ca, func() {
 			if microk8s {
@@ -183,7 +183,7 @@ func (a *app) k8sCACreate(args []string) int {
 	}
 	set, err := kubeconfig.Load(kubeconfig.Paths(a.getenv, a.home()))
 	if err != nil {
-		return a.fail(control.NewProblem(control.CodeError, "%v", err))
+		return a.errorf("%v", err)
 	}
 	cur, _ := set.CurrentContext()
 	if !config.ValidK8sContextName(cur) {
@@ -207,13 +207,13 @@ func (a *app) k8sCACreate(args []string) int {
 			return a.usageError("k8s ca create: without a terminal, give the context and the server (nazar k8s ca create <context> <server>); the server's CA is then the one of the kubeconfig cluster entry with exactly that server")
 		}
 		if src, err = set.ClusterByServer(server); err != nil {
-			return a.fail(control.NewProblem(control.CodeError, "%v; run nazar k8s ca create at a terminal and give the server's CA", err))
+			return a.errorf("%v; run nazar k8s ca create at a terminal and give the server's CA", err)
 		}
 		if src == nil {
 			return a.usageError("k8s ca create: no cluster in the kubeconfig has the server %s exactly; run it at a terminal to give the server's CA (on microk8s: %s on the node)", cluster.Display(server), microk8sCA)
 		}
 		if src.CAErr != nil {
-			return a.fail(control.NewProblem(control.CodeError, "%v", src.CAErr))
+			return a.errorf("%v", src.CAErr)
 		}
 		caPEM = src.CAPEM
 	}
@@ -221,7 +221,7 @@ func (a *app) k8sCACreate(args []string) int {
 		return a.usageError("k8s ca create: invalid context name %s (letters, digits, . _ @ -)", cluster.Display(name))
 	}
 	if src != nil && src.Insecure {
-		return a.fail(control.NewProblem(control.CodeError, "cluster %s has insecure-skip-tls-verify: nazar cannot protect a cluster whose server certificate is not checked", cluster.Display(src.Name)))
+		return a.errorf("cluster %s has insecure-skip-tls-verify: nazar cannot protect a cluster whose server certificate is not checked", cluster.Display(src.Name))
 	}
 	norm, err := cluster.NormalizeServer(server)
 	if err != nil {
@@ -229,7 +229,7 @@ func (a *app) k8sCACreate(args []string) int {
 	}
 	caHash, err := cluster.CAHash(caPEM)
 	if err != nil {
-		return a.fail(control.NewProblem(control.CodeError, "the server's CA: %v", err))
+		return a.errorf("the server's CA: %v", err)
 	}
 	caPEM = certsOnly(caPEM) // what was around the PEM blocks stays out of the kubeconfig
 	e := kubeconfig.Entries{Context: name, Server: norm, CAPEM: caPEM}
@@ -238,13 +238,13 @@ func (a *app) k8sCACreate(args []string) int {
 	}
 	self, err := a.selfPath()
 	if err != nil || !filepath.IsAbs(self) || filepath.Clean(self) != self {
-		return a.fail(control.NewProblem(control.CodeError, "k8s ca create: can't tell this nazar's absolute path, which the kubeconfig must name"))
+		return a.errorf("k8s ca create: can't tell this nazar's absolute path, which the kubeconfig must name")
 	}
 	e.Command = self
 	ch, err := set.Add(e)
 	setUp := errors.Is(err, kubeconfig.ErrSetUp)
 	if err != nil && !setUp {
-		return a.fail(control.NewProblem(control.CodeError, "%v", err))
+		return a.errorf("%v", err)
 	}
 	callArgs := map[string]string{"name": name, "server": norm, "caSHA256": caHash, "tlsServerName": e.TLSServerName,
 		"proxyURL": e.ProxyURL}
@@ -254,7 +254,7 @@ func (a *app) k8sCACreate(args []string) int {
 		// Rendered and written to a temp file before the prompt: a
 		// kubeconfig nazar can't write fails before anything is made.
 		if pend, err = kubeconfig.PrepareChange(ch); err != nil {
-			return a.fail(control.NewProblem(control.CodeError, "%v", err))
+			return a.errorf("%v", err)
 		}
 		defer guardTemp(pend)()
 		callArgs["kubeconfig"] = ch.Path
@@ -270,13 +270,13 @@ func (a *app) k8sCACreate(args []string) int {
 	if pend != nil {
 		backup, err := pend.Commit(ch.Original, time.Now())
 		if err != nil {
-			return a.fail(control.NewProblem(control.CodeError, "%s is set up in nazar, but the kubeconfig could not be written: %v; run nazar k8s ca create %s %s again to add its entries",
-				name, err, name, norm))
+			return a.errorf("%s is set up in nazar, but the kubeconfig could not be written: %v; run nazar k8s ca create %s %s again to add its entries",
+				name, err, name, norm)
 		}
 		res.Added, res.Backup = true, backup
 	}
 	if ctx.CA == nil || !plainCertPEM(ctx.CA.CertPEM) || ctx.Identity == nil || !config.ValidK8sSubject(ctx.Identity.User) {
-		return a.fail(control.NewProblem(control.CodeError, "k8s ca create: nazar-agent's reply has no usable CA certificate or identity; nazar k8s list shows the context"))
+		return a.errorf("k8s ca create: nazar-agent's reply has no usable CA certificate or identity; nazar k8s list shows the context")
 	}
 	if *onlyWhenUnlocked && ctx.CA.WhileLocked {
 		return a.fail(a.wrongAccess("the CA of "+name, "nazar k8s forget "+name))

@@ -53,11 +53,11 @@ func (a *app) gitCredential(args []string) int {
 	value, err := base64.StdEncoding.DecodeString(v.ValueBase64)
 	defer clear(value)
 	if err != nil {
-		return a.fail(control.NewProblem(control.CodeError, "%s: a malformed value came back", gitCredentialName))
+		return a.errorf("%s: a malformed value came back", gitCredentialName)
 	}
 	// A newline or NUL would add lines to git's protocol.
 	if bytes.ContainsAny(value, "\n\r\x00") || strings.ContainsAny(v.Username, "\n\r\x00") {
-		return a.fail(control.NewProblem(control.CodeError, "%s: the secret holds a newline or NUL, which git's credential protocol can't carry", gitCredentialName))
+		return a.errorf("%s: the secret holds a newline or NUL, which git's credential protocol can't carry", gitCredentialName)
 	}
 	var out bytes.Buffer
 	if v.Username != "" {
@@ -131,7 +131,7 @@ func (a *app) get(args []string) int {
 	value, err := base64.StdEncoding.DecodeString(v.ValueBase64)
 	defer clear(value)
 	if err != nil {
-		return a.fail(control.NewProblem(control.CodeError, "get: a malformed value came back"))
+		return a.errorf("get: a malformed value came back")
 	}
 	if _, err := fmt.Fprintf(a.stdout, "%s\n", value); err != nil {
 		return control.ExitError

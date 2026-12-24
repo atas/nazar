@@ -662,20 +662,20 @@ var errUINotInstalled = errors.New("no app with bundle id " + uiBundleID)
 // Services knows none, exit 1 with how to install it.
 func (a *app) ui(args []string) int {
 	if a.linux {
-		return a.fail(control.NewProblem(control.CodeError, "ui: %s", uiOnLinux))
+		return a.errorf("ui: %s", uiOnLinux)
 	}
 	if _, err := a.parse(a.flags("ui"), args, 0); err != nil {
 		return a.fail(err)
 	}
 	if a.openUI == nil {
-		return a.fail(control.NewProblem(control.CodeError, "ui: not available in this build"))
+		return a.errorf("ui: not available in this build")
 	}
 	path, err := a.openUI(uiBundleID)
 	if errors.Is(err, errUINotInstalled) {
-		return a.fail(control.NewProblem(control.CodeError, "%s", uiInstallHint))
+		return a.errorf("%s", uiInstallHint)
 	}
 	if err != nil {
-		return a.fail(control.NewProblem(control.CodeError, "opening Nazar UI.app: %v", err))
+		return a.errorf("opening Nazar UI.app: %v", err)
 	}
 	return a.emit(UIOpened{TypeMeta: control.Meta(control.KindUI), App: path, Opened: true}, func() {
 		fmt.Fprintf(a.stdout, "opened %s\n", term(path))

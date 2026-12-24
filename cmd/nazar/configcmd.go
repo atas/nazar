@@ -53,7 +53,7 @@ func (a *app) config(args []string) int {
 // write, so the edit is not lost, and the message names it.
 func (a *app) configEditor() int {
 	if a.stdinTerminal == nil || !a.stdinTerminal() {
-		return a.fail(control.NewProblem(control.CodeError, "config edit needs a terminal for the editor; to change a rule without one, use the rule commands (nazar help)"))
+		return a.errorf("config edit needs a terminal for the editor; to change a rule without one, use the rule commands (nazar help)")
 	}
 	var file control.ConfigFile
 	if err := a.call(control.CmdConfigRead, nil, control.KindConfigFile, &file); err != nil {
@@ -65,7 +65,7 @@ func (a *app) configEditor() int {
 	}
 	f, err := os.CreateTemp(filepath.Clean(dir), "nazar-config-*.yaml")
 	if err != nil {
-		return a.fail(control.NewProblem(control.CodeError, "config edit: %v", err))
+		return a.errorf("config edit: %v", err)
 	}
 	tmp := f.Name()
 	keep := false
@@ -79,18 +79,18 @@ func (a *app) configEditor() int {
 		err = cerr
 	}
 	if err != nil {
-		return a.fail(control.NewProblem(control.CodeError, "config edit: %v", err))
+		return a.errorf("config edit: %v", err)
 	}
 	edit := a.editor
 	if edit == nil {
 		edit = a.runEditor
 	}
 	if err := edit(tmp); err != nil {
-		return a.fail(control.NewProblem(control.CodeError, "config edit: the editor failed, nothing was written: %v", err))
+		return a.errorf("config edit: the editor failed, nothing was written: %v", err)
 	}
 	data, err := readCapped(tmp, control.MaxConfigFileSize)
 	if err != nil {
-		return a.fail(control.NewProblem(control.CodeError, "config edit: nothing was written: %v", err))
+		return a.errorf("config edit: nothing was written: %v", err)
 	}
 	if bytes.Equal(data, file.Data) {
 		fmt.Fprintln(a.stderr, "nazar: no change; nothing was written")
@@ -213,7 +213,7 @@ func (a *app) configCheck() int {
 		res.Valid = true
 		res.Problems = append(res.Problems, control.ConfigProblem{Severity: string(config.SevWarning), Message: "no config file; every key is blocked"})
 	case err != nil:
-		return a.fail(control.NewProblem(control.CodeError, "reading %s: %v", path, err))
+		return a.errorf("reading %s: %v", path, err)
 	default:
 		// On Linux the file is judged as nazar-agent there judges it:
 		// signed: and app: with team: are refused, since nothing can match

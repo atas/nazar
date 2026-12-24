@@ -49,7 +49,7 @@ func (a *app) runSecret(args []string) int {
 	if a.resetForExec == nil {
 		// Before the agent is asked: a prompt for a run that can't happen
 		// would be one for nothing.
-		return a.fail(control.NewProblem(control.CodeError, "run: not available in this build yet"))
+		return a.errorf("run: not available in this build yet")
 	}
 	plan, err := a.requestRun(name.value, argv)
 	if err != nil {

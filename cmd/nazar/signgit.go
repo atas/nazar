@@ -30,7 +30,7 @@ func (a *app) signGit(args []string) int {
 		}
 	}
 	err := a.exec(sshKeygen, append([]string{"ssh-keygen"}, args...), env)
-	return a.fail(control.NewProblem(control.CodeError, "could not run %s: %v", sshKeygen, err))
+	return a.errorf("could not run %s: %v", sshKeygen, err)
 }
 
 // agentSocket is $NAZAR_AGENT_SOCK, else the agent socket the running

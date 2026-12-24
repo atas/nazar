@@ -190,7 +190,7 @@ func (a *app) log(args []string) int {
 			err = a.readAuditLog(a.system().AuditLog(), time.Now().Add(-d), entry)
 		}
 		if err != nil {
-			return a.fail(control.NewProblem(control.CodeError, "reading the audit log: %v", err))
+			return a.errorf("reading the audit log: %v", err)
 		}
 		return finish()
 	}
@@ -205,7 +205,7 @@ func (a *app) log(args []string) int {
 		err = errors.New("empty LC_UUID")
 	}
 	if err != nil {
-		return a.fail(control.NewProblem(control.CodeError, "reading the identity of %s: %v", loc.MainExe, err))
+		return a.errorf("reading the identity of %s: %v", loc.MainExe, err)
 	}
 	sender := trustedSender{UUID: uuid, Path: loc.MainExe}
 	var logArgs []string
@@ -232,7 +232,7 @@ func (a *app) log(args []string) int {
 		entry(e.EventMessage, t, stamp)
 	})
 	if err != nil {
-		return a.fail(control.NewProblem(control.CodeError, "reading the macOS log: %v", err))
+		return a.errorf("reading the macOS log: %v", err)
 	}
 	return finish()
 }

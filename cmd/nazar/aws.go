@@ -64,7 +64,7 @@ func (a *app) awsCA(args []string) int {
 			return a.fail(err)
 		}
 		if !plainCertPEM(ca.CertPEM) {
-			return a.fail(control.NewProblem(control.CodeError, "aws ca show: a malformed certificate came back"))
+			return a.errorf("aws ca show: a malformed certificate came back")
 		}
 		return a.emit(ca, func() { fmt.Fprint(a.stdout, ca.CertPEM) })
 	}
@@ -100,14 +100,14 @@ func (a *app) awsCACreate(args []string) int {
 		self, err = a.selfPath()
 	}
 	if err != nil || !processPathRE.MatchString(self) || strings.Contains(self, "//") || strings.Contains(self, "/./") || strings.Contains(self, "/../") {
-		return a.fail(control.NewProblem(control.CodeError, "aws ca create: can't tell this nazar's absolute path, or it has a character credential_process does not take (letters, digits, - _ . / and spaces)"))
+		return a.errorf("aws ca create: can't tell this nazar's absolute path, or it has a character credential_process does not take (letters, digits, - _ . / and spaces)")
 	}
 	var e control.AWSEntry
 	if err := a.call(control.CmdAWSCACreate, withOnlyWhenUnlocked(map[string]string{"name": name}, *onlyWhenUnlocked), control.KindAWSEntry, &e); err != nil {
 		return a.fail(err)
 	}
 	if e.CA == nil || !plainCertPEM(e.CA.CertPEM) || e.Identity == nil || !config.ValidAWSUser(e.Identity.User) || e.Name != name {
-		return a.fail(control.NewProblem(control.CodeError, "aws ca create: nazar-agent's reply has no usable CA certificate or identity; nazar aws list shows the entry"))
+		return a.errorf("aws ca create: nazar-agent's reply has no usable CA certificate or identity; nazar aws list shows the entry")
 	}
 	if *onlyWhenUnlocked && e.CA.WhileLocked {
 		return a.fail(a.wrongAccess("the CA of "+name, "nazar aws forget "+name))

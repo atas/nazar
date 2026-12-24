@@ -411,13 +411,18 @@ func (a *app) completion(args []string) int {
 		return a.usageError("completion: unknown shell %q (bash, zsh or fish)", args[0])
 	}
 	if err != nil {
-		return a.fail(control.NewProblem(control.CodeError, "completion: %v", err))
+		return a.errorf("completion: %v", err)
 	}
 	return control.ExitOK
 }
 
 func (a *app) usageError(format string, args ...any) int {
 	return a.fail(control.NewProblem(control.CodeUsage, format, args...))
+}
+
+// errorf is usageError's twin for an ordinary error (exit 1).
+func (a *app) errorf(format string, args ...any) int {
+	return a.fail(control.NewProblem(control.CodeError, format, args...))
 }
 
 // fail prints a problem (one JSON object on stdout with --json, text on

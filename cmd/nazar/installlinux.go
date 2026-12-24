@@ -378,17 +378,17 @@ func (a *app) installLinux(args []string) int {
 		return a.installSystem()
 	}
 	if a.systemctl == nil || a.euid == nil || a.executable == nil {
-		return a.fail(control.NewProblem(control.CodeError, "install: not available in this build"))
+		return a.errorf("install: not available in this build")
 	}
 	if a.euid() == 0 {
-		return a.fail(control.NewProblem(control.CodeError, "install: run it as yourself, not as root; only install --system takes sudo"))
+		return a.errorf("install: run it as yourself, not as root; only install --system takes sudo")
 	}
 	if !filepath.IsAbs(a.home()) {
-		return a.fail(control.NewProblem(control.CodeError, "install: $HOME must be an absolute path"))
+		return a.errorf("install: $HOME must be an absolute path")
 	}
 	cli, err := a.executable()
 	if err != nil {
-		return a.fail(control.NewProblem(control.CodeError, "install: can't tell where this nazar runs from: %v", err))
+		return a.errorf("install: can't tell where this nazar runs from: %v", err)
 	}
 	// The machine's part: the record names the CLI the agent accepts. One
 	// that is missing or names another CLI means install --system has not
@@ -397,19 +397,19 @@ func (a *app) installLinux(args []string) int {
 	rec, err := peertrust.Read(a.recordDir())
 	switch {
 	case errors.Is(err, peertrust.ErrNotInstalled):
-		return a.fail(control.NewProblem(control.CodeError, "install: nazar is not installed on this machine yet; run: sudo %s install --system", cli))
+		return a.errorf("install: nazar is not installed on this machine yet; run: sudo %s install --system", cli)
 	case err != nil:
-		return a.fail(control.NewProblem(control.CodeError, "install: %v; run: sudo %s install --system", err, cli))
+		return a.errorf("install: %v; run: sudo %s install --system", err, cli)
 	}
 	hash, err := peertrust.HashFile(cli)
 	if err != nil {
 		return a.fail(err)
 	}
 	if hash != rec.CLI.SHA256 {
-		return a.fail(control.NewProblem(control.CodeError, "install: the nazar installed on this machine is not this one (an upgrade?); run: sudo %s install --system", cli))
+		return a.errorf("install: the nazar installed on this machine is not this one (an upgrade?); run: sudo %s install --system", cli)
 	}
 	if fi, err := os.Stat(filepath.Dir(sys.ConfigFile())); err != nil || !fi.IsDir() {
-		return a.fail(control.NewProblem(control.CodeError, "install: nazar is not set up for you on this machine yet; run: sudo %s install --system", cli))
+		return a.errorf("install: nazar is not set up for you on this machine yet; run: sudo %s install --system", cli)
 	}
 	target := filepath.Join(sys.Lib, cliExeName)
 	var links []string
@@ -422,12 +422,12 @@ func (a *app) installLinux(args []string) int {
 	moved := ""
 	if fi, err := os.Lstat(root); err == nil {
 		if !fi.IsDir() {
-			return a.fail(control.NewProblem(control.CodeError, "install: %s is not a folder; move it away", root))
+			return a.errorf("install: %s is not a folder; move it away", root)
 		}
 		if oldRoot(root) {
 			moved = root + ".v1"
 			if _, err := os.Lstat(moved); !errors.Is(err, fs.ErrNotExist) {
-				return a.fail(control.NewProblem(control.CodeError, "install: %s is the old install's folder and %s exists already; move one of them away", root, moved))
+				return a.errorf("install: %s is the old install's folder and %s exists already; move one of them away", root, moved)
 			}
 		}
 	} else if !errors.Is(err, fs.ErrNotExist) {
@@ -439,7 +439,7 @@ func (a *app) installLinux(args []string) int {
 	oldUnit := a.oldUnitFile()
 	_, statErr := os.Lstat(oldUnit)
 	if err := a.systemctl("disable", "--now", oldAgentService); err != nil && statErr == nil {
-		return a.fail(control.NewProblem(control.CodeError, "install: can't stop the old %s, so nothing was changed: %v", oldAgentService, err))
+		return a.errorf("install: can't stop the old %s, so nothing was changed: %v", oldAgentService, err)
 	}
 	for _, p := range []string{oldUnit, a.oldAutostartFile()} {
 		if err := os.Remove(p); err != nil && !errors.Is(err, fs.ErrNotExist) {
@@ -467,7 +467,7 @@ func (a *app) installLinux(args []string) int {
 			}
 		}
 		if err := os.Symlink(to, l); err != nil {
-			return a.fail(control.NewProblem(control.CodeError, "install: %v; only links are replaced in %s", err, root))
+			return a.errorf("install: %v; only links are replaced in %s", err, root)
 		}
 	}
 	if len(links) > 0 {
@@ -480,12 +480,12 @@ func (a *app) installLinux(args []string) int {
 	}
 	for _, call := range [][]string{{"daemon-reload"}, {"start", sessionService}} {
 		if err := a.systemctl(call...); err != nil {
-			return a.fail(control.NewProblem(control.CodeError, "install: the links are made but %s is not started: %v", sessionService, err))
+			return a.errorf("install: the links are made but %s is not started: %v", sessionService, err)
 		}
 	}
 	agent := agentInstance(a.selfUID())
 	if err := a.waitForAgent(); err != nil {
-		return a.fail(control.NewProblem(control.CodeError, "install: nazar-agent did not answer in %v: %v; see its log: journalctl -u %s", agentAnswerWait, err, agent))
+		return a.errorf("install: nazar-agent did not answer in %v: %v; see its log: journalctl -u %s", agentAnswerWait, err, agent)
 	}
 	out := LinuxInstallation{TypeMeta: control.Meta("Installation"), Unit: sessionService, Agent: agent, Root: root, Links: links, Moved: moved}
 	if out.Links == nil {
@@ -572,17 +572,17 @@ func (a *app) uninstallLinux(args []string) int {
 		return a.uninstallSystem()
 	}
 	if a.systemctl == nil || a.euid == nil {
-		return a.fail(control.NewProblem(control.CodeError, "uninstall: not available in this build"))
+		return a.errorf("uninstall: not available in this build")
 	}
 	if a.euid() == 0 {
-		return a.fail(control.NewProblem(control.CodeError, "uninstall: run it as yourself, not as root; only uninstall --system takes sudo"))
+		return a.errorf("uninstall: run it as yourself, not as root; only uninstall --system takes sudo")
 	}
 	if !filepath.IsAbs(a.home()) {
-		return a.fail(control.NewProblem(control.CodeError, "uninstall: $HOME must be an absolute path"))
+		return a.errorf("uninstall: $HOME must be an absolute path")
 	}
 	_, statErr := os.Lstat(a.rooted(sessionUnitFile))
 	if err := a.systemctl("stop", sessionService); err != nil && statErr == nil {
-		return a.fail(control.NewProblem(control.CodeError, "uninstall: can't stop %s, so nothing was removed: %v", sessionService, err))
+		return a.errorf("uninstall: can't stop %s, so nothing was removed: %v", sessionService, err)
 	}
 	root := layout.Root(a.home())
 	for _, n := range homeLinks {
@@ -824,14 +824,14 @@ func (a *app) stateUIDs() []int {
 // person is ever added to a group.
 func (a *app) installSystem() int {
 	if a.sysCommand == nil || a.euid == nil || a.executable == nil || a.sysSystemctl == nil || a.chown == nil || a.getent == nil || a.oldAgentAnswers == nil {
-		return a.fail(control.NewProblem(control.CodeError, "install: not available in this build"))
+		return a.errorf("install: not available in this build")
 	}
 	fail := func(err error) int {
 		var p *control.Problem
 		if errors.As(err, &p) {
 			return a.fail(err)
 		}
-		return a.fail(control.NewProblem(control.CodeError, "install --system: %v", err))
+		return a.errorf("install --system: %v", err)
 	}
 	who, err := a.sudoUser()
 	if err != nil {
@@ -1325,16 +1325,16 @@ func (a *app) migrateOld(p *migrationPlan, who, nazar account, state *os.File) (
 // still running, so nothing is removed then.
 func (a *app) uninstallSystem() int {
 	if a.euid == nil || a.sysSystemctl == nil {
-		return a.fail(control.NewProblem(control.CodeError, "uninstall: not available in this build"))
+		return a.errorf("uninstall: not available in this build")
 	}
 	if a.euid() != 0 {
-		return a.fail(control.NewProblem(control.CodeError, "uninstall --system: run it with sudo"))
+		return a.errorf("uninstall --system: run it with sudo")
 	}
 	unitFile := a.rooted(agentUnitFile)
 	_, statErr := os.Lstat(unitFile)
 	for _, uid := range a.stateUIDs() {
 		if err := a.sysSystemctl("disable", "--now", agentInstance(uid)); err != nil && statErr == nil {
-			return a.fail(control.NewProblem(control.CodeError, "uninstall --system: can't stop %s, so nothing was removed: %v", agentInstance(uid), err))
+			return a.errorf("uninstall --system: can't stop %s, so nothing was removed: %v", agentInstance(uid), err)
 		}
 	}
 	lib := a.rooted(layout.SystemLib)
@@ -1349,7 +1349,7 @@ func (a *app) uninstallSystem() int {
 		return a.fail(err)
 	}
 	if err := a.sysSystemctl("daemon-reload"); err != nil {
-		return a.fail(control.NewProblem(control.CodeError, "uninstall --system: the files are removed, but: %v", err))
+		return a.errorf("uninstall --system: the files are removed, but: %v", err)
 	}
 	kept := []string{a.rooted(stateRoot) + " (every user's keys, secrets and config)", "the " + agentUser + " user and group", "the tss group"}
 	out := SystemInstallation{TypeMeta: control.Meta("SystemInstallation"), Lib: lib, Files: files, Links: links, Kept: kept, Uninstalled: true}

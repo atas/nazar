@@ -117,8 +117,8 @@ func (a *app) sshKeyCreate(args []string) int {
 		if a.linux {
 			protection = "a prompt on every use"
 		}
-		return a.fail(control.NewProblem(control.CodeError, "SSH key %s was created without %s, though --always-ask asked for it (is nazar-agent older than this nazar?); "+
-			"don't use it: nazar ssh-key delete %s", name, protection, name))
+		return a.errorf("SSH key %s was created without %s, though --always-ask asked for it (is nazar-agent older than this nazar?); "+
+			"don't use it: nazar ssh-key delete %s", name, protection, name)
 	}
 	if *onlyWhenUnlocked && k.WhileLocked {
 		return a.fail(a.wrongAccess("SSH key "+name, "nazar ssh-key delete "+name))

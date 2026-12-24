@@ -182,10 +182,10 @@ func (a *app) install(args []string) int {
 		}
 	}
 	if loc.Bundle == "" {
-		return a.fail(control.NewProblem(control.CodeError, "run install from the CLI inside nazar-agent.app: /path/to/nazar-agent.app/Contents/MacOS/nazar install"))
+		return a.errorf("run install from the CLI inside nazar-agent.app: /path/to/nazar-agent.app/Contents/MacOS/nazar install")
 	}
 	if !plistSafe(loc.MainExe) {
-		return a.fail(control.NewProblem(control.CodeError, "the path %q cannot be written into a LaunchAgent plist; move nazar-agent.app to a plain path", loc.MainExe))
+		return a.errorf("the path %q cannot be written into a LaunchAgent plist; move nazar-agent.app to a plain path", loc.MainExe)
 	}
 	var links []string
 	if !noLinks {
@@ -227,7 +227,7 @@ func (a *app) install(args []string) int {
 		return a.fail(err)
 	}
 	if err := a.restartAgent(domain, plist); err != nil {
-		return a.fail(control.NewProblem(control.CodeError, "LaunchAgent written to %s but not started: %v", plist, err))
+		return a.errorf("LaunchAgent written to %s but not started: %v", plist, err)
 	}
 	if mig != nil && mig.Label == "" && len(mig.Links) == 0 {
 		mig = nil
