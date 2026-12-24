@@ -10,7 +10,7 @@ import (
 	"time"
 
 	"github.com/atas/nazar/core/atomicfile"
-	"github.com/atas/nazar/core/k8s/cluster"
+	"github.com/atas/nazar/core/display"
 )
 
 // Pending is an edited kubeconfig waiting in its temp file (k8s design
@@ -39,17 +39,17 @@ func PrepareChange(ch *Change) (*Pending, error) {
 // it into place, and fails if anything is at target by then.
 func prepareNew(target string, data []byte) (*Pending, error) {
 	if !filepath.IsAbs(target) {
-		return nil, fmt.Errorf("%s is not an absolute path", cluster.Display(target))
+		return nil, fmt.Errorf("%s is not an absolute path", display.Quote(target))
 	}
 	if _, err := os.Lstat(target); !errors.Is(err, os.ErrNotExist) {
-		return nil, fmt.Errorf("%s appeared while nazar read the kubeconfig (or is a link to nothing); run the command again", cluster.Display(target))
+		return nil, fmt.Errorf("%s appeared while nazar read the kubeconfig (or is a link to nothing); run the command again", display.Quote(target))
 	}
 	if err := os.MkdirAll(filepath.Dir(target), 0o700); err != nil {
-		return nil, fmt.Errorf("%s can't be created: %v", cluster.Display(target), errors.Unwrap(err))
+		return nil, fmt.Errorf("%s can't be created: %v", display.Quote(target), errors.Unwrap(err))
 	}
 	tmp, err := tempBeside(target, data)
 	if err != nil {
-		return nil, fmt.Errorf("%s can't be created: %v", cluster.Display(target), errors.Unwrap(err))
+		return nil, fmt.Errorf("%s can't be created: %v", display.Quote(target), errors.Unwrap(err))
 	}
 	return &Pending{named: target, target: target, tmp: tmp, mode: 0o600, create: true}, nil
 }
@@ -79,11 +79,11 @@ func Prepare(target string, data []byte) (*Pending, error) {
 		return nil, err
 	}
 	if !fi.Mode().IsRegular() {
-		return nil, fmt.Errorf("%s is not a regular file", cluster.Display(real))
+		return nil, fmt.Errorf("%s is not a regular file", display.Quote(real))
 	}
 	tmp, err := tempBeside(real, data)
 	if err != nil {
-		return nil, fmt.Errorf("%s can't be rewritten: %v", cluster.Display(real), errors.Unwrap(err))
+		return nil, fmt.Errorf("%s can't be rewritten: %v", display.Quote(real), errors.Unwrap(err))
 	}
 	return &Pending{named: target, target: real, tmp: tmp, mode: fi.Mode().Perm()}, nil
 }
@@ -176,7 +176,7 @@ func (p *Pending) Commit(original []byte, now time.Time) (string, error) {
 	}
 	cur, err := readFile(p.target)
 	if err != nil || !bytes.Equal(cur, original) {
-		return "", fmt.Errorf("%s changed after nazar read it; run the command again", cluster.Display(p.target))
+		return "", fmt.Errorf("%s changed after nazar read it; run the command again", display.Quote(p.target))
 	}
 	backup, err := p.writeBackup(original, now)
 	if err != nil {
@@ -195,9 +195,9 @@ func (p *Pending) lock() (unlock func(), err error) {
 	lf, err := os.OpenFile(lock, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 	if err != nil {
 		if errors.Is(err, os.ErrExist) {
-			return nil, fmt.Errorf("%s is locked by another program (%s exists); run the command again once it is done", cluster.Display(p.named), cluster.Display(lock))
+			return nil, fmt.Errorf("%s is locked by another program (%s exists); run the command again once it is done", display.Quote(p.named), display.Quote(lock))
 		}
-		return nil, fmt.Errorf("the lock of %s can't be taken: %v", cluster.Display(p.named), errors.Unwrap(err))
+		return nil, fmt.Errorf("the lock of %s can't be taken: %v", display.Quote(p.named), errors.Unwrap(err))
 	}
 	lf.Close()
 	return func() { os.Remove(lock) }, nil
@@ -207,7 +207,7 @@ func (p *Pending) lock() (unlock func(), err error) {
 // put there meanwhile is left alone.
 func (p *Pending) commitNew() error {
 	if err := os.Link(p.tmp, p.target); err != nil {
-		return fmt.Errorf("%s could not be created (%v); run the command again", cluster.Display(p.target), errors.Unwrap(err))
+		return fmt.Errorf("%s could not be created (%v); run the command again", display.Quote(p.target), errors.Unwrap(err))
 	}
 	syncDir(filepath.Dir(p.target))
 	return nil
@@ -225,10 +225,10 @@ func (p *Pending) writeBackup(original []byte, now time.Time) (string, error) {
 		case err == nil:
 			return name, nil
 		case !errors.Is(err, os.ErrExist):
-			return "", fmt.Errorf("the backup of %s can't be written: %v", cluster.Display(p.target), err)
+			return "", fmt.Errorf("the backup of %s can't be written: %v", display.Quote(p.target), err)
 		}
 	}
-	return "", fmt.Errorf("no free backup name beside %s", cluster.Display(p.target))
+	return "", fmt.Errorf("no free backup name beside %s", display.Quote(p.target))
 }
 
 // replace gives the temp file its mode and renames it over the target.

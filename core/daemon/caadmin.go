@@ -16,8 +16,8 @@ import (
 	"github.com/atas/nazar/core/certs"
 	"github.com/atas/nazar/core/config"
 	"github.com/atas/nazar/core/control"
+	"github.com/atas/nazar/core/display"
 	"github.com/atas/nazar/core/k8s"
-	"github.com/atas/nazar/core/k8s/cluster"
 	"github.com/atas/nazar/core/platform"
 )
 
@@ -37,7 +37,6 @@ type caKind struct {
 	entry                                 func(name string) config.Entry // its entry in config.yaml
 	names                                 func(*config.Config) []string  // the configured entries
 	remove                                func(data []byte, name string) ([]byte, error)
-	display                               func(string) string // a name from a request, for a message
 
 	noun    string // "context", "entry"
 	called  string // how messages name one: "context", "aws entry"
@@ -68,8 +67,7 @@ var k8sKind = &caKind{
 	cli: "k8s", store: func(d *Daemon) *certs.Store { return d.k8sCA },
 	errNotFound: k8s.ErrNotFound, errBroken: k8s.ErrBroken, errUnreadable: k8s.ErrUnreadable,
 	objKind: control.KindK8sCA, entry: config.K8sEntry, names: (*config.Config).K8sNames, remove: config.RemoveK8sContext,
-	display: cluster.Display,
-	noun:    "context", called: "context", aCalled: "a context", title: "Kubernetes context",
+	noun: "context", called: "context", aCalled: "a context", title: "Kubernetes context",
 	finish:  " to finish its setup",
 	outlive: "Certificates it minted", noCA: "so kubectl gets nothing for it",
 	credOp: opK8sCredential,
@@ -78,7 +76,7 @@ var k8sKind = &caKind{
 }
 
 var awsKind = &caKind{
-	item: itemKind{prefix: aws.VaultPrefix, noun: "CA", valid: config.ValidAWSName, quote: awsDisplay,
+	item: itemKind{prefix: aws.VaultPrefix, noun: "CA", valid: config.ValidAWSName, quote: display.Quote,
 		logAs: "aws", list: func(d *Daemon) ([]vaultItem, error) { return caItems(d.awsCA.List()) }, ownReason: true,
 		checkRest: awsCACheckRest,
 		steps: func(name string) string {
@@ -92,8 +90,7 @@ var awsKind = &caKind{
 	cli: "aws", store: func(d *Daemon) *certs.Store { return d.awsCA },
 	errNotFound: aws.ErrNotFound, errBroken: aws.ErrBroken, errUnreadable: aws.ErrUnreadable,
 	objKind: control.KindAWSCA, entry: config.AWSRef, names: (*config.Config).AWSNames, remove: config.RemoveAWSEntry,
-	display: awsDisplay,
-	noun:    "entry", called: "aws entry", aCalled: "an aws entry", title: "AWS entry",
+	noun: "entry", called: "aws entry", aCalled: "an aws entry", title: "AWS entry",
 	outlive: "Sessions it gave", noCA: "so it gets no credential",
 	credOp: opAWSCredential,
 	stdout: stdoutWords{refused: errAWSStdout, cantCheck: "this system can't check where the credential's output goes",

@@ -20,6 +20,7 @@ import (
 
 	"github.com/atas/nazar/core/config"
 	"github.com/atas/nazar/core/control"
+	"github.com/atas/nazar/core/display"
 	"github.com/atas/nazar/core/k8s/cluster"
 	"github.com/atas/nazar/core/k8s/kubeconfig"
 	"github.com/atas/nazar/core/layout"
@@ -286,7 +287,7 @@ func setupFromArgs(set *kubeconfig.Set, pos []string) (setupAnswer, error) {
 		return ans, control.NewProblem(control.CodeError, "%v; run nazar k8s ca create at a terminal and give the server's CA", err)
 	}
 	if src == nil {
-		return ans, control.NewProblem(control.CodeUsage, "k8s ca create: no cluster in the kubeconfig has the server %s exactly; run it at a terminal to give the server's CA (on microk8s: %s on the node)", cluster.Display(ans.server), microk8sCA)
+		return ans, control.NewProblem(control.CodeUsage, "k8s ca create: no cluster in the kubeconfig has the server %s exactly; run it at a terminal to give the server's CA (on microk8s: %s on the node)", display.Quote(ans.server), microk8sCA)
 	}
 	if src.CAErr != nil {
 		return ans, control.NewProblem(control.CodeError, "%v", src.CAErr)
@@ -300,10 +301,10 @@ func setupFromArgs(set *kubeconfig.Set, pos []string) (setupAnswer, error) {
 // CLI as the exec command) and the hash of the CA.
 func (a *app) setupEntries(ans setupAnswer) (e kubeconfig.Entries, caHash string, err error) {
 	if !config.ValidK8sContextName(ans.name) {
-		return e, "", control.NewProblem(control.CodeUsage, "k8s ca create: invalid context name %s (letters, digits, . _ @ -)", cluster.Display(ans.name))
+		return e, "", control.NewProblem(control.CodeUsage, "k8s ca create: invalid context name %s (letters, digits, . _ @ -)", display.Quote(ans.name))
 	}
 	if ans.src != nil && ans.src.Insecure {
-		return e, "", control.NewProblem(control.CodeError, "cluster %s has insecure-skip-tls-verify: nazar cannot protect a cluster whose server certificate is not checked", cluster.Display(ans.src.Name))
+		return e, "", control.NewProblem(control.CodeError, "cluster %s has insecure-skip-tls-verify: nazar cannot protect a cluster whose server certificate is not checked", display.Quote(ans.src.Name))
 	}
 	norm, err := cluster.NormalizeServer(ans.server)
 	if err != nil {
@@ -385,7 +386,7 @@ func (a *app) askSetup(set *kubeconfig.Set, cur, name, server string) (ans setup
 	}
 	// A bad answer stops here, before the CA is asked for.
 	if !config.ValidK8sContextName(ans.name) {
-		return ans, control.NewProblem(control.CodeUsage, "k8s ca create: invalid context name %s (letters, digits, . _ @ -)", cluster.Display(ans.name))
+		return ans, control.NewProblem(control.CodeUsage, "k8s ca create: invalid context name %s (letters, digits, . _ @ -)", display.Quote(ans.name))
 	}
 	if _, err := cluster.NormalizeServer(ans.server); err != nil {
 		return ans, control.NewProblem(control.CodeUsage, "k8s ca create: %v", err)
@@ -466,11 +467,11 @@ func (a *app) askServerCA(in *bufio.Reader, w io.Writer, set *kubeconfig.Set, cu
 	p := layout.Untilde(a.home(), ans)
 	data, err := readBounded(p, maxCAFile)
 	if err != nil {
-		return nil, nil, control.NewProblem(control.CodeError, "the CA file %s: %v", cluster.Display(p), err)
+		return nil, nil, control.NewProblem(control.CodeError, "the CA file %s: %v", display.Quote(p), err)
 	}
 	fps := fingerprints(data)
 	if _, err := cluster.CAHash(data); err != nil || len(fps) == 0 {
-		return nil, nil, control.NewProblem(control.CodeError, "the CA file %s holds no plain PEM certificate", cluster.Display(p))
+		return nil, nil, control.NewProblem(control.CodeError, "the CA file %s holds no plain PEM certificate", display.Quote(p))
 	}
 	fmt.Fprintf(w, "  %s: %s\n", term(p), strings.Join(fps, ", "))
 	return src, data, nil

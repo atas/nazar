@@ -8,6 +8,7 @@ import (
 	"github.com/atas/nazar/core/caller"
 	"github.com/atas/nazar/core/config"
 	"github.com/atas/nazar/core/control"
+	"github.com/atas/nazar/core/display"
 	"github.com/atas/nazar/core/k8s/cluster"
 	"github.com/atas/nazar/core/platform"
 )
@@ -32,7 +33,7 @@ func (d *Daemon) k8sSetupSpec(args map[string]string) (config.K8sContextSpec, er
 	s := config.K8sContextSpec{Name: args["name"],
 		Cluster: cluster.Pin{Server: args["server"], CASHA256: args["caSHA256"], TLSServerName: args["tlsServerName"], ProxyURL: args["proxyURL"]}}
 	if !config.ValidK8sContextName(s.Name) {
-		return config.K8sContextSpec{}, control.NewProblem(control.CodeUsage, "invalid context name %s (letters, digits, . _ @ -)", cluster.Display(s.Name))
+		return config.K8sContextSpec{}, control.NewProblem(control.CodeUsage, "invalid context name %s (letters, digits, . _ @ -)", display.Quote(s.Name))
 	}
 	if norm, err := cluster.NormalizeServer(s.Cluster.Server); err != nil || norm != s.Cluster.Server {
 		return bad("cluster server")
@@ -47,7 +48,7 @@ func (d *Daemon) k8sSetupSpec(args map[string]string) (config.K8sContextSpec, er
 	s.Identity = config.K8sIdentity{User: host.User + "-nazar"}
 	if !config.ValidK8sSubject(s.Identity.User) {
 		return config.K8sContextSpec{}, control.NewProblem(control.CodeError, "your user name %s can't make a Kubernetes user name (%s: letters, digits and . _ @ : + = / -)",
-			cluster.Display(host.User), cluster.Display(s.Identity.User))
+			display.Quote(host.User), display.Quote(s.Identity.User))
 	}
 	if _, err := config.AddK8sContext(nil, s); err != nil {
 		return bad("cluster")
@@ -106,7 +107,7 @@ func (d *Daemon) k8sCACreate(args map[string]string, peer *caller.Chain, out con
 			}
 			lines = append(lines, diff...)
 			if kc := args["kubeconfig"]; kc != "" {
-				lines = append(lines, "then the CLI adds the context "+name+" and its cluster and user "+"nazar-"+name+" to "+cluster.Display(kc)+"; nothing there is changed")
+				lines = append(lines, "then the CLI adds the context "+name+" and its cluster and user "+"nazar-"+name+" to "+display.Quote(kc)+"; nothing there is changed")
 			}
 			return lines
 		},
@@ -179,14 +180,14 @@ func (d *Daemon) k8sList(out control.Emitter) error {
 func (d *Daemon) k8sForget(args map[string]string, peer *caller.Chain, out control.Emitter) error {
 	name, kc := args["name"], args["kubeconfig"]
 	if !config.ValidK8sContextName(name) {
-		return control.NewProblem(control.CodeUsage, "invalid context name %s", cluster.Display(name))
+		return control.NewProblem(control.CodeUsage, "invalid context name %s", display.Quote(name))
 	}
 	if kc != "" && (!filepath.IsAbs(kc) || filepath.Clean(kc) != kc) {
 		return control.NewProblem(control.CodeUsage, "k8s forget: invalid kubeconfig path")
 	}
 	last := "The kubeconfig is not touched."
 	if kc != "" {
-		last = "Then the CLI removes nazar's entries for " + name + " from " + cluster.Display(kc) + "; nothing else there is changed."
+		last = "Then the CLI removes nazar's entries for " + name + " from " + display.Quote(kc) + "; nothing else there is changed."
 	}
 	return d.forgetCA(k8sKind, name, last, func() any { return d.k8sObj(name, d.stager.Active()) }, peer, out)
 }

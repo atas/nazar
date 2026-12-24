@@ -165,7 +165,4 @@ func TestMismatchTextIsQuotedAndShort(t *testing.T) {
 	if !strings.Contains(msg, "https://hydra.example:16443") {
 		t.Fatalf("the expected server must be named: %q", msg)
 	}
-	if d := Display(strings.Repeat("x", 1000)); len(d) > 260 {
-		t.Fatalf("Display must cut to 256 bytes: %d", len(d))
-	}
 }

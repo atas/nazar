@@ -451,7 +451,7 @@ before the serial is drawn (check 0, an unknown or unconnected entry, a missing 
 has `operation` `aws credential` or none, and no serial; a later refusal or failure (the stdout
 check, check 1, the rules, the gate, AWS's error) shows a serial that was never issued. No access key ID, secret, token, certificate or
 signature is ever logged. AWS's error code and message are the reason of an `error` line, quoted
-and cut as `cluster.Display` does.
+and cut as `display.Quote` does.
 
 ### 6.3 Errors and exit codes of `aws credential`
 

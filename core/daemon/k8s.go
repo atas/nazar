@@ -10,8 +10,8 @@ import (
 	"github.com/atas/nazar/core/caller"
 	"github.com/atas/nazar/core/config"
 	"github.com/atas/nazar/core/control"
+	"github.com/atas/nazar/core/display"
 	"github.com/atas/nazar/core/k8s"
-	"github.com/atas/nazar/core/k8s/cluster"
 	"github.com/atas/nazar/core/platform"
 )
 
@@ -76,7 +76,7 @@ const k8sCACheckRest = "and run nazar k8s list again (deleting the item destroys
 func (d *Daemon) k8sCredential(args map[string]string, peer *caller.Chain, out control.Emitter) error {
 	name := args["name"]
 	if !config.ValidK8sContextName(name) {
-		return control.NewProblem(control.CodeUsage, "invalid k8s context name %s", cluster.Display(name))
+		return control.NewProblem(control.CodeUsage, "invalid k8s context name %s", display.Quote(name))
 	}
 	target := config.K8sEntry(name).Target()
 	asked := d.stager.Active() // what the request is checked and shown against

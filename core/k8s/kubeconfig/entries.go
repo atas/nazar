@@ -15,6 +15,7 @@ import (
 	yaml "go.yaml.in/yaml/v3"
 
 	"github.com/atas/nazar/core/config"
+	"github.com/atas/nazar/core/display"
 	"github.com/atas/nazar/core/k8s"
 	"github.com/atas/nazar/core/k8s/cluster"
 )
@@ -49,16 +50,16 @@ type Change struct {
 
 func (e Entries) check() error {
 	if !config.ValidK8sContextName(e.Context) {
-		return fmt.Errorf("invalid context name %s", cluster.Display(e.Context))
+		return fmt.Errorf("invalid context name %s", display.Quote(e.Context))
 	}
 	if norm, err := cluster.NormalizeServer(e.Server); err != nil || norm != e.Server {
-		return fmt.Errorf("invalid server %s", cluster.Display(e.Server))
+		return fmt.Errorf("invalid server %s", display.Quote(e.Server))
 	}
 	if _, err := cluster.CAHash(e.CAPEM); err != nil {
 		return err
 	}
 	if !filepath.IsAbs(e.Command) || filepath.Clean(e.Command) != e.Command {
-		return fmt.Errorf("the nazar path %s is not a clean absolute path", cluster.Display(e.Command))
+		return fmt.Errorf("the nazar path %s is not a clean absolute path", display.Quote(e.Command))
 	}
 	return nil
 }
@@ -176,7 +177,7 @@ func (s *Set) Add(e Entries) (*Change, error) {
 		n := names(l.list, e.Context)
 		found := s.findAll(l.list, l.field, n)
 		if len(found) > 0 {
-			taken = append(taken, l.field+" "+cluster.Display(n))
+			taken = append(taken, l.field+" "+display.Quote(n))
 		}
 		if len(found) == 1 && isNazars(l.list, found[0].item, e.Context, &e) {
 			exact, file = exact+1, found[0].file.Path
@@ -214,7 +215,7 @@ func (s *Set) Add(e Entries) (*Change, error) {
 	add := e.items()
 	data, err := edit(base, top, func(list string) ([]string, []*yaml.Node) { return add[list], nil })
 	if err != nil {
-		return nil, fmt.Errorf("%s: %v", cluster.Display(ch.Path), err)
+		return nil, fmt.Errorf("%s: %v", display.Quote(ch.Path), err)
 	}
 	ch.Data = data
 	return ch, nil
@@ -267,7 +268,7 @@ func (s *Set) Remove(context string) (*Change, []string, error) {
 			}
 		}
 		sort.Strings(left)
-		return nil, left, fmt.Errorf("%s: %v", cluster.Display(file.Path), err)
+		return nil, left, fmt.Errorf("%s: %v", display.Quote(file.Path), err)
 	}
 	for _, l := range lists {
 		if byList[l.list] != nil {

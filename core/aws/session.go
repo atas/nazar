@@ -19,6 +19,7 @@ import (
 
 	"github.com/atas/nazar/core/certs"
 	"github.com/atas/nazar/core/config"
+	"github.com/atas/nazar/core/display"
 )
 
 // The limits of the one call (aws design 6.3, 9.4).
@@ -59,16 +60,14 @@ type Error struct {
 }
 
 func (e *Error) Error() string {
-	return "aws: " + display(e.Code) + ": " + display(e.Message)
+	return "aws: " + plain(e.Code) + ": " + plain(e.Message)
 }
 
-// display renders text from AWS for a message: cut to 256 bytes and
-// printable ASCII only, so nothing reaches a terminal or the audit log raw.
-func display(s string) string {
-	if len(s) > 256 {
-		s = s[:256]
-	}
-	q := strconv.QuoteToASCII(s)
+// plain renders text from AWS for a message: cut to 256 bytes and
+// printable ASCII only (display.Quote without its quotes), so nothing
+// reaches a terminal or the audit log raw.
+func plain(s string) string {
+	q := display.Quote(s)
 	return q[1 : len(q)-1]
 }
 
@@ -157,7 +156,7 @@ func (c *Client) CreateSession(ctx context.Context, e *config.AWSEntry, leaf cer
 		case errors.Is(err, errRedirect):
 			return Session{}, fmt.Errorf("aws: %s answered with a redirect, which nazar never follows", host)
 		}
-		return Session{}, fmt.Errorf("aws: can't reach %s: %s", host, display(errText(err)))
+		return Session{}, fmt.Errorf("aws: can't reach %s: %s", host, plain(errText(err)))
 	}
 	defer resp.Body.Close()
 	data, err := io.ReadAll(io.LimitReader(resp.Body, maxReply+1))
@@ -165,7 +164,7 @@ func (c *Client) CreateSession(ctx context.Context, e *config.AWSEntry, leaf cer
 		if errors.Is(err, context.DeadlineExceeded) || errors.Is(ctx.Err(), context.DeadlineExceeded) {
 			return Session{}, fmt.Errorf("aws: %s did not answer within %s", host, c.timeout())
 		}
-		return Session{}, fmt.Errorf("aws: reading the reply of %s: %s", host, display(errText(err)))
+		return Session{}, fmt.Errorf("aws: reading the reply of %s: %s", host, plain(errText(err)))
 	}
 	if len(data) > maxReply {
 		return Session{}, errors.New("aws: the reply is larger than 64 KiB")

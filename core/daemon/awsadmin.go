@@ -4,6 +4,7 @@ import (
 	"github.com/atas/nazar/core/caller"
 	"github.com/atas/nazar/core/config"
 	"github.com/atas/nazar/core/control"
+	"github.com/atas/nazar/core/display"
 	"github.com/atas/nazar/core/platform"
 )
 
@@ -23,7 +24,7 @@ func (d *Daemon) awsCACreate(args map[string]string, peer *caller.Chain, out con
 	access := createAccess(platform.AuthNone, onlyWhenUnlocked)
 	name := args["name"]
 	if !config.ValidAWSName(name) {
-		return control.NewProblem(control.CodeUsage, "invalid aws entry name %s (letters, digits, . _ -)", awsDisplay(name))
+		return control.NewProblem(control.CodeUsage, "invalid aws entry name %s (letters, digits, . _ -)", display.Quote(name))
 	}
 	host, err := d.o.RunHost(d.o.UID)
 	if err != nil {
@@ -32,7 +33,7 @@ func (d *Daemon) awsCACreate(args map[string]string, peer *caller.Chain, out con
 	s := config.AWSEntrySpec{Name: name, Identity: config.AWSIdentity{User: host.User + "-nazar"}}
 	if !config.ValidAWSUser(s.Identity.User) {
 		return control.NewProblem(control.CodeError, "your user name %s can't make the certificate's CN (%s: 1 to 61 of letters, digits and . _ @ : + = / -)",
-			awsDisplay(host.User), awsDisplay(s.Identity.User))
+			display.Quote(host.User), display.Quote(s.Identity.User))
 	}
 	return d.createCA(awsKind, caSetup{
 		name: name, access: access,
@@ -70,7 +71,7 @@ func (d *Daemon) awsSetupObj(name string) control.AWSEntry {
 // awsCAShow returns a CA with its certificate, read from the Vault record.
 func (d *Daemon) awsCAShow(name string, out control.Emitter) error {
 	if !config.ValidAWSName(name) {
-		return control.NewProblem(control.CodeUsage, "invalid aws entry name %s", awsDisplay(name))
+		return control.NewProblem(control.CodeUsage, "invalid aws entry name %s", display.Quote(name))
 	}
 	return d.showCA(awsKind, name, out)
 }
@@ -119,7 +120,7 @@ func (d *Daemon) awsList(out control.Emitter) error {
 func (d *Daemon) awsForget(args map[string]string, peer *caller.Chain, out control.Emitter) error {
 	name := args["name"]
 	if !config.ValidAWSName(name) {
-		return control.NewProblem(control.CodeUsage, "invalid aws entry name %s", awsDisplay(name))
+		return control.NewProblem(control.CodeUsage, "invalid aws entry name %s", display.Quote(name))
 	}
 	return d.forgetCA(awsKind, name, "~/.aws/config is not touched; AWS keeps the trust anchor until you disable or delete it.",
 		func() any { return d.awsObj(name, d.stager.Active()) }, peer, out)

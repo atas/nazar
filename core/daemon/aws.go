@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"path/filepath"
 	"reflect"
-	"strconv"
 	"time"
 
 	"github.com/atas/nazar/core/audit"
@@ -16,6 +15,7 @@ import (
 	"github.com/atas/nazar/core/certs"
 	"github.com/atas/nazar/core/config"
 	"github.com/atas/nazar/core/control"
+	"github.com/atas/nazar/core/display"
 	"github.com/atas/nazar/core/platform"
 )
 
@@ -35,14 +35,6 @@ const errAWSStdout = "the credential's output does not go straight to the progra
 // awsCACheckRest closes the check that opens the remedy for an
 // aws-ca/<name> item (spec 9): the check that loses nothing comes first.
 const awsCACheckRest = "and run nazar aws list again (deleting the item destroys the CA for good, and AWS must then trust a new one); if the CA is still unreadable: "
-
-// awsDisplay renders a name from a request for a message.
-func awsDisplay(s string) string {
-	if len(s) > 256 {
-		s = s[:256]
-	}
-	return strconv.QuoteToASCII(s)
-}
 
 // awsClient is the Roles Anywhere client: the daemon option (set by tests
 // only), else AWS itself.
@@ -65,7 +57,7 @@ func (d *Daemon) awsClient() *aws.Client {
 func (d *Daemon) awsCredential(ctx context.Context, args map[string]string, peer *caller.Chain, out control.Emitter) error {
 	name := args["name"]
 	if !config.ValidAWSName(name) {
-		return control.NewProblem(control.CodeUsage, "invalid aws entry name %s", awsDisplay(name))
+		return control.NewProblem(control.CodeUsage, "invalid aws entry name %s", display.Quote(name))
 	}
 	target := config.AWSRef(name).Target()
 	asked := d.stager.Active()

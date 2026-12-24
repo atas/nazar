@@ -20,8 +20,8 @@ import (
 
 	yaml "go.yaml.in/yaml/v3"
 
+	"github.com/atas/nazar/core/display"
 	"github.com/atas/nazar/core/k8s"
-	"github.com/atas/nazar/core/k8s/cluster"
 )
 
 // maxFile bounds a kubeconfig (and a file it names) nazar reads.
@@ -79,7 +79,7 @@ func Load(paths []string) (*Set, error) {
 		}
 		doc, err := parse(raw)
 		if err != nil {
-			return nil, fmt.Errorf("%s: %v", cluster.Display(p), err)
+			return nil, fmt.Errorf("%s: %v", display.Quote(p), err)
 		}
 		s.Files = append(s.Files, &File{Path: p, Raw: raw, doc: doc})
 	}
@@ -153,7 +153,7 @@ func readFile(p string) ([]byte, error) {
 	if fi, err := os.Stat(p); err != nil {
 		return nil, err
 	} else if !fi.Mode().IsRegular() {
-		return nil, fmt.Errorf("%s is not a regular file", cluster.Display(p))
+		return nil, fmt.Errorf("%s is not a regular file", display.Quote(p))
 	}
 	f, err := os.Open(p)
 	if err != nil {
@@ -166,7 +166,7 @@ func readFile(p string) ([]byte, error) {
 		return nil, err
 	}
 	if n > maxFile {
-		return nil, fmt.Errorf("%s is larger than %d bytes", cluster.Display(p), maxFile)
+		return nil, fmt.Errorf("%s is larger than %d bytes", display.Quote(p), maxFile)
 	}
 	return b.Bytes(), nil
 }
