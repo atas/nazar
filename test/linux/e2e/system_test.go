@@ -52,6 +52,16 @@ func TestVaultIsClosedToTheUser(t *testing.T) {
 	pub := w.createKey("github")
 	w.addSecret("API", "nazar-e2e-vault-value")
 
+	w.wantVaultClosed()
+	w.wantFolderModes()
+	w.wantReadOnlyForUser(pub)
+}
+
+// wantVaultClosed checks that the vault holds the items, that the agent's
+// user lists them, and that the test user can't.
+func (w *world) wantVaultClosed() {
+	t := w.t
+	t.Helper()
 	// The vault holds the items: the agent's user lists them.
 	vault := w.sys.Vault()
 	ls, code := asNazar(t, "/bin/ls", "-A", vault)
@@ -88,7 +98,13 @@ func TestVaultIsClosedToTheUser(t *testing.T) {
 	if out, _ := asNazar(t, "/usr/bin/stat", "-c", "%u %a", filepath.Join(vault, items[0])); strings.TrimSpace(out) != strconv.Itoa(agentUID)+" 600" {
 		t.Fatalf("an item: %q, want the nazar user's and 0600", out)
 	}
+}
 
+// wantFolderModes checks the owners and modes of the folders of design
+// 15.2.
+func (w *world) wantFolderModes() {
+	t := w.t
+	t.Helper()
 	// The folders of design 15.2. The user's group reads the config, the
 	// keys and the log; only the agent writes them.
 	gid := os.Getgid()
@@ -107,6 +123,15 @@ func TestVaultIsClosedToTheUser(t *testing.T) {
 	if u, _, mode := owner(t, w.sys.Run); u != agentUID || mode != 0o711 {
 		t.Errorf("%s: uid %d mode %o, want nazar's 0711", w.sys.Run, u, mode)
 	}
+}
+
+// wantReadOnlyForUser checks that the test user reads its config, its log
+// and the public key pub and can write none of them, nor anything in the
+// state, run and lib folders, and that the install record and the programs
+// are root's.
+func (w *world) wantReadOnlyForUser(pub string) {
+	t := w.t
+	t.Helper()
 	for _, p := range []string{w.sys.ConfigFile(), w.sys.AuditLog(), pub} {
 		if _, err := os.ReadFile(p); err != nil {
 			t.Errorf("the user can't read %s: %v", p, err)
