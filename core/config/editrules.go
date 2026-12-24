@@ -69,17 +69,12 @@ func (e Entry) IsSecret() bool { return e.kind == entrySecret }
 func (e Entry) IsK8s() bool    { return e.kind == entryK8s }
 func (e Entry) IsAWS() bool    { return e.kind == entryAWS }
 
+// sections is where each kind's entries live in config.yaml.
+var sections = [...][]string{entryKey: {"ssh_agent", "keys"}, entrySecret: {"secrets"}, entryK8s: {"k8s", "contexts"}, entryAWS: {"aws"}}
+
 // String is the entry's path, as messages name it.
 func (e Entry) String() string {
-	switch e.kind {
-	case entrySecret:
-		return "secrets." + e.Name
-	case entryK8s:
-		return "k8s.contexts." + e.Name
-	case entryAWS:
-		return "aws." + e.Name
-	}
-	return "ssh_agent.keys." + e.Name
+	return strings.Join(sections[e.kind], ".") + "." + e.Name
 }
 
 // Target is e as the policy, the approvals and the audit log name it:
@@ -210,46 +205,22 @@ func (e Entry) valid() error {
 	return nil
 }
 
-// section returns the mapping e's entry lives in (ssh_agent.keys, secrets
+// section returns the mapping e's entry lives in (ssh_agent.keys, secrets,
 // k8s.contexts or aws), creating it with create; nil when it is missing.
-// k8s.contexts and aws are never created (editEntry).
 func (e Entry) section(root *yaml.Node, create bool) (*yaml.Node, error) {
-	if e.IsAWS() {
-		if a := lookup(root, "aws"); a != nil && a.Kind == yaml.MappingNode {
-			return a, nil
-		}
-		return nil, nil
-	}
-	if e.IsK8s() {
-		if k := lookup(root, "k8s"); k != nil && k.Kind == yaml.MappingNode {
-			if cs := lookup(k, "contexts"); cs != nil && cs.Kind == yaml.MappingNode {
-				return cs, nil
-			}
-		}
-		return nil, nil
-	}
-	if e.IsSecret() {
+	m, path := root, ""
+	for _, key := range sections[e.kind] {
+		path = join(path, key)
 		if create {
-			return child(root, "secrets")
-		}
-		if s := lookup(root, "secrets"); s != nil && s.Kind == yaml.MappingNode {
-			return s, nil
-		}
-		return nil, nil
-	}
-	if create {
-		agent, err := child(root, "ssh_agent")
-		if err != nil {
-			return nil, err
-		}
-		return child(agent, "ssh_agent.keys")
-	}
-	if agent := lookup(root, "ssh_agent"); agent != nil && agent.Kind == yaml.MappingNode {
-		if ks := lookup(agent, "keys"); ks != nil && ks.Kind == yaml.MappingNode {
-			return ks, nil
+			var err error
+			if m, err = child(m, path); err != nil {
+				return nil, err
+			}
+		} else if m = lookup(m, key); m == nil || m.Kind != yaml.MappingNode {
+			return nil, nil
 		}
 	}
-	return nil, nil
+	return m, nil
 }
 
 // ErrNoSuchRule is returned for a rule index the key does not have.
@@ -525,10 +496,7 @@ func editEntry(src []byte, e Entry, create bool, fn func(k *yaml.Node) error) ([
 		return nil, err
 	}
 	create = create && !e.IsK8s() && !e.IsAWS()
-	if len(bytes.TrimSpace(src)) == 0 {
-		src = []byte("apiVersion: " + APIVersion + "\nkind: " + KindConfig + "\n")
-	}
-	doc, err := decodeOne(src)
+	doc, err := openDoc(src)
 	if err != nil {
 		return nil, err
 	}
