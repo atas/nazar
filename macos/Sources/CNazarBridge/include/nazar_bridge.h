@@ -23,7 +23,7 @@
  *   - Structured values (ProcessInfo, AppInfo, AppBundle, Prompt, Warning,
  *     name lists) cross as UTF-8 JSON documents whose field names are part
  *     of the ABI: macos/Sources/NazarPlatform/Wire.swift and
- *     bridge/cbridge/wire.go spell them, and the golden strings of
+ *     bridge/cbridge/internal/wire/wire.go spell them, and the golden strings of
  *     WireTests.swift and wire_test.go hold both sides to the same bytes.
  *     Every field is always present (Swift's decoder requires them, so Go
  *     never sends null for a list); byte fields are base64. Go decodes them

@@ -24,6 +24,7 @@ import (
 	"unsafe"
 
 	"github.com/atas/nazar/bridge/cbridge"
+	"github.com/atas/nazar/bridge/cbridge/internal/wire"
 	"github.com/atas/nazar/core/audit"
 	"github.com/atas/nazar/core/platform"
 )
@@ -188,18 +189,11 @@ func cfakeDeleteKey(hp *C.uint8_t, hn C.size_t) C.int32_t {
 }
 
 func prompt(jp *C.uint8_t, jn C.size_t) (platform.Prompt, bool) {
-	var w struct {
-		Title         string   `json:"title"`
-		Lines         []string `json:"lines"`
-		Unknown       bool     `json:"unknown"`
-		Reason        string   `json:"reason"`
-		TimeoutMillis int64    `json:"timeoutMillis"`
-	}
+	var w wire.Prompt
 	if json.Unmarshal(bytesOf(jp, jn), &w) != nil || w.Lines == nil {
 		return platform.Prompt{}, false // Swift's decoder needs every field, lines included
 	}
-	return platform.Prompt{Title: w.Title, Lines: w.Lines, Unknown: w.Unknown, Reason: w.Reason,
-		Timeout: time.Duration(w.TimeoutMillis) * time.Millisecond}, true
+	return w.Platform(), true
 }
 
 //export cfakeAuthenticate
@@ -263,37 +257,6 @@ func cfakePeerOf(fd C.int32_t, pid *C.int64_t, gen *C.uint64_t) C.int32_t {
 	return C.NZ_OK
 }
 
-type wcode struct {
-	Signed    bool   `json:"signed"`
-	TeamID    string `json:"teamId"`
-	SigningID string `json:"signingId"`
-	Apple     bool   `json:"apple"`
-	AdHoc     bool   `json:"adHoc"`
-	CDHash    []byte `json:"cdhash"`
-}
-
-type wproc struct {
-	PID              int      `json:"pid"`
-	Generation       uint64   `json:"generation"`
-	ParentPID        int      `json:"parentPid"`
-	ParentGeneration uint64   `json:"parentGeneration"`
-	UID              int      `json:"uid"`
-	StartMicros      int64    `json:"startMicros"`
-	Path             string   `json:"path"`
-	Args             []string `json:"args"`
-	Cwd              string   `json:"cwd"`
-	Code             wcode    `json:"code"`
-	Comm             string   `json:"comm"`
-}
-
-func code(c platform.CodeIdentity) wcode {
-	return wcode{c.Signed, c.TeamID, c.SigningID, c.Apple, c.AdHoc, append([]byte{}, c.CDHash...)}
-}
-
-func (c wcode) identity() platform.CodeIdentity {
-	return platform.CodeIdentity{Signed: c.Signed, TeamID: c.TeamID, SigningID: c.SigningID, Apple: c.Apple, AdHoc: c.AdHoc, CDHash: c.CDHash}
-}
-
 //export cfakeProcess
 func cfakeProcess(pid C.int64_t, gen C.uint64_t, out *C.NzBuf) C.int32_t {
 	clear(out)
@@ -308,45 +271,29 @@ func cfakeProcess(pid C.int64_t, gen C.uint64_t, out *C.NzBuf) C.int32_t {
 
 // wireOf is the process record's JSON, as Swift's ProcessRecord encodes.
 func wireOf(info platform.ProcessInfo) []byte {
-	args := info.Args
-	if args == nil {
-		args = []string{}
-	}
-	js, _ := json.Marshal(wproc{info.Ref.PID, info.Ref.Generation, info.Parent.PID, info.Parent.Generation, info.UID,
-		info.StartTime.UnixMicro(), info.Path, args, info.Cwd, code(info.Code), info.Comm})
+	js, _ := json.Marshal(wire.ProcessOf(info))
 	return js
 }
 
 //export cfakeAppFor
 func cfakeAppFor(jp *C.uint8_t, jn C.size_t, out *C.NzBuf) C.int32_t {
 	clear(out)
-	var ws []wproc
+	var ws []wire.Process
 	if json.Unmarshal(bytesOf(jp, jn), &ws) != nil {
 		return C.NZ_INVALID
 	}
 	chain := make([]platform.ProcessInfo, len(ws))
 	for i, w := range ws {
-		chain[i] = platform.ProcessInfo{Ref: platform.ProcessRef{PID: w.PID, Generation: w.Generation},
-			Parent: platform.ProcessRef{PID: w.ParentPID, Generation: w.ParentGeneration}, UID: w.UID,
-			StartTime: time.UnixMicro(w.StartMicros), Path: w.Path, Args: w.Args, Cwd: w.Cwd, Code: w.Code.identity(), Comm: w.Comm}
+		chain[i] = w.Info()
 	}
 	p, _, _ := cur()
 	app, ok := p.AppFor(chain)
 	if !ok {
 		return C.NZ_NOT_FOUND
 	}
-	js, _ := json.Marshal(wapp{app.Ref.PID, app.Ref.Generation, app.BundleID, app.Name, code(app.Code)})
+	js, _ := json.Marshal(wire.AppOf(app))
 	put("app_for", out, js)
 	return C.NZ_OK
-}
-
-// wapp is an app record on the wire (cbridge's wireApp).
-type wapp struct {
-	PID        int    `json:"pid"`
-	Generation uint64 `json:"generation"`
-	BundleID   string `json:"bundleId"`
-	Name       string `json:"name"`
-	Code       wcode  `json:"code"`
 }
 
 //export cfakeApps
@@ -354,9 +301,9 @@ func cfakeApps(out *C.NzBuf) C.int32_t {
 	clear(out)
 	p, _, _ := cur()
 	apps := p.Apps()
-	ws := make([]wapp, 0, len(apps))
+	ws := make([]wire.App, 0, len(apps))
 	for _, a := range apps {
-		ws = append(ws, wapp{a.Ref.PID, a.Ref.Generation, a.BundleID, a.Name, code(a.Code)})
+		ws = append(ws, wire.AppOf(a))
 	}
 	js, _ := json.Marshal(ws)
 	put("apps", out, js)
@@ -395,11 +342,7 @@ func cfakeInstalledApp(bp *C.uint8_t, bn C.size_t, out *C.NzBuf) C.int32_t {
 	if err != nil {
 		return status(err)
 	}
-	js, _ := json.Marshal(struct {
-		BundleID string `json:"bundleId"`
-		Path     string `json:"path"`
-		Code     wcode  `json:"code"`
-	}{b.BundleID, b.Path, code(b.Code)})
+	js, _ := json.Marshal(wire.BundleOf(b))
 	put("installed_app", out, js)
 	return C.NZ_OK
 }
@@ -420,18 +363,12 @@ func cfakeWatchScreenLock(token C.uint64_t) {
 
 //export cfakeShowWarning
 func cfakeShowWarning(jp *C.uint8_t, jn C.size_t) {
-	var w struct {
-		ID            string   `json:"id"`
-		Title         string   `json:"title"`
-		Lines         []string `json:"lines"`
-		Count         int      `json:"count"`
-		SuggestedRule string   `json:"suggestedRule"`
-	}
+	var w wire.Warning
 	if json.Unmarshal(bytesOf(jp, jn), &w) != nil {
 		return
 	}
 	p, _, _ := cur()
-	p.ShowWarning(platform.Warning{ID: w.ID, Title: w.Title, Lines: w.Lines, Count: w.Count, SuggestedRule: w.SuggestedRule})
+	p.ShowWarning(w.Platform())
 }
 
 // The exec callbacks: through the platform's platform.Exec (NZ_ERR

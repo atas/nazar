@@ -342,7 +342,7 @@ func TestMalformedAnswersAreRefused(t *testing.T) {
 		t.Fatalf("honest CodeHash = %x, %v", got, err)
 	}
 
-	big := make([]byte, 5<<20) // under maxOutput, over maxDocument
+	big := make([]byte, 5<<20) // under maxOutput, over wire.MaxDocument
 	copy(big, `"`)
 	cfake.Corrupt("vault_list", big)
 	if _, err := b.Vault().List(""); err == nil {

@@ -2,7 +2,7 @@ import Foundation
 
 // Wire format of the structured values that cross the C ABI as JSON
 // (nazar_bridge.h). Field names are part of the ABI and match
-// bridge/cbridge/wire.go. Data fields are base64 (JSONEncoder's default,
+// bridge/cbridge/internal/wire/wire.go. Data fields are base64 (JSONEncoder's default,
 // and what Go's encoding/json uses for []byte).
 
 /// One process instance: PID plus generation (start time in microseconds

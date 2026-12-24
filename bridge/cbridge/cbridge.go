@@ -61,6 +61,7 @@ import (
 	"time"
 	"unsafe"
 
+	"github.com/atas/nazar/bridge/cbridge/internal/wire"
 	"github.com/atas/nazar/core/audit"
 	"github.com/atas/nazar/core/platform"
 )
@@ -246,7 +247,7 @@ func (b *Bridge) Authenticate(policy platform.AuthPolicy, prompt platform.Prompt
 	if !ok {
 		return 0, fmt.Errorf("platform: policy %v out of range", policy)
 	}
-	js, err := json.Marshal(toWirePrompt(prompt))
+	js, err := json.Marshal(wire.PromptOf(prompt))
 	if err != nil {
 		return 0, err
 	}
@@ -263,7 +264,7 @@ func (b *Bridge) Authenticate(policy platform.AuthPolicy, prompt platform.Prompt
 }
 
 func (b *Bridge) Confirm(prompt platform.Prompt) (bool, error) {
-	js, err := json.Marshal(toWirePrompt(prompt))
+	js, err := json.Marshal(wire.PromptOf(prompt))
 	if err != nil {
 		return false, err
 	}
@@ -324,11 +325,11 @@ func (b *Bridge) Process(ref platform.ProcessRef) (platform.ProcessInfo, error) 
 	if err != nil {
 		return platform.ProcessInfo{}, err
 	}
-	var w wireProcess
-	if err := decodeStrict(js, &w); err != nil {
+	var w wire.Process
+	if err := wire.DecodeStrict(js, &w); err != nil {
 		return platform.ProcessInfo{}, err
 	}
-	info := w.info()
+	info := w.Info()
 	// Defence in depth: the answer must be for the PID asked about, a full
 	// ref, and exactly the instance asked about when the ref was full.
 	if info.Ref.PID != ref.PID || info.Ref.Generation == 0 || (ref.Generation != 0 && info.Ref != ref) {
@@ -341,9 +342,9 @@ func (b *Bridge) AppFor(chain []platform.ProcessInfo) (platform.AppInfo, bool) {
 	if len(chain) == 0 {
 		return platform.AppInfo{}, false
 	}
-	ws := make([]wireProcess, len(chain))
+	ws := make([]wire.Process, len(chain))
 	for i, p := range chain {
-		ws[i] = toWireProcess(p)
+		ws[i] = wire.ProcessOf(p)
 	}
 	js, err := json.Marshal(ws)
 	if err != nil {
@@ -357,11 +358,11 @@ func (b *Bridge) AppFor(chain []platform.ProcessInfo) (platform.AppInfo, bool) {
 	if st != C.NZ_OK || err != nil {
 		return platform.AppInfo{}, false
 	}
-	var w wireApp
-	if decodeStrict(res, &w) != nil || w.PID <= 0 || w.Generation == 0 || w.BundleID == "" {
+	var w wire.App
+	if wire.DecodeStrict(res, &w) != nil {
 		return platform.AppInfo{}, false
 	}
-	return platform.AppInfo{Ref: platform.ProcessRef{PID: w.PID, Generation: w.Generation}, BundleID: w.BundleID, Name: w.Name, Code: w.Code.identity()}, true
+	return w.Info()
 }
 
 // Apps decodes the array of app records as strictly as AppFor decodes one:
@@ -374,16 +375,17 @@ func (b *Bridge) Apps() []platform.AppInfo {
 	if st != C.NZ_OK || err != nil {
 		return nil
 	}
-	var ws []wireApp
-	if decodeStrict(res, &ws) != nil {
+	var ws []wire.App
+	if wire.DecodeStrict(res, &ws) != nil {
 		return nil
 	}
 	apps := make([]platform.AppInfo, 0, len(ws))
 	for _, w := range ws {
-		if w.PID <= 0 || w.Generation == 0 || w.BundleID == "" {
+		app, ok := w.Info()
+		if !ok {
 			return nil
 		}
-		apps = append(apps, platform.AppInfo{Ref: platform.ProcessRef{PID: w.PID, Generation: w.Generation}, BundleID: w.BundleID, Name: w.Name, Code: w.Code.identity()})
+		apps = append(apps, app)
 	}
 	return apps
 }
@@ -429,14 +431,14 @@ func (b *Bridge) InstalledApp(bundleID string) (platform.AppBundle, error) {
 	if err != nil {
 		return platform.AppBundle{}, err
 	}
-	var w wireBundle
-	if err := decodeStrict(js, &w); err != nil {
+	var w wire.Bundle
+	if err := wire.DecodeStrict(js, &w); err != nil {
 		return platform.AppBundle{}, err
 	}
 	if w.BundleID != bundleID {
 		return platform.AppBundle{}, errors.New("platform: installed app answered for another bundle id")
 	}
-	return platform.AppBundle{BundleID: w.BundleID, Path: w.Path, Code: w.Code.identity()}, nil
+	return w.Platform(), nil
 }
 
 // ---- events -----------------------------------------------------------------
@@ -451,7 +453,7 @@ func (b *Bridge) OnScreenLock(fn func()) {
 }
 
 func (b *Bridge) ShowWarning(w platform.Warning) {
-	js, err := json.Marshal(toWireWarning(w))
+	js, err := json.Marshal(wire.WarningOf(w))
 	if err != nil {
 		return
 	}
@@ -509,7 +511,7 @@ func (v Vault) List(prefix string) ([]string, error) {
 		return nil, err
 	}
 	var names []string
-	if err := decodeStrict(js, &names); err != nil {
+	if err := wire.DecodeStrict(js, &names); err != nil {
 		return nil, err
 	}
 	return names, nil
