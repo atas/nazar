@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/atas/nazar/core/platform"
@@ -38,6 +39,47 @@ func (r Records) Names() ([]string, error) {
 		}
 	}
 	return names, nil
+}
+
+// List is the info of every record in name order: get's for each name, a
+// record that is notFound by then left out (deleted meanwhile) and any
+// other error made an info by broken. Only a Vault whose listing fails is
+// an error.
+func List[I any](r Records, notFound error, get func(name string) (I, error), broken func(name string, err error) I) ([]I, error) {
+	names, err := r.Names()
+	if err != nil {
+		return nil, err
+	}
+	slices.Sort(names)
+	out := make([]I, 0, len(names))
+	for _, name := range names {
+		info, err := get(name)
+		switch {
+		case errors.Is(err, notFound):
+			continue
+		case err != nil:
+			info = broken(name, err)
+		}
+		out = append(out, info)
+	}
+	return out, nil
+}
+
+// Problem is what makes the record read for name unusable, or "": it
+// names another record (recName), has no handle of the chip, or an auth
+// policy or access nazar never writes.
+func Problem(name, recName string, handle []byte, auth platform.AuthPolicy, access platform.Access, chip string) string {
+	switch {
+	case recName != name:
+		return "record name does not match"
+	case len(handle) == 0:
+		return "no " + chip + " handle"
+	case !auth.Valid():
+		return "unknown auth policy " + auth.String()
+	case !access.Valid():
+		return "unknown access " + access.String()
+	}
+	return ""
 }
 
 // CheckFree reports ErrExists when name, or a name differing only in letter

@@ -16,8 +16,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"slices"
-	"strings"
 	"sync"
 	"time"
 
@@ -186,23 +184,9 @@ func (s *Store) Get(name string) (Info, error) {
 // name is not a valid secret name are listed as broken. Only a Vault whose
 // listing fails is an error.
 func (s *Store) List() ([]Info, error) {
-	names, err := s.rec.Names()
-	if err != nil {
-		return nil, err
-	}
-	out := make([]Info, 0, len(names))
-	for _, name := range names {
-		info, err := s.Get(name)
-		switch {
-		case errors.Is(err, ErrNotFound):
-			continue // deleted between List and Get
-		case err != nil:
-			info = Info{Name: name, Broken: true, Problem: err.Error()}
-		}
-		out = append(out, info)
-	}
-	slices.SortFunc(out, func(a, b Info) int { return strings.Compare(a.Name, b.Name) })
-	return out, nil
+	return vaultrec.List(s.rec, ErrNotFound, s.Get, func(name string, err error) Info {
+		return Info{Name: name, Broken: true, Problem: err.Error()}
+	})
 }
 
 // Delete erases the secret (secrets design 3.4): the enclave key first, then
@@ -288,18 +272,11 @@ func decode(name string, b []byte, chip string) (record, error) {
 	if err := json.Unmarshal(b, &rec); err != nil {
 		return record{}, fmt.Errorf("%w: %s: %v", ErrBroken, name, err)
 	}
-	why := ""
+	why := vaultrec.Problem(name, rec.Name, rec.Handle, rec.Auth, rec.Access, chip)
 	switch {
 	case rec.Version != recordVersion:
 		why = fmt.Sprintf("record version %d (this nazar reads %d)", rec.Version, recordVersion)
-	case rec.Name != name:
-		why = "record name does not match"
-	case len(rec.Handle) == 0:
-		why = "no " + chip + " handle"
-	case !rec.Auth.Valid():
-		why = "unknown auth policy " + rec.Auth.String()
-	case !rec.Access.Valid():
-		why = "unknown access " + rec.Access.String()
+	case why != "":
 	case !isP256(rec.PublicKey):
 		why = "bad public key"
 	case len(rec.Enc) == 0 || len(rec.Sealed) == 0:

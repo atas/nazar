@@ -19,8 +19,6 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
-	"slices"
-	"strings"
 	"sync"
 	"time"
 
@@ -193,17 +191,8 @@ func decode(name string, b []byte, chip string) (record, ssh.PublicKey, error) {
 	broken := func(why string) (record, ssh.PublicKey, error) {
 		return rec, nil, fmt.Errorf("%w: %s: %s", errBroken, name, why)
 	}
-	if rec.Name != name {
-		return broken("record name does not match")
-	}
-	if len(rec.Handle) == 0 {
-		return broken("no " + chip + " handle")
-	}
-	if !rec.Auth.Valid() {
-		return broken("unknown auth policy " + rec.Auth.String())
-	}
-	if !rec.Access.Valid() {
-		return broken("unknown access " + rec.Access.String())
+	if why := vaultrec.Problem(name, rec.Name, rec.Handle, rec.Auth, rec.Access, chip); why != "" {
+		return broken(why)
 	}
 	pub, err := ssh.ParsePublicKey(rec.PublicKey)
 	if err != nil {
@@ -253,23 +242,9 @@ func (r *Registry) Get(name string) (Info, error) {
 // key names, are listed with Broken set; the other keys are unaffected.
 // Only a Vault whose listing fails is an error.
 func (r *Registry) List() ([]Info, error) {
-	names, err := r.rec.Names()
-	if err != nil {
-		return nil, err
-	}
-	out := make([]Info, 0, len(names))
-	for _, name := range names {
-		info, err := r.Get(name)
-		switch {
-		case errors.Is(err, ErrNotFound):
-			continue // deleted between List and Get
-		case err != nil:
-			info = Info{Name: name, Broken: true, Problem: err.Error()}
-		}
-		out = append(out, info)
-	}
-	slices.SortFunc(out, func(a, b Info) int { return strings.Compare(a.Name, b.Name) })
-	return out, nil
+	return vaultrec.List(r.rec, ErrNotFound, r.Get, func(name string, err error) Info {
+		return Info{Name: name, Broken: true, Problem: err.Error()}
+	})
 }
 
 // ByBlob finds a usable key by its exact SSH wire public key.
