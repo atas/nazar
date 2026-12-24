@@ -215,6 +215,8 @@ type ruleTarget struct {
 	noTo string
 	// arg is config.edit's arg that names the entry, when it is not noun.
 	arg string
+	// nameHint says what a name is made of, for an invalid one.
+	nameHint string
 	// log is the target's kind in the log: log --target <log>:<name>.
 	log string
 	// example is the name the help's examples use, addExample the examples
@@ -258,6 +260,7 @@ var (
 	}
 	k8sTarget = ruleTarget{
 		cmd: "k8s", noun: "context", valid: config.ValidK8sContextName, log: "k8s",
+		nameHint:     "letters, digits, . _ @ -",
 		noTo:         "k8s rules take no --to: the program that runs the plugin (kubectl, helm …) receives the credential",
 		example:      "hydra-nazar",
 		addExample:   "  nazar k8s rule add hydra-nazar --apps app:com.googlecode.iterm2 --gate login --scope session",
@@ -270,6 +273,7 @@ var (
 	}
 	awsTarget = ruleTarget{
 		cmd: "aws", noun: "entry", valid: config.ValidAWSName, log: "aws", arg: "aws",
+		nameHint:     "letters, digits, . _ -",
 		noTo:         "aws rules take no --to: the program that runs credential_process receives the credential",
 		example:      "dev",
 		addExample:   "  nazar aws rule add dev --apps signed:Q6L2SF6YDW:com.anthropic.claude-code --gate dialog --scope session",

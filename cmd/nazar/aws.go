@@ -31,22 +31,6 @@ func (a *app) aws(args []string) int {
 	return a.usageError("aws: unknown subcommand %q", args[0])
 }
 
-// awsArg is the one entry-name argument of an aws command.
-func (a *app) awsArg(name string, args []string, flags func(fs *flag.FlagSet)) (string, error) {
-	fs := a.flags(name)
-	if flags != nil {
-		flags(fs)
-	}
-	pos, err := a.parse(fs, args, 1)
-	if err != nil {
-		return "", err
-	}
-	if !config.ValidAWSName(pos[0]) {
-		return "", control.NewProblem(control.CodeUsage, "%s: invalid entry name %q (letters, digits, . _ -)", name, pos[0])
-	}
-	return pos[0], nil
-}
-
 func (a *app) awsCA(args []string) int {
 	if len(args) == 0 {
 		return a.usageError("aws ca: expected create or show")
@@ -55,7 +39,7 @@ func (a *app) awsCA(args []string) int {
 	case "create":
 		return a.awsCACreate(args[1:])
 	case "show":
-		name, err := a.awsArg("aws ca show", args[1:], nil)
+		name, err := a.entryArg(awsTarget, "aws ca show", args[1:], nil)
 		if err != nil {
 			return a.fail(err)
 		}
@@ -63,10 +47,7 @@ func (a *app) awsCA(args []string) int {
 		if err := a.call(control.CmdAWSCAShow, map[string]string{"name": name}, control.KindAWSCA, &ca); err != nil {
 			return a.fail(err)
 		}
-		if !plainCertPEM(ca.CertPEM) {
-			return a.errorf("aws ca show: a malformed certificate came back")
-		}
-		return a.emit(ca, func() { fmt.Fprint(a.stdout, ca.CertPEM) })
+		return a.showCA("aws ca show", ca, ca.CertPEM, func() { fmt.Fprint(a.stdout, ca.CertPEM) })
 	}
 	return a.usageError("aws ca: unknown subcommand %q", args[0])
 }
@@ -91,7 +72,7 @@ func credentialProcess(self, name string) string {
 // AWS-side steps and the ~/.aws/config lines; nazar runs none of them.
 func (a *app) awsCACreate(args []string) int {
 	var onlyWhenUnlocked *bool
-	name, err := a.awsArg("aws ca create", args, func(fs *flag.FlagSet) { onlyWhenUnlocked = onlyWhenUnlockedFlag(fs) })
+	name, err := a.entryArg(awsTarget, "aws ca create", args, func(fs *flag.FlagSet) { onlyWhenUnlocked = onlyWhenUnlockedFlag(fs) })
 	if err != nil {
 		return a.fail(err)
 	}
@@ -192,16 +173,12 @@ func (a *app) awsList(args []string) int {
 			case e.State == control.AWSStateNotConnected:
 				fmt.Fprintf(a.stdout, "  %s\n", term(e.Remedy))
 			case e.CABroken:
-				fmt.Fprintf(a.stdout, "  CA unusable: %s\n  fix: %s\n", term(e.UnusableReason), term(e.Remedy))
+				a.printCABroken(e.UnusableReason, e.Remedy)
 			case e.CA == nil && e.Remedy != "":
 				fmt.Fprintf(a.stdout, "  no CA: %s\n", term(e.Remedy))
 			}
 			if e.CA != nil {
-				mark := ""
-				if !e.CA.WhileLocked {
-					mark = ", " + onlyWhenUnlockedMark
-				}
-				fmt.Fprintf(a.stdout, "  CA: SHA-256 %s, %s%s\n", term(e.CA.Fingerprint), term(e.CA.CertFile), mark)
+				a.printCA(e.CA.Fingerprint, e.CA.CertFile, e.CA.WhileLocked)
 			}
 		}
 	})
@@ -210,7 +187,7 @@ func (a *app) awsList(args []string) int {
 // awsForget is `nazar aws forget <name>`: nazar-agent destroys the CA and
 // the config entry on its prompt. AWS and ~/.aws/config are the user's.
 func (a *app) awsForget(args []string) int {
-	name, err := a.awsArg("aws forget", args, nil)
+	name, err := a.entryArg(awsTarget, "aws forget", args, nil)
 	if err != nil {
 		return a.fail(err)
 	}

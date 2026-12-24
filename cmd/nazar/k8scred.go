@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"path/filepath"
 
-	"github.com/atas/nazar/core/config"
 	"github.com/atas/nazar/core/control"
 	"github.com/atas/nazar/core/k8s"
 	"github.com/atas/nazar/core/layout"
@@ -25,16 +24,9 @@ import (
 // signature (on Linux by its hash, against the record in that same home),
 // never with NAZAR_TEST_PEER.
 func (a *app) k8sCredential(args []string) int {
-	if a.json {
-		return a.credFail(control.NewProblem(control.CodeUsage, "k8s credential takes no --json: its stdout is the ExecCredential"))
-	}
-	pos, err := a.parse(a.flags("k8s credential"), args, 1)
+	name, err := a.credentialName(k8sTarget, args, "ExecCredential")
 	if err != nil {
 		return a.credFail(err)
-	}
-	name := pos[0]
-	if !config.ValidK8sContextName(name) {
-		return a.credFail(control.NewProblem(control.CodeUsage, "k8s credential: invalid context name %q", name))
 	}
 	info := a.getenv("KUBERNETES_EXEC_INFO")
 	switch {
@@ -60,6 +52,30 @@ func (a *app) k8sCredential(args []string) int {
 	if err != nil {
 		return a.credFail(control.NewProblem(control.CodeError, "k8s credential: a malformed credential came back"))
 	}
+	return a.writeCredential(out)
+}
+
+// credentialName is the one argument of `k8s credential` and `aws
+// credential`, the context's or the entry's name. --json is refused:
+// stdout is the credential, in the form stdout names.
+func (a *app) credentialName(t ruleTarget, args []string, stdout string) (string, error) {
+	cmd := t.cmd + " credential"
+	if a.json {
+		return "", control.NewProblem(control.CodeUsage, "%s takes no --json: its stdout is the %s", cmd, stdout)
+	}
+	pos, err := a.parse(a.flags(cmd), args, 1)
+	if err != nil {
+		return "", err
+	}
+	if !t.valid(pos[0]) {
+		return "", control.NewProblem(control.CodeUsage, "%s: invalid %s name %q", cmd, t.noun, pos[0])
+	}
+	return pos[0], nil
+}
+
+// writeCredential writes the credential to stdout in one write, then
+// clears it.
+func (a *app) writeCredential(out []byte) int {
 	defer clear(out)
 	if _, err := a.stdout.Write(out); err != nil {
 		return control.ExitError
@@ -95,14 +111,14 @@ func (a *app) credentialClient() (*control.Client, error) {
 			return &control.Client{Socket: s, Verifier: control.SameUserVerifier{}}, nil
 		}
 	}
+	v := a.verifier
+	if v == nil {
+		v = a.agentVerifier()
+	}
 	if a.linux {
 		// The agent's socket is found by this process's uid, and the
 		// record that says whom to trust is root's: neither $HOME nor
 		// any other variable chooses them.
-		v := a.verifier
-		if v == nil {
-			v = a.agentVerifier()
-		}
 		return &control.Client{Socket: a.system().ControlSocket(), Verifier: v}, nil
 	}
 	// accountHome is the user database's home (getpwuid), never $HOME.
@@ -114,9 +130,5 @@ func (a *app) credentialClient() (*control.Client, error) {
 		return nil, errNoHome
 	}
 	home = filepath.Clean(home)
-	v := a.verifier
-	if v == nil {
-		v = a.agentVerifier()
-	}
 	return &control.Client{Socket: layout.ControlSocket(home), Verifier: v}, nil
 }

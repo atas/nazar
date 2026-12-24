@@ -44,9 +44,10 @@ func (a *app) k8s(args []string) int {
 	return a.usageError("k8s: unknown subcommand %q", args[0])
 }
 
-// contextArg is the one context-name argument of a k8s command.
-func (a *app) contextArg(name string, args []string, flags func(fs *flag.FlagSet)) (string, error) {
-	fs := a.flags(name)
+// entryArg is the one name argument of a k8s or aws command: a context's
+// or an entry's.
+func (a *app) entryArg(t ruleTarget, cmd string, args []string, flags func(fs *flag.FlagSet)) (string, error) {
+	fs := a.flags(cmd)
 	if flags != nil {
 		flags(fs)
 	}
@@ -54,10 +55,32 @@ func (a *app) contextArg(name string, args []string, flags func(fs *flag.FlagSet
 	if err != nil {
 		return "", err
 	}
-	if !config.ValidK8sContextName(pos[0]) {
-		return "", control.NewProblem(control.CodeUsage, "%s: invalid context name %q (letters, digits, . _ @ -)", name, pos[0])
+	if !t.valid(pos[0]) {
+		return "", control.NewProblem(control.CodeUsage, "%s: invalid %s name %q (%s)", cmd, t.noun, pos[0], t.nameHint)
 	}
 	return pos[0], nil
+}
+
+// showCA is the end of `k8s ca show` and `aws ca show`: the reply ca, whose
+// certificate is certPEM, is printed by print when the certificate is one.
+func (a *app) showCA(cmd string, ca any, certPEM string, print func()) int {
+	if !plainCertPEM(certPEM) {
+		return a.errorf("%s: a malformed certificate came back", cmd)
+	}
+	return a.emit(ca, print)
+}
+
+// printCA and printCABroken are a CA's line in `k8s list` and `aws list`.
+func (a *app) printCA(fingerprint, certFile string, whileLocked bool) {
+	mark := ""
+	if !whileLocked {
+		mark = ", " + onlyWhenUnlockedMark
+	}
+	fmt.Fprintf(a.stdout, "  CA: SHA-256 %s, %s%s\n", term(fingerprint), term(certFile), mark)
+}
+
+func (a *app) printCABroken(reason, remedy string) {
+	fmt.Fprintf(a.stdout, "  CA unusable: %s\n  fix: %s\n", term(reason), term(remedy))
 }
 
 func (a *app) k8sCA(args []string) int {
@@ -69,7 +92,7 @@ func (a *app) k8sCA(args []string) int {
 		return a.k8sCACreate(args[1:])
 	case "show":
 		var microk8s bool
-		name, err := a.contextArg("k8s ca show", args[1:], func(fs *flag.FlagSet) { fs.BoolVar(&microk8s, "microk8s", false, "") })
+		name, err := a.entryArg(k8sTarget, "k8s ca show", args[1:], func(fs *flag.FlagSet) { fs.BoolVar(&microk8s, "microk8s", false, "") })
 		if err != nil {
 			return a.fail(err)
 		}
@@ -77,10 +100,7 @@ func (a *app) k8sCA(args []string) int {
 		if err := a.call(control.CmdK8sCAShow, map[string]string{"name": name}, control.KindK8sCA, &ca); err != nil {
 			return a.fail(err)
 		}
-		if !plainCertPEM(ca.CertPEM) {
-			return a.errorf("k8s ca show: a malformed certificate came back")
-		}
-		return a.emit(ca, func() {
+		return a.showCA("k8s ca show", ca, ca.CertPEM, func() {
 			if microk8s {
 				fmt.Fprint(a.stdout, microk8sSteps(name, ca.CertPEM))
 			} else {
@@ -548,13 +568,9 @@ func (a *app) k8sList(args []string) int {
 			}
 			switch {
 			case c.CA != nil:
-				mark := ""
-				if !c.CA.WhileLocked {
-					mark = ", " + onlyWhenUnlockedMark
-				}
-				fmt.Fprintf(a.stdout, "  CA: SHA-256 %s, %s%s\n", term(c.CA.Fingerprint), term(c.CA.CertFile), mark)
+				a.printCA(c.CA.Fingerprint, c.CA.CertFile, c.CA.WhileLocked)
 			case c.CABroken:
-				fmt.Fprintf(a.stdout, "  CA unusable: %s\n  fix: %s\n", term(c.UnusableReason), term(c.Remedy))
+				a.printCABroken(c.UnusableReason, c.Remedy)
 			case c.Remedy != "":
 				fmt.Fprintf(a.stdout, "  no CA: %s\n", term(c.Remedy))
 			}
@@ -568,7 +584,7 @@ func (a *app) k8sList(args []string) int {
 // what it leaves (a kubeconfig it can't read changes nothing in the
 // forget).
 func (a *app) k8sForget(args []string) int {
-	name, err := a.contextArg("k8s forget", args, nil)
+	name, err := a.entryArg(k8sTarget, "k8s forget", args, nil)
 	if err != nil {
 		return a.fail(err)
 	}
