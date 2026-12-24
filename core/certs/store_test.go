@@ -327,6 +327,29 @@ func TestStoreDeleteKeepsASharedKey(t *testing.T) {
 	})
 }
 
+// Another record the Vault won't return may carry the handle: the key is
+// kept and the item removed.
+func TestStoreDeleteKeepsTheKeyBesideAnUnreadableRecord(t *testing.T) {
+	kinds(t, func(t *testing.T, k *Kind) {
+		s, p, v := newStore(t, k)
+		for _, n := range []string{"hydra", "other"} {
+			if _, err := s.Create(n, platform.AccessWhenUnlocked); err != nil {
+				t.Fatal(err)
+			}
+		}
+		v.FailGetOf = map[string]error{k.prefix + "other": errors.New("errSecInteractionNotAllowed")}
+		if err := s.Delete("hydra"); err != nil {
+			t.Fatal(err)
+		}
+		if len(p.Deleted) != 0 {
+			t.Fatal("a key another record may carry must not be deleted")
+		}
+		if _, err := s.Get("hydra"); !errors.Is(err, k.ErrNotFound()) {
+			t.Fatalf("the item goes: %v", err)
+		}
+	})
+}
+
 func TestStoreKeepsAccess(t *testing.T) {
 	kinds(t, func(t *testing.T, k *Kind) {
 		s, _, v := newStore(t, k)

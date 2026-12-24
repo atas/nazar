@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/atas/nazar/core/platform"
+	"github.com/atas/nazar/core/vaultrec"
 )
 
 // caYears is how long a CA certificate is valid (k8s design 6.1).
@@ -277,19 +278,20 @@ func (s *Store) Delete(name string) error {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	raw, err := s.v.Get(k.prefix + name)
-	if errors.Is(err, platform.ErrNotFound) {
-		return k.errNotFound
+	ca, err := s.Get(name)
+	if errors.Is(err, k.errNotFound) || errors.Is(err, k.errUnreadable) {
+		return err
 	}
-	if err != nil {
-		return fmt.Errorf("%w: %s%s: %v", k.errUnreadable, k.prefix, name, err)
-	}
-	if ca, err := k.decode(name, raw); err == nil {
-		shared, err := s.handleShared(name, ca.Handle)
-		if err != nil {
+	if err == nil {
+		// Another record the Vault won't return counts as sharing the
+		// handle: nazar can't tell, and an orphaned enclave key is
+		// harmless where a deleted one is not.
+		shared, err := vaultrec.HandleShared(s.v, k.prefix, name, ca.Handle)
+		var unreadable *vaultrec.Unreadable
+		if err != nil && !errors.As(err, &unreadable) {
 			return err
 		}
-		if !shared {
+		if err == nil && !shared {
 			if err := s.p.DeleteKey(ca.Handle); err != nil && !errors.Is(err, platform.ErrNotFound) {
 				return err
 			}
@@ -299,35 +301,6 @@ func (s *Store) Delete(name string) error {
 		return err
 	}
 	return nil
-}
-
-// handleShared reports whether another CA record of the kind carries
-// handle. A record the Vault won't return counts as sharing it: nazar
-// can't tell, and an orphaned enclave key is harmless where a deleted one
-// is not.
-func (s *Store) handleShared(name string, handle []byte) (bool, error) {
-	k := s.k
-	names, err := s.v.List(k.prefix)
-	if err != nil {
-		return false, err
-	}
-	for _, item := range names {
-		if item == k.prefix+name {
-			continue
-		}
-		raw, err := s.v.Get(item)
-		if errors.Is(err, platform.ErrNotFound) {
-			continue
-		}
-		if err != nil {
-			return true, nil
-		}
-		var rec caRecord
-		if json.Unmarshal(raw, &rec) == nil && bytes.Equal(rec.Handle, handle) {
-			return true, nil
-		}
-	}
-	return false, nil
 }
 
 // randomSerial is a positive 128-bit serial number with its top bit clear:

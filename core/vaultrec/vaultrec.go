@@ -1,6 +1,7 @@
 // Package vaultrec is what the key registry and the secret store do the
 // same way with their Vault records: one item per name under a prefix, each
-// holding the handle of its own enclave key.
+// holding the handle of its own enclave key. The CA store shares the walk
+// that finds a handle two records carry (HandleShared).
 package vaultrec
 
 import (
@@ -67,20 +68,45 @@ func (r Records) CheckFree(name string) error {
 // let deleting it wipe a different, working key. A Vault that cannot be
 // read is an error, so a delete never guesses.
 func (r Records) HandleShared(name string, handle []byte) (bool, error) {
-	names, err := r.Vault.List(r.Prefix)
-	if err != nil {
+	shared, err := HandleShared(r.Vault, r.Prefix, name, handle)
+	var u *Unreadable
+	switch {
+	case errors.As(err, &u):
+		return false, fmt.Errorf("%s: read vault item %s: %w", r.Tag, u.Item, u.Err)
+	case err != nil:
 		return false, fmt.Errorf("%s: list vault: %w", r.Tag, err)
 	}
+	return shared, nil
+}
+
+// Unreadable is HandleShared's error for a record the Vault lists and
+// would not return: the caller decides what that means for the key.
+type Unreadable struct {
+	Item string
+	Err  error
+}
+
+func (u *Unreadable) Error() string { return "read vault item " + u.Item + ": " + u.Err.Error() }
+func (u *Unreadable) Unwrap() error { return u.Err }
+
+// HandleShared is the walk behind Records.HandleShared, for the CA store
+// too: whether an item under prefix other than prefix+name carries handle.
+// Its errors are the Vault's List error as it is, or an *Unreadable.
+func HandleShared(v platform.Vault, prefix, name string, handle []byte) (bool, error) {
+	names, err := v.List(prefix)
+	if err != nil {
+		return false, err
+	}
 	for _, n := range names {
-		if !strings.HasPrefix(n, r.Prefix) || n == r.Prefix+name {
+		if !strings.HasPrefix(n, prefix) || n == prefix+name {
 			continue
 		}
-		b, err := r.Vault.Get(n)
+		b, err := v.Get(n)
 		if errors.Is(err, platform.ErrNotFound) {
 			continue // deleted between List and Get
 		}
 		if err != nil {
-			return false, fmt.Errorf("%s: read vault item %s: %w", r.Tag, n, err)
+			return false, &Unreadable{Item: n, Err: err}
 		}
 		var other struct {
 			Handle []byte `json:"handle"`
