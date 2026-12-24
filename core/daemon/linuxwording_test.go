@@ -31,9 +31,7 @@ func onLinuxWithClock(f *fake.Fake, o *Options) { onLinux(f, o); withClock(f, o)
 func TestLinuxAlwaysAskRefusalSaysNazar(t *testing.T) {
 	e := startWith(t, onLinuxWithClock)
 	e.f.SetDefaults(fake.Answer{Allow: true}, fake.Answer{Allow: true})
-	if err := e.call(t, control.CmdSSHKeyCreate, map[string]string{"name": "github", "alwaysAsk": "true"}, control.KindSSHKey, &control.SSHKey{}); err != nil {
-		t.Fatal(err)
-	}
+	e.mustCreateKey(t, "github", "alwaysAsk", "true")
 	lines := e.f.Shown()[0].Prompt.Lines
 	if last, want := lines[len(lines)-1], "your password on every use, enforced by nazar: this key can never get a session, dialog or no-prompt rule"; last != want {
 		t.Errorf("the create prompt's last line is %q, want %q", last, want)

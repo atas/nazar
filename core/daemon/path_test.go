@@ -152,9 +152,7 @@ func TestPathRuleApprovedWhileItMatchedNothingWaitsForApproval(t *testing.T) {
 	e := startWith(t, withClock)
 	e.f.SetDefaults(fake.Answer{Allow: true}, fake.Answer{Allow: true})
 	e.asCLI(cliProc("ssh-key", "create"))
-	if err := e.call(t, control.CmdSSHKeyCreate, map[string]string{"name": "github"}, control.KindSSHKey, &control.SSHKey{}); err != nil {
-		t.Fatal(err)
-	}
+	e.mustCreateKey(t, "github")
 	opt, cellar := brewTool(t)
 	body := "apiVersion: nazar/v1\nkind: Config\napps:\n  mytool: {path: " + opt + "}\nssh_agent:\n  keys:\n    github:\n      gate: block\n      rules:\n" +
 		"        - apps: [mytool]\n          gate: none\n" +

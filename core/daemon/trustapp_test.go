@@ -189,9 +189,7 @@ func (e *env) offeredTo(t *testing.T, peer platform.ProcessRef) int {
 func TestTrustAppEndToEnd(t *testing.T) {
 	e := start(t)
 	e.f.SetDefaults(fake.Answer{Allow: true}, fake.Answer{Allow: true})
-	if err := e.call(t, control.CmdSSHKeyCreate, map[string]string{"name": "tool"}, control.KindSSHKey, &control.SSHKey{}); err != nil {
-		t.Fatal(err)
-	}
+	e.mustCreateKey(t, "tool")
 	// ssh-key create already gave "tool" one rule (for the iTerm tab that
 	// ran it), so wait for toolRules itself to be active: it is a loosening
 	// the background prompt approves asynchronously. Its audit line comes

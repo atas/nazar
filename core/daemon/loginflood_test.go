@@ -182,7 +182,8 @@ func TestStaleSSHKeyCreateApprovalCoolsDown(t *testing.T) {
 	release := e.holdLogin(t, true)
 	done := make(chan *control.Problem, 1)
 	go func() {
-		done <- control.AsProblem(e.call(t, control.CmdSSHKeyCreate, map[string]string{"name": "k"}, control.KindSSHKey, &control.SSHKey{}))
+		_, p := e.sshKeyCreate(t, "k")
+		done <- p
 	}()
 	waitFor(t, func() bool { return e.logins() == 1 })
 	// A rewrite that is no loosening, so it applies at once and is not
@@ -201,7 +202,7 @@ func TestStaleSSHKeyCreateApprovalCoolsDown(t *testing.T) {
 		t.Fatalf("a stale create approval is audited as an error, not as approved: %v", lines)
 	}
 	for i := 0; i < 3; i++ {
-		p := control.AsProblem(e.call(t, control.CmdSSHKeyCreate, map[string]string{"name": "k"}, control.KindSSHKey, &control.SSHKey{}))
+		_, p := e.sshKeyCreate(t, "k")
 		if p == nil || p.ExitCode() != control.ExitRefused || !cooldownMsg.MatchString(p.Message) {
 			t.Fatalf("ssh-key create %d after a stale approval: want exit %d with the cooldown, got %+v", i, control.ExitRefused, p)
 		}
@@ -211,7 +212,7 @@ func TestStaleSSHKeyCreateApprovalCoolsDown(t *testing.T) {
 	}
 	e.f.Advance(configApplyCooldown)
 	e.f.ScriptAuth(fake.Answer{Allow: true})
-	if err := e.call(t, control.CmdSSHKeyCreate, map[string]string{"name": "k"}, control.KindSSHKey, &control.SSHKey{}); err != nil {
+	if _, err := e.sshKeyCreate(t, "k"); err != nil {
 		t.Fatalf("ssh-key create after the cooldown: %v", err)
 	}
 	if got := e.logins(); got != 2 {
@@ -234,9 +235,7 @@ func loosenCommands(t *testing.T) []loosenCommand {
 			name: "ssh-key delete", target: "ssh:github",
 			setup: func(t *testing.T, e *env) {
 				e.f.ScriptAuth(fake.Answer{Allow: true})
-				if err := e.call(t, control.CmdSSHKeyCreate, map[string]string{"name": "github"}, control.KindSSHKey, &control.SSHKey{}); err != nil {
-					t.Fatal(err)
-				}
+				e.mustCreateKey(t, "github")
 			},
 			call: func(t *testing.T, e *env) *control.Problem {
 				return control.AsProblem(e.call(t, control.CmdSSHKeyDelete, map[string]string{"name": "github"}, control.KindSSHKey, &control.SSHKey{}))
@@ -247,7 +246,8 @@ func loosenCommands(t *testing.T) []loosenCommand {
 			name: "ssh-key create", target: "ssh:x",
 			setup: func(*testing.T, *env) {},
 			call: func(t *testing.T, e *env) *control.Problem {
-				return control.AsProblem(e.call(t, control.CmdSSHKeyCreate, map[string]string{"name": "x"}, control.KindSSHKey, &control.SSHKey{}))
+				_, p := e.sshKeyCreate(t, "x")
+				return p
 			},
 			undone: func(t *testing.T, e *env) bool { _, err := e.d.keys.Get("x"); return err != nil },
 		},
@@ -336,9 +336,7 @@ func TestLoginCooldownIsSharedAndSurvivesRelaunch(t *testing.T) {
 		o.GateTimeout = func() time.Duration { return 300 * time.Millisecond }
 	})
 	e.f.ScriptAuth(fake.Answer{Allow: true})
-	if err := e.call(t, control.CmdSSHKeyCreate, map[string]string{"name": "github"}, control.KindSSHKey, &control.SSHKey{}); err != nil {
-		t.Fatal(err)
-	}
+	e.mustCreateKey(t, "github")
 	del := func() *control.Problem {
 		return control.AsProblem(e.call(t, control.CmdSSHKeyDelete, map[string]string{"name": "github"}, control.KindSSHKey, &control.SSHKey{}))
 	}
@@ -441,9 +439,7 @@ func TestOneLoginPromptAtATimeAcrossCommands(t *testing.T) {
 		o.GateTimeout = func() time.Duration { return 10 * time.Second }
 	})
 	e.f.ScriptAuth(fake.Answer{Allow: true})
-	if err := e.call(t, control.CmdSSHKeyCreate, map[string]string{"name": "github"}, control.KindSSHKey, &control.SSHKey{}); err != nil {
-		t.Fatal(err)
-	}
+	e.mustCreateKey(t, "github")
 	release := e.holdLogin(t, true)
 	done := make(chan *control.Problem, 1)
 	go func() {
@@ -455,7 +451,7 @@ func TestOneLoginPromptAtATimeAcrossCommands(t *testing.T) {
 	if p == nil || p.ExitCode() != control.ExitRefused || !strings.Contains(p.Message, "already open") {
 		t.Fatalf("trust while a delete prompt is open: want exit %d naming the open prompt, got %+v", control.ExitRefused, p)
 	}
-	if p := control.AsProblem(e.call(t, control.CmdSSHKeyCreate, map[string]string{"name": "x"}, control.KindSSHKey, &control.SSHKey{})); p == nil || p.ExitCode() != control.ExitRefused {
+	if _, p := e.sshKeyCreate(t, "x"); p == nil || p.ExitCode() != control.ExitRefused {
 		t.Fatalf("ssh-key create while a delete prompt is open: %+v", p)
 	}
 	e.stage(t, rules, false)

@@ -178,11 +178,11 @@ func TestRemediesInOrderRecover(t *testing.T) {
 		t.Fatal("config not in force")
 	}
 	e.f.Advance(configApplyCooldown + time.Second)
-	var k control.SSHKey
 	if err := v.securityDelete(keys.VaultPrefix + "github"); err != nil { // the fix's first step, typed by the user
 		t.Fatal(err)
 	}
-	if err := e.call(t, control.CmdSSHKeyCreate, map[string]string{"name": "github"}, control.KindSSHKey, &k); err != nil {
+	k, err := e.sshKeyCreate(t, "github")
+	if err != nil {
 		t.Fatalf("create it again: %v", err)
 	}
 	// login + scope use on every policy: the chip's user presence (S1).
@@ -259,7 +259,6 @@ func (e *env) followRemedies(t *testing.T, v *otherBuildVault, problems []contro
 
 func (e *env) followStep(t *testing.T, v *otherBuildVault, item, step string) {
 	t.Helper()
-	var k control.SSHKey
 	switch m := []string(nil); {
 	case step == retrust:
 		var apps control.AppList
@@ -287,7 +286,8 @@ func (e *env) followStep(t *testing.T, v *otherBuildVault, item, step string) {
 			t.Fatalf("%s: %s: %+v %+v", item, step, diff, p)
 		}
 	case func() bool { m = keyCreateStep.FindStringSubmatch(step); return m != nil }():
-		if err := e.call(t, control.CmdSSHKeyCreate, map[string]string{"name": m[1]}, control.KindSSHKey, &k); err != nil {
+		k, err := e.sshKeyCreate(t, m[1])
+		if err != nil {
 			t.Fatalf("%s: %s: %v", item, step, err)
 		}
 		if !k.Usable || !k.Configured {
@@ -416,25 +416,20 @@ func TestTrustRemedyStandsAlone(t *testing.T) {
 func TestRecreateRefusals(t *testing.T) {
 	e := start(t)
 	e.f.SetDefaults(fake.Answer{Allow: true}, fake.Answer{})
-	create := func(args map[string]string) (control.SSHKey, *control.Problem) {
-		var k control.SSHKey
-		err := e.call(t, control.CmdSSHKeyCreate, args, control.KindSSHKey, &k)
-		return k, control.AsProblem(err)
-	}
-	if _, p := create(map[string]string{"name": "github"}); p != nil { // from the iTerm2 tab: block, plus its login/session rule
+	if _, p := e.sshKeyCreate(t, "github"); p != nil { // from the iTerm2 tab: block, plus its login/session rule
 		t.Fatal(p)
 	}
 	written := e.readConfig(t)
-	if _, p := create(map[string]string{"name": "github", "gate": "dialog"}); p.ExitCode() != control.ExitUsage {
+	if _, p := e.sshKeyCreate(t, "github", "gate", "dialog"); p.ExitCode() != control.ExitUsage {
 		t.Fatalf("--gate on an existing entry: %+v", p)
 	}
-	if _, p := create(map[string]string{"name": "github"}); p.ExitCode() != control.ExitError || !strings.Contains(p.Message, "delete it first") {
+	if _, p := e.sshKeyCreate(t, "github"); p.ExitCode() != control.ExitError || !strings.Contains(p.Message, "delete it first") {
 		t.Fatalf("existing key: %+v", p)
 	}
 	if err := e.call(t, control.CmdSSHKeyDelete, map[string]string{"name": "github"}, control.KindSSHKey, &control.SSHKey{}); err != nil {
 		t.Fatal(err)
 	}
-	k, p := create(map[string]string{"name": "github"})
+	k, p := e.sshKeyCreate(t, "github")
 	if p != nil || !k.Usable || k.UserPresence {
 		t.Fatalf("re-create under a session rule: %+v %+v (a remembered login never gets the chip's user presence)", k, p)
 	}
@@ -581,16 +576,14 @@ func TestKeyRemedyRefusesInvalidNames(t *testing.T) {
 func TestRecreateDeniedIsRefused(t *testing.T) {
 	e := start(t)
 	e.f.SetDefaults(fake.Answer{Allow: true}, fake.Answer{})
-	if err := e.call(t, control.CmdSSHKeyCreate, map[string]string{"name": "github"}, control.KindSSHKey, &control.SSHKey{}); err != nil {
-		t.Fatal(err)
-	}
+	e.mustCreateKey(t, "github")
 	if err := e.call(t, control.CmdSSHKeyDelete, map[string]string{"name": "github"}, control.KindSSHKey, &control.SSHKey{}); err != nil {
 		t.Fatal(err)
 	}
 	written := e.readConfig(t)
 	before := len(e.sink.Lines())
 	e.f.SetDefaults(fake.Answer{}, fake.Answer{})
-	p := control.AsProblem(e.call(t, control.CmdSSHKeyCreate, map[string]string{"name": "github"}, control.KindSSHKey, &control.SSHKey{}))
+	_, p := e.sshKeyCreate(t, "github")
 	if p.ExitCode() != control.ExitRefused || !strings.Contains(p.Message, "not created") {
 		t.Fatalf("denied re-create: %+v", p)
 	}
@@ -621,7 +614,7 @@ func TestRecreateDeniedIsRefused(t *testing.T) {
 	}
 	// The denial starts the cooldown: asking again at once shows no prompt.
 	e.f.SetDefaults(fake.Answer{Allow: true}, fake.Answer{})
-	p = control.AsProblem(e.call(t, control.CmdSSHKeyCreate, map[string]string{"name": "github"}, control.KindSSHKey, &control.SSHKey{}))
+	_, p = e.sshKeyCreate(t, "github")
 	if p.ExitCode() != control.ExitRefused || e.logins() != 3 {
 		t.Fatalf("re-create right after a denial: %+v (logins %d)", p, e.logins())
 	}
@@ -634,9 +627,7 @@ func TestRecreateDeniedIsRefused(t *testing.T) {
 func TestForeignKeyItemWithNULGetsNoCommand(t *testing.T) {
 	e := start(t)
 	e.f.SetDefaults(fake.Answer{Allow: true}, fake.Answer{})
-	if err := e.call(t, control.CmdSSHKeyCreate, map[string]string{"name": "github"}, control.KindSSHKey, &control.SSHKey{}); err != nil {
-		t.Fatal(err)
-	}
+	e.mustCreateKey(t, "github")
 	for _, name := range []string{"github\x00evil", "\x00", "x'\x00'; touch X"} {
 		if err := e.vault.Put(keys.VaultPrefix+name, []byte("planted")); err != nil {
 			t.Fatal(err)
@@ -711,8 +702,8 @@ func TestDeleteOfAnUnreadableKeyIsRefusedWithTheFix(t *testing.T) {
 		t.Fatalf("apply: %+v %+v", diff, p)
 	}
 	v.securityDelete(keys.VaultPrefix + "github")
-	var k control.SSHKey
-	if err := e.call(t, control.CmdSSHKeyCreate, map[string]string{"name": "github"}, control.KindSSHKey, &k); err != nil || !k.Usable {
+	k, err := e.sshKeyCreate(t, "github")
+	if err != nil || !k.Usable {
 		t.Fatalf("create after the fix: %+v %v", k, err)
 	}
 	if n := e.logins(); n != 2 {
@@ -726,9 +717,7 @@ func TestDeleteOfAnUnreadableKeyIsRefusedWithTheFix(t *testing.T) {
 func TestDeleteOfAGoneKeyNamesCreate(t *testing.T) {
 	e := start(t)
 	e.f.SetDefaults(fake.Answer{Allow: true}, fake.Answer{})
-	if err := e.call(t, control.CmdSSHKeyCreate, map[string]string{"name": "github"}, control.KindSSHKey, &control.SSHKey{}); err != nil {
-		t.Fatal(err)
-	}
+	e.mustCreateKey(t, "github")
 	if err := e.vault.Delete(keys.VaultPrefix + "github"); err != nil { // `security delete-generic-password …`
 		t.Fatal(err)
 	}
@@ -746,8 +735,8 @@ func TestDeleteOfAGoneKeyNamesCreate(t *testing.T) {
 	if e.logins() != before {
 		t.Fatal("a delete of no key showed a prompt")
 	}
-	var k control.SSHKey
-	if err := e.call(t, control.CmdSSHKeyCreate, map[string]string{"name": "github"}, control.KindSSHKey, &k); err != nil || !k.Usable || !k.Configured {
+	k, err := e.sshKeyCreate(t, "github")
+	if err != nil || !k.Usable || !k.Configured {
 		t.Fatalf("the step it names: %+v %v", k, err)
 	}
 }

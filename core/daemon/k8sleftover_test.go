@@ -21,9 +21,7 @@ func TestK8sLeftoverClientsLineKeepsTheRestWorking(t *testing.T) {
 	e := startK8s(t)
 	e.f.SetDefaults(fake.Answer{Allow: true}, fake.Answer{Allow: true})
 	e.asCLI(cliProc("ssh-key", "create"))
-	if err := e.call(t, control.CmdSSHKeyCreate, map[string]string{"name": "github"}, control.KindSSHKey, &control.SSHKey{}); err != nil {
-		t.Fatal(err)
-	}
+	e.mustCreateKey(t, "github")
 	key := "ssh_agent:\n  keys:\n    github:\n      gate: block\n      rules:\n        - apps: [iterm]\n          scope: session\n          gate: dialog\n"
 	now := e.body + key
 	old := strings.Replace(now, "      ttl_cert: 15m\n", "      ttl_cert: 15m\n      clients: [kubectl, helm, k9s]\n", 1)

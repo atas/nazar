@@ -464,9 +464,7 @@ func TestKeyListCarriesPolicyAndLastUse(t *testing.T) {
 	// ssh-key create takes no gate; the entry is written first (approved by
 	// the allowed login gate) and the key is created under it.
 	e.activate(t, "apiVersion: nazar/v1\nkind: Config\nssh_agent:\n  keys:\n    github:\n      scope: session\n      gate: dialog\n")
-	if err := e.call(t, control.CmdSSHKeyCreate, map[string]string{"name": "github"}, control.KindSSHKey, &control.SSHKey{}); err != nil {
-		t.Fatal(err)
-	}
+	e.mustCreateKey(t, "github")
 	var l control.SSHKeyList
 	e.call(t, control.CmdSSHKeyList, nil, control.KindSSHKeyList, &l)
 	k := l.Items[0]
@@ -511,9 +509,7 @@ ssh_agent:
 `)
 	waitFor(t, func() bool { return e.d.stager.Active().SSHAgent.Keys["hydra"] != nil })
 	for _, name := range []string{"github", "git", "hydra"} { // the entries exist: re-created, with the gates the entries give them
-		if err := e.call(t, control.CmdSSHKeyCreate, map[string]string{"name": name}, control.KindSSHKey, &control.SSHKey{}); err != nil {
-			t.Fatal(err)
-		}
+		e.mustCreateKey(t, name)
 	}
 	list := func() map[string]control.SSHKey {
 		var l control.SSHKeyList
@@ -878,8 +874,8 @@ ssh_agent:
 		t.Fatalf("apply the dialog rule: %+v %v", d, err)
 	}
 	e.f.Advance(2 * time.Minute)
-	var k control.SSHKey
-	if err := e.call(t, control.CmdSSHKeyCreate, map[string]string{"name": "hydra"}, control.KindSSHKey, &k); err != nil {
+	k, err := e.sshKeyCreate(t, "hydra")
+	if err != nil {
 		t.Fatalf("create hydra under the new entry: %v", err)
 	}
 	if k.UserPresence {

@@ -243,9 +243,7 @@ func TestLooseningEditStagesOnlyItsOwnChange(t *testing.T) {
 func TestRecreateRevokesApprovalsOfTheOldKey(t *testing.T) {
 	e := start(t)
 	e.f.SetDefaults(fake.Answer{Allow: true}, fake.Answer{})
-	if err := e.call(t, control.CmdSSHKeyCreate, map[string]string{"name": "github"}, control.KindSSHKey, &control.SSHKey{}); err != nil {
-		t.Fatal(err)
-	}
+	e.mustCreateKey(t, "github")
 	now := e.f.Now()
 	e.d.cache.Put(approval.Entry{Key: approval.Key{Target: "ssh:github", Rule: "fallback", ScopeID: "session:1"}, Scope: "session", Created: now})
 	e.d.cache.Put(approval.Entry{Key: approval.Key{Target: "ssh:github", Rule: "1", ScopeID: "app:T:x"}, Scope: "app", Created: now})
@@ -253,8 +251,7 @@ func TestRecreateRevokesApprovalsOfTheOldKey(t *testing.T) {
 	if err := e.vault.Delete(keys.VaultPrefix + "github"); err != nil { // `security delete-generic-password …`
 		t.Fatal(err)
 	}
-	var k control.SSHKey
-	if err := e.call(t, control.CmdSSHKeyCreate, map[string]string{"name": "github"}, control.KindSSHKey, &k); err != nil {
+	if _, err := e.sshKeyCreate(t, "github"); err != nil {
 		t.Fatalf("re-create: %v", err)
 	}
 	var left []string

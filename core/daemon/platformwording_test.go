@@ -57,10 +57,8 @@ func TestLinuxPromptsNeverSayFixed(t *testing.T) {
 	}
 	e := startWith(t, onLinux)
 	e.f.SetDefaults(fake.Answer{Allow: true}, fake.Answer{Allow: true})
-	for _, args := range []map[string]string{{"name": "a"}, {"name": "b", "onlyWhenUnlocked": "true"}, {"name": "c", "alwaysAsk": "true"}} {
-		if err := e.call(t, control.CmdSSHKeyCreate, args, control.KindSSHKey, &control.SSHKey{}); err != nil {
-			t.Fatal(err)
-		}
+	for _, args := range [][]string{{"a"}, {"b", "onlyWhenUnlocked", "true"}, {"c", "alwaysAsk", "true"}} {
+		e.mustCreateKey(t, args[0], args[1:]...)
 		if lines := strings.Join(lastLoginLines(e), "\n"); strings.Contains(lines, "fixed for") || strings.Contains(lines, "chip") {
 			t.Errorf("ssh-key create %v prompt claims a chip's protection:\n%s", args, lines)
 		}
@@ -242,13 +240,11 @@ func TestCreateHintAndDeletePromptWording(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			e := startWith(t, tc.mod)
 			e.f.SetDefaults(fake.Answer{Allow: true}, fake.Answer{Allow: true})
-			p := control.AsProblem(e.call(t, control.CmdSSHKeyCreate, map[string]string{"name": "github", "scope": "use"}, control.KindSSHKey, &control.SSHKey{}))
+			_, p := e.sshKeyCreate(t, "github", "scope", "use")
 			if p == nil || p.Message != tc.hint {
 				t.Errorf("hint %+v, want %q", p, tc.hint)
 			}
-			if err := e.call(t, control.CmdSSHKeyCreate, map[string]string{"name": "github"}, control.KindSSHKey, &control.SSHKey{}); err != nil {
-				t.Fatal(err)
-			}
+			e.mustCreateKey(t, "github")
 			if err := e.call(t, control.CmdSSHKeyDelete, map[string]string{"name": "github"}, control.KindSSHKey, &control.SSHKey{}); err != nil {
 				t.Fatal(err)
 			}
