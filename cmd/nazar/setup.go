@@ -146,11 +146,7 @@ func (s *setup) sshHosts() {
 	// Lines that still name the layout before ~/.nazar/{config,keys,run}:
 	// one finding per line, naming its hosts.
 	var old oldLines
-	defer func() {
-		for _, l := range old {
-			s.add(config.SevError, sshConfigPath, "`%s` (%s) is %s; replace it with `%s`", l.line, strings.Join(l.hosts, ", "), l.what, l.fix)
-		}
-	}()
+	defer s.reportOld(&old)
 	for i, h := range hosts {
 		if s.ctx.Err() != nil {
 			return
@@ -166,42 +162,66 @@ func (s *setup) sshHosts() {
 			continue
 		}
 		g := parseSSHG(out)
-		agent := g.first("identityagent")
-		viaEnv := agent == "" || agent == "SSH_AUTH_SOCK"
-		viaNazar := samePath(agent, s.sock) || (viaEnv && samePath(env, s.sock))
-		if !viaNazar && s.oldSock(agent) {
-			old.add("IdentityAgent "+layout.Tilde(s.a.home(), agent), h, "nazar's old socket", "IdentityAgent "+layout.Tilde(s.a.home(), s.sock))
-			viaNazar = true
+		agent, viaNazar := s.hostAgent(g, h, env, &old)
+		s.reportHost(h, s.hostKey(g, h, &old), agent, env, viaNazar, g)
+	}
+}
+
+// reportOld adds one finding per line of old, naming its hosts.
+func (s *setup) reportOld(old *oldLines) {
+	for _, l := range *old {
+		s.add(config.SevError, sshConfigPath, "`%s` (%s) is %s; replace it with `%s`", l.line, strings.Join(l.hosts, ", "), l.what, l.fix)
+	}
+}
+
+// hostAgent is the agent ssh would ask for host h's keys (its identityagent
+// value; env is $SSH_AUTH_SOCK), and whether that is nazar's: its socket,
+// or its old one, which is a line for old.
+func (s *setup) hostAgent(g sshG, h, env string, old *oldLines) (agent string, viaNazar bool) {
+	agent = g.first("identityagent")
+	viaEnv := agent == "" || agent == "SSH_AUTH_SOCK"
+	viaNazar = samePath(agent, s.sock) || (viaEnv && samePath(env, s.sock))
+	if !viaNazar && s.oldSock(agent) {
+		old.add("IdentityAgent "+layout.Tilde(s.a.home(), agent), h, "nazar's old socket", "IdentityAgent "+layout.Tilde(s.a.home(), s.sock))
+		viaNazar = true
+	}
+	return agent, viaNazar || (viaEnv && s.oldSock(env) && !samePath(env, s.sock)) // otherAgent says it
+}
+
+// hostKey is the first key of nazar's among host h's IdentityFiles ("":
+// none). One at its old path is a line for old.
+func (s *setup) hostKey(g sshG, h string, old *oldLines) string {
+	for _, f := range g["identityfile"] {
+		if n, ok := s.nazarKey(f); ok {
+			return n
 		}
-		viaNazar = viaNazar || (viaEnv && s.oldSock(env) && !samePath(env, s.sock)) // otherAgent says it
-		var key string
-		for _, f := range g["identityfile"] {
-			if n, ok := s.nazarKey(f); ok {
-				key = n
-				break
-			}
-			if n, ok := s.oldKey(f); ok {
-				old.add("IdentityFile "+f, h, "nazar's key "+n+" at its old path", "IdentityFile "+keysDirTilde+"/"+n+".pub")
-				key = n
-				break
-			}
+		if n, ok := s.oldKey(f); ok {
+			old.add("IdentityFile "+f, h, "nazar's key "+n+" at its old path", "IdentityFile "+keysDirTilde+"/"+n+".pub")
+			return n
 		}
-		switch {
-		case key != "" && !viaNazar:
-			s.add(config.SevError, sshConfigPath, "%s names nazar's key %s (IdentityFile) but %s; add `IdentityAgent %s` to its Host block", h, key, agentWords(agent, env), s.sock)
-		case viaNazar && g.first("identitiesonly") != "yes":
-			// IdentitiesOnly limits ssh to the key files it is configured
-			// with: alone, on a host naming no key of nazar's, it would
-			// drop nazar's keys (ssh_config(5)).
-			fix := "add `IdentitiesOnly yes` to its Host block"
-			if key == "" {
-				fix = "add `IdentityFile " + keysDirTilde + "/<name>.pub` and `IdentitiesOnly yes` to its Host block"
-			}
-			s.add(config.SevWarning, sshConfigPath, "%s goes through nazar without `IdentitiesOnly yes`, so ssh also offers every other key it finds, each with its own prompt; %s", h, fix)
+	}
+	return ""
+}
+
+// reportHost adds what is not wired right for host h: a key of nazar's
+// that ssh would not ask nazar for, nazar without IdentitiesOnly, and
+// nazar behind a shared connection.
+func (s *setup) reportHost(h, key, agent, env string, viaNazar bool, g sshG) {
+	switch {
+	case key != "" && !viaNazar:
+		s.add(config.SevError, sshConfigPath, "%s names nazar's key %s (IdentityFile) but %s; add `IdentityAgent %s` to its Host block", h, key, agentWords(agent, env), s.sock)
+	case viaNazar && g.first("identitiesonly") != "yes":
+		// IdentitiesOnly limits ssh to the key files it is configured
+		// with: alone, on a host naming no key of nazar's, it would
+		// drop nazar's keys (ssh_config(5)).
+		fix := "add `IdentitiesOnly yes` to its Host block"
+		if key == "" {
+			fix = "add `IdentityFile " + keysDirTilde + "/<name>.pub` and `IdentitiesOnly yes` to its Host block"
 		}
-		if cm := g.first("controlmaster"); viaNazar && cm != "" && cm != "false" {
-			s.add(config.SevWarning, sshConfigPath, "%s goes through nazar with ControlMaster %s: the shared connection detaches from your terminal, so later uses have no app and none of the programs you ran in their chain, and match only any/unknown rules or a rule for ssh itself; set `ControlMaster no` for it", h, cm)
-		}
+		s.add(config.SevWarning, sshConfigPath, "%s goes through nazar without `IdentitiesOnly yes`, so ssh also offers every other key it finds, each with its own prompt; %s", h, fix)
+	}
+	if cm := g.first("controlmaster"); viaNazar && cm != "" && cm != "false" {
+		s.add(config.SevWarning, sshConfigPath, "%s goes through nazar with ControlMaster %s: the shared connection detaches from your terminal, so later uses have no app and none of the programs you ran in their chain, and match only any/unknown rules or a rule for ssh itself; set `ControlMaster no` for it", h, cm)
 	}
 }
 
@@ -228,49 +248,67 @@ func agentWords(agent, env string) string {
 // relative to ~/.ssh, followed three levels deep; a missing file is no
 // hosts.
 func sshConfigHosts(path, home string) []string {
-	var hosts []string
-	seen := map[string]bool{}
-	var walk func(p string, depth int)
-	walk = func(p string, depth int) {
-		b, err := os.ReadFile(p)
-		if err != nil || depth > 3 {
-			return
+	c := &hostWalk{home: home, seen: map[string]bool{}}
+	c.walk(path, 0)
+	return c.hosts
+}
+
+// hostWalk is sshConfigHosts' walk: the hosts found so far, in order, and
+// their lowercase names.
+type hostWalk struct {
+	home  string
+	hosts []string
+	seen  map[string]bool
+}
+
+// walk reads the file at path, depth Includes down.
+func (c *hostWalk) walk(path string, depth int) {
+	b, err := os.ReadFile(path)
+	if err != nil || depth > 3 {
+		return
+	}
+	for _, line := range strings.Split(string(b), "\n") {
+		// `Keyword value…` or `Keyword=value…` (ssh_config(5)).
+		line = strings.TrimSpace(line)
+		i := strings.IndexAny(line, " \t=")
+		if i < 0 || strings.HasPrefix(line, "#") {
+			continue
 		}
-		for _, line := range strings.Split(string(b), "\n") {
-			// `Keyword value…` or `Keyword=value…` (ssh_config(5)).
-			line = strings.TrimSpace(line)
-			i := strings.IndexAny(line, " \t=")
-			if i < 0 || strings.HasPrefix(line, "#") {
-				continue
-			}
-			kw, args := strings.ToLower(line[:i]), strings.Fields(strings.TrimLeft(line[i:], " \t="))
-			switch kw {
-			case "host":
-				for _, h := range args {
-					if h, ok := unquoted(h); ok && hostNameRE.MatchString(h) && !seen[strings.ToLower(h)] && len(hosts) < maxSetupHosts {
-						seen[strings.ToLower(h)] = true
-						hosts = append(hosts, h)
-					}
-				}
-			case "include":
-				for _, inc := range args {
-					inc, ok := unquoted(inc)
-					if !ok {
-						continue
-					}
-					if inc = layout.Untilde(home, inc); !filepath.IsAbs(inc) {
-						inc = filepath.Join(home, ".ssh", inc)
-					}
-					matches, _ := filepath.Glob(inc)
-					for _, m := range matches {
-						walk(m, depth+1)
-					}
-				}
-			}
+		args := strings.Fields(strings.TrimLeft(line[i:], " \t="))
+		switch strings.ToLower(line[:i]) {
+		case "host":
+			c.addHosts(args)
+		case "include":
+			c.include(args, depth)
 		}
 	}
-	walk(path, 0)
-	return hosts
+}
+
+// addHosts takes the literal host names of a Host line.
+func (c *hostWalk) addHosts(args []string) {
+	for _, h := range args {
+		if h, ok := unquoted(h); ok && hostNameRE.MatchString(h) && !c.seen[strings.ToLower(h)] && len(c.hosts) < maxSetupHosts {
+			c.seen[strings.ToLower(h)] = true
+			c.hosts = append(c.hosts, h)
+		}
+	}
+}
+
+// include walks the files an Include line names.
+func (c *hostWalk) include(args []string, depth int) {
+	for _, inc := range args {
+		inc, ok := unquoted(inc)
+		if !ok {
+			continue
+		}
+		if inc = layout.Untilde(c.home, inc); !filepath.IsAbs(inc) {
+			inc = filepath.Join(c.home, ".ssh", inc)
+		}
+		matches, _ := filepath.Glob(inc)
+		for _, m := range matches {
+			c.walk(m, depth+1)
+		}
+	}
 }
 
 // unquoted strips one pair of double quotes; a token that is part of a
