@@ -89,15 +89,8 @@ import Testing
     /// was read for: never under hydra.eks, nor a secret named hydra.
     @Test func activityIsTheContextsOwnLog() async throws {
         let (r, m) = world(K8sModel.init)
-        r.on(["log"], try Fixture.result("k8s-log", exit: 0))
-        #expect(m.activity(for: "hydra") == nil)
-        await m.loadActivity("hydra")
-        #expect(r.calls == [["--json", "log", "--since", "24h", "--target", "k8s:hydra"]])
-        let events = try #require(m.activity(for: "hydra"))
-        try #require(events.count == 2)
-        #expect(events.allSatisfy { $0.fields["target"] == "k8s:hydra" })
-        #expect(events[0].fields["decision"] == "blocked" && events[1].fields["decision"] == "approved")
-        #expect(m.activity(for: "hydra.eks") == nil && m.activityLog.events(for: "secret:hydra") == nil && m.activityLog.error == nil)
+        try await expectOwnLog(r, m, name: "hydra", target: "k8s:hydra", fixture: "k8s-log", decisions: ["blocked", "approved"])
+        #expect(m.activity(for: "hydra.eks") == nil && m.activityLog.events(for: "secret:hydra") == nil)
     }
 
     // MARK: Edge and attack cases (test author)
@@ -125,22 +118,13 @@ import Testing
     @Test func theLatestActivityReadWins() async throws {
         let (r, m) = world(K8sModel.init)
         r.on(["log"], try Fixture.result("k8s-log", exit: 0))
-        r.callDelay = .milliseconds(200)
-        let slow = Task { await m.loadActivity("hydra.eks") }
-        #expect(await eventually { r.calls.count == 1 })
-        r.callDelay = .zero
-        await m.loadActivity("hydra")
-        await slow.value
-        #expect(m.activity(for: "hydra") != nil && m.activity(for: "hydra.eks") == nil)
+        await expectTheLatestReadWins(r, m, slow: "hydra.eks", latest: "hydra")
     }
 
     /// Edge: a log that can't be read shows why and keeps no lines.
     @Test func unreadableActivityShowsWhy() async throws {
         let (r, m) = world(K8sModel.init)
-        r.on(["log"], try Fixture.result("unavailable", exit: 5))
-        await m.loadActivity("hydra")
-        #expect(m.activity(for: "hydra") == nil && (m.activityLog.error ?? "").contains("isn't running"))
-        #expect(r.calls == [["--json", "log", "--since", "24h", "--target", "k8s:hydra"]])
+        try await expectUnreadableLogShowsWhy(r, m, name: "hydra", target: "k8s:hydra")
     }
 
     /// Attack: a stale page. Each edit carries the hash its own context was

@@ -68,6 +68,14 @@ public final class CLIClient: Sendable {
         return Self.outcome(await runner.run(action.argv, input: input))
     }
 
+    /// Runs a read and decodes its first object of kind; without one, why:
+    /// the CLI's problem, or else orElse.
+    public func read<T: Decodable>(_ action: UIAction, _ kind: String, as t: T.Type, orElse: String) async -> (T?, String?) {
+        let out = await call(action)
+        if let v = out.first(kind, as: t) { return (v, nil) }
+        return (nil, out.problem?.message ?? orElse)
+    }
+
     /// Starts a --follow action; onObject runs on a background queue.
     public func follow(_ action: UIAction, onObject: @escaping @Sendable (CLIObject) -> Void,
                        onExit: @escaping @Sendable (Int32) -> Void) -> CLIStream {

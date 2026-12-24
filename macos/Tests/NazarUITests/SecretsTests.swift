@@ -158,32 +158,16 @@ import Testing
     /// replaces a later one.
     @Test func activityIsTheSecretsOwnLog() async throws {
         let (r, m) = world(SecretsModel.init)
-        r.on(["log"], try Fixture.result("secret-log", exit: 0))
-        #expect(m.activity(for: "GH_TOKEN") == nil)
-        await m.loadActivity("GH_TOKEN")
-        #expect(r.calls == [["--json", "log", "--since", "24h", "--target", "secret:GH_TOKEN"]])
-        let events = try #require(m.activity(for: "GH_TOKEN"))
-        try #require(events.count == 2)
-        #expect(events.allSatisfy { $0.fields["target"] == "secret:GH_TOKEN" })
-        #expect(events[0].fields["decision"] == "blocked" && events[1].fields["decision"] == "allowed")
-        #expect(m.activity(for: "NOTES") == nil && m.activityLog.error == nil)
-        r.callDelay = .milliseconds(200)
-        let slow = Task { await m.loadActivity("OLD") }
-        #expect(await eventually { r.calls.count == 2 })
-        r.callDelay = .zero
-        await m.loadActivity("NOTES")
-        await slow.value
-        #expect(m.activity(for: "NOTES") != nil && m.activity(for: "OLD") == nil)
+        try await expectOwnLog(r, m, name: "GH_TOKEN", target: "secret:GH_TOKEN", fixture: "secret-log", decisions: ["blocked", "allowed"])
+        #expect(m.activity(for: "NOTES") == nil)
+        await expectTheLatestReadWins(r, m, slow: "OLD", latest: "NOTES")
     }
 
     /// Edge (test author): a log that can't be read shows why and keeps no
     /// lines; nothing else is run for it.
     @Test func unreadableActivityShowsWhy() async throws {
         let (r, m) = world(SecretsModel.init)
-        r.on(["log"], try Fixture.result("unavailable", exit: 5))
-        await m.loadActivity("GH_TOKEN")
-        #expect(m.activity(for: "GH_TOKEN") == nil && (m.activityLog.error ?? "").contains("isn't running"))
-        #expect(r.calls == [["--json", "log", "--since", "24h", "--target", "secret:GH_TOKEN"]])
+        try await expectUnreadableLogShowsWhy(r, m, name: "GH_TOKEN", target: "secret:GH_TOKEN")
     }
 
     /// The one place a value exists in the window: the Add sheet's hidden

@@ -38,3 +38,19 @@ public final class TargetActivity: ObservableObject {
         }
     }
 }
+
+/// A tab's model whose pages show their own recent audit lines: a secret's
+/// or a context's, read by its audit target (the prefix plus the exact name).
+@MainActor
+public protocol TargetLogging {
+    static var targetPrefix: String { get }
+    var activityLog: TargetActivity { get }
+}
+
+extension TargetLogging {
+    /// The audit target of the secret or context named name.
+    public static func target(_ name: String) -> String { targetPrefix + name }
+    /// The audit lines read for name, newest first; nil until read.
+    public func activity(for name: String) -> [AuditEvent]? { activityLog.events(for: Self.target(name)) }
+    public func loadActivity(_ name: String) async { await activityLog.load(Self.target(name)) }
+}

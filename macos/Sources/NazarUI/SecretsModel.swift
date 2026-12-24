@@ -7,7 +7,7 @@ import Foundation
 /// a value: add takes a CLIInput, which goes to `nazar secret add`'s stdin
 /// and is wiped when that run ends.
 @MainActor
-public final class SecretsModel: ObservableObject, RuleEditing {
+public final class SecretsModel: ObservableObject, RuleEditing, TargetLogging {
     public typealias Holder = Secret
     public let client: CLIClient
     public let changes: ChangeRunner
@@ -15,6 +15,7 @@ public final class SecretsModel: ObservableObject, RuleEditing {
     @Published public private(set) var error: String?
     /// The secret's page's recent audit lines (shared with the Kubernetes tab).
     public let activityLog: TargetActivity
+    public static let targetPrefix = "secret:"
 
     public init(client: CLIClient, changes: ChangeRunner) {
         self.client = client
@@ -23,12 +24,9 @@ public final class SecretsModel: ObservableObject, RuleEditing {
     }
 
     public func refresh() async {
-        let out = await client.call(.listSecrets)
-        if let l = out.first(Kind.secretList, as: SecretList.self) {
-            (secrets, error) = (l.items, nil)
-        } else {
-            error = out.problem?.message ?? "could not read the secrets"
-        }
+        let (l, why) = await client.read(.listSecrets, Kind.secretList, as: SecretList.self, orElse: "could not read the secrets")
+        if let l { secrets = l.items }
+        error = why
     }
 
     /// The secret named name when it has no rule (blocked for every app):
@@ -49,10 +47,4 @@ public final class SecretsModel: ObservableObject, RuleEditing {
     public func delete(_ s: Secret) async -> ChangeResult {
         await change(.removeSecret(name: s.name), done: "Deleted \(s.name)")
     }
-
-    /// A secret's audit target.
-    public static func target(_ name: String) -> String { "secret:" + name }
-    /// The audit lines read for name, newest first; nil until read.
-    public func activity(for name: String) -> [AuditEvent]? { activityLog.events(for: Self.target(name)) }
-    public func loadActivity(_ name: String) async { await activityLog.load(Self.target(name)) }
 }

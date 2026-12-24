@@ -70,6 +70,49 @@ func world<M>(_ model: @MainActor (CLIClient, ChangeRunner) -> M) -> (FakeCLIRun
     return (r, model(c, ch))
 }
 
+/// A page's recent activity is its own audit lines (`nazar log --since 24h
+/// --target T`), newest first, shown only under the name they were read
+/// for: one read of fixture for name runs exactly that command, and its
+/// events are target's, with these decisions in order.
+@MainActor
+func expectOwnLog<M: TargetLogging>(_ r: FakeCLIRunner, _ m: M, name: String, target: String, fixture: String,
+                                    decisions: [String], sourceLocation: SourceLocation = #_sourceLocation) async throws {
+    r.on(["log"], try Fixture.result(fixture, exit: 0))
+    #expect(m.activity(for: name) == nil, sourceLocation: sourceLocation)
+    await m.loadActivity(name)
+    #expect(r.calls == [["--json", "log", "--since", "24h", "--target", target]], sourceLocation: sourceLocation)
+    let events = try #require(m.activity(for: name), sourceLocation: sourceLocation)
+    #expect(events.allSatisfy { $0.fields["target"] == target }, sourceLocation: sourceLocation)
+    #expect(events.map { $0.fields["decision"] } == decisions, sourceLocation: sourceLocation)
+    #expect(m.activityLog.error == nil, sourceLocation: sourceLocation)
+}
+
+/// A read that started earlier and ends later never replaces a later one:
+/// the slow read of slow can't put its lines under latest, read after it.
+@MainActor
+func expectTheLatestReadWins<M: TargetLogging>(_ r: FakeCLIRunner, _ m: M, slow: String, latest: String,
+                                               sourceLocation: SourceLocation = #_sourceLocation) async {
+    let before = r.calls.count
+    r.callDelay = .milliseconds(200)
+    let read = Task { await m.loadActivity(slow) }
+    #expect(await eventually { r.calls.count == before + 1 }, sourceLocation: sourceLocation)
+    r.callDelay = .zero
+    await m.loadActivity(latest)
+    await read.value
+    #expect(m.activity(for: latest) != nil && m.activity(for: slow) == nil, sourceLocation: sourceLocation)
+}
+
+/// A log that can't be read shows why and keeps no lines; nothing else is
+/// run for it.
+@MainActor
+func expectUnreadableLogShowsWhy<M: TargetLogging>(_ r: FakeCLIRunner, _ m: M, name: String, target: String,
+                                                   sourceLocation: SourceLocation = #_sourceLocation) async throws {
+    r.on(["log"], try Fixture.result("unavailable", exit: 5))
+    await m.loadActivity(name)
+    #expect(m.activity(for: name) == nil && (m.activityLog.error ?? "").contains("isn't running"), sourceLocation: sourceLocation)
+    #expect(r.calls == [["--json", "log", "--since", "24h", "--target", target]], sourceLocation: sourceLocation)
+}
+
 /// A CLIRunner that answers from scripted results and records every argv.
 /// Nothing is run.
 final class FakeCLIRunner: CLIRunner, @unchecked Sendable {

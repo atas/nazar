@@ -20,12 +20,9 @@ public final class KeysModel: ObservableObject, RuleEditing {
     }
 
     public func refresh() async {
-        let out = await client.call(.listKeys)
-        if let l = out.first(Kind.sshKeyList, as: SSHKeyList.self) {
-            (keys, since, error) = (l.items, l.since, nil)
-        } else {
-            error = out.problem?.message ?? "could not read the key list"
-        }
+        let (l, why) = await client.read(.listKeys, Kind.sshKeyList, as: SSHKeyList.self, orElse: "could not read the key list")
+        if let l { (keys, since) = (l.items, l.since) }
+        error = why
     }
 
     /// alwaysAsk: the chip asks for Touch ID on every use (--always-ask).
