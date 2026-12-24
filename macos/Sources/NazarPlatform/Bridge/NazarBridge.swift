@@ -134,6 +134,15 @@ public enum NazarBridge {
         b.pointee = NzBuf(ptr: p, len: n)
     }
 
+    /// A callback whose answer is one buffer: clears out, answers NZ_ERR
+    /// without a runtime or an out pointer before any work is done, and
+    /// else fills out with body's bytes from the runtime's ledger.
+    static func answer(_ out: UnsafeMutablePointer<NzBuf>?, _ body: (Runtime) throws -> Data) -> Int32 {
+        clear(out)
+        guard let rt = current, let out else { return Int32(NZ_ERR) }
+        return status { fill(out, try body(rt), rt.ledger) }
+    }
+
     /// The ref Go named, or .noProcess for a PID no process can have: an
     /// int64 outside Int32 is never truncated (1 << 32 | pid would otherwise
     /// name pid).
@@ -161,24 +170,18 @@ let cbCreateKey: @convention(c) (Int32, Int32, Int32, UnsafeMutablePointer<NzBuf
 }
 
 let cbSign: @convention(c) (UnsafePointer<UInt8>?, Int, UnsafePointer<UInt8>?, Int, UInt64, UnsafeMutablePointer<NzBuf>?) -> Int32 = { hp, hn, dp, dn, approval, out in
-    NB.clear(out)
-    guard let rt = NB.current, let out else { return Int32(NZ_ERR) }
-    return NB.status {
+    NB.answer(out) { rt in
         let handle = try NB.input(hp, hn)
         let data = try NB.input(dp, dn)
-        let sig = try rt.platform.enclave.sign(handle: handle, data: data, approval: approval)
-        NB.fill(out, sig, rt.ledger)
+        return try rt.platform.enclave.sign(handle: handle, data: data, approval: approval)
     }
 }
 
 let cbKeyAgreement: @convention(c) (UnsafePointer<UInt8>?, Int, UnsafePointer<UInt8>?, Int, UInt64, UnsafeMutablePointer<NzBuf>?) -> Int32 = { hp, hn, pp, pn, approval, out in
-    NB.clear(out)
-    guard let rt = NB.current, let out else { return Int32(NZ_ERR) }
-    return NB.status {
+    NB.answer(out) { rt in
         let handle = try NB.input(hp, hn)
         let peer = try NB.input(pp, pn)
-        let secret = try rt.platform.enclave.keyAgreement(handle: handle, peer: peer, approval: approval)
-        NB.fill(out, secret, rt.ledger)
+        return try rt.platform.enclave.keyAgreement(handle: handle, peer: peer, approval: approval)
     }
 }
 
@@ -226,34 +229,25 @@ let cbPeerOf: @convention(c) (Int32, UnsafeMutablePointer<Int64>?, UnsafeMutable
 }
 
 let cbProcess: @convention(c) (Int64, UInt64, UnsafeMutablePointer<NzBuf>?) -> Int32 = { pid, gen, out in
-    NB.clear(out)
-    guard let rt = NB.current, let out else { return Int32(NZ_ERR) }
-    return NB.status {
-        let rec = try rt.platform.resolver.process(NB.ref(pid, gen))
-        NB.fill(out, try Wire.encode(rec), rt.ledger)
-    }
+    NB.answer(out) { rt in try Wire.encode(rt.platform.resolver.process(NB.ref(pid, gen))) }
 }
 
 let cbAppFor: @convention(c) (UnsafePointer<UInt8>?, Int, UnsafeMutablePointer<NzBuf>?) -> Int32 = { jp, jn, out in
-    NB.clear(out)
-    guard let rt = NB.current, let out else { return Int32(NZ_ERR) }
-    return NB.status {
+    NB.answer(out) { rt in
         let chain = try Wire.decode([ProcessRecord].self, NB.input(jp, jn))
         guard let app = rt.platform.resolver.appFor(chain) else { throw PlatformError.notFound }
-        NB.fill(out, try Wire.encode(app), rt.ledger)
+        return try Wire.encode(app)
     }
 }
 
 let cbCodeHash: @convention(c) (UnsafePointer<UInt8>?, Int, UnsafeMutablePointer<NzBuf>?) -> Int32 = { pp, pn, out in
-    NB.clear(out)
-    guard let rt = NB.current, let out else { return Int32(NZ_ERR) }
-    return NB.status {
+    NB.answer(out) { _ in
         let path = try NB.text(pp, pn)
         // Only the absolute path Go named is ever hashed: a relative one
         // would resolve against Nazar.app's own working directory, and C
         // would see only the part of a path before an embedded NUL.
         guard path.hasPrefix("/"), !path.contains("\0") else { throw PlatformError.notFound }
-        NB.fill(out, try CodeSigning.cdhash(path: path), rt.ledger)
+        return try CodeSigning.cdhash(path: path)
     }
 }
 
@@ -269,20 +263,11 @@ let cbResponsibleFor: @convention(c) (Int64, UInt64, UnsafeMutablePointer<Int64>
 }
 
 let cbInstalledApp: @convention(c) (UnsafePointer<UInt8>?, Int, UnsafeMutablePointer<NzBuf>?) -> Int32 = { bp, bn, out in
-    NB.clear(out)
-    guard let rt = NB.current, let out else { return Int32(NZ_ERR) }
-    return NB.status {
-        let b = try rt.platform.installed.installedApp(NB.text(bp, bn))
-        NB.fill(out, try Wire.encode(b), rt.ledger)
-    }
+    NB.answer(out) { rt in try Wire.encode(rt.platform.installed.installedApp(NB.text(bp, bn))) }
 }
 
 let cbApps: @convention(c) (UnsafeMutablePointer<NzBuf>?) -> Int32 = { out in
-    NB.clear(out)
-    guard let rt = NB.current, let out else { return Int32(NZ_ERR) }
-    return NB.status {
-        NB.fill(out, try Wire.encode(rt.platform.resolver.apps()), rt.ledger)
-    }
+    NB.answer(out) { rt in try Wire.encode(rt.platform.resolver.apps()) }
 }
 
 // MARK: events
@@ -322,17 +307,17 @@ let cbCancelExec: @convention(c) (UInt64) -> Void = { token in
 }
 
 let cbEnvironment: @convention(c) (Int64, UInt64, UnsafeMutablePointer<NzBuf>?) -> Int32 = { pid, gen, out in
-    NB.clear(out)
-    guard let rt = NB.current, let execs = rt.platform.execs, let out else { return Int32(NZ_ERR) }
-    return NB.status { NB.fill(out, try Wire.encode(execs.environment(NB.ref(pid, gen))), rt.ledger) }
+    NB.answer(out) { rt in
+        // No exec watcher: NZ_ERR, like a missing runtime.
+        guard let execs = rt.platform.execs else { throw PlatformError.failed("no exec watcher") }
+        return try Wire.encode(execs.environment(NB.ref(pid, gen)))
+    }
 }
 
 // MARK: vault and audit
 
 let cbVaultGet: @convention(c) (UnsafePointer<UInt8>?, Int, UnsafeMutablePointer<NzBuf>?) -> Int32 = { np, nn, out in
-    NB.clear(out)
-    guard let rt = NB.current, let out else { return Int32(NZ_ERR) }
-    return NB.status { NB.fill(out, try rt.vault.get(NB.text(np, nn)), rt.ledger) }
+    NB.answer(out) { rt in try rt.vault.get(NB.text(np, nn)) }
 }
 
 let cbVaultPut: @convention(c) (UnsafePointer<UInt8>?, Int, UnsafePointer<UInt8>?, Int) -> Int32 = { np, nn, vp, vn in
@@ -350,9 +335,7 @@ let cbVaultDelete: @convention(c) (UnsafePointer<UInt8>?, Int) -> Int32 = { np, 
 }
 
 let cbVaultList: @convention(c) (UnsafePointer<UInt8>?, Int, UnsafeMutablePointer<NzBuf>?) -> Int32 = { pp, pn, out in
-    NB.clear(out)
-    guard let rt = NB.current, let out else { return Int32(NZ_ERR) }
-    return NB.status { NB.fill(out, try Wire.encode(rt.vault.list(prefix: NB.text(pp, pn))), rt.ledger) }
+    NB.answer(out) { rt in try Wire.encode(rt.vault.list(prefix: NB.text(pp, pn))) }
 }
 
 let cbWriteAudit: @convention(c) (Int64, UnsafePointer<UInt8>?, Int) -> Int32 = { nanos, lp, ln in
