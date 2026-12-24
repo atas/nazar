@@ -1495,6 +1495,7 @@ func TestInstallSystemRestartsEveryInstance(t *testing.T) {
 	l.systemInstall()
 	uids := []int{77, 1001, l.uid}
 	slices.Sort(uids)
+	uids = slices.Compact(uids) // the test's own uid may be 1001
 	want := []string{"daemon-reload"}
 	for _, u := range uids {
 		want = append(want, "try-restart nazar-agent@"+strconv.Itoa(u)+".service")
@@ -1981,6 +1982,7 @@ func TestUninstallSystem(t *testing.T) {
 	}
 	uids := []int{1001, l.uid}
 	slices.Sort(uids)
+	uids = slices.Compact(uids) // the test's own uid may be 1001
 	var want []string
 	for _, u := range uids {
 		want = append(want, "disable --now nazar-agent@"+strconv.Itoa(u)+".service")
