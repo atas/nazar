@@ -66,14 +66,14 @@ struct K8sDetail: View {
             let problem = Presentation.k8sProblem(context)
             if !problem.isEmpty {
                 plain(problem).foregroundStyle(context.caBroken ? .red : .orange)
-                if let r = context.remedy, !r.isEmpty { plain("fix: " + r).font(.caption).textSelection(.enabled) }
+                if let r = context.remedy, !r.isEmpty { FixLine(r) }
             }
             if let cl = context.cluster { plain(Presentation.k8sCluster(cl)).textSelection(.enabled) }
             if let ca = context.ca { plain(Presentation.k8sCA(ca)).font(.system(.caption, design: .monospaced)).textSelection(.enabled) }
             if let id = context.identity { plain(Presentation.k8sIdentity(id, ttl: context.ttlCert)).font(.caption) }
-            ForEach(Array(context.warnings.enumerated()), id: \.offset) { _, w in plain(w).font(.caption).foregroundStyle(.orange) }
+            WarningLines(context.warnings)
             if let p = context.policy {
-                if Presentation.blocksEveryApp(p) { Text("Blocked for every app until you add a rule.").foregroundStyle(.orange) }
+                BlockedNote(p)
                 RuleRows(policy: p, setCommand: "nazar k8s rule set", editing: $editing,
                          edit: { r in RuleEdit(kind: .change(r.index), draft: RuleDraft(r), receivers: false) { _ = await model.updateRule(of: context, index: r.index, $0) } },
                          remove: { i in Task { await model.removeRule(of: context, index: i) } })

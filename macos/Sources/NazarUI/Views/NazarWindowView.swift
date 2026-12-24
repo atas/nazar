@@ -130,7 +130,7 @@ public struct NazarWindowView: View {
                     DisclosureGroup {
                         ForEach(Array(vault.enumerated()), id: \.offset) { _, v in
                             plain(v.item + ": " + v.reason).font(.caption)
-                            plain("fix: " + v.remedy).font(.caption).textSelection(.enabled)
+                            FixLine(v.remedy)
                         }
                     } label: { Text("How to fix") }
                 }
@@ -321,9 +321,9 @@ struct KeyDetail: View {
             }
             if !key.usable {
                 plain(key.unusableReason ?? "").foregroundStyle(.red)
-                plain("fix: " + (key.remedy ?? "")).font(.caption).textSelection(.enabled)
+                FixLine(key.remedy ?? "")
             }
-            ForEach(Array(key.warnings.enumerated()), id: \.offset) { _, w in plain(w).font(.caption).foregroundStyle(.orange) }
+            WarningLines(key.warnings)
             if let p = key.policy {
                 RuleRows(policy: p, setCommand: "nazar ssh-key rule set", editing: $editing,
                          edit: { r in RuleEdit(kind: .change(r.index), draft: RuleDraft(r)) { _ = await model.updateRule(of: key, index: r.index, $0) } },

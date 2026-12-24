@@ -58,10 +58,14 @@ struct SecretsTab: View {
     /// it changes nothing; saving a rule is a loosening with its own prompt.
     func added(_ name: String) {
         selection = name
-        if let s = model.ruleless(name) {
-            editing = RuleEdit(kind: .add, draft: RuleDraft(apps: [])) { _ = await model.addRule(to: s, $0) }
-        }
+        if let s = model.ruleless(name) { editing = addRule(to: s, model) }
     }
+}
+
+/// The rule sheet's edit that adds a rule to s.
+@MainActor
+private func addRule(to s: Secret, _ model: SecretsModel) -> RuleEdit {
+    RuleEdit(kind: .add, draft: RuleDraft(apps: [])) { _ = await model.addRule(to: s, $0) }
 }
 
 /// One secret's page: why it can't be used, when it was added, how it is
@@ -77,7 +81,7 @@ struct SecretDetail: View {
         VStack(alignment: .leading, spacing: 6) {
             if secret.broken {
                 plain(secret.unusableReason ?? "").foregroundStyle(.red)
-                plain("fix: " + (secret.remedy ?? "")).font(.caption).textSelection(.enabled)
+                FixLine(secret.remedy ?? "")
             } else if !secret.stored {
                 Text("No value is stored under this name; config.yaml keeps its entry. Add the secret again to store one.")
                     .foregroundStyle(.orange)
@@ -86,15 +90,15 @@ struct SecretDetail: View {
             let lock = Presentation.lockBadge(secret)
             if !lock.isEmpty { plain(lock + ": the chip refuses it while the Mac is locked").font(.caption) }
             plain(Presentation.delivery(secret.deliver)).font(.caption)
-            ForEach(Array(secret.warnings.enumerated()), id: \.offset) { _, w in plain(w).font(.caption).foregroundStyle(.orange) }
+            WarningLines(secret.warnings)
             if let p = secret.policy {
-                if Presentation.blocksEveryApp(p) { Text("Blocked for every app until you add a rule.").foregroundStyle(.orange) }
+                BlockedNote(p)
                 RuleRows(policy: p, setCommand: "nazar secret rule set", editing: $editing,
                          edit: { r in RuleEdit(kind: .change(r.index), draft: RuleDraft(r)) { _ = await model.updateRule(of: secret, index: r.index, $0) } },
                          remove: { i in Task { await model.removeRule(of: secret, index: i) } })
             }
             HStack {
-                Button("Add rule…") { editing = RuleEdit(kind: .add, draft: RuleDraft(apps: [])) { _ = await model.addRule(to: secret, $0) } }
+                Button("Add rule…") { editing = addRule(to: secret, model) }
                 Button("Delete…", role: .destructive) { confirmDelete = secret }.disabled(!secret.stored)
             }
             RecentActivity(log: model.activityLog, target: SecretsModel.target(secret.name))

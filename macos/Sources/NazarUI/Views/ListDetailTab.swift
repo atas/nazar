@@ -58,3 +58,33 @@ struct ListDetailTab<Item: Identifiable, Row: View, Actions: View, Detail: View,
 func isSet<T>(_ value: Binding<T?>) -> Binding<Bool> {
     Binding(get: { value.wrappedValue != nil }, set: { if !$0 { value.wrappedValue = nil } })
 }
+
+/// A page's warnings, one line each.
+struct WarningLines: View {
+    let warnings: [String]
+    init(_ warnings: [String]) { self.warnings = warnings }
+
+    var body: some View {
+        ForEach(Array(warnings.enumerated()), id: \.offset) { _, w in plain(w).font(.caption).foregroundStyle(.orange) }
+    }
+}
+
+/// The command that fixes what the line above it says, to select and copy.
+struct FixLine: View {
+    let remedy: String
+    init(_ remedy: String) { self.remedy = remedy }
+
+    var body: some View {
+        plain("fix: " + remedy).font(.caption).textSelection(.enabled)
+    }
+}
+
+/// Says so when the rules block every app (a new secret or context).
+struct BlockedNote: View {
+    let policy: SSHKeyRules
+    init(_ policy: SSHKeyRules) { self.policy = policy }
+
+    var body: some View {
+        if Presentation.blocksEveryApp(policy) { Text("Blocked for every app until you add a rule.").foregroundStyle(.orange) }
+    }
+}
