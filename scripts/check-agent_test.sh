@@ -610,7 +610,7 @@ main="$repo/macos/Sources/NazarAgent/main.swift"
 if [ -f "$main" ]; then
     for want in \
         'import CNazarCore' 'import NazarPlatform' \
-        'SecureEnclaveBackend()' 'KeychainVault.login()' 'LAEvaluator(mode:' \
+        'SecureEnclaveBackend()' 'KeychainVault.login()' 'LAEvaluator()' \
         'DialogGate(' 'ConfirmPanel(' 'LocalKeyMonitor()' 'CarbonSecureInput()' \
         'WarningCenter(' 'OSLogAuditSink()' 'ProcessResolver()' 'InstalledApps()' \
         'ExitWatcher()' 'ScreenLockWatcher()' 'AppKitPresenter()' \

@@ -8,23 +8,13 @@ public protocol LoginEvaluator: AnyObject {
     func evaluate(reason: String, timeout: TimeInterval) throws -> AuthContext
 }
 
-/// How the real evaluator authenticates. `.devicePolicy` is the spec's
-/// `LAContext.evaluatePolicy(.deviceOwnerAuthentication)` (spec 4.4).
-/// `.accessControl` evaluates the user-presence access control for
-/// `.useKeySign`, the mode spike S1 measured reusing one context for six
-/// minutes of signatures. Which one a user-presence key accepts without a
-/// second prompt needs a person to check: on a real Mac `.devicePolicy`
-/// gave one prompt per login. Switching is this one value in NazarApp.
-public enum LoginEvaluation: Sendable {
-    case devicePolicy
-    case accessControl
-}
-
 /// The real login gate (needs a person; never run in automated tests).
 public final class LAEvaluator: LoginEvaluator, @unchecked Sendable {
-    let mode: LoginEvaluation
+    /// What every evaluation asks for (spec 4.4): Touch ID, Apple Watch or
+    /// the Mac password. On a real Mac it gave one prompt per login.
+    static let policy = LAPolicy.deviceOwnerAuthentication
 
-    public init(mode: LoginEvaluation = .devicePolicy) { self.mode = mode }
+    public init() {}
 
     /// The reply of one evaluation, written by LocalAuthentication's reply
     /// block and read once the semaphore fires.
@@ -51,16 +41,8 @@ public final class LAEvaluator: LoginEvaluator, @unchecked Sendable {
         let ctx = LAContext()
         ctx.localizedCancelTitle = "Deny"
         let reply = Reply()
-        switch mode {
-        case .devicePolicy:
-            ctx.evaluatePolicy(.deviceOwnerAuthentication, localizedReason: reason) { ok, err in
-                reply.finish(ok, err)
-            }
-        case .accessControl:
-            let ac = try SecureEnclaveBackend.accessControl(userPresence: true, whileLocked: false)
-            ctx.evaluateAccessControl(ac, operation: .useKeySign, localizedReason: reason) { ok, err in
-                reply.finish(ok, err)
-            }
+        ctx.evaluatePolicy(Self.policy, localizedReason: reason) { ok, err in
+            reply.finish(ok, err)
         }
         if reply.done.wait(timeout: .now() + timeout) == .timedOut {
             ctx.invalidate() // dismisses the prompt; the reply then reports appCancel

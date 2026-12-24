@@ -32,9 +32,7 @@ let resolver = ProcessResolver()
 let platform = SwiftPlatform(
     enclave: EnclaveStore(backend: SecureEnclaveBackend(), approvals: approvals),
     approvals: approvals,
-    // .devicePolicy: checked by hand on a real Mac, one prompt per login;
-    // .accessControl is the alternative (LoginGate.swift).
-    login: LoginGate(evaluator: LAEvaluator(mode: .devicePolicy), approvals: approvals),
+    login: LoginGate(evaluator: LAEvaluator(), approvals: approvals),
     dialog: DialogGate(
         makeView: { prompt, actions in ConfirmPanel(prompt: prompt, presenter: presenter, actions: actions) },
         keys: LocalKeyMonitor(), secureInput: CarbonSecureInput()),

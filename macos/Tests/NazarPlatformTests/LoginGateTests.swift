@@ -313,9 +313,8 @@ fileprivate func waitUntil(_ cond: () -> Bool) {
 
     // MARK: the real evaluator (construction and error mapping only)
 
-    @Test func theRealEvaluatorDefaultsToTheSpecsDevicePolicy() {
-        #expect(LAEvaluator().mode == .devicePolicy) // spec 4.4: deviceOwnerAuthentication
-        #expect(LAEvaluator(mode: .accessControl).mode == .accessControl)
+    @Test func theRealEvaluatorAsksForTheSpecsDevicePolicy() {
+        #expect(LAEvaluator.policy == .deviceOwnerAuthentication) // spec 4.4
     }
 
     @Test func laErrorsMapToDeniedOrFailed() {
