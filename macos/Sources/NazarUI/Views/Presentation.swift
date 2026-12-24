@@ -151,21 +151,7 @@ public enum Presentation {
     /// Matcher references typed into a field, split at commas, as on the
     /// command line.
     public static func refs(_ field: String) -> [String] {
-        var out: [String] = []
-        var rest = Substring(field)
-        while !rest.isEmpty {
-            let trimmed = rest.drop { $0 == " " }
-            if let comma = trimmed.firstIndex(of: ",") {
-                let r = trimmed[..<comma].trimmingCharacters(in: .whitespaces)
-                if !r.isEmpty { out.append(r) }
-                rest = trimmed[trimmed.index(after: comma)...]
-            } else {
-                let r = trimmed.trimmingCharacters(in: .whitespaces)
-                if !r.isEmpty { out.append(r) }
-                break
-            }
-        }
-        return out
+        field.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
     }
 
     /// Whether the rule sheet can edit r without changing a matcher the user
