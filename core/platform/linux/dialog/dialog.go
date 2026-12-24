@@ -273,39 +273,29 @@ func killGroup(cmd *exec.Cmd) {
 // the toolkits are told to use Wayland only, so the window is never an
 // XWayland one (the XTest click of THREAT-MODEL 7.4 holds only on X11).
 func filterEnv(source func() []string) (env []string, graphical bool) {
-	var kept []string
 	wayland := false
 	if source != nil {
 		for _, kv := range source() {
 			name, value, ok := strings.Cut(kv, "=")
-			if !ok {
+			if !ok || !slices.Contains(allowedEnv, name) {
 				continue
 			}
-			for _, allowed := range allowedEnv {
-				if name == allowed {
-					kept = append(kept, kv)
-					if (name == "DISPLAY" || name == "WAYLAND_DISPLAY") && value != "" {
-						graphical = true
-					}
-					if name == "WAYLAND_DISPLAY" && value != "" {
-						wayland = true
-					}
-					break
-				}
-			}
+			env = append(env, kv)
+			wayland = wayland || (name == "WAYLAND_DISPLAY" && value != "")
+			graphical = graphical || ((name == "DISPLAY" || name == "WAYLAND_DISPLAY") && value != "")
 		}
-	}
-	for _, kv := range kept {
-		name, _, _ := strings.Cut(kv, "=")
-		if wayland && slices.Contains(x11Env, name) {
-			continue
-		}
-		env = append(env, kv)
 	}
 	if wayland {
+		env = slices.DeleteFunc(env, isX11)
 		env = append(env, waylandOnly...)
 	}
 	return append(env, fixedPath), graphical
+}
+
+// isX11 reports whether kv sets one of the X11 variables.
+func isX11(kv string) bool {
+	name, _, _ := strings.Cut(kv, "=")
+	return slices.Contains(x11Env, name)
 }
 
 // displayFailure is the first line of stderr that says the toolkit could
