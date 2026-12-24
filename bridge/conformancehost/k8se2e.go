@@ -455,7 +455,7 @@ func (w *k8sWorld) startOrphan(t *testing.T, gate string) (pid int, stdout *os.F
 // killIfStill kills pid while it is still the process of generation gen:
 // launchd's child, not ours, so its PID may be another process's by now.
 func killIfStill(pid int, gen uint64) {
-	if k, err := unix.SysctlKinfoProc("kern.proc.pid", pid); err == nil && startMicros(k) == gen {
+	if k, err := unix.SysctlKinfoProc("kern.proc.pid", pid); err == nil && pipes.Generation(k) == gen {
 		syscall.Kill(pid, syscall.SIGKILL)
 	}
 }

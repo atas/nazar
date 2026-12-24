@@ -175,8 +175,7 @@ func live(refs ...platform.ProcessRef) error {
 		if err != nil || int(k.Proc.P_pid) != r.PID || k.Proc.P_stat == sZomb {
 			return platform.ErrNoProcess
 		}
-		st := k.Proc.P_starttime
-		if st.Sec < 0 || uint64(st.Sec)*1_000_000+uint64(st.Usec) != r.Generation {
+		if k.Proc.P_starttime.Sec < 0 || Generation(k) != r.Generation {
 			return platform.ErrNoProcess
 		}
 	}

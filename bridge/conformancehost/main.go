@@ -183,13 +183,7 @@ func generation(t *testing.T, pid int) uint64 {
 	if err != nil {
 		t.Fatalf("kinfo %d: %v", pid, err)
 	}
-	return startMicros(k)
-}
-
-// startMicros is a process's start time in microseconds.
-func startMicros(k *unix.KinfoProc) uint64 {
-	st := k.Proc.P_starttime
-	return uint64(st.Sec)*1_000_000 + uint64(st.Usec)
+	return pipes.Generation(k)
 }
 
 func (c *children) peer() (int, int) {

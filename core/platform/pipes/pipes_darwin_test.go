@@ -62,9 +62,8 @@ func ref(pid int) (platform.ProcessRef, string, error) {
 	if err != nil {
 		return platform.ProcessRef{}, "", err
 	}
-	st := k.Proc.P_starttime
 	comm := unix.ByteSliceToString(k.Proc.P_comm[:])
-	return platform.ProcessRef{PID: pid, Generation: uint64(st.Sec)*1_000_000 + uint64(st.Usec)}, comm, nil
+	return platform.ProcessRef{PID: pid, Generation: pipes.Generation(k)}, comm, nil
 }
 
 // plugin is this binary run by kubectl as an exec plugin: it records

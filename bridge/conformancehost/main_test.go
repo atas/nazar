@@ -32,6 +32,7 @@ import (
 	"github.com/atas/nazar/core/audit"
 	"github.com/atas/nazar/core/platform"
 	"github.com/atas/nazar/core/platform/fake"
+	"github.com/atas/nazar/core/platform/pipes"
 	"golang.org/x/sys/unix"
 )
 
@@ -92,7 +93,7 @@ func TestSpawnGivesTheFullRefOfALiveChild(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := startMicros(k); ref.Generation != want {
+	if want := pipes.Generation(k); ref.Generation != want {
 		t.Fatalf("generation %d, want the KERN_PROC_PID start time %d µs", ref.Generation, want)
 	}
 	if got := int(k.Eproc.Ppid); got != os.Getpid() {
@@ -116,7 +117,7 @@ func TestExitKillsAndReaps(t *testing.T) {
 	// KERN_PROC_PID, and the platform would see it as live.
 	if alive(ref.PID) {
 		if k, err := unix.SysctlKinfoProc("kern.proc.pid", ref.PID); err == nil {
-			if startMicros(k) == ref.Generation {
+			if pipes.Generation(k) == ref.Generation {
 				t.Fatalf("PID %d still exists with the exited instance's start time after exit", ref.PID)
 			}
 		}

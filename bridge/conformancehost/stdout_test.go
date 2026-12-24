@@ -16,6 +16,7 @@ import (
 	"testing"
 
 	"github.com/atas/nazar/core/platform/conformance"
+	"github.com/atas/nazar/core/platform/pipes"
 	"golang.org/x/sys/unix"
 )
 
@@ -178,7 +179,7 @@ func TestStdoutHookSetsUpEachCase(t *testing.T) {
 		t.Cleanup(c.KillAll)
 		w, _ := c.Stdout(t, conformance.StdoutGone)
 		if k, err := unix.SysctlKinfoProc("kern.proc.pid", w.PID); err == nil && int(k.Proc.P_pid) == w.PID &&
-			startMicros(k) == w.Generation {
+			pipes.Generation(k) == w.Generation {
 			t.Fatalf("writer %v still live", w)
 		}
 	})
