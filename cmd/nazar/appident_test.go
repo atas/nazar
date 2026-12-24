@@ -101,10 +101,7 @@ func TestLogKeepsOnlyEntriesFromNazarsOwnImage(t *testing.T) {
 		}
 		return nil
 	}
-	if code := h.run("--json", "log"); code != 0 {
-		t.Fatalf("exit %d %s", code, h.errb)
-	}
-	out := h.out.String()
+	out := h.mustRun(t, "--json", "log")
 	if strings.Contains(out, "com.evil") || len(jsonLines(t, out)) != 3 {
 		t.Fatalf("forged entries shown or genuine ones lost: %q", out)
 	}
@@ -193,16 +190,12 @@ func TestLogDropsForgedEntriesInEveryView(t *testing.T) {
 		{"--json", "log", "summary"},
 		{"--json", "log", "--caller", "evil"},
 	} {
-		if code := h.run(args...); code != 0 {
-			t.Fatalf("%v: exit %d %s", args, code, h.errb)
-		}
+		h.mustRun(t, args...)
 		if out := h.out.String(); strings.Contains(out, "com.evil") {
 			t.Errorf("%v shows a forged entry:\n%s", args, out)
 		}
 	}
-	if code := h.run("--json", "log", "summary"); code != 0 {
-		t.Fatal(code)
-	}
+	h.mustRun(t, "--json", "log", "summary")
 	if !strings.Contains(h.out.String(), `"target":"ssh:github","total":2`) {
 		t.Fatalf("summary counts forged entries: %s", h.out)
 	}
@@ -216,9 +209,7 @@ func TestLogAsksForTheAppsIdentityNotTheCLIs(t *testing.T) {
 	h.a.imageUUID = func(p string) (string, error) { asked = append(asked, p); return testAppUUID, nil }
 	ranBefore := -1
 	h.a.runLog = func(context.Context, []string, func([]byte)) error { ranBefore = len(asked); return nil }
-	if code := h.run("log"); code != 0 {
-		t.Fatalf("exit %d %s", code, h.errb)
-	}
+	h.mustRun(t, "log")
 	if len(asked) != 1 || asked[0] != h.app.MainExe {
 		t.Fatalf("imageUUID asked for %q, want only %q", asked, h.app.MainExe)
 	}

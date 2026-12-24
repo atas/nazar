@@ -25,9 +25,7 @@ func TestLinuxStatusGit(t *testing.T) {
 		linuxGitLine:                       "gpg.format ssh\ngpg.ssh.program /usr/bin/ssh-keygen\nuser.signingkey ~/.nazar/keys/github.pub\n",
 		"/usr/bin/ssh -T -G -- github.com": sshLine,
 	}), &ran)
-	if code := h.run("status"); code != 0 {
-		t.Fatalf("exit %d %s", code, h.errb)
-	}
+	h.mustRun(t, "status")
 	if !slices.Contains(ran, "/usr/bin/git") || slices.Contains(ran, "/usr/bin/xcode-select") {
 		t.Fatalf("ran %q", ran)
 	}
@@ -50,9 +48,7 @@ func TestLinuxStatusGit(t *testing.T) {
 	h.serve(t, statusWith(defaultSock(h)))
 	ran = nil
 	h.a.output = recording(fakeOutput(t, map[string]string{"/usr/bin/ssh -T -G -- github.com": sshLine}), &ran)
-	if code := h.run("status"); code != 0 {
-		t.Fatalf("macOS: exit %d %s", code, h.errb)
-	}
+	h.mustRun(t, "status")
 	if !slices.Contains(ran, "/usr/bin/xcode-select") || slices.Contains(ran, "/usr/bin/git") {
 		t.Fatalf("macOS ran %q", ran)
 	}

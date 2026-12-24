@@ -277,17 +277,13 @@ func TestRuleCommandUsageErrors(t *testing.T) {
 func TestRulesAndAppsHumanOutput(t *testing.T) {
 	h := newHarness(t)
 	h.serve(t, func(_ context.Context, req control.Request, out control.Emitter) { editReply(req, out) })
-	if code := h.run("ssh-key", "rules", "github"); code != 0 {
-		t.Fatal(code)
-	}
+	h.mustRun(t, "ssh-key", "rules", "github")
 	for _, want := range []string{"claude", "session", "dialog", "others", "defaults.fallback"} {
 		if !strings.Contains(h.out.String(), want) {
 			t.Errorf("rules output lacks %q:\n%s", want, h.out)
 		}
 	}
-	if code := h.run("apps", "list"); code != 0 {
-		t.Fatal(code)
-	}
+	h.mustRun(t, "apps", "list")
 	for _, want := range []string{"mytool", "path:/opt/homebrew/opt/mytool/bin/mytool", "github rule 2"} {
 		if !strings.Contains(h.out.String(), want) {
 			t.Errorf("apps output lacks %q:\n%s", want, h.out)
@@ -337,12 +333,8 @@ func TestRuleCommandsAgainstDaemon(t *testing.T) {
 	f, _ := startDaemon(t, h)
 	f.SetDefaults(fake.Answer{Allow: true}, fake.Answer{Allow: true})
 	cfg := layout.ConfigFile(h.home)
-	if code := h.run("ssh-key", "create", "github"); code != 0 {
-		t.Fatalf("create: %d %s", code, h.errb)
-	}
-	if code := h.run("--json", "ssh-key", "rules", "github"); code != 0 {
-		t.Fatalf("rules: %d %s", code, h.errb)
-	}
+	h.mustRun(t, "ssh-key", "create", "github")
+	h.mustRun(t, "--json", "ssh-key", "rules", "github")
 	r := jsonLines(t, h.out.String())[0]
 	hash, _ := r["configHash"].(string)
 	if r["fallbackSource"] != "key-gate" || hash == "" {
@@ -369,9 +361,7 @@ func TestRuleCommandsAgainstDaemon(t *testing.T) {
 	if f.CountShown(fake.KindAuthenticate) != logins {
 		t.Fatal("a refused edit must not prompt")
 	}
-	if code := h.run(append(add, "--allow-loosen-access")...); code != 0 {
-		t.Fatalf("rule add with the flag: exit %d\n%s%s", code, h.out, h.errb)
-	}
+	h.mustRun(t, append(add, "--allow-loosen-access")...)
 	if f.CountShown(fake.KindAuthenticate) != logins+1 {
 		t.Fatalf("%d prompts for one edit, want 1", f.CountShown(fake.KindAuthenticate)-logins)
 	}
@@ -385,18 +375,12 @@ func TestRuleCommandsAgainstDaemon(t *testing.T) {
 	if code := h.run("config", "apply"); code != 0 || !strings.Contains(h.out.String(), "nothing is staged") {
 		t.Fatalf("config apply with nothing staged: %d %s %s", code, h.out, h.errb)
 	}
-	if code := h.run("ssh-key", "rule", "remove", "github", "1"); code != 0 {
-		t.Fatalf("rule remove (a tightening): exit %d %s", code, h.errb)
-	}
-	if code := h.run("--json", "ssh-key", "rules", "github"); code != 0 {
-		t.Fatal(code)
-	}
+	h.mustRun(t, "ssh-key", "rule", "remove", "github", "1")
+	h.mustRun(t, "--json", "ssh-key", "rules", "github")
 	if rules, _ := jsonLines(t, h.out.String())[0]["rules"].([]any); len(rules) != 0 {
 		t.Fatalf("rules after remove: %v", rules)
 	}
-	if code := h.run("--json", "apps", "list"); code != 0 {
-		t.Fatal(code)
-	}
+	h.mustRun(t, "--json", "apps", "list")
 }
 
 // --- Additional cases (test author) ---
@@ -404,9 +388,7 @@ func TestRuleCommandsAgainstDaemon(t *testing.T) {
 // The usage text lists every new command.
 func TestUsageListsRuleCommands(t *testing.T) {
 	h := newHarness(t)
-	if code := h.run("help"); code != 0 {
-		t.Fatal(code)
-	}
+	h.mustRun(t, "help")
 	for _, want := range []string{"ssh-key rules <name>", "ssh-key rule add", "ssh-key rule set", "ssh-key rule remove",
 		"ssh-key set", "--if-hash", "apps list", "\n  ui"} {
 		if !strings.Contains(h.out.String(), want) {
@@ -640,9 +622,7 @@ func TestEditRefusedWhileStagedEndToEnd(t *testing.T) {
 	f.SetDefaults(fake.Answer{}, fake.Answer{Allow: true}) // the login prompt is denied
 	cfg := layout.ConfigFile(h.home)
 	f.ScriptAuth(fake.Answer{Allow: true})
-	if code := h.run("ssh-key", "create", "github"); code != 0 {
-		t.Fatalf("create: %d %s", code, h.errb)
-	}
+	h.mustRun(t, "ssh-key", "create", "github")
 	if code := h.run("ssh-key", "rule", "add", "github", "--apps", "app:com.googlecode.iterm2", "--gate", "none", "--allow-loosen-access"); code != control.ExitRefused {
 		t.Fatalf("rule add, denied: exit %d, want 3 %s %s", code, h.out, h.errb)
 	}
@@ -701,9 +681,7 @@ func TestConfigApplyShowsAndBindsTheStagedChange(t *testing.T) {
 	good := strings.Repeat("ab", 32)
 	setStaged(&control.ConfigDiff{TypeMeta: control.Meta(control.KindConfigDiff), Hash: good, Loosens: true,
 		Changes: []string{"ssh:github: added rule 1: apps=[claude] to=[] gate=dialog"}, Loosening: []string{"ssh:github: requests that got gate=block can now get gate=dialog (rule 1)"}})
-	if code := h.run("config", "apply"); code != 0 {
-		t.Fatalf("exit %d %s %s", code, h.out, h.errb)
-	}
+	h.mustRun(t, "config", "apply")
 	r := h.requests()
 	if len(r) != 2 || r[0].Command != control.CmdStatus || r[1].Command != control.CmdConfigApply || r[1].Args["hash"] != good {
 		t.Fatalf("requests %+v, want status then config.apply bound to %s", r, good)
@@ -717,9 +695,7 @@ func TestConfigApplyShowsAndBindsTheStagedChange(t *testing.T) {
 		t.Fatalf("a person never sees the hash:\n%s", out)
 	}
 	// --json: the ConfigDiff only (the check is the CLI's own read).
-	if code := h.run("--json", "config", "apply"); code != 0 {
-		t.Fatalf("--json: exit %d", code)
-	}
+	h.mustRun(t, "--json", "config", "apply")
 	if objs := jsonLines(t, h.out.String()); len(objs) != 1 || objs[0]["kind"] != control.KindConfigDiff || objs[0]["applied"] != true {
 		t.Fatalf("--json stdout %s", h.out)
 	}
@@ -776,9 +752,7 @@ func TestConfigApplyShowsTheChangeAgainstDaemon(t *testing.T) {
 	h := newHarness(t)
 	f, _ := startDaemon(t, h)
 	f.SetDefaults(fake.Answer{Allow: true}, fake.Answer{Allow: true})
-	if code := h.run("ssh-key", "create", "github"); code != 0 {
-		t.Fatalf("create: %d %s", code, h.errb)
-	}
+	h.mustRun(t, "ssh-key", "create", "github")
 	f.SetDefaults(fake.Answer{}, fake.Answer{Allow: true})
 	if code := h.run("ssh-key", "rule", "add", "github", "--apps", "app:com.googlecode.iterm2", "--gate", "none", "--allow-loosen-access"); code != control.ExitRefused {
 		t.Fatalf("rule add, denied: exit %d, want 3\n%s%s", code, h.out, h.errb)
@@ -792,10 +766,7 @@ func TestConfigApplyShowsTheChangeAgainstDaemon(t *testing.T) {
 	f.Advance(daemon.ConfigApplyCooldown)
 	f.SetDefaults(fake.Answer{Allow: true}, fake.Answer{Allow: true})
 	logins := f.CountShown(fake.KindAuthenticate)
-	if code := h.run("config", "apply"); code != 0 {
-		t.Fatalf("config apply: exit %d\n%s%s", code, h.out, h.errb)
-	}
-	out := h.out.String()
+	out := h.mustRun(t, "config", "apply")
 	shown, applied := strings.Index(out, "added rule 1"), strings.Index(out, "config change approved and applied")
 	if shown < 0 || applied < 0 || shown > applied || !strings.Contains(out, "loosens: ssh:github") {
 		t.Fatalf("config apply must show the change before asking:\n%s", out)
@@ -806,9 +777,7 @@ func TestConfigApplyShowsTheChangeAgainstDaemon(t *testing.T) {
 	if f.CountShown(fake.KindAuthenticate) != logins+1 {
 		t.Fatalf("%d prompts; want exactly 1", f.CountShown(fake.KindAuthenticate)-logins)
 	}
-	if code := h.run("config", "check"); code != 0 {
-		t.Fatalf("config check after the approval: exit %d %s", code, h.out)
-	}
+	h.mustRun(t, "config", "check")
 	if code := h.run("config", "apply"); code != 0 || !strings.Contains(h.out.String(), "nothing is staged") || f.CountShown(fake.KindAuthenticate) != logins+1 {
 		t.Fatalf("config apply with nothing staged: exit %d %s (prompts %d)", code, h.out, f.CountShown(fake.KindAuthenticate)-logins)
 	}
@@ -1023,14 +992,10 @@ func TestEditWithTheFlagAgainstDaemon(t *testing.T) {
 	h := newHarness(t)
 	f, sink := startDaemon(t, h)
 	f.SetDefaults(fake.Answer{Allow: true}, fake.Answer{Allow: true})
-	if code := h.run("ssh-key", "create", "github"); code != 0 {
-		t.Fatalf("create: %d %s", code, h.errb)
-	}
+	h.mustRun(t, "ssh-key", "create", "github")
 	logins := f.CountShown(fake.KindAuthenticate)
 	approved := configLines(sink, audit.Approved)
-	if code := h.run("ssh-key", "rule", "add", "github", "--apps", "app:com.googlecode.iterm2", "--gate", "none", "--allow-loosen-access"); code != 0 {
-		t.Fatalf("rule add: exit %d\nstdout %s\nstderr %s", code, h.out, h.errb)
-	}
+	h.mustRun(t, "ssh-key", "rule", "add", "github", "--apps", "app:com.googlecode.iterm2", "--gate", "none", "--allow-loosen-access")
 	if n := f.CountShown(fake.KindAuthenticate) - logins; n != 1 {
 		t.Fatalf("%d login prompts for one edit, want exactly 1", n)
 	}
@@ -1046,9 +1011,7 @@ func TestEditWithTheFlagAgainstDaemon(t *testing.T) {
 	if strings.Contains(h.out.String(), "config apply") || hex64.MatchString(h.out.String()) {
 		t.Errorf("an approved edit must not tell the person to run config apply, or show a hash:\n%s", h.out)
 	}
-	if code := h.run("config", "check"); code != 0 {
-		t.Fatalf("after the edit, config check exits %d (still staged?)\n%s", code, h.out)
-	}
+	h.mustRun(t, "config", "check")
 	if n := configLines(sink, audit.Approved) - approved; n != 1 {
 		t.Fatalf("%d approved config lines, want 1:\n%s", n, strings.Join(sink.Lines(), "\n"))
 	}
@@ -1073,10 +1036,6 @@ func TestEditWithTheFlagAgainstDaemon(t *testing.T) {
 	}
 	f.Advance(daemon.ConfigApplyCooldown)
 	f.SetDefaults(fake.Answer{Allow: true}, fake.Answer{Allow: true})
-	if code := h.run("config", "apply"); code != 0 {
-		t.Fatalf("config apply after the denial: exit %d %s", code, h.errb)
-	}
-	if code := h.run("config", "check"); code != 0 {
-		t.Fatalf("config check after the approval: exit %d %s", code, h.out)
-	}
+	h.mustRun(t, "config", "apply")
+	h.mustRun(t, "config", "check")
 }

@@ -91,9 +91,7 @@ func TestReadmeQuickStartRulesReachTheExamplePosture(t *testing.T) {
 		if len(c) >= 2 && (c[1] == "create" || (len(c) >= 3 && c[1] == "rule" && c[2] == "add")) { // the lines that loosen, as the README writes them
 			loosening++
 		}
-		if code := w.h.run(c...); code != 0 {
-			t.Fatalf("README Quick start: `nazar %s` exits %d\nstdout %s\nstderr %s", strings.Join(c, " "), code, w.h.out, w.h.errb)
-		}
+		w.h.mustRun(t, c...)
 		// Not one prompt inside another's cooldown: a user takes seconds per
 		// line, not none.
 		w.f.Advance(10 * time.Second)

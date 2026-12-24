@@ -27,9 +27,7 @@ func uiHarness(t *testing.T, path string, err error) (*harness, *[]string) {
 
 func TestUIOpensNazarUIByBundleID(t *testing.T) {
 	h, opened := uiHarness(t, "/Applications/Nazar UI.app", nil)
-	if code := h.run("--json", "ui"); code != 0 {
-		t.Fatalf("exit %d %s %s", code, h.out, h.errb)
-	}
+	h.mustRun(t, "--json", "ui")
 	objs := jsonLines(t, h.out.String())
 	if len(objs) != 1 || objs[0]["kind"] != control.KindUI || objs[0]["app"] != "/Applications/Nazar UI.app" || objs[0]["opened"] != true {
 		t.Fatalf("stdout %q", h.out)
@@ -139,15 +137,11 @@ func TestUINeedsNoAgent(t *testing.T) {
 func TestUIEscapesTheAppPath(t *testing.T) {
 	hostile := "/Users/x/Nazar\x1b]8;;http://evil\x07 UI.app\n"
 	h, _ := uiHarness(t, hostile, nil)
-	if code := h.run("ui"); code != 0 {
-		t.Fatalf("exit %d %q", code, h.errb)
-	}
+	h.mustRun(t, "ui")
 	if s := h.out.String(); strings.ContainsAny(s, "\x1b\x07") || strings.Count(s, "\n") != 1 || !strings.HasPrefix(s, "opened ") || !strings.Contains(s, "/Users/x/Nazar") {
 		t.Fatalf("unescaped path: %q", s)
 	}
-	if code := h.run("--json", "ui"); code != 0 {
-		t.Fatalf("--json: exit %d", code)
-	}
+	h.mustRun(t, "--json", "ui")
 	objs := jsonLines(t, h.out.String())
 	if len(objs) != 1 || objs[0]["app"] != hostile {
 		t.Fatalf("stdout %q", h.out)

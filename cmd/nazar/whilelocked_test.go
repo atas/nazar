@@ -23,9 +23,7 @@ func TestOnlyWhenUnlockedSendsTheRequestArg(t *testing.T) {
 		{[]string{"ssh-key", "create", "bot"}, "works while the Mac is locked too"},
 		{[]string{"ssh-key", "create", "prod2", "--always-ask"}, "only when unlocked: the chip refuses it while the Mac is locked"},
 	} {
-		if code := h.run(c.args...); code != 0 {
-			t.Fatalf("%v: exit %d %s", c.args, code, h.errb)
-		}
+		h.mustRun(t, c.args...)
 		r := h.requests()[i]
 		if want := strings.Contains(strings.Join(c.args, " "), "--only-when-unlocked"); (r.Args["onlyWhenUnlocked"] == "true") != want || (!want && len(r.Args) > 2) {
 			t.Fatalf("%v: request %+v", c.args, r.Args)
@@ -38,9 +36,7 @@ func TestOnlyWhenUnlockedSendsTheRequestArg(t *testing.T) {
 	s := newHarness(t)
 	s.secretServer(t)
 	s.pipeIn(cliValue + "\n")
-	if code := s.run("secret", "add", "GH_TOKEN", "--only-when-unlocked"); code != 0 {
-		t.Fatalf("secret add: %d %s", code, s.errb)
-	}
+	s.mustRun(t, "secret", "add", "GH_TOKEN", "--only-when-unlocked")
 	if r := s.requests()[0]; r.Args["onlyWhenUnlocked"] != "true" {
 		t.Fatalf("secret add request %v", r.Args["onlyWhenUnlocked"])
 	}
@@ -48,9 +44,7 @@ func TestOnlyWhenUnlockedSendsTheRequestArg(t *testing.T) {
 		t.Fatalf("secret add output:\n%s", s.out)
 	}
 	s.pipeIn(cliValue + "\n")
-	if code := s.run("secret", "add", "BOT"); code != 0 {
-		t.Fatalf("secret add: %d %s", code, s.errb)
-	}
+	s.mustRun(t, "secret", "add", "BOT")
 	if r := s.requests()[1]; len(r.Args) != 2 {
 		t.Fatalf("without the flag only name and value are sent: %v", len(r.Args))
 	}
@@ -137,9 +131,7 @@ func TestListsMarkOnlyWhenUnlocked(t *testing.T) {
 	})
 	marked := func(cmd ...string) map[string]bool {
 		h.out.Reset()
-		if code := h.run(cmd...); code != 0 {
-			t.Fatalf("%v: %d %s", cmd, code, h.errb)
-		}
+		h.mustRun(t, cmd...)
 		m := map[string]bool{}
 		name := ""
 		for _, line := range strings.Split(h.out.String(), "\n") {

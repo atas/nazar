@@ -148,10 +148,7 @@ func TestStatusChecksTheClientSide(t *testing.T) {
 		"/usr/bin/ssh -T -G -- bare":       sshGText("bare", sock, "no", "false", "~/.ssh/id_ed25519"),
 		"/usr/bin/ssh -T -G -- work":       sshGText("work", "none", "no", "false", "~/.ssh/id_ed25519"),
 	})
-	if code := h.run("status"); code != 0 {
-		t.Fatalf("exit %d %s", code, h.errb)
-	}
-	out := h.out.String()
+	out := h.mustRun(t, "status")
 	for _, want := range []string{
 		// A host naming nazar's key needs only IdentitiesOnly; one naming
 		// no key of nazar's needs the IdentityFile too, or IdentitiesOnly
@@ -176,9 +173,7 @@ func TestStatusChecksTheClientSide(t *testing.T) {
 	if n := conns.Load(); n != 1 {
 		t.Errorf("the other agent got %d connections, want 1", n)
 	}
-	if code := h.run("--json", "status"); code != 0 {
-		t.Fatal(code)
-	}
+	h.mustRun(t, "--json", "status")
 	objs := jsonLines(t, h.out.String())
 	setup, _ := objs[0]["setup"].([]any)
 	if len(setup) != 6 {
@@ -205,9 +200,7 @@ func TestStatusChecksTheClientSide(t *testing.T) {
 	if code := h.run("status"); code != 0 || strings.Contains(h.out.String(), "setup:") {
 		t.Fatalf("all well: exit %d\n%s", code, h.out)
 	}
-	if code := h.run("--json", "status"); code != 0 {
-		t.Fatal(code)
-	}
+	h.mustRun(t, "--json", "status")
 	if _, has := jsonLines(t, h.out.String())[0]["setup"]; has {
 		t.Fatalf("all well: --json has a setup field:\n%s", h.out)
 	}
@@ -224,9 +217,7 @@ func TestStatusChecksTheClientSide(t *testing.T) {
 	for _, xcode := range []map[string]string{{}, {"/usr/bin/xcode-select -p": "\n"}} {
 		var ran []string
 		h.a.output = recording(fakeOutput(t, xcode), &ran)
-		if code := h.run("status"); code != 0 {
-			t.Fatalf("exit %d %s", code, h.errb)
-		}
+		h.mustRun(t, "status")
 		out = h.out.String()
 		if n := strings.Count(out, "setup: error: ~/.ssh/config: ssh can't evaluate it"); n != 1 || strings.Contains(out, "git config") {
 			t.Fatalf("failing programs:\n%s", out)
@@ -266,9 +257,7 @@ func TestStatusChecksGitTheOtherWay(t *testing.T) {
 		"/usr/bin/ssh -T -G -- github.com": sshGText("github.com", "", "no", "false", "~/.ssh/id_ed25519"),
 	}
 	h.a.output = fakeOutput(t, table)
-	if code := h.run("status"); code != 0 {
-		t.Fatalf("exit %d %s", code, h.errb)
-	}
+	h.mustRun(t, "status")
 	if out := h.out.String(); !strings.Contains(out, "setup: warning: git config --global: git signs through nazar but user.signingkey is `~/.ssh/id_ed25519.pub`, not a key in ~/.nazar/keys; set it with `git config --global user.signingkey ~/.nazar/keys/<name>.pub`") || strings.Count(out, "setup:") != 1 {
 		t.Fatalf("other key:\n%s", out)
 	}
@@ -280,9 +269,7 @@ func TestStatusChecksGitTheOtherWay(t *testing.T) {
 		t.Fatal(err)
 	}
 	table[gitLine] = "gpg.format ssh\ngpg.ssh.program " + other + "\nuser.signingkey ~/.nazar/keys/github.pub\n"
-	if code := h.run("status"); code != 0 {
-		t.Fatal(code)
-	}
+	h.mustRun(t, "status")
 	if out := h.out.String(); !strings.Contains(out, "setup: error: git config --global: git signs with nazar's key github but gpg.ssh.program is `"+other+"`, not a link named nazar-sign-git (git signs through nazar only by that name); set it with `git config --global gpg.ssh.program "+link+"`") {
 		t.Fatalf("another program:\n%s", out)
 	}
@@ -299,9 +286,7 @@ func TestStatusChecksGitTheOtherWay(t *testing.T) {
 		t.Fatal(err)
 	}
 	table[gitLine] = "gpg.format ssh\ngpg.ssh.program " + link + "\nuser.signingkey ~/.nazar/keys/github.pub\n"
-	if code := h.run("status"); code != 0 {
-		t.Fatal(code)
-	}
+	h.mustRun(t, "status")
 	// The fix is install (no link anywhere) or, on a Mac that has the cask's
 	// link in Homebrew's bin, that link.
 	if out := h.out.String(); !strings.Contains(out, "gpg.ssh.program is `"+link+"`, which doesn't exist or isn't executable") ||
@@ -340,9 +325,7 @@ func TestStatusSetupBudgetIsSilence(t *testing.T) {
 		"/usr/bin/ssh -T -G -- one":        sshGText("one", "", "no", "false", "~/.ssh/id_ed25519"),
 		"/usr/bin/ssh -T -G -- github.com": sshGText("github.com", "none", "yes", "false", "~/.nazar/keys/github.pub"),
 	})
-	if code := h.run("status"); code != 0 {
-		t.Fatalf("exit %d %s", code, h.errb)
-	}
+	h.mustRun(t, "status")
 	if out := h.out.String(); strings.Contains(out, "can't evaluate") || !strings.Contains(out, "setup: error: ~/.ssh/config: github.com names nazar's key github (IdentityFile) but ssh uses no agent for it") {
 		t.Fatalf("a later host failing:\n%s", out)
 	}
@@ -373,10 +356,7 @@ func TestStatusSSHChecksOnlyInTheAccountsHome(t *testing.T) {
 		h.a.accountHome = func() string { return account }
 		var ran []string
 		h.a.output = recording(fakeOutput(t, table), &ran)
-		if code := h.run("status"); code != 0 {
-			t.Fatalf("exit %d %s", code, h.errb)
-		}
-		out := h.out.String()
+		out := h.mustRun(t, "status")
 		if slices.Contains(ran, sshExe) || strings.Contains(out, sshConfigPath) {
 			t.Fatalf("account home %q, HOME %q: ssh ran (%v):\n%s", account, h.home, ran, out)
 		}
@@ -392,9 +372,7 @@ func TestStatusSSHChecksOnlyInTheAccountsHome(t *testing.T) {
 	}
 	h.a.accountHome = func() string { return link }
 	h.a.output = fakeOutput(t, table)
-	if code := h.run("status"); code != 0 {
-		t.Fatalf("exit %d %s", code, h.errb)
-	}
+	h.mustRun(t, "status")
 	if out := h.out.String(); !strings.Contains(out, "setup: error: ~/.ssh/config: one names nazar's key one (IdentityFile)") {
 		t.Fatalf("the account's home: ssh not checked:\n%s", out)
 	}
@@ -450,9 +428,7 @@ func TestStatusSetupEscapesHostileText(t *testing.T) {
 		gitLine:                            "gpg.format ssh\ngpg.ssh.program " + hostile + "\nuser.signingkey ~/.nazar/keys/github.pub\n",
 		"/usr/bin/ssh -T -G -- github.com": sshGText("github.com", hostile, "yes", "false", "~/.nazar/keys/github.pub"),
 	})
-	if code := h.run("status"); code != 0 {
-		t.Fatalf("exit %d %s", code, h.errb)
-	}
+	h.mustRun(t, "status")
 	assertEscaped(t, "setup findings", h, false)
 	if n := strings.Count(h.out.String(), hostileEscaped); n != 3 {
 		t.Fatalf("%d escaped values, want 3 (agent path, git program, key comment):\n%s", n, h.out)
@@ -612,10 +588,7 @@ func TestStatusNamesTheOldLayout(t *testing.T) {
 		"/usr/bin/ssh -T -G -- work":       sshGText("work", old, "yes", "false", "~/.config/nazar/keys/github.pub"),
 		"/usr/bin/ssh -T -G -- plain":      sshGText("plain", "", "yes", "false", "~/.nazar/keys/github.pub"),
 	})
-	if code := h.run("status"); code != 0 {
-		t.Fatalf("exit %d %s", code, h.errb)
-	}
-	out := h.out.String()
+	out := h.mustRun(t, "status")
 	want := []string{
 		"setup: error: ~/.ssh/config: `IdentityAgent ~/.nazar/agent.sock` (github.com, work) is nazar's old socket; replace it with `IdentityAgent ~/.nazar/run/agent.sock`\n",
 		"setup: error: ~/.ssh/config: `IdentityFile ~/.config/nazar/keys/github.pub` (github.com, work) is nazar's key github at its old path; replace it with `IdentityFile ~/.nazar/keys/github.pub`\n",

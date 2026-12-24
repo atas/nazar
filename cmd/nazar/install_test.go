@@ -28,9 +28,7 @@ func plutil(t *testing.T, args ...string) string {
 func TestInstallWritesAgentFolderAndLinks(t *testing.T) {
 	h := newHarness(t)
 	bin := filepath.Join(h.home, "bin")
-	if code := h.run("--json", "install", "--bin-dir", bin); code != 0 {
-		t.Fatalf("exit %d %s", code, h.errb)
-	}
+	h.mustRun(t, "--json", "install", "--bin-dir", bin)
 	plist := filepath.Join(h.home, "Library", "LaunchAgents", "dev.nazar.agent.plist")
 	plutil(t, "-lint", plist)
 	if got := plutil(t, "-extract", "ProgramArguments.0", "raw", "-o", "-", plist); got != h.app.MainExe {
@@ -60,9 +58,7 @@ func TestInstallWritesAgentFolderAndLinks(t *testing.T) {
 		t.Fatalf("%+v %v", inst, err)
 	}
 	// Again: idempotent (links to this bundle are replaced, not refused).
-	if code := h.run("install", "--bin-dir", bin); code != 0 {
-		t.Fatalf("second install: exit %d %s", code, h.errb)
-	}
+	h.mustRun(t, "install", "--bin-dir", bin)
 }
 
 func TestInstallOnlyFromTheBundledCLI(t *testing.T) {
@@ -100,9 +96,7 @@ func TestInstallNeverClobbersTheUsersFiles(t *testing.T) {
 	}
 	os.Remove(mine)
 	os.Symlink("/Applications/Old Nazar.app/Contents/MacOS/nazar", mine) // an older install
-	if code := h.run("install", "--bin-dir", bin); code != 0 {
-		t.Fatalf("old Nazar link not replaced: exit %d %s", code, h.errb)
-	}
+	h.mustRun(t, "install", "--bin-dir", bin)
 	if len(h.launchctl) != 2 {
 		t.Fatalf("launchctl %q: refused installs must not touch launchd", h.launchctl)
 	}
@@ -119,14 +113,10 @@ func TestInstallRefusesAnOpenDotNazar(t *testing.T) {
 func TestUninstallRemovesOnlyWhatInstallMade(t *testing.T) {
 	h := newHarness(t)
 	bin := filepath.Join(h.home, "bin")
-	if code := h.run("install", "--bin-dir", bin); code != 0 {
-		t.Fatal(code)
-	}
+	h.mustRun(t, "install", "--bin-dir", bin)
 	os.WriteFile(filepath.Join(h.home, ".nazar", "keep"), nil, 0o600)
 	h.launchctl = nil
-	if code := h.run("uninstall", "--bin-dir", bin); code != 0 {
-		t.Fatalf("exit %d %s", code, h.errb)
-	}
+	h.mustRun(t, "uninstall", "--bin-dir", bin)
 	if _, err := os.Stat(filepath.Join(h.home, "Library", "LaunchAgents", "dev.nazar.agent.plist")); !os.IsNotExist(err) {
 		t.Fatal("plist left behind")
 	}
@@ -152,9 +142,7 @@ func TestUninstallRemovesOnlyWhatInstallMade(t *testing.T) {
 func TestInstallUsesTheTestLabelAndRefusesBadOnes(t *testing.T) {
 	h := newHarness(t)
 	h.env["NAZAR_LAUNCH_LABEL"] = "dev.nazar.test.x1"
-	if code := h.run("install", "--bin-dir", filepath.Join(h.home, "bin")); code != 0 {
-		t.Fatalf("exit %d %s", code, h.errb)
-	}
+	h.mustRun(t, "install", "--bin-dir", filepath.Join(h.home, "bin"))
 	if !strings.HasSuffix(h.launchctl[1], "/Library/LaunchAgents/dev.nazar.test.x1.plist") || h.launchctl[0] != "bootout gui/501/dev.nazar.test.x1" {
 		t.Fatalf("launchctl %q", h.launchctl)
 	}
@@ -193,9 +181,7 @@ func lstatGone(t *testing.T, path, what string) {
 // same-user process that takes over the socket path either).
 func TestInstallPlistIsTheWholeAgent(t *testing.T) {
 	h := newHarness(t)
-	if code := h.run("install", "--bin-dir", filepath.Join(h.home, "bin")); code != 0 {
-		t.Fatalf("exit %d %s", code, h.errb)
-	}
+	h.mustRun(t, "install", "--bin-dir", filepath.Join(h.home, "bin"))
 	dir := filepath.Join(h.home, "Library", "LaunchAgents")
 	plist := filepath.Join(dir, "dev.nazar.agent.plist")
 	for key, want := range map[string]string{
@@ -383,9 +369,7 @@ func TestInstallDoesNotWriteThroughASymlinkedPlist(t *testing.T) {
 	victim := filepath.Join(h.home, "victim")
 	os.WriteFile(victim, []byte("untouched"), 0o600)
 	os.Symlink(victim, filepath.Join(dir, "dev.nazar.agent.plist"))
-	if code := h.run("install", "--bin-dir", filepath.Join(h.home, "bin")); code != 0 {
-		t.Fatalf("exit %d %s", code, h.errb)
-	}
+	h.mustRun(t, "install", "--bin-dir", filepath.Join(h.home, "bin"))
 	if b, _ := os.ReadFile(victim); string(b) != "untouched" {
 		t.Fatalf("install wrote through the link: %q", b)
 	}
@@ -410,9 +394,7 @@ func TestInstallReportsAFailedBootstrap(t *testing.T) {
 		}
 		return nil
 	}
-	if code := h.run("install", "--bin-dir", bin); code != 0 {
-		t.Fatalf("bootout of an unloaded agent failed install: exit %d %s", code, h.errb)
-	}
+	h.mustRun(t, "install", "--bin-dir", bin)
 	h.a.launchctl = func(args ...string) error {
 		calls = append(calls, args[0])
 		switch args[0] {
@@ -489,9 +471,7 @@ func TestInstallUsageErrors(t *testing.T) {
 	lstatGone(t, filepath.Join(h.home, "bin"), "bin")
 	// 128 characters is still a valid label.
 	h.env["NAZAR_LAUNCH_LABEL"] = "dev.nazar.test-" + strings.Repeat("b", 128-len("dev.nazar.test-"))
-	if code := h.run("install", "--bin-dir", filepath.Join(h.home, "bin")); code != 0 {
-		t.Fatalf("128-character label: exit %d %s", code, h.errb)
-	}
+	h.mustRun(t, "install", "--bin-dir", filepath.Join(h.home, "bin"))
 }
 
 // Who may run install: only the CLI inside a bundle whose nazar-agent exists.
@@ -532,9 +512,7 @@ func TestInstallDefaultBinDirAndPathHint(t *testing.T) {
 	h := newHarness(t)
 	bin := filepath.Join(h.home, ".local", "bin")
 	h.env["PATH"] = "/usr/bin:" + bin + "/:/bin"
-	if code := h.run("--json", "install"); code != 0 {
-		t.Fatalf("exit %d %s", code, h.errb)
-	}
+	h.mustRun(t, "--json", "install")
 	var inst Installation
 	if err := json.Unmarshal(h.out.Bytes(), &inst); err != nil || inst.PathHint != "" {
 		t.Fatalf("%+v %v: bin dir is on PATH, no hint expected", inst, err)
@@ -557,9 +535,7 @@ func TestInstallDefaultBinDirAndPathHint(t *testing.T) {
 	if code := h.run("install"); code != 0 || !strings.Contains(h.out.String(), "add "+bin+" to PATH") {
 		t.Fatalf("exit %d %q", code, h.out)
 	}
-	if code := h.run("uninstall"); code != 0 {
-		t.Fatalf("uninstall: exit %d %s", code, h.errb)
-	}
+	h.mustRun(t, "uninstall")
 	for _, l := range []string{"nazar", "nazar-sign-git", "git-credential-nazar"} {
 		lstatGone(t, filepath.Join(bin, l), "default bin dir")
 	}
@@ -575,9 +551,7 @@ func TestInstallHumanOutputIsTerminalSafe(t *testing.T) {
 	h.app = fakeBundle(t, filepath.Join(h.home, "x‮gnp.exe"))
 	h.a.executable = func() (string, error) { return h.app.CLI, nil }
 	bin := filepath.Join(h.home, "b‮in")
-	if code := h.run("install", "--bin-dir", bin); code != 0 {
-		t.Fatalf("exit %d %s", code, h.errb)
-	}
+	h.mustRun(t, "install", "--bin-dir", bin)
 	if strings.ContainsRune(h.out.String(), '‮') {
 		t.Fatalf("raw bidi override on the terminal: %q", h.out)
 	}
@@ -594,9 +568,7 @@ func TestInstallHumanOutputIsTerminalSafe(t *testing.T) {
 func TestUninstallReplyAndNothingInstalled(t *testing.T) {
 	h := newHarness(t)
 	bin := filepath.Join(h.home, "bin")
-	if code := h.run("--json", "uninstall", "--bin-dir", bin); code != 0 {
-		t.Fatalf("exit %d %s %s", code, h.errb, h.out)
-	}
+	h.mustRun(t, "--json", "uninstall", "--bin-dir", bin)
 	if !strings.Contains(h.out.String(), `"links":[]`) || !strings.Contains(h.out.String(), `"uninstalled":true`) {
 		t.Fatalf("reply %s", h.out)
 	}
@@ -618,19 +590,13 @@ func TestUninstallReplyAndNothingInstalled(t *testing.T) {
 	}
 	// A failing bootout (agent not loaded) does not fail uninstall.
 	h.a.launchctl = func(...string) error { return errors.New("launchctl bootout: 3: No such process") }
-	if code := h.run("uninstall", "--bin-dir", bin); code != 0 {
-		t.Fatalf("exit %d %s", code, h.errb)
-	}
+	h.mustRun(t, "uninstall", "--bin-dir", bin)
 	// After an install, the reply lists the three links it removed
 	// (nazar, nazar-sign-git and, since M8, git-credential-nazar).
 	h = newHarness(t)
 	bin = filepath.Join(h.home, "bin")
-	if code := h.run("install", "--bin-dir", bin); code != 0 {
-		t.Fatal(code)
-	}
-	if code := h.run("--json", "uninstall", "--bin-dir", bin); code != 0 {
-		t.Fatal(code)
-	}
+	h.mustRun(t, "install", "--bin-dir", bin)
+	h.mustRun(t, "--json", "uninstall", "--bin-dir", bin)
 	if err := json.Unmarshal(h.out.Bytes(), &inst); err != nil || len(inst.Links) != 3 {
 		t.Fatalf("%+v %v", inst, err)
 	}
@@ -657,9 +623,7 @@ func TestUninstallKeepsEverythingThatIsNotANazarCLILink(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		if code := h.run("uninstall", "--bin-dir", bin); code != 0 {
-			t.Fatalf("%s: exit %d %s", name, code, h.errb)
-		}
+		h.mustRun(t, "uninstall", "--bin-dir", bin)
 		for _, l := range []string{"nazar", "nazar-sign-git"} {
 			if _, err := os.Lstat(filepath.Join(bin, l)); err != nil {
 				t.Fatalf("%s: %s was removed", name, l)
@@ -672,9 +636,7 @@ func TestUninstallKeepsEverythingThatIsNotANazarCLILink(t *testing.T) {
 		os.RemoveAll(p)
 		os.Symlink("/Applications/Old Nazar.app/Contents/MacOS/nazar", p)
 	}
-	if code := h.run("uninstall", "--bin-dir", bin); code != 0 {
-		t.Fatal(code)
-	}
+	h.mustRun(t, "uninstall", "--bin-dir", bin)
 	for _, l := range []string{"nazar", "nazar-sign-git"} {
 		lstatGone(t, filepath.Join(bin, l), "old Nazar link")
 	}
@@ -685,17 +647,13 @@ func TestUninstallKeepsEverythingThatIsNotANazarCLILink(t *testing.T) {
 func TestUninstallKeepsKeysAndConfig(t *testing.T) {
 	h := newHarness(t)
 	bin := filepath.Join(h.home, "bin")
-	if code := h.run("install", "--bin-dir", bin); code != 0 {
-		t.Fatal(code)
-	}
+	h.mustRun(t, "install", "--bin-dir", bin)
 	pub := filepath.Join(layout.KeysDir(h.home), "github.pub")
 	os.MkdirAll(layout.ConfigDir(h.home), 0o700)
 	os.MkdirAll(layout.KeysDir(h.home), 0o700)
 	os.WriteFile(layout.ConfigFile(h.home), []byte("version: 1\n"), 0o600)
 	os.WriteFile(pub, []byte("ecdsa"), 0o644)
-	if code := h.run("uninstall", "--bin-dir", bin); code != 0 {
-		t.Fatal(code)
-	}
+	h.mustRun(t, "uninstall", "--bin-dir", bin)
 	for _, p := range []string{layout.ConfigFile(h.home), pub} {
 		if _, err := os.Stat(p); err != nil {
 			t.Fatalf("%s removed", p)

@@ -193,9 +193,7 @@ func TestLinuxCLIRefusesRecordItCouldWrite(t *testing.T) {
 		t.Fatal(err)
 	}
 	recordBinaries(t, h, self, self)
-	if code := h.run("status"); code != 0 {
-		t.Fatalf("the good record was refused: exit %d %q", code, h.errb)
-	}
+	h.mustRun(t, "status")
 	sent := childRequests(t, h)
 	dir := h.a.recordDir()
 	h.a.trustDir = peertrust.Dir{Path: dir.Path, Owner: os.Getuid() + 1}
@@ -240,9 +238,7 @@ func TestLinuxCLIAcceptsRecordedAgent(t *testing.T) {
 		t.Fatal(err)
 	}
 	recordBinaries(t, h, self, self) // the test binary is this CLI, the child the nazar user's
-	if code := h.run("status"); code != 0 {
-		t.Fatalf("the recorded agent was refused: exit %d %q", code, h.errb)
-	}
+	h.mustRun(t, "status")
 	if got := childRequests(t, h); !strings.Contains(got, control.CmdStatus) {
 		t.Fatalf("child saw %q", got)
 	}
@@ -295,9 +291,7 @@ func TestLinuxUpgradedCLINamesInstall(t *testing.T) {
 		t.Fatalf("requests were sent: %q", got)
 	}
 	recordBinaries(t, h, self, self)
-	if code := h.run("status"); code != 0 {
-		t.Fatalf("after nazar install: exit %d %q", code, h.errb)
-	}
+	h.mustRun(t, "status")
 }
 
 // credentialCommands are the two commands whose environment a kubeconfig

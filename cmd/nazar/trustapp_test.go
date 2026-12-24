@@ -74,9 +74,7 @@ func TestTrustAppMapsToControlRequest(t *testing.T) {
 func TestTrustAppHumanOutput(t *testing.T) {
 	h := newHarness(t)
 	h.serve(t, func(_ context.Context, req control.Request, out control.Emitter) { appPinReply(req, out) })
-	if code := h.run("trust", "--app", appID); code != 0 {
-		t.Fatalf("exit %d %q", code, h.errb)
-	}
+	h.mustRun(t, "trust", "--app", appID)
 	for _, want := range []string{appID, "TOOLTEAM01"} {
 		if !strings.Contains(h.out.String(), want) {
 			t.Errorf("human output lacks %q: %q", want, h.out)
@@ -237,9 +235,7 @@ func TestTrustAppAgainstDaemon(t *testing.T) {
 		t.Fatalf("%q", h.out)
 	}
 	// status shows the pin.
-	if code := h.run("--json", "status"); code != 0 {
-		t.Fatal(code)
-	}
+	h.mustRun(t, "--json", "status")
 	if objs := jsonLines(t, h.out.String()); len(objs) != 1 || !strings.Contains(h.out.String(), `"`+appID+`":"TOOLTEAM01"`) {
 		t.Fatalf("status lacks the pin: %q", h.out)
 	}

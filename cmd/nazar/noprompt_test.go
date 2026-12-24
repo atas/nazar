@@ -20,9 +20,7 @@ func TestHelpWithNoHiddenPrompt(t *testing.T) {
 	} {
 		h := newHarness(t)
 		h.a.noHiddenPrompt = true
-		if code := h.run(args...); code != 0 {
-			t.Fatalf("%v: exit %d: %s", args, code, h.errb.String())
-		}
+		h.mustRun(t, args...)
 		got := strings.ReplaceAll(h.out.String(), "no hidden prompt", "")
 		for _, bad := range []string{"hidden prompt", "The prompt takes", "typed at"} {
 			if strings.Contains(got, bad) {
@@ -33,9 +31,7 @@ func TestHelpWithNoHiddenPrompt(t *testing.T) {
 
 	h := newHarness(t)
 	h.a.noHiddenPrompt = true
-	if code := h.run("secret", "add", "--help"); code != 0 {
-		t.Fatalf("exit %d: %s", code, h.errb.String())
-	}
+	h.mustRun(t, "secret", "add", "--help")
 	for _, want := range []string{
 		"system has no hidden prompt",
 		"refuses and reads nothing",
@@ -104,9 +100,7 @@ func TestLinuxHelpHasTheHiddenPrompt(t *testing.T) {
 		return h
 	}
 	h := linuxHarness()
-	if code := h.run("secret", "add", "--help"); code != 0 {
-		t.Fatalf("exit %d: %s", code, h.errb.String())
-	}
+	h.mustRun(t, "secret", "add", "--help")
 	for _, want := range []string{
 		"The value is read from stdin, or typed at a hidden prompt; it is never an argument",
 		"The prompt takes one line of at most about 1000 bytes",

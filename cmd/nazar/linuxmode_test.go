@@ -97,9 +97,7 @@ func TestLinuxVersionSaysPreview(t *testing.T) {
 	if code := h.run("version"); code != 0 || h.out.String() != "nazar 1.2.3 (Linux preview)\n" {
 		t.Fatalf("exit %d, %q", code, h.out)
 	}
-	if code := h.run("--json", "version"); code != 0 {
-		t.Fatalf("--json: exit %d", code)
-	}
+	h.mustRun(t, "--json", "version")
 	objs := jsonLines(t, h.out.String())
 	if len(objs) != 1 || objs[0]["kind"] != "Version" || objs[0]["version"] != "1.2.3" || objs[0]["preview"] != "linux" {
 		t.Fatalf("%s", h.out)
@@ -145,9 +143,7 @@ func TestLinuxConfigCheckRefusesSigned(t *testing.T) {
 
 func TestLinuxHelpWording(t *testing.T) {
 	h := linuxHarness(t)
-	if code := h.run("ssh-key", "create", "--help"); code != 0 {
-		t.Fatalf("exit %d %s", code, h.errb)
-	}
+	h.mustRun(t, "ssh-key", "create", "--help")
 	var line string
 	for _, l := range strings.Split(h.out.String(), "\n") {
 		if strings.Contains(l, "--always-ask") && strings.HasPrefix(strings.TrimSpace(l), "--always-ask") {
@@ -164,9 +160,7 @@ func TestLinuxHelpWording(t *testing.T) {
 		t.Errorf("ssh-key create --help does not say %q:\n%s", "Both are "+linuxLockedBy+".", h.out)
 	}
 	for _, cmd := range [][]string{{"k8s", "ca", "create", "--help"}, {"aws", "ca", "create", "--help"}} {
-		if code := h.run(cmd...); code != 0 {
-			t.Fatalf("%v: exit %d %s", cmd, code, h.errb)
-		}
+		h.mustRun(t, cmd...)
 		if want := "refuse the CA while the screen is locked (" + linuxLockedBy + ")."; !strings.Contains(h.out.String(), want) {
 			t.Errorf("%v does not say %q:\n%s", cmd, want, h.out)
 		}
@@ -174,9 +168,7 @@ func TestLinuxHelpWording(t *testing.T) {
 	// No help text, usage line or completion value names what Linux
 	// doesn't have, or claims a chip's protection.
 	texts := helpTexts(t, h.a)
-	if code := h.run("help"); code != 0 {
-		t.Fatal(code)
-	}
+	h.mustRun(t, "help")
 	texts[h.out.String()] = "nazar help"
 	h.a.json = false
 	if code := h.a.run([]string{"bogus"}); code != control.ExitUsage {
@@ -254,9 +246,7 @@ func TestLinuxCLIMessages(t *testing.T) {
 func TestLinuxSSHKeyCreateOutput(t *testing.T) {
 	h := linuxHarness(t)
 	h.serve(t, func(_ context.Context, req control.Request, out control.Emitter) { replyFor(req, out) })
-	if code := h.run("ssh-key", "create", "hydra", "--always-ask"); code != 0 {
-		t.Fatalf("exit %d %s", code, h.errb)
-	}
+	h.mustRun(t, "ssh-key", "create", "hydra", "--always-ask")
 	for _, want := range []string{"asks every time (nazar): your password on every use, enforced by nazar\n", "only when unlocked: nazar refuses it while the screen is locked (enforced by nazar from the key's record)\n"} {
 		if !strings.Contains(h.out.String(), want) {
 			t.Errorf("output lacks %q:\n%s", want, h.out)
@@ -338,9 +328,7 @@ func TestLinuxTrustOutput(t *testing.T) {
 	h.serve(t, func(_ context.Context, req control.Request, out control.Emitter) {
 		out.Emit(control.AppPin{TypeMeta: control.Meta(control.KindAppPin), BundleID: req.Args["app"], Team: "sha256:ab12", OldTeam: "sha256:cd34", Path: "/usr/bin/konsole", Changed: true})
 	})
-	if code := h.run("trust", "--app", "org.kde.konsole"); code != 0 {
-		t.Fatalf("exit %d %s", code, h.errb)
-	}
+	h.mustRun(t, "trust", "--app", "org.kde.konsole")
 	const want = "pinned app org.kde.konsole to executable hash sha256:ab12, replacing sha256:cd34 (installed at /usr/bin/konsole)\napp: matchers for this app now match that executable\n"
 	if h.out.String() != want {
 		t.Fatalf("%q", h.out)

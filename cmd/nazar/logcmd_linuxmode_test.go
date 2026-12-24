@@ -68,9 +68,7 @@ func TestLinuxLogReadsFile(t *testing.T) {
 			logLine(recent, `decision=blocked target=ssh:github chain="python3(9) > ssh(10)"`)+
 			logLine(recent.Add(time.Minute), "decision=approved target=ssh:hydra app=org.kde.konsole"))
 
-	if code := h.run("log"); code != 0 {
-		t.Fatalf("exit %d %s", code, h.errb)
-	}
+	h.mustRun(t, "log")
 	stamp := func(at time.Time) string { return at.Local().Format("2006-01-02 15:04:05") }
 	want := stamp(now.Add(-2*time.Hour)) + ` decision=allowed reason="cached approval" target=ssh:github app=org.kde.konsole` + "\n" +
 		stamp(recent) + ` decision=blocked target=ssh:github chain="python3(9) > ssh(10)"` + "\n" +
@@ -96,9 +94,7 @@ func TestLinuxLogReadsFile(t *testing.T) {
 	}
 
 	// --json, as on macOS.
-	if code := h.run("--json", "log", "--decision", "blocked"); code != 0 {
-		t.Fatalf("--json: exit %d", code)
-	}
+	h.mustRun(t, "--json", "log", "--decision", "blocked")
 	objs := jsonLines(t, h.out.String())
 	if len(objs) != 1 || objs[0]["kind"] != control.KindAuditEvent {
 		t.Fatalf("%s", h.out)
@@ -129,9 +125,7 @@ func TestLinuxLogReadsWhatTheSinkWrites(t *testing.T) {
 	for i := range 6 { // rotates once
 		l.Log(audit.Event{Time: time.Now(), Decision: audit.Blocked, Target: fmt.Sprintf("ssh:k%d", i)})
 	}
-	if code := h.run("log"); code != 0 {
-		t.Fatalf("exit %d %s", code, h.errb)
-	}
+	h.mustRun(t, "log")
 	lines := strings.Split(strings.TrimSuffix(h.out.String(), "\n"), "\n")
 	if len(lines) != 6 {
 		t.Fatalf("%d lines:\n%s", len(lines), h.out)
@@ -172,10 +166,7 @@ func TestLinuxLogRotationWhileReading(t *testing.T) {
 		}
 		return data, fi, err
 	}
-	if code := h.run("log"); code != 0 {
-		t.Fatalf("exit %d %s", code, h.errb)
-	}
-	out := h.out.String()
+	out := h.mustRun(t, "log")
 	if strings.Count(out, "ssh:middle") != 1 || strings.Count(out, "ssh:newest") != 1 {
 		t.Fatalf("%s", out)
 	}
@@ -488,10 +479,7 @@ func TestMacLogNeverReadsTheFile(t *testing.T) {
 // who wrote them: there is none.
 func TestLinuxLogHelp(t *testing.T) {
 	h := linuxHarness(t)
-	if code := h.run("log", "--help"); code != 0 {
-		t.Fatalf("exit %d %s", code, h.errb)
-	}
-	out := h.out.String()
+	out := h.mustRun(t, "log", "--help")
 	if strings.Contains(out, "macOS") || strings.Contains(out, "written by nazar-agent itself") || !strings.Contains(out, "~/.nazar/log/audit.log") {
 		t.Fatalf("%s", out)
 	}

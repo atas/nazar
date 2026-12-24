@@ -32,10 +32,7 @@ func TestStatusAndListShowUnreadableItems(t *testing.T) {
 			replyFor(req, out)
 		}
 	})
-	if code := h.run("status"); code != 0 {
-		t.Fatalf("exit %d %s", code, h.errb)
-	}
-	out := h.out.String()
+	out := h.mustRun(t, "status")
 	for _, want := range []string{"vault: config/prompts", "fix: security delete-generic-password -s dev.nazar -a config/prompts",
 		"vault: ssh-key/github", "effect: SSH key github can't sign"} {
 		if !strings.Contains(out, want) {
@@ -45,16 +42,12 @@ func TestStatusAndListShowUnreadableItems(t *testing.T) {
 	if strings.Contains(out, "\x1b") {
 		t.Fatal("an escape sequence reached the terminal")
 	}
-	if code := h.run("ssh-key", "list"); code != 0 {
-		t.Fatal(code)
-	}
+	h.mustRun(t, "ssh-key", "list")
 	if out := h.out.String(); !strings.Contains(out, "broken") || !strings.Contains(out, otherBuild) ||
 		!strings.Contains(out, "fix: security delete-generic-password -s dev.nazar -a ssh-key/github, then nazar ssh-key create github") {
 		t.Fatalf("ssh-key list:\n%s", out)
 	}
-	if code := h.run("--json", "status"); code != 0 {
-		t.Fatal(code)
-	}
+	h.mustRun(t, "--json", "status")
 	objs := jsonLines(t, h.out.String())
 	if v, _ := objs[0]["vault"].([]any); len(v) != 2 {
 		t.Fatalf("--json status vault: %v", objs[0]["vault"])
@@ -66,9 +59,7 @@ func TestStatusAndListShowUnreadableItems(t *testing.T) {
 func TestCreateSendsOnlyGivenFlags(t *testing.T) {
 	h := newHarness(t)
 	h.serve(t, func(_ context.Context, req control.Request, out control.Emitter) { replyFor(req, out) })
-	if code := h.run("ssh-key", "create", "github"); code != 0 {
-		t.Fatalf("exit %d %s", code, h.errb)
-	}
+	h.mustRun(t, "ssh-key", "create", "github")
 	if r := h.requests()[0]; len(r.Args) != 1 || r.Args["name"] != "github" {
 		t.Fatalf("args %v", r.Args)
 	}

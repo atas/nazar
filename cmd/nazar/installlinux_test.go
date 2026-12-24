@@ -186,9 +186,7 @@ func (l *linuxInstall) setUser(name string, uid int, home string) {
 func (l *linuxInstall) systemInstall() {
 	l.t.Helper()
 	l.a.euid = func() int { return 0 }
-	if code := l.run("install", "--system"); code != 0 {
-		l.t.Fatalf("install --system: exit %d %s", code, l.errb)
-	}
+	l.mustRun(l.t, "install", "--system")
 }
 
 // newInstalledLinux is a machine where bob ran install --system, seen as
@@ -350,9 +348,7 @@ func fileTree(t *testing.T, dir string) string {
 // of the old per-user unit is written.
 func TestLinuxInstallMakesTheHomeLinks(t *testing.T) {
 	l := newInstalledLinux(t)
-	if code := l.run("install"); code != 0 {
-		t.Fatalf("exit %d %s", code, l.errb)
-	}
+	l.mustRun(t, "install")
 	root := layout.Root(l.home)
 	fi, err := os.Lstat(root)
 	if err != nil || !fi.IsDir() || fi.Mode().Perm() != 0o700 {
@@ -396,9 +392,7 @@ func TestLinuxInstallMakesTheHomeLinks(t *testing.T) {
 	if err := os.Remove(filepath.Join(root, "run")); err != nil {
 		t.Fatal(err)
 	}
-	if code := l.run("install"); code != 0 {
-		t.Fatalf("second install: exit %d %s", code, l.errb)
-	}
+	l.mustRun(t, "install")
 	if got, _ := os.Readlink(filepath.Join(root, "keys")); got != filepath.Join(l.state(), "keys") {
 		t.Errorf("keys -> %q after a repair", got)
 	}
@@ -434,9 +428,7 @@ func TestLinuxInstallRefusesWithoutTheSystemPart(t *testing.T) {
 		// After the sudo line it goes through.
 		l.systemInstall()
 		l.asUser()
-		if code := l.run("install"); code != 0 {
-			t.Fatalf("after the upgrade: exit %d %s", code, l.errb)
-		}
+		l.mustRun(t, "install")
 	})
 	t.Run("a record the user could write", func(t *testing.T) {
 		l := newInstalledLinux(t)
@@ -463,9 +455,7 @@ func TestLinuxInstallRefusesWithoutTheSystemPart(t *testing.T) {
 
 func TestLinuxInstallSystemctlOrder(t *testing.T) {
 	l := newInstalledLinux(t)
-	if code := l.run("install"); code != 0 {
-		t.Fatalf("exit %d %s", code, l.errb)
-	}
+	l.mustRun(t, "install")
 	want := []string{"disable --now nazar-agent.service", "daemon-reload", "start nazar-session.service", "is-active graphical-session.target"}
 	if strings.Join(l.systemctl, "|") != strings.Join(want, "|") {
 		t.Fatalf("systemctl --user %q, want %q", l.systemctl, want)
@@ -493,9 +483,7 @@ func TestLinuxInstallSystemctlOrder(t *testing.T) {
 func TestLinuxInstallWarnsWithoutGraphicalSessionTarget(t *testing.T) {
 	l := newInstalledLinux(t)
 	l.failOnCall = "is-active graphical-session.target"
-	if code := l.run("install"); code != 0 {
-		t.Fatalf("exit %d %s", code, l.errb)
-	}
+	l.mustRun(t, "install")
 	const want = "  warning: graphical-session.target is not active in this session, so at your next login only the autostart entry /etc/xdg/autostart/nazar-session.desktop starts nazar-session.service, which shows nazar's dialogs: Xfce, MATE, Cinnamon and i3 with dex run it; sway, Hyprland and other window managers don't, so add this to their startup commands as one command, which starts the helper only once systemd has the display: sh -c 'dbus-update-activation-environment --systemd WAYLAND_DISPLAY && systemctl --user start nazar-session.service'\n"
 	if !strings.Contains(l.out.String(), want) {
 		t.Fatalf("output lacks the warning:\n%s", l.out)
@@ -505,9 +493,7 @@ func TestLinuxInstallWarnsWithoutGraphicalSessionTarget(t *testing.T) {
 	}
 	l = newInstalledLinux(t)
 	l.failOnCall = "is-active graphical-session.target"
-	if code := l.run("--json", "install"); code != 0 {
-		t.Fatalf("exit %d %s", code, l.errb)
-	}
+	l.mustRun(t, "--json", "install")
 	var out LinuxInstallation
 	if err := json.Unmarshal(l.out.Bytes(), &out); err != nil {
 		t.Fatalf("%v:\n%s", err, l.out)
@@ -540,9 +526,7 @@ func TestLinuxInstallWaitsForTheAgent(t *testing.T) {
 			l.startAgent()
 		}
 	}
-	if code := l.run("install"); code != 0 {
-		t.Fatalf("exit %d %q", code, l.errb)
-	}
+	l.mustRun(t, "install")
 	if slept != 2*time.Second {
 		t.Fatalf("waited %v", slept)
 	}
@@ -564,9 +548,7 @@ func TestLinuxInstallSystemctlFails(t *testing.T) {
 func TestLinuxInstallLinks(t *testing.T) {
 	l := newInstalledLinux(t)
 	target := filepath.Join(l.lib(), "nazar")
-	if code := l.run("--json", "install"); code != 0 {
-		t.Fatalf("exit %d %s", code, l.errb)
-	}
+	l.mustRun(t, "--json", "install")
 	for _, n := range []string{"nazar", "nazar-sign-git", "git-credential-nazar"} {
 		if tgt, err := os.Readlink(filepath.Join(l.binDir(), n)); err != nil || tgt != target {
 			t.Fatalf("%s -> %q, %v", n, tgt, err)
@@ -578,9 +560,7 @@ func TestLinuxInstallLinks(t *testing.T) {
 		t.Fatalf("%+v %v", inst, err)
 	}
 	// Again: links to the CLI are replaced, not refused.
-	if code := l.run("install"); code != 0 {
-		t.Fatalf("second install: exit %d %s", code, l.errb)
-	}
+	l.mustRun(t, "install")
 	// Links the old install left, to a version's folder that may be gone
 	// by now, are taken over.
 	for _, n := range []string{"nazar", "nazar-sign-git", "git-credential-nazar"} {
@@ -590,9 +570,7 @@ func TestLinuxInstallLinks(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if code := l.run("install"); code != 0 {
-		t.Fatalf("over old links: exit %d %s", code, l.errb)
-	}
+	l.mustRun(t, "install")
 	for _, n := range []string{"nazar", "nazar-sign-git", "git-credential-nazar"} {
 		if tgt, err := os.Readlink(filepath.Join(l.binDir(), n)); err != nil || tgt != target {
 			t.Fatalf("over old links: %s -> %q, %v", n, tgt, err)
@@ -600,9 +578,7 @@ func TestLinuxInstallLinks(t *testing.T) {
 	}
 	// A folder of its own.
 	other := filepath.Join(l.home, "bin")
-	if code := l.run("install", "--bin-dir", other); code != 0 {
-		t.Fatalf("--bin-dir: exit %d %s", code, l.errb)
-	}
+	l.mustRun(t, "install", "--bin-dir", other)
 	if tgt, err := os.Readlink(filepath.Join(other, "nazar")); err != nil || tgt != target {
 		t.Fatalf("--bin-dir: %q %v", tgt, err)
 	}
@@ -648,9 +624,7 @@ func TestLinuxInstallNeverClobbersTheUsersFiles(t *testing.T) {
 
 func TestLinuxInstallNoLinks(t *testing.T) {
 	l := newInstalledLinux(t)
-	if code := l.run("--json", "install", "--no-links"); code != 0 {
-		t.Fatalf("exit %d %s", code, l.errb)
-	}
+	l.mustRun(t, "--json", "install", "--no-links")
 	if _, err := os.Lstat(l.binDir()); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("bin folder: %v", err)
 	}
@@ -678,9 +652,7 @@ func TestLinuxInstallRemovesTheOldUserAgent(t *testing.T) {
 	l := newInstalledLinux(t)
 	l.write(l.oldUnitPath(), "[Service]\nExecStart=/old/nazar-agent\n", 0o644)
 	l.write(l.oldAutostartPath(), "[Desktop Entry]\n", 0o644)
-	if code := l.run("install"); code != 0 {
-		t.Fatalf("exit %d %s", code, l.errb)
-	}
+	l.mustRun(t, "install")
 	if len(l.systemctl) == 0 || l.systemctl[0] != "disable --now nazar-agent.service" {
 		t.Fatalf("systemctl --user %q", l.systemctl)
 	}
@@ -707,9 +679,7 @@ func TestLinuxInstallRemovesTheOldUserAgent(t *testing.T) {
 	// No old unit: systemctl knows no such unit, and that is fine.
 	l = newInstalledLinux(t)
 	l.failOnCall = "disable --now nazar-agent.service"
-	if code := l.run("install"); code != 0 {
-		t.Fatalf("no old unit: exit %d %s", code, l.errb)
-	}
+	l.mustRun(t, "install")
 }
 
 // The old install's ~/.nazar is a real folder with the vault in it. It is
@@ -723,9 +693,7 @@ func TestLinuxInstallMovesTheOldFolder(t *testing.T) {
 	l.write(filepath.Join(root, "config", "config.yaml"), "version: 1\n", 0o600)
 	l.write(filepath.Join(root, "keys", "github.pub"), "ssh-key", 0o644)
 	before := fileTree(t, root)
-	if code := l.run("install"); code != 0 {
-		t.Fatalf("exit %d %s", code, l.errb)
-	}
+	l.mustRun(t, "install")
 	moved := root + ".v1"
 	if got := fileTree(t, moved); got != before {
 		t.Fatalf("the old folder changed on the way:\n%s\nwas:\n%s", got, before)
@@ -737,9 +705,7 @@ func TestLinuxInstallMovesTheOldFolder(t *testing.T) {
 		t.Fatalf("output lacks %q:\n%s", want, l.out)
 	}
 	// Run again: the new folder is not an old one, and nothing moves.
-	if code := l.run("--json", "install"); code != 0 {
-		t.Fatalf("second: exit %d %s", code, l.errb)
-	}
+	l.mustRun(t, "--json", "install")
 	var inst LinuxInstallation
 	if err := json.Unmarshal(l.out.Bytes(), &inst); err != nil || inst.Moved != "" {
 		t.Fatalf("%s %v", l.out, err)
@@ -768,13 +734,9 @@ func TestLinuxInstallMovesTheOldFolder(t *testing.T) {
 func TestLinuxInstallReplacesOnlyLinks(t *testing.T) {
 	l := newInstalledLinux(t)
 	root := layout.Root(l.home)
-	if code := l.run("install"); code != 0 {
-		t.Fatalf("exit %d %s", code, l.errb)
-	}
+	l.mustRun(t, "install")
 	l.write(filepath.Join(root, "notes.txt"), "mine", 0o600)
-	if code := l.run("install"); code != 0 {
-		t.Fatalf("exit %d %s", code, l.errb)
-	}
+	l.mustRun(t, "install")
 	if b, err := os.ReadFile(filepath.Join(root, "notes.txt")); err != nil || string(b) != "mine" {
 		t.Fatalf("the user's file: %q %v", b, err)
 	}
@@ -786,9 +748,7 @@ func TestLinuxInstallReplacesOnlyLinks(t *testing.T) {
 		t.Fatal(err)
 	}
 	l.write(filepath.Join(root, "log", "audit.log"), "old entries", 0o600)
-	if code := l.run("install"); code != 0 {
-		t.Fatalf("exit %d %s", code, l.errb)
-	}
+	l.mustRun(t, "install")
 	if b, err := os.ReadFile(filepath.Join(root+".v1", "log", "audit.log")); err != nil || string(b) != "old entries" {
 		t.Fatalf("the real folder was not kept: %q %v", b, err)
 	}
@@ -853,9 +813,7 @@ func TestLinuxInstallNilSeamsRefuse(t *testing.T) {
 
 func TestLinuxUninstall(t *testing.T) {
 	l := newInstalledLinux(t)
-	if code := l.run("install"); code != 0 {
-		t.Fatalf("exit %d %s", code, l.errb)
-	}
+	l.mustRun(t, "install")
 	root := layout.Root(l.home)
 	// The state is the agent's: uninstall never touches it.
 	l.write(filepath.Join(l.state(), "config", "config.yaml"), "version: 1\n", 0o640)
@@ -867,9 +825,7 @@ func TestLinuxUninstall(t *testing.T) {
 		t.Fatal(err)
 	}
 	l.systemctl = nil
-	if code := l.run("--json", "uninstall"); code != 0 {
-		t.Fatalf("exit %d %s", code, l.errb)
-	}
+	l.mustRun(t, "--json", "uninstall")
 	if want := "stop nazar-session.service"; strings.Join(l.systemctl, "|") != want {
 		t.Fatalf("systemctl --user %q, want %q", l.systemctl, want)
 	}
@@ -899,22 +855,16 @@ func TestLinuxUninstall(t *testing.T) {
 		t.Fatalf("%s %v", l.out, err)
 	}
 	// Again, with nothing left: fine.
-	if code := l.run("uninstall"); code != 0 {
-		t.Fatalf("second uninstall: exit %d %s", code, l.errb)
-	}
+	l.mustRun(t, "uninstall")
 
 	// Only links go from ~/.nazar. A file of the user's stays, and so does
 	// the folder; the old install's folder is named as kept.
 	l = newInstalledLinux(t)
 	root = layout.Root(l.home)
-	if code := l.run("install"); code != 0 {
-		t.Fatalf("exit %d %s", code, l.errb)
-	}
+	l.mustRun(t, "install")
 	l.write(filepath.Join(root, "notes.txt"), "mine", 0o600)
 	l.write(filepath.Join(root+".v1", "vault", "6b6579.item"), "blob", 0o600)
-	if code := l.run("uninstall"); code != 0 {
-		t.Fatalf("exit %d %s", code, l.errb)
-	}
+	l.mustRun(t, "uninstall")
 	if ents, _ := os.ReadDir(root); len(ents) != 1 || ents[0].Name() != "notes.txt" {
 		t.Fatalf("~/.nazar holds %v", ents)
 	}
@@ -934,9 +884,7 @@ func TestLinuxUninstallRemovesOnlyLinks(t *testing.T) {
 	if err := os.Symlink("/anywhere", filepath.Join(root, "keys")); err != nil {
 		t.Fatal(err)
 	}
-	if code := l.run("uninstall"); code != 0 {
-		t.Fatalf("exit %d %s", code, l.errb)
-	}
+	l.mustRun(t, "uninstall")
 	if b, err := os.ReadFile(filepath.Join(root, "config", "config.yaml")); err != nil || string(b) != "mine" {
 		t.Fatalf("a real file went: %q %v", b, err)
 	}
@@ -955,9 +903,7 @@ func TestLinuxUninstallLeavesTheUsersLinks(t *testing.T) {
 	if err := os.Symlink("/usr/local/bin/other", mine); err != nil {
 		t.Fatal(err)
 	}
-	if code := l.run("uninstall"); code != 0 {
-		t.Fatalf("exit %d %s", code, l.errb)
-	}
+	l.mustRun(t, "uninstall")
 	if tgt, err := os.Readlink(mine); err != nil || tgt != "/usr/local/bin/other" {
 		t.Fatalf("%q %v", tgt, err)
 	}
@@ -967,9 +913,7 @@ func TestLinuxUninstallLeavesTheUsersLinks(t *testing.T) {
 // and removes nothing, so running it again in a session can finish the job.
 func TestLinuxUninstallKeepsWhatItCouldNotStop(t *testing.T) {
 	l := newInstalledLinux(t)
-	if code := l.run("install"); code != 0 {
-		t.Fatalf("exit %d %s", code, l.errb)
-	}
+	l.mustRun(t, "install")
 	before := fileTree(t, l.home)
 	l.failOnCall = "stop nazar-session.service"
 	if code := l.run("uninstall"); code != control.ExitError || !strings.Contains(l.errb.String(), "boom") || !strings.Contains(l.errb.String(), "nothing was removed") {
@@ -982,9 +926,7 @@ func TestLinuxUninstallKeepsWhatItCouldNotStop(t *testing.T) {
 	if err := os.Remove(l.sysPath(testSessionRel)); err != nil {
 		t.Fatal(err)
 	}
-	if code := l.run("uninstall"); code != 0 {
-		t.Fatalf("no unit: exit %d %s", code, l.errb)
-	}
+	l.mustRun(t, "uninstall")
 	if _, err := os.Lstat(filepath.Join(l.binDir(), "nazar")); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("link: %v", err)
 	}
@@ -1095,9 +1037,7 @@ func TestInstallSystemWritesFiles(t *testing.T) {
 	delete(l.db, "group:tss")
 	l.db["passwd:nazar"] = "nazar:x:120:130::/var/lib/nazar:/usr/sbin/nologin"
 	l.a.euid = func() int { return 0 }
-	if code := l.run("--json", "install", "--system"); code != 0 {
-		t.Fatalf("exit %d %s", code, l.errb)
-	}
+	l.mustRun(t, "--json", "install", "--system")
 	wantSys = []string{
 		"/usr/sbin/groupadd --system tss",
 		"/usr/bin/udevadm control --reload-rules",
@@ -1649,9 +1589,7 @@ func TestMigrationReply(t *testing.T) {
 	l := newLinuxInstall(t)
 	root := l.oldInstall()
 	l.a.euid = func() int { return 0 }
-	if code := l.run("--json", "install", "--system"); code != 0 {
-		t.Fatalf("exit %d %s", code, l.errb)
-	}
+	l.mustRun(t, "--json", "install", "--system")
 	var out SystemInstallation
 	if err := json.Unmarshal(l.out.Bytes(), &out); err != nil || out.Migration == nil {
 		t.Fatalf("%s %v", l.out, err)
@@ -1924,9 +1862,7 @@ func TestNoMigrationWithoutAnOldInstall(t *testing.T) {
 	l := newLinuxInstall(t)
 	l.systemInstall()
 	l.asUser()
-	if code := l.run("install"); code != 0 {
-		t.Fatalf("exit %d %s", code, l.errb)
-	}
+	l.mustRun(t, "install")
 	// The agent has not made its vault yet, and ~/.nazar is the four links.
 	l.systemInstall()
 	if strings.Contains(l.out.String(), "migrated") || len(l.probed) != 0 {
@@ -1978,9 +1914,7 @@ func TestUninstallSystem(t *testing.T) {
 		}
 	}
 	l.sysctlFail, l.sysctl = "", nil
-	if code := l.run("uninstall", "--system"); code != 0 {
-		t.Fatalf("exit %d %s", code, l.errb)
-	}
+	l.mustRun(t, "uninstall", "--system")
 	uids := []int{l.uid, l.uid + 1}
 	slices.Sort(uids)
 	var want []string
@@ -2018,9 +1952,7 @@ func TestUninstallSystem(t *testing.T) {
 	// Again, with nothing there: fine. The instances are still named, and
 	// systemctl not knowing them is no error once the unit is gone.
 	l.sysctlFail = "disable --now nazar-agent@" + other + ".service"
-	if code := l.run("--json", "uninstall", "--system"); code != 0 {
-		t.Fatalf("second: exit %d %s", code, l.errb)
-	}
+	l.mustRun(t, "--json", "uninstall", "--system")
 	var out SystemInstallation
 	if err := json.Unmarshal(l.out.Bytes(), &out); err != nil || !out.Uninstalled || out.Kind != "SystemInstallation" || len(out.Kept) != 3 || len(out.Files) != 6 || out.Lib != l.lib() {
 		t.Fatalf("%s %v", l.out, err)
@@ -2139,9 +2071,7 @@ func TestInstallSystemWarnsOfTSSMembers(t *testing.T) {
 		l = newLinuxInstall(t)
 		l.db["group:tss"] = c.group
 		l.a.euid = func() int { return 0 }
-		if code := l.run("--json", "install", "--system"); code != 0 {
-			t.Fatalf("%s: exit %d %s", c.group, code, l.errb)
-		}
+		l.mustRun(t, "--json", "install", "--system")
 		var out SystemInstallation
 		if err := json.Unmarshal(l.out.Bytes(), &out); err != nil || out.Warning != c.want {
 			t.Errorf("%s: --json warning %q, %v; want %q", c.group, out.Warning, err, c.want)

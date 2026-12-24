@@ -80,9 +80,7 @@ func TestInstallMigratesTheOldNazarApp(t *testing.T) {
 	h := newHarness(t)
 	legacy := oldInstall(t, h)
 	bin := filepath.Join(h.home, ".local", "bin")
-	if code := h.run("--json", "install"); code != 0 {
-		t.Fatalf("exit %d %s %s", code, h.out, h.errb)
-	}
+	h.mustRun(t, "--json", "install")
 	plist := filepath.Join(h.home, "Library", "LaunchAgents", "dev.nazar.agent.plist")
 	want := []string{"bootout gui/501/dev.nazar", "bootout gui/501/dev.nazar.agent", "bootstrap gui/501 " + plist}
 	if strings.Join(h.launchctl, "|") != strings.Join(want, "|") {
@@ -110,9 +108,7 @@ func TestInstallMigratesTheOldNazarApp(t *testing.T) {
 
 	// Once migrated, installing again finds nothing old.
 	h.launchctl = nil
-	if code := h.run("--json", "install"); code != 0 {
-		t.Fatalf("again: exit %d %s", code, h.errb)
-	}
+	h.mustRun(t, "--json", "install")
 	inst = Installation{}
 	if err := json.Unmarshal(h.out.Bytes(), &inst); err != nil || inst.Migrated != nil {
 		t.Fatalf("again: %+v %v", inst, err)
@@ -127,9 +123,7 @@ func TestInstallMigratesTheOldNazarApp(t *testing.T) {
 func TestInstallMigrationHumanView(t *testing.T) {
 	h := newHarness(t)
 	oldInstall(t, h)
-	if code := h.run("install"); code != 0 {
-		t.Fatalf("exit %d %s", code, h.errb)
-	}
+	h.mustRun(t, "install")
 	for _, want := range []string{"removed the old LaunchAgent dev.nazar", "removed old links", "the old app is still at " + oldApp, "Keychain items were not touched"} {
 		if !strings.Contains(h.out.String(), want) {
 			t.Errorf("stdout lacks %q: %q", want, h.out)
@@ -151,9 +145,7 @@ func TestInstallNoLinks(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(bin, "nazar-sign-git"), []byte("mine"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if code := h.run("--json", "install", "--no-links"); code != 0 {
-		t.Fatalf("exit %d %s %s", code, h.out, h.errb)
-	}
+	h.mustRun(t, "--json", "install", "--no-links")
 	lstatGone(t, filepath.Join(bin, "nazar"), "the old CLI link")
 	if b, err := os.ReadFile(filepath.Join(bin, "nazar-sign-git")); err != nil || string(b) != "mine" {
 		t.Fatalf("the user's file changed: %q %v", b, err)
@@ -170,9 +162,7 @@ func TestInstallNoLinks(t *testing.T) {
 	if err := os.Symlink(h.app.CLI, filepath.Join(bin, "nazar")); err != nil {
 		t.Fatal(err)
 	}
-	if code := h.run("install", "--no-links"); code != 0 {
-		t.Fatalf("again: exit %d %s", code, h.errb)
-	}
+	h.mustRun(t, "install", "--no-links")
 	if tgt, err := os.Readlink(filepath.Join(bin, "nazar")); err != nil || tgt != h.app.CLI {
 		t.Fatalf("the link to this CLI went: %q %v", tgt, err)
 	}
@@ -185,9 +175,7 @@ func TestInstallElsewhereRemovesOldLinks(t *testing.T) {
 	h := newHarness(t)
 	oldInstall(t, h)
 	other := filepath.Join(h.home, "brew", "bin")
-	if code := h.run("install", "--bin-dir", other); code != 0 {
-		t.Fatalf("exit %d %s", code, h.errb)
-	}
+	h.mustRun(t, "install", "--bin-dir", other)
 	for _, n := range []string{"nazar", "nazar-sign-git"} {
 		lstatGone(t, filepath.Join(h.home, ".local", "bin", n), "old link "+n)
 		if tgt, err := os.Readlink(filepath.Join(other, n)); err != nil || tgt != h.app.CLI {
@@ -206,9 +194,7 @@ func TestInstallSaysWhereGitSignsNow(t *testing.T) {
 	h := newHarness(t)
 	oldInstall(t, h)
 	old := filepath.Join(h.home, ".local", "bin", "nazar-sign-git")
-	if code := h.run("install", "--no-links"); code != 0 {
-		t.Fatalf("exit %d %s", code, h.errb)
-	}
+	h.mustRun(t, "install", "--no-links")
 	if !strings.Contains(h.out.String(), "git signs through "+old+"?") || !strings.Contains(h.out.String(), hint+"$(brew --prefix)/bin/nazar-sign-git") {
 		t.Fatalf("--no-links must say where git signs now: %q", h.out)
 	}
@@ -216,9 +202,7 @@ func TestInstallSaysWhereGitSignsNow(t *testing.T) {
 	h = newHarness(t)
 	oldInstall(t, h)
 	other := filepath.Join(h.home, "brew", "bin")
-	if code := h.run("install", "--bin-dir", other); code != 0 {
-		t.Fatalf("exit %d %s", code, h.errb)
-	}
+	h.mustRun(t, "install", "--bin-dir", other)
 	if !strings.Contains(h.out.String(), hint+filepath.Join(other, "nazar-sign-git")) {
 		t.Fatalf("--bin-dir must name its own nazar-sign-git: %q", h.out)
 	}
@@ -226,9 +210,7 @@ func TestInstallSaysWhereGitSignsNow(t *testing.T) {
 	// Replaced in place: git's path still works.
 	h = newHarness(t)
 	oldInstall(t, h)
-	if code := h.run("install"); code != 0 {
-		t.Fatalf("exit %d %s", code, h.errb)
-	}
+	h.mustRun(t, "install")
 	if strings.Contains(h.out.String(), "gpg.ssh.program") {
 		t.Fatalf("a replaced link needs no hint: %q", h.out)
 	}
@@ -243,18 +225,14 @@ func TestInstallSaysWhereGitSignsNow(t *testing.T) {
 	if err := os.WriteFile(old, []byte("mine"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if code := h.run("install", "--no-links"); code != 0 {
-		t.Fatalf("exit %d %s", code, h.errb)
-	}
+	h.mustRun(t, "install", "--no-links")
 	if strings.Contains(h.out.String(), "gpg.ssh.program") {
 		t.Fatalf("the user's file was kept; no hint: %q", h.out)
 	}
 	// --json carries the removed links and nothing of the human hint.
 	h = newHarness(t)
 	oldInstall(t, h)
-	if code := h.run("--json", "install", "--no-links"); code != 0 {
-		t.Fatalf("exit %d %s", code, h.errb)
-	}
+	h.mustRun(t, "--json", "install", "--no-links")
 	if strings.Contains(h.out.String(), "gpg.ssh.program") || strings.Contains(h.out.String(), "brew --prefix") {
 		t.Fatalf("the hint is human output only: %s", h.out)
 	}
@@ -290,9 +268,7 @@ func TestInstallMigrationRefusals(t *testing.T) {
 func TestUninstallRemovesTheNewAndTheOld(t *testing.T) {
 	h := newHarness(t)
 	legacy := oldInstall(t, h)
-	if code := h.run("--json", "uninstall"); code != 0 {
-		t.Fatalf("exit %d %s", code, h.errb)
-	}
+	h.mustRun(t, "--json", "uninstall")
 	if strings.Join(h.launchctl, "|") != "bootout gui/501/dev.nazar.agent|bootout gui/501/dev.nazar" {
 		t.Fatalf("launchctl %q", h.launchctl)
 	}
@@ -324,9 +300,7 @@ func TestLegacyLabelFollowsTheTestLabel(t *testing.T) {
 	agents := filepath.Join(h.home, "Library", "LaunchAgents")
 	os.MkdirAll(agents, 0o755)
 	os.WriteFile(filepath.Join(agents, "dev.nazar.plist"), []byte("<plist/>"), 0o644)
-	if code := h.run("install"); code != 0 {
-		t.Fatalf("exit %d %s", code, h.errb)
-	}
+	h.mustRun(t, "install")
 	for _, c := range h.launchctl {
 		if strings.HasSuffix(c, "/dev.nazar") {
 			t.Fatalf("a test-labelled install reached dev.nazar: %q", h.launchctl)
@@ -367,9 +341,7 @@ func TestInstallMigrationRemovesASymlinkedLegacyPlistOnly(t *testing.T) {
 		}
 		return nil
 	}
-	if code := h.run("--json", "install", "--bin-dir", filepath.Join(h.home, "bin")); code != 0 {
-		t.Fatalf("exit %d %s %s", code, h.out, h.errb)
-	}
+	h.mustRun(t, "--json", "install", "--bin-dir", filepath.Join(h.home, "bin"))
 	if b, err := os.ReadFile(victim); err != nil || string(b) != "untouched" {
 		t.Fatalf("the legacy link's target changed: %q %v", b, err)
 	}
@@ -466,9 +438,7 @@ func TestInstallElsewhereKeepsForeignLinks(t *testing.T) {
 		t.Fatal(err)
 	}
 	other := filepath.Join(h.home, "brew", "bin")
-	if code := h.run("--json", "install", "--bin-dir", other); code != 0 {
-		t.Fatalf("exit %d %s", code, h.errb)
-	}
+	h.mustRun(t, "--json", "install", "--bin-dir", other)
 	lstatGone(t, filepath.Join(bin, "nazar"), "old link")
 	if tgt, err := os.Readlink(sg); err != nil || tgt != "/opt/tools/nazar" {
 		t.Fatalf("a foreign link went: %q %v", tgt, err)
@@ -516,9 +486,7 @@ func TestLegacyTestLabelIsMigrated(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if code := h.run("--json", "install", "--bin-dir", filepath.Join(h.home, "bin")); code != 0 {
-		t.Fatalf("exit %d %s", code, h.errb)
-	}
+	h.mustRun(t, "--json", "install", "--bin-dir", filepath.Join(h.home, "bin"))
 	want := "bootout gui/501/dev.nazar.test.m6b.legacy|bootout gui/501/dev.nazar.test.m6b|bootstrap gui/501 " + filepath.Join(agents, "dev.nazar.test.m6b.plist")
 	if strings.Join(h.launchctl, "|") != want {
 		t.Fatalf("launchctl %q, want %q", h.launchctl, want)
@@ -533,9 +501,7 @@ func TestLegacyTestLabelIsMigrated(t *testing.T) {
 	}
 	// uninstall under the test label also leaves the real dev.nazar alone.
 	h.launchctl = nil
-	if code := h.run("uninstall", "--bin-dir", filepath.Join(h.home, "bin")); code != 0 {
-		t.Fatalf("uninstall: exit %d %s", code, h.errb)
-	}
+	h.mustRun(t, "uninstall", "--bin-dir", filepath.Join(h.home, "bin"))
 	for _, c := range h.launchctl {
 		if strings.HasSuffix(c, "/dev.nazar") {
 			t.Fatalf("a test-labelled uninstall reached dev.nazar: %q", h.launchctl)
@@ -551,9 +517,7 @@ func TestLegacyTestLabelIsMigrated(t *testing.T) {
 func TestUninstallHumanViewNamesTheOldAgent(t *testing.T) {
 	h := newHarness(t)
 	oldInstall(t, h)
-	if code := h.run("uninstall"); code != 0 {
-		t.Fatalf("exit %d %s", code, h.errb)
-	}
+	h.mustRun(t, "uninstall")
 	for _, want := range []string{"uninstalled dev.nazar.agent", "removed the old LaunchAgent dev.nazar", "kept "} {
 		if !strings.Contains(h.out.String(), want) {
 			t.Errorf("stdout lacks %q: %q", want, h.out)

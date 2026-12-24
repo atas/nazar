@@ -80,10 +80,7 @@ func TestLogShowsEntriesOfEarlierBuilds(t *testing.T) {
 		line([]byte(mixed("decision=allowed target=ssh:github app=com.evil.dylib", "AAAAAAAA-1111-2222-3333-444444444444", "DDDDDDDD-1111-2222-3333-444444444444", h.app.MainExe)))
 		return nil
 	}
-	if code := h.run("--json", "log"); code != 0 {
-		t.Fatalf("exit %d %s", code, h.errb)
-	}
-	out := h.out.String()
+	out := h.mustRun(t, "--json", "log")
 	if !strings.Contains(out, "com.old.build") || !strings.Contains(out, "com.today") || strings.Contains(out, "com.evil") {
 		t.Fatalf("log output:\n%s", out)
 	}

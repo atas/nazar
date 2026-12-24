@@ -177,6 +177,17 @@ func (h *harness) run(args ...string) int {
 	return h.a.run(args)
 }
 
+// mustRun is run for a command that has to succeed: any other exit fails the
+// test with the arguments, the exit code, stdout and stderr. It returns
+// stdout.
+func (h *harness) mustRun(t *testing.T, args ...string) string {
+	t.Helper()
+	if code := h.run(args...); code != 0 {
+		t.Fatalf("nazar %s: exit %d\nstdout: %s\nstderr: %s", strings.Join(args, " "), code, h.out, h.errb)
+	}
+	return h.out.String()
+}
+
 // jsonLines decodes every stdout line as a JSON object and checks that each
 // carries apiVersion nazar/v1 and a kind (spec 6).
 func jsonLines(t *testing.T, out string) []map[string]any {
@@ -330,9 +341,7 @@ func TestHelpVariantsAndVersion(t *testing.T) {
 	if code := h.run("version"); code != 0 || !strings.HasPrefix(h.out.String(), "nazar ") {
 		t.Fatalf("version: %d %q", code, h.out)
 	}
-	if code := h.run("--json", "version"); code != 0 {
-		t.Fatal(code)
-	}
+	h.mustRun(t, "--json", "version")
 	if objs := jsonLines(t, h.out.String()); len(objs) != 1 || objs[0]["version"] == nil {
 		t.Fatalf("%s", h.out)
 	}
@@ -381,9 +390,7 @@ func TestJSONObjectsCarryVersionAndKind(t *testing.T) {
 	h.serve(t, func(_ context.Context, req control.Request, out control.Emitter) {
 		out.Emit(control.SSHKeyList{TypeMeta: control.Meta(control.KindSSHKeyList), Items: []control.SSHKey{{TypeMeta: control.Meta(control.KindSSHKey), Name: "github", Configured: true, Rules: []string{"fallback: gate=block"}}}})
 	})
-	if code := h.run("ssh-key", "list", "--json"); code != 0 {
-		t.Fatalf("exit %d %s", code, h.errb)
-	}
+	h.mustRun(t, "ssh-key", "list", "--json")
 	var m map[string]any
 	if err := json.Unmarshal(h.out.Bytes(), &m); err != nil || m["apiVersion"] != "nazar/v1" || m["kind"] != "SSHKeyList" {
 		t.Fatalf("%s", h.out)
@@ -419,9 +426,7 @@ func TestCommandsMapToControlRequests(t *testing.T) {
 	for _, c := range cases {
 		before := len(h.requests())
 		args := append([]string{"--json"}, c.args...)
-		if code := h.run(args...); code != 0 {
-			t.Fatalf("%v: exit %d stdout %q stderr %q", c.args, code, h.out, h.errb)
-		}
+		h.mustRun(t, args...)
 		reqs := h.requests()[before:]
 		want := 1
 		if c.cmd == control.CmdConfigApply { // reads what is staged (status) first
@@ -479,9 +484,7 @@ func TestHumanOutput(t *testing.T) {
 			replyFor(req, out)
 		}
 	})
-	if code := h.run("ssh-key", "list"); code != 0 {
-		t.Fatal(code)
-	}
+	h.mustRun(t, "ssh-key", "list")
 	for _, want := range []string{"github", "SHA256:gh", "lost", "broken"} {
 		if !strings.Contains(h.out.String(), want) {
 			t.Errorf("ssh-key list lacks %q:\n%s", want, h.out)
@@ -597,9 +600,7 @@ func TestConfigCheck(t *testing.T) {
 func TestConfigCheckWithoutTheApp(t *testing.T) {
 	h := newHarness(t)
 	// No file at all: valid (everything is blocked), exit 0.
-	if code := h.run("--json", "config", "check"); code != 0 {
-		t.Fatalf("missing file: exit %d %s", code, h.out)
-	}
+	h.mustRun(t, "--json", "config", "check")
 	objs := jsonLines(t, h.out.String())
 	if len(objs) != 1 || objs[0]["kind"] != control.KindConfigCheck || objs[0]["valid"] != true || objs[0]["staged"] != nil {
 		t.Fatalf("%s", h.out)
@@ -659,9 +660,7 @@ func TestStatusFollowStreamsLines(t *testing.T) {
 		out.Emit(control.Approval{TypeMeta: control.Meta(control.KindApproval), Event: "added", Target: "ssh:github"})
 		out.Emit(control.Approval{TypeMeta: control.Meta(control.KindApproval), Event: "removed", Target: "ssh:github"})
 	})
-	if code := h.run("status", "--follow", "--json"); code != 0 {
-		t.Fatalf("exit %d %s", code, h.errb)
-	}
+	h.mustRun(t, "status", "--follow", "--json")
 	lines := strings.Split(strings.TrimSpace(h.out.String()), "\n")
 	if len(lines) != 3 {
 		t.Fatalf("want 3 JSON lines, got %q", lines)
@@ -673,9 +672,7 @@ func TestStatusFollowStreamsLines(t *testing.T) {
 		}
 	}
 	// Human follow output shows each event.
-	if code := h.run("status", "--follow"); code != 0 {
-		t.Fatalf("exit %d %s", code, h.errb)
-	}
+	h.mustRun(t, "status", "--follow")
 	if !strings.Contains(h.out.String(), "added") || !strings.Contains(h.out.String(), "removed") {
 		t.Fatalf("human follow: %q", h.out)
 	}
@@ -695,10 +692,7 @@ func TestStatusHumanOutputIsEscaped(t *testing.T) {
 		}
 	})
 	for _, args := range [][]string{{"status"}, {"status", "--follow"}} {
-		if code := h.run(args...); code != 0 {
-			t.Fatalf("%v: exit %d %s", args, code, h.errb)
-		}
-		out := h.out.String()
+		out := h.mustRun(t, args...)
 		if strings.ContainsRune(out, '\x1b') || strings.ContainsRune(out, '\u202e') {
 			t.Fatalf("%v: raw control/bidi rune: %q", args, out)
 		}
@@ -781,9 +775,7 @@ func TestDefaultVerifier(t *testing.T) {
 	}
 	h.env["NAZAR_TEST_PEER"] = "same-user"
 	h.errb.Reset()
-	if code := h.run("status"); code != 0 {
-		t.Fatalf("same-user override refused: exit %d %q", code, h.errb)
-	}
+	h.mustRun(t, "status")
 	if !strings.Contains(h.errb.String(), "NAZAR_TEST_PEER=same-user") {
 		t.Fatalf("the override must warn on stderr: %q", h.errb)
 	}
@@ -839,9 +831,7 @@ func TestTestPeerOverrideJSONHasNoWarning(t *testing.T) {
 	h.a.verifier = nil
 	h.env["NAZAR_TEST_PEER"] = "same-user"
 	h.serve(t, func(_ context.Context, req control.Request, out control.Emitter) { replyFor(req, out) })
-	if code := h.run("--json", "status"); code != 0 {
-		t.Fatalf("exit %d %q %q", code, h.out, h.errb)
-	}
+	h.mustRun(t, "--json", "status")
 	objs := jsonLines(t, h.out.String())
 	if len(objs) != 1 || objs[0]["kind"] != control.KindStatus {
 		t.Fatalf("stdout %q", h.out)
@@ -1199,17 +1189,13 @@ func TestLogParsesFiltersAndSummarises(t *testing.T) {
 		}
 		return nil
 	}
-	if code := h.run("--json", "log", "--target", "github", "--decision", "blocked"); code != 0 {
-		t.Fatalf("exit %d %s", code, h.errb)
-	}
+	h.mustRun(t, "--json", "log", "--target", "github", "--decision", "blocked")
 	lines := strings.Split(strings.TrimSpace(h.out.String()), "\n")
 	if len(lines) != 1 || !strings.Contains(lines[0], `"kind":"AuditEvent"`) || !strings.Contains(lines[0], `"decision":"blocked"`) {
 		t.Fatalf("%q", lines)
 	}
 	checkLogArgs(t, gotArgs, "show", 1440)
-	if code := h.run("--json", "log", "summary"); code != 0 {
-		t.Fatal(code)
-	}
+	h.mustRun(t, "--json", "log", "summary")
 	if !strings.Contains(h.out.String(), `"target":"ssh:github","total":2`) || !strings.Contains(h.out.String(), `"python3":1`) {
 		t.Fatalf("%s", h.out)
 	}
@@ -1231,9 +1217,7 @@ func TestLogJSONEvents(t *testing.T) {
 		}
 		return nil
 	}
-	if code := h.run("--json", "log", "--since", "2h"); code != 0 {
-		t.Fatal(code)
-	}
+	h.mustRun(t, "--json", "log", "--since", "2h")
 	objs := jsonLines(t, h.out.String())
 	if len(objs) != 3 {
 		t.Fatalf("want the 3 parseable entries, got %q", h.out)
@@ -1260,9 +1244,7 @@ func TestLogJSONEvents(t *testing.T) {
 		{[]string{"--decision", "approved"}, 1},
 		{[]string{"--target", "github", "--caller", "iterm2"}, 1},
 	} {
-		if code := h.run(append([]string{"--json", "log"}, c.args...)...); code != 0 {
-			t.Fatalf("%v: exit %d", c.args, code)
-		}
+		h.mustRun(t, append([]string{"--json", "log"}, c.args...)...)
 		if got := len(jsonLines(t, h.out.String())); got != c.n {
 			t.Errorf("%v: %d entries, want %d\n%s", c.args, got, c.n, h.out)
 		}
@@ -1304,10 +1286,7 @@ func TestLogHumanOutputIsEscaped(t *testing.T) {
 		}
 		return nil
 	}
-	if code := h.run("log"); code != 0 {
-		t.Fatal(code)
-	}
-	out := h.out.String()
+	out := h.mustRun(t, "log")
 	if strings.ContainsRune(out, '\u202e') || strings.ContainsRune(out, '\x1b') {
 		t.Fatalf("raw control/bidi rune in human output: %q", out)
 	}
@@ -1320,9 +1299,7 @@ func TestLogHumanOutputIsEscaped(t *testing.T) {
 	if n := strings.Count(strings.TrimSpace(out), "\n") + 1; n != 1 {
 		t.Fatalf("want exactly the one well-formed entry, got %d lines: %q", n, out)
 	}
-	if code := h.run("--json", "log"); code != 0 {
-		t.Fatal(code)
-	}
+	h.mustRun(t, "--json", "log")
 	if objs := jsonLines(t, h.out.String()); len(objs) != 1 {
 		t.Fatalf("--json: %q", h.out)
 	}
@@ -1345,10 +1322,7 @@ func TestLogSummaryHumanOutputIsEscaped(t *testing.T) {
 		}
 		return nil
 	}
-	if code := h.run("log", "summary"); code != 0 {
-		t.Fatal(code)
-	}
-	out := h.out.String()
+	out := h.mustRun(t, "log", "summary")
 	if strings.ContainsRune(out, '\u202e') || strings.ContainsRune(out, '\x1b') {
 		t.Fatalf("raw control/bidi rune in human summary: %q", out)
 	}
@@ -1373,9 +1347,7 @@ func TestLogSummaryHumanOutputIsEscaped(t *testing.T) {
 	}
 	// JSON keeps the values as they are: encoding/json escapes control
 	// runes on the wire and a consumer decodes the rest itself.
-	if code := h.run("--json", "log", "summary"); code != 0 {
-		t.Fatal(code)
-	}
+	h.mustRun(t, "--json", "log", "summary")
 	if strings.ContainsRune(h.out.String(), '\x1b') {
 		t.Fatalf("raw control rune in --json summary: %q", h.out)
 	}
@@ -1400,17 +1372,13 @@ func TestLogSummaryHumanAndErrors(t *testing.T) {
 		}
 		return nil
 	}
-	if code := h.run("log", "summary", "--since", "1d"); code != 0 {
-		t.Fatal(code)
-	}
+	h.mustRun(t, "log", "summary", "--since", "1d")
 	for _, want := range []string{"ssh:github", "ssh:hydra", "python3", "com.googlecode.iterm2"} {
 		if !strings.Contains(h.out.String(), want) {
 			t.Errorf("summary lacks %q:\n%s", want, h.out)
 		}
 	}
-	if code := h.run("--json", "log", "summary"); code != 0 {
-		t.Fatal(code)
-	}
+	h.mustRun(t, "--json", "log", "summary")
 	objs := jsonLines(t, h.out.String())
 	if len(objs) != 2 {
 		t.Fatalf("want one AuditSummary per target: %q", h.out)

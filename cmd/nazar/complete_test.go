@@ -93,9 +93,7 @@ func noSideEffects(t *testing.T, h *harness) {
 // (without descriptions) and the directive.
 func (h *harness) complete(t *testing.T, args ...string) ([]string, cobra.ShellCompDirective) {
 	t.Helper()
-	if code := h.run(append([]string{cobra.ShellCompRequestCmd}, args...)...); code != 0 {
-		t.Fatalf("%q: exit %d", args, code)
-	}
+	h.mustRun(t, append([]string{cobra.ShellCompRequestCmd}, args...)...)
 	if h.errb.Len() != 0 {
 		t.Fatalf("%q: stderr %q", args, h.errb)
 	}

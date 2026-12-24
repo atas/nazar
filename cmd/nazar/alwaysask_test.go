@@ -18,17 +18,13 @@ func TestCreateAlwaysAskSendsTheRequestArg(t *testing.T) {
 		{"--json", "ssh-key", "create", "prod", "--always-ask"},
 		{"--json", "ssh-key", "create", "--always-ask", "prod"},
 	} {
-		if code := h.run(args...); code != 0 {
-			t.Fatalf("%v: exit %d %s %s", args, code, h.out, h.errb)
-		}
+		h.mustRun(t, args...)
 		r := h.requests()[i]
 		if r.Command != control.CmdSSHKeyCreate || len(r.Args) != 2 || r.Args["name"] != "prod" || r.Args["alwaysAsk"] != "true" {
 			t.Fatalf("%v: request %+v", args, r)
 		}
 	}
-	if code := h.run("--json", "ssh-key", "create", "work"); code != 0 {
-		t.Fatal(code)
-	}
+	h.mustRun(t, "--json", "ssh-key", "create", "work")
 	if r := h.requests()[2]; len(r.Args) != 1 || r.Args["name"] != "work" {
 		t.Fatalf("without the flag only the name is sent: %+v", r.Args)
 	}
@@ -71,9 +67,7 @@ func TestKeyListMarksAlwaysAskKeys(t *testing.T) {
 			replyFor(req, out)
 		}
 	})
-	if code := h.run("ssh-key", "list"); code != 0 {
-		t.Fatal(code)
-	}
+	h.mustRun(t, "ssh-key", "list")
 	for _, line := range strings.Split(h.out.String(), "\n") {
 		switch {
 		case strings.HasPrefix(line, "prod"):
