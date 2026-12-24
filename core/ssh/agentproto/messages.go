@@ -38,23 +38,16 @@ func ParseIdentities(body []byte) ([]Identity, error) {
 		return nil, errors.New("agentproto: not an identities answer")
 	}
 	r := &reader{b: body[1:]}
-	n, err := r.uint32()
-	if err != nil {
-		return nil, err
+	n := r.uint32()
+	if r.err != nil {
+		return nil, r.err
 	}
 	if uint64(n) > uint64(len(r.b))/8 { // each entry is at least two length prefixes
 		return nil, errShort
 	}
 	ids := make([]Identity, 0, n)
-	for i := uint32(0); i < n; i++ {
-		var id Identity
-		if id.Blob, err = r.bytes(); err != nil {
-			return nil, err
-		}
-		if id.Comment, err = r.string(); err != nil {
-			return nil, err
-		}
-		ids = append(ids, id)
+	for i := uint32(0); i < n && r.err == nil; i++ {
+		ids = append(ids, Identity{Blob: r.bytes(), Comment: r.string()})
 	}
 	if err := r.done(); err != nil {
 		return nil, err
@@ -76,17 +69,7 @@ func ParseSignRequest(body []byte) (SignRequest, error) {
 		return SignRequest{}, errors.New("agentproto: not a sign request")
 	}
 	r := &reader{b: body[1:]}
-	var req SignRequest
-	var err error
-	if req.KeyBlob, err = r.bytes(); err != nil {
-		return SignRequest{}, err
-	}
-	if req.Data, err = r.bytes(); err != nil {
-		return SignRequest{}, err
-	}
-	if req.Flags, err = r.uint32(); err != nil {
-		return SignRequest{}, err
-	}
+	req := SignRequest{KeyBlob: r.bytes(), Data: r.bytes(), Flags: r.uint32()}
 	if err := r.done(); err != nil {
 		return SignRequest{}, err
 	}
@@ -110,9 +93,9 @@ func ParseExtension(body []byte) (Extension, error) {
 		return Extension{}, errors.New("agentproto: not an extension")
 	}
 	r := &reader{b: body[1:]}
-	name, err := r.string()
-	if err != nil {
-		return Extension{}, err
+	name := r.string()
+	if r.err != nil {
+		return Extension{}, r.err
 	}
 	return Extension{Name: name, Contents: r.b}, nil
 }
@@ -137,22 +120,7 @@ type SessionBind struct {
 // contents.
 func ParseSessionBind(contents []byte) (SessionBind, error) {
 	r := &reader{b: contents}
-	hk, err := r.bytes()
-	if err != nil {
-		return SessionBind{}, err
-	}
-	sid, err := r.bytes()
-	if err != nil {
-		return SessionBind{}, err
-	}
-	sigBlob, err := r.bytes()
-	if err != nil {
-		return SessionBind{}, err
-	}
-	fwd, err := r.bool()
-	if err != nil {
-		return SessionBind{}, err
-	}
+	hk, sid, sigBlob, fwd := r.bytes(), r.bytes(), r.bytes(), r.bool()
 	if err := r.done(); err != nil {
 		return SessionBind{}, err
 	}
