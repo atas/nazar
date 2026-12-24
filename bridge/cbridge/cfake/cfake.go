@@ -108,6 +108,22 @@ func put(op string, buf *C.NzBuf, b []byte) {
 	buf.len = C.size_t(len(b))
 }
 
+// answer is a callback's return for one platform call that gives bytes:
+// err's status, or b in out and NZ_OK.
+func answer(op string, out *C.NzBuf, b []byte, err error) C.int32_t {
+	if err != nil {
+		return status(err)
+	}
+	put(op, out, b)
+	return C.NZ_OK
+}
+
+// answerJSON is answer with v's JSON.
+func answerJSON(op string, out *C.NzBuf, v any, err error) C.int32_t {
+	js, _ := json.Marshal(v)
+	return answer(op, out, js, err)
+}
+
 func clear(bs ...*C.NzBuf) {
 	for _, b := range bs {
 		if b != nil {
@@ -163,11 +179,7 @@ func cfakeSign(hp *C.uint8_t, hn C.size_t, dp *C.uint8_t, dn C.size_t, ref C.uin
 	clear(out)
 	p, _, _ := cur()
 	sig, err := p.Sign(bytesOf(hp, hn), bytesOf(dp, dn), platform.ApprovalRef(ref))
-	if err != nil {
-		return status(err)
-	}
-	put("sign", out, sig)
-	return C.NZ_OK
+	return answer("sign", out, sig, err)
 }
 
 //export cfakeKeyAgreement
@@ -175,11 +187,7 @@ func cfakeKeyAgreement(hp *C.uint8_t, hn C.size_t, pp *C.uint8_t, pn C.size_t, r
 	clear(out)
 	p, _, _ := cur()
 	sec, err := p.KeyAgreement(bytesOf(hp, hn), bytesOf(pp, pn), platform.ApprovalRef(ref))
-	if err != nil {
-		return status(err)
-	}
-	put("key_agreement", out, sec)
-	return C.NZ_OK
+	return answer("key_agreement", out, sec, err)
 }
 
 //export cfakeDeleteKey
@@ -262,11 +270,7 @@ func cfakeProcess(pid C.int64_t, gen C.uint64_t, out *C.NzBuf) C.int32_t {
 	clear(out)
 	p, _, _ := cur()
 	info, err := p.Process(platform.ProcessRef{PID: int(pid), Generation: uint64(gen)})
-	if err != nil {
-		return status(err)
-	}
-	put("process", out, wireOf(info))
-	return C.NZ_OK
+	return answer("process", out, wireOf(info), err)
 }
 
 // wireOf is the process record's JSON, as Swift's ProcessRecord encodes.
@@ -291,9 +295,7 @@ func cfakeAppFor(jp *C.uint8_t, jn C.size_t, out *C.NzBuf) C.int32_t {
 	if !ok {
 		return C.NZ_NOT_FOUND
 	}
-	js, _ := json.Marshal(wire.AppOf(app))
-	put("app_for", out, js)
-	return C.NZ_OK
+	return answerJSON("app_for", out, wire.AppOf(app), nil)
 }
 
 //export cfakeApps
@@ -305,9 +307,7 @@ func cfakeApps(out *C.NzBuf) C.int32_t {
 	for _, a := range apps {
 		ws = append(ws, wire.AppOf(a))
 	}
-	js, _ := json.Marshal(ws)
-	put("apps", out, js)
-	return C.NZ_OK
+	return answerJSON("apps", out, ws, nil)
 }
 
 //export cfakeCodeHash
@@ -315,11 +315,7 @@ func cfakeCodeHash(pp *C.uint8_t, pn C.size_t, out *C.NzBuf) C.int32_t {
 	clear(out)
 	p, _, _ := cur()
 	h, err := p.CodeHash(string(bytesOf(pp, pn)))
-	if err != nil {
-		return status(err)
-	}
-	put("code_hash", out, h)
-	return C.NZ_OK
+	return answer("code_hash", out, h, err)
 }
 
 //export cfakeResponsibleFor
@@ -339,12 +335,7 @@ func cfakeInstalledApp(bp *C.uint8_t, bn C.size_t, out *C.NzBuf) C.int32_t {
 	clear(out)
 	p, _, _ := cur()
 	b, err := p.InstalledApp(string(bytesOf(bp, bn)))
-	if err != nil {
-		return status(err)
-	}
-	js, _ := json.Marshal(wire.BundleOf(b))
-	put("installed_app", out, js)
-	return C.NZ_OK
+	return answerJSON("installed_app", out, wire.BundleOf(b), err)
 }
 
 //export cfakeWatchExit
@@ -419,12 +410,7 @@ func cfakeEnvironment(pid C.int64_t, gen C.uint64_t, out *C.NzBuf) C.int32_t {
 		return C.NZ_ERR
 	}
 	env, err := x.Environment(platform.ProcessRef{PID: int(pid), Generation: uint64(gen)})
-	if err != nil {
-		return status(err)
-	}
-	js, _ := json.Marshal(env)
-	put("environment", out, js)
-	return C.NZ_OK
+	return answerJSON("environment", out, env, err)
 }
 
 //export cfakeVaultGet
@@ -432,11 +418,7 @@ func cfakeVaultGet(np *C.uint8_t, nn C.size_t, out *C.NzBuf) C.int32_t {
 	clear(out)
 	_, v, _ := cur()
 	val, err := v.Get(string(bytesOf(np, nn)))
-	if err != nil {
-		return status(err)
-	}
-	put("vault_get", out, val)
-	return C.NZ_OK
+	return answer("vault_get", out, val, err)
 }
 
 //export cfakeVaultPut
@@ -456,15 +438,10 @@ func cfakeVaultList(pp *C.uint8_t, pn C.size_t, out *C.NzBuf) C.int32_t {
 	clear(out)
 	_, v, _ := cur()
 	names, err := v.List(string(bytesOf(pp, pn)))
-	if err != nil {
-		return status(err)
-	}
 	if names == nil {
 		names = []string{}
 	}
-	js, _ := json.Marshal(names)
-	put("vault_list", out, js)
-	return C.NZ_OK
+	return answerJSON("vault_list", out, names, err)
 }
 
 //export cfakeWriteAudit
@@ -494,21 +471,23 @@ func cfakeFreeBuf(p *C.uint8_t) {
 // BadTable returns a copy of the table with the wrong ABI version
 // (wrongVersion) or with one NULL function, and the function that frees it.
 func BadTable(wrongVersion bool) (unsafe.Pointer, func()) {
-	v := C.int(0)
-	if wrongVersion {
-		v = 1
-	}
-	p := C.cfake_bad_table(v)
-	return unsafe.Pointer(p), func() { C.free(unsafe.Pointer(p)) }
+	return owned(C.cfake_bad_table(flag(wrongVersion)))
 }
 
 // NoExecTable returns a copy of the table without the exec callbacks
 // (partial: only environment missing), and the function that frees it.
 func NoExecTable(partial bool) (unsafe.Pointer, func()) {
-	v := C.int(0)
-	if partial {
-		v = 1
+	return owned(C.cfake_noexec_table(flag(partial)))
+}
+
+func flag(on bool) C.int {
+	if on {
+		return 1
 	}
-	p := C.cfake_noexec_table(v)
+	return 0
+}
+
+// owned is a table C allocated, with the function that frees it.
+func owned(p *C.NazarCallbacks) (unsafe.Pointer, func()) {
 	return unsafe.Pointer(p), func() { C.free(unsafe.Pointer(p)) }
 }
