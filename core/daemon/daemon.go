@@ -778,7 +778,7 @@ func (d *Daemon) readConfig() ([]byte, error) {
 // its own value so that removing the file counts as a change.
 func contentHash(data []byte) string {
 	if data == nil {
-		return "missing"
+		return control.ConfigFileMissing
 	}
 	sum := sha256.Sum256(data)
 	return hex.EncodeToString(sum[:])
@@ -864,7 +864,7 @@ func (d *Daemon) autoPrompt(hash string) {
 		switch cl, err := c.claim(d.o.Now, true); {
 		case err == nil:
 			go func() {
-				if _, err := d.approveStaged(cl, hash, nil, true); err != nil && !errors.Is(err, configstage.ErrBusy) && !errors.Is(err, errHeld) {
+				if _, _, err := d.approveStagedShown(cl, hash, nil, true); err != nil && !errors.Is(err, configstage.ErrBusy) && !errors.Is(err, errHeld) {
 					d.o.Logf("config: approval: %v", err)
 				}
 			}()
@@ -914,7 +914,7 @@ func (d *Daemon) warnStaged(why string) {
 	})
 }
 
-// approveStaged shows the login prompt for the staged change whose hash is
+// approveStagedShown shows the login prompt for the staged change whose hash is
 // hash and applies it on approval. The caller has claimed the prompt (cl);
 // it is ended here whatever happens, with the outcome decided by what
 // happened to the change, not by the gate's answer alone: an approval of a
@@ -940,13 +940,9 @@ func (d *Daemon) warnStaged(why string) {
 // the held one gets no prompt (errHeld): the claim is released without a
 // cooldown, and the background prompt reports the content blocked with
 // editHoldWhy instead of forgetting it.
-func (d *Daemon) approveStaged(cl *loginClaim, hash string, peer *caller.Chain, auto bool) (bool, error) {
-	applied, _, err := d.approveStagedShown(cl, hash, peer, auto)
-	return applied, err
-}
-
-// approveStagedShown is approveStaged that also reports whether the prompt
-// was shown: an apply that showed nothing has not handled the change.
+//
+// It also reports whether the prompt was shown: an apply that showed
+// nothing has not handled the change.
 func (d *Daemon) approveStagedShown(cl *loginClaim, hash string, peer *caller.Chain, auto bool) (bool, bool, error) {
 	defer cl.close()
 	shown := false

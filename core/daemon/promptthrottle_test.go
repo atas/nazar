@@ -103,7 +103,7 @@ func TestStaleApprovalReleasesTheClaim(t *testing.T) {
 				waitFor(t, func() bool { return len(e.contentBlocked(t)) == 2 })
 				hash, auto = first, true
 			}
-			applied, err := e.d.approveStaged(cl, hash, nil, auto)
+			applied, _, err := e.d.approveStagedShown(cl, hash, nil, auto)
 			if applied || !errors.Is(err, configstage.ErrStale) {
 				t.Fatalf("approveStaged for a stale hash: want (false, ErrStale), got (%v, %v)", applied, err)
 			}

@@ -20,7 +20,6 @@ const (
 	KindSSHKey       = "SSHKey"
 	KindSSHKeyList   = "SSHKeyList"
 	KindApproval     = "Approval"
-	KindApprovalList = "ApprovalList"
 	KindStatus       = "Status"
 	KindConfigCheck  = "ConfigCheck"
 	KindConfigDiff   = "ConfigDiff"
@@ -414,11 +413,6 @@ type Approval struct {
 	App      string     `json:"app,omitempty"`
 	Created  time.Time  `json:"created"`
 	Expires  *time.Time `json:"expires,omitempty"`
-}
-
-type ApprovalList struct {
-	TypeMeta
-	Items []Approval `json:"items"`
 }
 
 type ConfigProblem struct {

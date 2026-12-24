@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -148,22 +149,10 @@ func deliverLine(c *config.Config, name string) string {
 	for _, m := range c.Deliver(name) {
 		ms = append(ms, string(m))
 	}
-	if s, ok := c.Secrets[name]; ok && !slicesEqual(s.Deliver, config.DefaultDeliver()) {
+	if s, ok := c.Secrets[name]; ok && !slices.Equal(s.Deliver, config.DefaultDeliver()) {
 		return "deliver: " + strings.Join(ms, ", ") + " (its entry in config.yaml)"
 	}
 	return "deliver: " + strings.Join(ms, ", ") + " (the default; edit config.yaml to change it)"
-}
-
-func slicesEqual(a, b []config.Delivery) bool {
-	if len(a) != len(b) {
-		return false
-	}
-	for i := range a {
-		if a[i] != b[i] {
-			return false
-		}
-	}
-	return true
 }
 
 // secretValue decodes and checks the value of a secret.add request.

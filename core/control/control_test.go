@@ -295,7 +295,7 @@ func TestConstants(t *testing.T) {
 	// Kind names are part of the versioned --json contract.
 	for got, want := range map[string]string{
 		KindRequest: "Request", KindSSHKey: "SSHKey", KindSSHKeyList: "SSHKeyList",
-		KindApproval: "Approval", KindApprovalList: "ApprovalList", KindStatus: "Status",
+		KindApproval: "Approval", KindStatus: "Status",
 		KindConfigCheck: "ConfigCheck", KindConfigDiff: "ConfigDiff", KindAppPin: "AppPin",
 		KindRevokeResult: "RevokeResult", KindAuditEvent: "AuditEvent", KindAuditSummary: "AuditSummary",
 		KindProblem: "Problem",
@@ -337,7 +337,6 @@ func TestEveryObjectCarriesAPIVersionAndKind(t *testing.T) {
 		SSHKey{TypeMeta: Meta(KindSSHKey)},
 		SSHKeyList{TypeMeta: Meta(KindSSHKeyList)},
 		Approval{TypeMeta: Meta(KindApproval)},
-		ApprovalList{TypeMeta: Meta(KindApprovalList)},
 		Status{TypeMeta: Meta(KindStatus)},
 		ConfigCheck{TypeMeta: Meta(KindConfigCheck)},
 		ConfigDiff{TypeMeta: Meta(KindConfigDiff)},

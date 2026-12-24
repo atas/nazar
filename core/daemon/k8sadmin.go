@@ -21,7 +21,7 @@ import (
 
 // The k8s management commands (k8s design 7): ca create and show, list and
 // forget. ca create sets a context up on one login prompt (its CA, its
-// config entry written as ssh-key create writes a key's, the kubectl pin);
+// config entry written as ssh-key create writes a key's; no program is pinned);
 // forget is login-gated like ssh-key delete. nazar-agent never reads or writes a kubeconfig (the
 // CLI adds and removes its entries), and never touches a cluster.
 

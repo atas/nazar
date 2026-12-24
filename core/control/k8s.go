@@ -27,11 +27,10 @@ type K8sCredential struct {
 const (
 	// CmdK8sCACreate sets a context up on one login prompt: its CA, its
 	// config entry (identity <user>-nazar, the cluster pin, the terminal's
-	// login rule) and the kubectl pin (loosen). Args: name, server,
-	// caSHA256, tlsServerName, proxyURL, kubectl (its path), kubeconfig
-	// (the file the CLI adds its entries to, for the prompt) and
-	// [onlyWhenUnlocked=true]. The reply is
-	// a K8sContext whose CA carries its certificate.
+	// login rule) (loosen). No program is pinned. Args: name, server,
+	// caSHA256, tlsServerName, proxyURL, kubeconfig (the file the CLI adds
+	// its entries to, for the prompt) and [onlyWhenUnlocked=true]. The
+	// reply is a K8sContext whose CA carries its certificate.
 	CmdK8sCACreate = "k8s.ca.create"
 	CmdK8sCAShow   = "k8s.ca.show" // args: name                     (read)
 	CmdK8sList     = "k8s.list"    //                                (read)

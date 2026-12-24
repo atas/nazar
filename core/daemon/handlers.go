@@ -34,40 +34,8 @@ func (d *Daemon) Serve(ctx context.Context, req control.Request, peer *caller.Ch
 		// A value goes to the genuine nazar CLI only (secrets design 7.3):
 		// one guard for every command that returns one, before its handler.
 		err = d.refuseNotCLI(req, peer)
-	case req.Command == control.CmdSecretAdd:
-		err = d.secretAdd(req.Args, peer, out)
-	case req.Command == control.CmdSecretList:
-		err = d.secretList(out)
-	case req.Command == control.CmdSecretDelete:
-		err = d.secretDelete(req.Args["name"], peer, out)
-	case req.Command == control.CmdSecretGet:
-		err = d.secretGet(req.Args["name"], peer, out)
-	case req.Command == control.CmdSecretHelper:
-		err = d.secretHelper(req.Args, peer, out)
-	case req.Command == control.CmdSecretRun:
-		err = d.secretRun(req.Args, peer, out)
-	case req.Command == control.CmdK8sCredential:
-		err = d.k8sCredential(req.Args, peer, out)
-	case req.Command == control.CmdK8sCACreate:
-		err = d.k8sCACreate(req.Args, peer, out)
-	case req.Command == control.CmdK8sCAShow:
-		err = d.k8sCAShow(req.Args["name"], out)
-	case req.Command == control.CmdK8sList:
-		err = d.k8sList(out)
-	case req.Command == control.CmdK8sForget:
-		err = d.k8sForget(req.Args, peer, out)
-	case req.Command == control.CmdAWSCredential:
-		err = d.awsCredential(ctx, req.Args, peer, out)
-	case req.Command == control.CmdAWSCACreate:
-		err = d.awsCACreate(req.Args, peer, out)
-	case req.Command == control.CmdAWSCAShow:
-		err = d.awsCAShow(req.Args["name"], out)
-	case req.Command == control.CmdAWSList:
-		err = d.awsList(out)
-	case req.Command == control.CmdAWSForget:
-		err = d.awsForget(req.Args, peer, out)
 	default:
-		err = d.serveOther(ctx, req, peer, out)
+		err = d.dispatch(ctx, req, peer, out)
 	}
 	if err != nil {
 		if e := out.Emit(control.AsProblem(err)); e != nil {
@@ -76,38 +44,67 @@ func (d *Daemon) Serve(ctx context.Context, req control.Request, peer *caller.Ch
 	}
 }
 
-// serveOther serves the commands that are not about secrets.
-func (d *Daemon) serveOther(ctx context.Context, req control.Request, peer *caller.Chain, out control.Emitter) error {
-	var err error
+// dispatch runs the handler of req's command, once Serve's guards passed.
+func (d *Daemon) dispatch(ctx context.Context, req control.Request, peer *caller.Chain, out control.Emitter) error {
 	switch req.Command {
+	case control.CmdSecretAdd:
+		return d.secretAdd(req.Args, peer, out)
+	case control.CmdSecretList:
+		return d.secretList(out)
+	case control.CmdSecretDelete:
+		return d.secretDelete(req.Args["name"], peer, out)
+	case control.CmdSecretGet:
+		return d.secretGet(req.Args["name"], peer, out)
+	case control.CmdSecretHelper:
+		return d.secretHelper(req.Args, peer, out)
+	case control.CmdSecretRun:
+		return d.secretRun(req.Args, peer, out)
+	case control.CmdK8sCredential:
+		return d.k8sCredential(req.Args, peer, out)
+	case control.CmdK8sCACreate:
+		return d.k8sCACreate(req.Args, peer, out)
+	case control.CmdK8sCAShow:
+		return d.k8sCAShow(req.Args["name"], out)
+	case control.CmdK8sList:
+		return d.k8sList(out)
+	case control.CmdK8sForget:
+		return d.k8sForget(req.Args, peer, out)
+	case control.CmdAWSCredential:
+		return d.awsCredential(ctx, req.Args, peer, out)
+	case control.CmdAWSCACreate:
+		return d.awsCACreate(req.Args, peer, out)
+	case control.CmdAWSCAShow:
+		return d.awsCAShow(req.Args["name"], out)
+	case control.CmdAWSList:
+		return d.awsList(out)
+	case control.CmdAWSForget:
+		return d.awsForget(req.Args, peer, out)
 	case control.CmdSSHKeyList:
-		err = d.sshKeyList(out)
+		return d.sshKeyList(out)
 	case control.CmdSSHKeyPubkey:
-		err = d.sshKeyPubkey(req.Args["name"], out)
+		return d.sshKeyPubkey(req.Args["name"], out)
 	case control.CmdSSHKeyCreate:
-		err = d.sshKeyCreate(req.Args, peer, out)
+		return d.sshKeyCreate(req.Args, peer, out)
 	case control.CmdSSHKeyDelete:
-		err = d.sshKeyDelete(req.Args["name"], peer, out)
+		return d.sshKeyDelete(req.Args["name"], peer, out)
 	case control.CmdStatus:
-		err = d.status(ctx, req.Follow, out)
+		return d.status(ctx, req.Follow, out)
 	case control.CmdRevoke:
-		err = d.revoke(req.Args, peer, out)
+		return d.revoke(req.Args, peer, out)
 	case control.CmdConfigCheck:
-		err = d.configCheck(out)
+		return d.configCheck(out)
 	case control.CmdConfigApply:
-		err = d.configApply(req.Args["hash"], peer, out)
+		return d.configApply(req.Args["hash"], peer, out)
 	case control.CmdTrustApp:
-		err = d.trustApp(req.Args["app"], peer, out)
+		return d.trustApp(req.Args["app"], peer, out)
 	case control.CmdSSHKeyRules:
-		err = d.sshKeyRules(req.Args["name"], out)
+		return d.sshKeyRules(req.Args["name"], out)
 	case control.CmdAppsList:
-		err = d.appsList(out)
+		return d.appsList(out)
 	case control.CmdConfigEdit:
-		err = d.configEdit(req.Args, peer, out)
-	default:
-		err = control.NewProblem(control.CodeUsage, "unknown command %q", req.Command)
+		return d.configEdit(req.Args, peer, out)
 	}
-	return err
+	return control.NewProblem(control.CodeUsage, "unknown command %q", req.Command)
 }
 
 func (d *Daemon) sshKey(info keys.Info) control.SSHKey {
@@ -767,7 +764,7 @@ func (d *Daemon) configApply(want string, peer *caller.Chain, out control.Emitte
 		d.logOp("config", audit.Error, "config prompt not shown: the vault refused to record it", peer)
 		return control.NewProblem(control.CodeError, "cannot record the config prompt in the vault %s: %v; the change stays staged", d.vault.cantRecord(), err)
 	}
-	// approveStaged ends the claim on every way out.
+	// approveStagedShown ends the claim on every way out.
 	applied, shown, err := d.approveStagedShown(cl, p.Config.Hash, peer, false)
 	if shown { // a hold on this change (the edit's own) has been handled
 		d.releaseHold(p.Config.Hash)

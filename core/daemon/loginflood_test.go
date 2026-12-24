@@ -37,18 +37,6 @@ import (
 // clock did not move since the failed prompt (60 s) or moved one second.
 var cooldownMsg = regexp.MustCompile(`\b(59|60) seconds\b`)
 
-// blockedFor returns the audit lines for target with decision blocked.
-func (e *env) blockedFor(t *testing.T, target string) []map[string]string {
-	t.Helper()
-	var out []map[string]string
-	for _, l := range e.auditFor(t, target) {
-		if l["decision"] == string(audit.Blocked) {
-			out = append(out, l)
-		}
-	}
-	return out
-}
-
 // holdLogin scripts the next login prompt to block until the returned
 // release is called (then answering allow), with release also run at
 // cleanup.

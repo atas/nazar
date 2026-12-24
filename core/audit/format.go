@@ -389,7 +389,8 @@ func renderChain(elems []string, keep []bool) string {
 // ParseChain is the inverse of formatChain for the value of the chain field
 // (as returned by ParseLine): outermost element first. Elements Format
 // dropped ("…+N") are skipped. Anything that Format could not have produced
-// is an error. `nazar log` must use this rather than splitting the string,
+// is an error. Only tests call it, as the inverse of the chain format: a
+// reader must parse the value this way rather than split the string,
 // because a quoted name may contain "(", ")", "," or spaces.
 func ParseChain(s string) ([]Proc, error) {
 	if s == "" {
