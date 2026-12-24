@@ -12,16 +12,11 @@ import (
 	"github.com/atas/nazar/core/platform/fake"
 )
 
-// linuxFake is the fake platform describing itself as Linux.
-type linuxFake struct{ *fake.Fake }
-
-func (linuxFake) Traits() platform.Traits { return platform.LinuxTraits }
-
 // On Linux a when-unlocked key used while the screen is locked says the
 // screen, not the Mac, and still matches platform.ErrLocked.
 func TestLinuxLockedMessage(t *testing.T) {
 	f := fake.New(time.Now())
-	r := NewRegistry(linuxFake{f}, fake.NewVault(), filepath.Join(t.TempDir(), "keys"), f.Now)
+	r := NewRegistry(fake.Linux{Platform: f}, fake.NewVault(), filepath.Join(t.TempDir(), "keys"), f.Now)
 	if _, err := r.Create("github", platform.AuthNone, platform.AccessWhenUnlocked); err != nil {
 		t.Fatal(err)
 	}
@@ -46,7 +41,7 @@ func TestBrokenRecordNamesTheChip(t *testing.T) {
 		f := fake.New(time.Now())
 		var p platform.Platform = f
 		if tc.linux {
-			p = linuxFake{f}
+			p = fake.Linux{Platform: f}
 		}
 		v := fake.NewVault()
 		r := NewRegistry(p, v, filepath.Join(t.TempDir(), "keys"), f.Now)
@@ -73,26 +68,16 @@ func TestBrokenRecordNamesTheChip(t *testing.T) {
 	}
 }
 
-// failingCreate is a platform whose CreateKey fails.
-type failingCreate struct{ platform.Platform }
-
-func (failingCreate) CreateKey(platform.Purpose, platform.AuthPolicy, platform.Access) ([]byte, []byte, error) {
-	return nil, nil, errors.New("no room")
-}
-
-type linuxFailingCreate struct{ failingCreate }
-
-func (linuxFailingCreate) Traits() platform.Traits { return platform.LinuxTraits }
-
 // A failed key creation names the platform's chip.
 func TestCreateFailureNamesTheChip(t *testing.T) {
-	f := fake.New(time.Now())
+	f := fake.NewSpy(t, time.Now())
+	f.CreateErr = errors.New("no room")
 	for _, tc := range []struct {
 		p    platform.Platform
 		want string
 	}{
-		{failingCreate{f}, "keys: create enclave key: no room"},
-		{linuxFailingCreate{failingCreate{f}}, "keys: create TPM key: no room"},
+		{f, "keys: create enclave key: no room"},
+		{fake.Linux{Platform: f}, "keys: create TPM key: no room"},
 	} {
 		r := NewRegistry(tc.p, fake.NewVault(), filepath.Join(t.TempDir(), "keys"), f.Now)
 		if _, err := r.Create("github", platform.AuthNone, platform.AccessWhenUnlocked); err == nil || err.Error() != tc.want {

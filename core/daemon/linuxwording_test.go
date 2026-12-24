@@ -19,11 +19,7 @@ import (
 // The daemon on a platform that describes itself as Linux: the same fake,
 // with Linux's traits. Portable: these run on every OS.
 
-type linuxFake struct{ *fake.Fake }
-
-func (linuxFake) Traits() platform.Traits { return platform.LinuxTraits }
-
-func onLinux(f *fake.Fake, o *Options) { o.Platform = linuxFake{f} }
+func onLinux(f *fake.Fake, o *Options) { o.Platform = fake.Linux{Platform: f} }
 
 func onLinuxWithClock(f *fake.Fake, o *Options) { onLinux(f, o); withClock(f, o) }
 

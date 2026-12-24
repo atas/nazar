@@ -212,17 +212,6 @@ func TestPinCertificateProfiles(t *testing.T) {
 	}
 }
 
-// pubPlatform returns pub from CreateKey in place of the key's.
-type pubPlatform struct {
-	*fake.Fake
-	pub []byte
-}
-
-func (p *pubPlatform) CreateKey(purpose platform.Purpose, auth platform.AuthPolicy, access platform.Access) ([]byte, []byte, error) {
-	h, _, err := p.Fake.CreateKey(purpose, auth, access)
-	return h, p.pub, err
-}
-
 // Every error text core/k8s's CA code returns, by the path that returns it.
 func TestPinErrorTexts(t *testing.T) {
 	for err, want := range map[error]string{
@@ -262,7 +251,9 @@ func TestPinErrorTexts(t *testing.T) {
 	add(err, "k8s: a CA of that name exists", ErrExists)
 	_, err = NewCAStore(p, &fake.SpyVault{Vault: fake.NewVault(), FailList: errors.New("boom")}, nil).Create("x", platform.AccessWhenUnlocked)
 	add(err, "k8s: listing CA records: boom", nil)
-	_, err = NewCAStore(&pubPlatform{Fake: fake.New(t0), pub: []byte{4, 1, 2}}, fake.NewVault(), nil).Create("x", platform.AccessWhenUnlocked)
+	badPub := fake.NewSpy(t, t0)
+	badPub.PubFunc = func([]byte) []byte { return []byte{4, 1, 2} }
+	_, err = NewCAStore(badPub, fake.NewVault(), nil).Create("x", platform.AccessWhenUnlocked)
 	addPrefix(err, "k8s: the enclave returned an unusable public key: ")
 	p.WrongPub = true
 	_, err = s.Create("x", platform.AccessWhenUnlocked)

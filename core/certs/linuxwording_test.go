@@ -9,17 +9,12 @@ import (
 	"github.com/atas/nazar/core/platform/fake"
 )
 
-// linuxSpy is the spy platform describing itself as Linux.
-type linuxSpy struct{ *fake.Spy }
-
-func (linuxSpy) Traits() platform.Traits { return platform.LinuxTraits }
-
 // On Linux a when-unlocked CA says the screen is locked, not the Mac, and
 // still matches platform.ErrLocked. Portable: runs on every OS.
 func TestLinuxLockedCAMessages(t *testing.T) {
 	k := k8sKind()
 	spy := fake.NewSpy(t, t0)
-	p := linuxSpy{spy}
+	p := fake.Linux{Platform: spy}
 	s := NewStore(k, p, fake.NewSpyVault(), func() time.Time { return t0 })
 	hydra, err := s.Create("hydra", platform.AccessWhenUnlocked)
 	if err != nil {
@@ -36,28 +31,18 @@ func TestLinuxLockedCAMessages(t *testing.T) {
 	}
 }
 
-// badPub is a platform whose new keys come with a public key that does not
-// parse.
-type badPub struct{ *fake.Spy }
-
-func (b badPub) CreateKey(purpose platform.Purpose, auth platform.AuthPolicy, access platform.Access) ([]byte, []byte, error) {
-	h, _, err := b.Spy.CreateKey(purpose, auth, access)
-	return h, []byte{4, 1, 2}, err
-}
-
-type linuxBadPub struct{ badPub }
-
-func (linuxBadPub) Traits() platform.Traits { return platform.LinuxTraits }
-
 // The chip's name in error texts: "enclave" on macOS, "TPM" on Linux.
 func TestLinuxUnusablePublicKeyMessage(t *testing.T) {
 	for _, tc := range []struct {
 		linux bool
 		want  string
 	}{{false, "k8s: the enclave returned an unusable public key: "}, {true, "k8s: the TPM returned an unusable public key: "}} {
-		var p platform.Platform = badPub{fake.NewSpy(t, t0)}
+		// New keys come with a public key that does not parse.
+		spy := fake.NewSpy(t, t0)
+		spy.PubFunc = func([]byte) []byte { return []byte{4, 1, 2} }
+		var p platform.Platform = spy
 		if tc.linux {
-			p = linuxBadPub{badPub{fake.NewSpy(t, t0)}}
+			p = fake.Linux{Platform: spy}
 		}
 		s := NewStore(k8sKind(), p, fake.NewSpyVault(), func() time.Time { return t0 })
 		_, err := s.Create("hydra", platform.AccessWhenUnlocked)

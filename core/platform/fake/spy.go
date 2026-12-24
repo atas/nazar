@@ -137,16 +137,31 @@ func (v *Vault) PutRecord(t T, item string, m map[string]any) {
 	}
 }
 
-// Spy is a Fake that records what reaches the enclave and can misbehave.
+// Spy is a Fake that records what reaches the enclave and can misbehave
+// the way a broken or hostile platform layer might. Set its fields before
+// the calls they change.
 type Spy struct {
 	*Fake
 	mu       sync.Mutex
+	Purposes []platform.Purpose     // of every CreateKey, failed ones included
+	Auths    []platform.AuthPolicy  // of every CreateKey, failed ones included
+	Handles  [][]byte               // every handle CreateKey returned, in order
 	Refs     []platform.ApprovalRef // of every Sign
 	Signed   [][]byte               // the data of every Sign
 	Deleted  [][]byte               // the handle of every DeleteKey
-	WrongPub bool                   // CreateKey returns another key's public key
-	WrongSig bool                   // Sign signs with another key
-	other    *ecdsa.PrivateKey
+
+	CreateErr error                                                               // CreateKey fails with this
+	WrongPub  bool                                                                // CreateKey returns another key's public key
+	PubFunc   func(pub []byte) []byte                                             // rewrites the public key CreateKey returns
+	WrongSig  bool                                                                // Sign signs with another key
+	SignFunc  func(handle, data []byte, ref platform.ApprovalRef) ([]byte, error) // replaces Sign
+	DeleteErr error                                                               // DeleteKey fails with this
+	// Trace, when set, gets "CreateKey" and "DeleteKey" before the call can
+	// fail: shared with a SpyVault, it shows the order of both.
+	Trace *Trace
+
+	live  map[string]bool // the handles created and not deleted
+	other *ecdsa.PrivateKey
 }
 
 // NewSpy returns a Spy over a new Fake whose clock starts at now.
@@ -156,24 +171,44 @@ func NewSpy(t T, now time.Time) *Spy {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return &Spy{Fake: New(now), other: k}
+	return &Spy{Fake: New(now), other: k, live: map[string]bool{}}
 }
 
 func (p *Spy) CreateKey(purpose platform.Purpose, auth platform.AuthPolicy, access platform.Access) ([]byte, []byte, error) {
+	p.Trace.Add("CreateKey")
+	p.mu.Lock()
+	p.Purposes = append(p.Purposes, purpose)
+	p.Auths = append(p.Auths, auth)
+	p.mu.Unlock()
+	if p.CreateErr != nil {
+		return nil, nil, p.CreateErr
+	}
 	h, pub, err := p.Fake.CreateKey(purpose, auth, access)
-	if err == nil && p.WrongPub {
+	if err != nil {
+		return nil, nil, err
+	}
+	p.mu.Lock()
+	p.live[string(h)] = true
+	p.Handles = append(p.Handles, append([]byte(nil), h...))
+	p.mu.Unlock()
+	if p.WrongPub {
 		pub, _ = p.other.PublicKey.Bytes()
 	}
-	return h, pub, err
+	if p.PubFunc != nil {
+		pub = p.PubFunc(pub)
+	}
+	return h, pub, nil
 }
 
 func (p *Spy) Sign(handle, data []byte, ref platform.ApprovalRef) ([]byte, error) {
 	p.mu.Lock()
 	p.Refs = append(p.Refs, ref)
 	p.Signed = append(p.Signed, append([]byte(nil), data...))
-	bad := p.WrongSig
 	p.mu.Unlock()
-	if bad {
+	switch {
+	case p.SignFunc != nil:
+		return p.SignFunc(handle, data, ref)
+	case p.WrongSig:
 		sum := sha256.Sum256(data)
 		return ecdsa.SignASN1(rand.Reader, p.other, sum[:])
 	}
@@ -181,8 +216,31 @@ func (p *Spy) Sign(handle, data []byte, ref platform.ApprovalRef) ([]byte, error
 }
 
 func (p *Spy) DeleteKey(handle []byte) error {
+	p.Trace.Add("DeleteKey")
 	p.mu.Lock()
 	p.Deleted = append(p.Deleted, append([]byte(nil), handle...))
 	p.mu.Unlock()
-	return p.Fake.DeleteKey(handle)
+	if p.DeleteErr != nil {
+		return p.DeleteErr
+	}
+	err := p.Fake.DeleteKey(handle)
+	if err == nil {
+		p.mu.Lock()
+		delete(p.live, string(handle))
+		p.mu.Unlock()
+	}
+	return err
 }
+
+// Live is the number of enclave keys created through the Spy and not yet
+// deleted through it.
+func (p *Spy) Live() int {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return len(p.live)
+}
+
+// Linux is a platform describing itself as Linux.
+type Linux struct{ platform.Platform }
+
+func (Linux) Traits() platform.Traits { return platform.LinuxTraits }

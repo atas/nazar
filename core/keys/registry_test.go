@@ -28,94 +28,9 @@ import (
 
 var t0 = time.Date(2026, 10, 4, 0, 0, 0, 0, time.UTC)
 
-// spyPlatform is the fake platform with a window onto the enclave: it tracks
-// which issued handles are still alive (created and not deleted), records
-// what CreateKey was asked for, and can be scripted to misbehave the way a
-// broken or hostile platform layer might.
-type spyPlatform struct {
-	*fake.Fake
-
-	mu       sync.Mutex
-	live     map[string]bool // hex(handle) -> alive
-	handles  [][]byte        // every handle CreateKey returned, in order
-	purposes []platform.Purpose
-	auths    []platform.AuthPolicy
-
-	createErr error                                                               // CreateKey fails with this
-	pubFunc   func(real []byte) []byte                                            // rewrites the public key CreateKey returns
-	signFunc  func(handle, data []byte, ref platform.ApprovalRef) ([]byte, error) // replaces Sign
-	deleteErr error                                                               // DeleteKey fails with this
-}
-
-func newSpy() *spyPlatform {
-	return &spyPlatform{Fake: fake.New(t0), live: map[string]bool{}}
-}
-
-func (s *spyPlatform) CreateKey(purpose platform.Purpose, auth platform.AuthPolicy, access platform.Access) ([]byte, []byte, error) {
-	s.mu.Lock()
-	s.purposes = append(s.purposes, purpose)
-	s.auths = append(s.auths, auth)
-	createErr, pubFunc := s.createErr, s.pubFunc
-	s.mu.Unlock()
-	if createErr != nil {
-		return nil, nil, createErr
-	}
-	h, pub, err := s.Fake.CreateKey(purpose, auth, access)
-	if err != nil {
-		return nil, nil, err
-	}
-	s.mu.Lock()
-	s.live[hex.EncodeToString(h)] = true
-	s.handles = append(s.handles, append([]byte(nil), h...))
-	s.mu.Unlock()
-	if pubFunc != nil {
-		pub = pubFunc(pub)
-	}
-	return h, pub, nil
-}
-
-func (s *spyPlatform) Sign(handle, data []byte, ref platform.ApprovalRef) ([]byte, error) {
-	s.mu.Lock()
-	fn := s.signFunc
-	s.mu.Unlock()
-	if fn != nil {
-		return fn(handle, data, ref)
-	}
-	return s.Fake.Sign(handle, data, ref)
-}
-
-func (s *spyPlatform) DeleteKey(handle []byte) error {
-	s.mu.Lock()
-	derr := s.deleteErr
-	s.mu.Unlock()
-	if derr != nil {
-		return derr
-	}
-	err := s.Fake.DeleteKey(handle)
-	if err == nil {
-		s.mu.Lock()
-		delete(s.live, hex.EncodeToString(handle))
-		s.mu.Unlock()
-	}
-	return err
-}
-
-// Live is the number of enclave keys created and not yet deleted.
-func (s *spyPlatform) Live() int {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return len(s.live)
-}
-
-func (s *spyPlatform) Handles() [][]byte {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return append([][]byte(nil), s.handles...)
-}
-
-func newReg(t *testing.T) (*Registry, *spyPlatform, *fake.SpyVault, string) {
+func newReg(t *testing.T) (*Registry, *fake.Spy, *fake.SpyVault, string) {
 	t.Helper()
-	f := newSpy()
+	f := fake.NewSpy(t, t0)
 	v := fake.NewSpyVault()
 	dir := filepath.Join(t.TempDir(), "keys")
 	return NewRegistry(f, v, dir, f.Now), f, v, dir
@@ -157,7 +72,7 @@ func dirEntries(t *testing.T, dir string) []string {
 
 // assertNothingLeft checks that a failed Create left no trace: no live
 // enclave key, no Vault item, no file in the key folder, nothing listed.
-func assertNothingLeft(t *testing.T, r *Registry, f *spyPlatform, v *fake.SpyVault, dir string) {
+func assertNothingLeft(t *testing.T, r *Registry, f *fake.Spy, v *fake.SpyVault, dir string) {
 	t.Helper()
 	if n := f.Live(); n != 0 {
 		t.Errorf("%d enclave key(s) leaked", n)
@@ -348,7 +263,7 @@ func TestSignWhileLockedSaysSo(t *testing.T) {
 	}
 	// A platform that says "locked" for a key that works while locked is
 	// passed through as it is, never worded as that key's rule.
-	f.signFunc = func([]byte, []byte, platform.ApprovalRef) ([]byte, error) { return nil, platform.ErrLocked }
+	f.SignFunc = func([]byte, []byte, platform.ApprovalRef) ([]byte, error) { return nil, platform.ErrLocked }
 	if _, err := r.Sign("bot", []byte("d"), 0); !errors.Is(err, platform.ErrLocked) || err.Error() != "keys: sign with bot: platform: the Mac is locked" {
 		t.Fatalf("after-first-unlock key, platform says locked: %v", err)
 	}
@@ -454,9 +369,7 @@ func TestCreatePassesPurposeAndAuthToThePlatform(t *testing.T) {
 	if a.Auth != platform.AuthNone || b.Auth != platform.AuthUserPresence {
 		t.Fatalf("Auth: a=%v b=%v", a.Auth, b.Auth)
 	}
-	f.mu.Lock()
-	purposes, auths := append([]platform.Purpose(nil), f.purposes...), append([]platform.AuthPolicy(nil), f.auths...)
-	f.mu.Unlock()
+	purposes, auths := f.Purposes, f.Auths
 	if len(purposes) != 2 || purposes[0] != platform.PurposeSign || purposes[1] != platform.PurposeSign {
 		t.Fatalf("purposes = %v, want [sign sign]", purposes)
 	}
@@ -487,10 +400,7 @@ func TestCreateRefusesInvalidNamesBeforeTouchingAnything(t *testing.T) {
 		if _, err := r.Create(name, platform.AuthNone, platform.AccessWhenUnlocked); !errors.Is(err, ErrInvalidName) {
 			t.Errorf("Create(%q) = %v, want ErrInvalidName", name, err)
 		}
-		f.mu.Lock()
-		calls := len(f.purposes)
-		f.mu.Unlock()
-		if calls != 0 {
+		if len(f.Purposes) != 0 {
 			t.Errorf("Create(%q) reached the enclave", name)
 		}
 		assertNothingLeft(t, r, f, v, dir)
@@ -633,7 +543,7 @@ func TestHandleNeverOnDiskOrInInfo(t *testing.T) {
 	infos = append(infos, byBlob)
 
 	root := filepath.Dir(dir)
-	for _, h := range f.Handles() {
+	for _, h := range f.Handles {
 		needles := [][]byte{
 			h,
 			[]byte(hex.EncodeToString(h)),
@@ -675,7 +585,7 @@ func TestHandleNeverOnDiskOrInInfo(t *testing.T) {
 
 func TestCreatePlatformFailureLeavesNothing(t *testing.T) {
 	r, f, v, dir := newReg(t)
-	f.createErr = errors.New("secure enclave unavailable")
+	f.CreateErr = errors.New("secure enclave unavailable")
 	if _, err := r.Create("k", platform.AuthNone, platform.AccessWhenUnlocked); err == nil {
 		t.Fatal("want error")
 	}
@@ -702,7 +612,7 @@ func TestCreateRefusesBadPublicKeyFromPlatform(t *testing.T) {
 	for name, mutate := range cases {
 		t.Run(name, func(t *testing.T) {
 			r, f, v, dir := newReg(t)
-			f.pubFunc = mutate
+			f.PubFunc = mutate
 			if _, err := r.Create("k", platform.AuthNone, platform.AccessWhenUnlocked); err == nil {
 				t.Fatal("bad public key accepted")
 			}
@@ -780,7 +690,7 @@ func TestCreateFailsWhenPubCannotBeWritten(t *testing.T) {
 }
 
 func TestCreateMakesMissingKeyFolder(t *testing.T) {
-	f := newSpy()
+	f := fake.NewSpy(t, t0)
 	dir := filepath.Join(t.TempDir(), "config", "nazar", "keys")
 	r := NewRegistry(f, fake.NewVault(), dir, f.Now)
 	mustCreate(t, r, "k", platform.AuthNone)
@@ -1033,7 +943,7 @@ func TestBrokenRecordsOfEveryShape(t *testing.T) {
 // over the same Vault and enclave finds and uses every key, even without
 // the .pub files.
 func TestKeysSurviveRestart(t *testing.T) {
-	f := newSpy()
+	f := fake.NewSpy(t, t0)
 	v := fake.NewVault()
 	dir := filepath.Join(t.TempDir(), "keys")
 	r1 := NewRegistry(f, v, dir, f.Now)
@@ -1204,7 +1114,7 @@ func TestSignPassesPlatformErrorsThrough(t *testing.T) {
 	r, f, _, _ := newReg(t)
 	mustCreate(t, r, "k", platform.AuthNone)
 	for _, want := range []error{platform.ErrDenied, platform.ErrAuthRequired, errors.New("enclave busy")} {
-		f.signFunc = func([]byte, []byte, platform.ApprovalRef) ([]byte, error) { return nil, want }
+		f.SignFunc = func([]byte, []byte, platform.ApprovalRef) ([]byte, error) { return nil, want }
 		if sig, err := r.Sign("k", []byte("d"), 0); !errors.Is(err, want) || sig != nil {
 			t.Fatalf("Sign = %v, %v; want %v", sig, err, want)
 		}
@@ -1249,12 +1159,12 @@ func TestSignVerifiesPlatformOutput(t *testing.T) {
 		},
 	}
 	for name, fn := range cases {
-		f.signFunc = fn
+		f.SignFunc = fn
 		if sig, err := r.Sign("k", []byte("data"), 0); err == nil || sig != nil {
 			t.Errorf("%s: Sign = %v, %v; want an error", name, sig, err)
 		}
 	}
-	f.signFunc = nil
+	f.SignFunc = nil
 	info, _ := r.Get("k")
 	signAndVerify(t, r, info, 0)
 }
@@ -1264,7 +1174,7 @@ func TestSignVerifiesPlatformOutput(t *testing.T) {
 func TestSignWithWipedHandleFails(t *testing.T) {
 	r, f, _, _ := newReg(t)
 	mustCreate(t, r, "k", platform.AuthNone)
-	if err := f.Fake.DeleteKey(f.Handles()[0]); err != nil {
+	if err := f.Fake.DeleteKey(f.Handles[0]); err != nil {
 		t.Fatal(err)
 	}
 	if sig, err := r.Sign("k", []byte("d"), 0); err == nil || sig != nil {
@@ -1319,7 +1229,7 @@ func TestDeleteToleratesMissingPubAndWipedHandle(t *testing.T) {
 	if err := r.Delete("nopub"); err != nil {
 		t.Fatalf("Delete with missing .pub: %v", err)
 	}
-	if err := f.Fake.DeleteKey(f.Handles()[1]); err != nil {
+	if err := f.Fake.DeleteKey(f.Handles[1]); err != nil {
 		t.Fatal(err)
 	}
 	if err := r.Delete("wiped"); err != nil {
@@ -1698,7 +1608,7 @@ func TestDeleteFailsClosedWhenAnotherRecordIsUnreadable(t *testing.T) {
 func TestDeleteReportsEnclaveFailure(t *testing.T) {
 	r, f, _, _ := newReg(t)
 	mustCreate(t, r, "k", platform.AuthNone)
-	f.deleteErr = errors.New("enclave busy")
+	f.DeleteErr = errors.New("enclave busy")
 	if err := r.Delete("k"); err == nil {
 		t.Fatal("Delete hid an enclave failure")
 	}
