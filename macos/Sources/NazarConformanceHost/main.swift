@@ -41,20 +41,14 @@ if real, let session = CGSessionCopyCurrentDictionary() as? [String: Any],
 /// One answer queue for both gates: conformance's Answer scripts "the next
 /// prompt", whichever gate it is. Unscripted prompts are denied.
 final class AnswerQueue: LoginEvaluator, Confirmer, @unchecked Sendable {
-    private let lock = NSLock()
-    private var queue: [Bool] = []
-    private(set) var asked = 0
-    func push(_ allow: Bool) { lock.lock(); queue.append(allow); lock.unlock() }
-    private func next() -> Bool {
-        lock.lock(); defer { lock.unlock() }
-        asked += 1
-        return queue.isEmpty ? false : queue.removeFirst()
-    }
+    private let answers = ScriptedAnswers()
+    var asked: Int { answers.asked }
+    func push(_ allow: Bool) { answers.push(allow) }
     func evaluate(reason: String, timeout: TimeInterval) throws -> AuthContext {
-        guard next() else { throw PlatformError.denied }
+        guard answers.next() else { throw PlatformError.denied }
         return ScriptedAuthContext()
     }
-    func confirm(_ prompt: PromptSpec) throws -> Bool { next() }
+    func confirm(_ prompt: PromptSpec) throws -> Bool { answers.next() }
 }
 
 let answers = AnswerQueue()

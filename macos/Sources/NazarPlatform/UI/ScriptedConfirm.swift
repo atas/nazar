@@ -4,35 +4,26 @@ import Foundation
 /// smoke host. Never used by Nazar.app.
 public final class ScriptedConfirmer: Confirmer, @unchecked Sendable {
     private let lock = NSLock()
-    private var answers: [Bool] = []
-    private var _defaultAnswer: Bool
+    private let answers: ScriptedAnswers
     private var _prompts: [PromptSpec] = []
 
-    public init(defaultAnswer: Bool = false) { _defaultAnswer = defaultAnswer }
+    public init(defaultAnswer: Bool = false) { answers = ScriptedAnswers(defaultAnswer: defaultAnswer) }
 
     /// The answer once the pushed ones are used up.
     public var defaultAnswer: Bool {
-        get { lock.lock(); defer { lock.unlock() }; return _defaultAnswer }
-        set { lock.lock(); _defaultAnswer = newValue; lock.unlock() }
+        get { answers.defaultAnswer }
+        set { answers.defaultAnswer = newValue }
     }
 
     /// Every prompt confirm() was asked, in order.
-    public var prompts: [PromptSpec] {
-        lock.lock()
-        defer { lock.unlock() }
-        return _prompts
-    }
+    public var prompts: [PromptSpec] { lock.withLock { _prompts } }
 
-    public func push(_ allow: Bool) {
-        lock.lock()
-        answers.append(allow)
-        lock.unlock()
-    }
+    public func push(_ allow: Bool) { answers.push(allow) }
 
     public func confirm(_ prompt: PromptSpec) throws -> Bool {
-        lock.lock()
-        defer { lock.unlock() }
-        _prompts.append(prompt)
-        return answers.isEmpty ? _defaultAnswer : answers.removeFirst()
+        lock.withLock {
+            _prompts.append(prompt)
+            return answers.next()
+        }
     }
 }
