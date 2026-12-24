@@ -182,6 +182,15 @@ func fingerprints(pemData []byte) []string {
 // maxCAFile bounds the CA file `ca create` reads at the prompt.
 const maxCAFile = 1 << 20
 
+// setupAnswer is what `k8s ca create` needs to know before it makes
+// anything: the context's name, the server, the kubeconfig cluster with
+// that server (nil: none) and the server's CA.
+type setupAnswer struct {
+	name, server string
+	src          *kubeconfig.Cluster
+	caPEM        []byte
+}
+
 // k8sCACreate is `nazar k8s ca create [<context> [<server>]]` (k8s
 // design): one command sets a context up without the kubeconfig's
 // credential. The CLI reads the context and the server and its CA, at a
@@ -209,64 +218,27 @@ func (a *app) k8sCACreate(args []string) int {
 	if !config.ValidK8sContextName(cur) {
 		cur = "" // never put a name that could be more than a name in a command to copy
 	}
-	var name, server string
-	if len(pos) > 0 {
-		name = pos[0]
-	}
-	if len(pos) > 1 {
-		server = pos[1]
-	}
-	var src *kubeconfig.Cluster // the kubeconfig cluster the CA came from
-	var caPEM []byte
+	var ans setupAnswer
 	if a.stdinTerminal != nil && a.stdinTerminal() {
-		if name, server, src, caPEM, err = a.askSetup(set, cur, name, server); err != nil {
-			return a.fail(err)
-		}
+		given := append(pos[:len(pos):len(pos)], "", "") // what was not given is asked for
+		ans, err = a.askSetup(set, cur, given[0], given[1])
 	} else {
-		if len(pos) != 2 {
-			return a.usageError("k8s ca create: without a terminal, give the context and the server (nazar k8s ca create <context> <server>); the server's CA is then the one of the kubeconfig cluster entry with exactly that server")
-		}
-		if src, err = set.ClusterByServer(server); err != nil {
-			return a.errorf("%v; run nazar k8s ca create at a terminal and give the server's CA", err)
-		}
-		if src == nil {
-			return a.usageError("k8s ca create: no cluster in the kubeconfig has the server %s exactly; run it at a terminal to give the server's CA (on microk8s: %s on the node)", cluster.Display(server), microk8sCA)
-		}
-		if src.CAErr != nil {
-			return a.errorf("%v", src.CAErr)
-		}
-		caPEM = src.CAPEM
+		ans, err = setupFromArgs(set, pos)
 	}
-	if !config.ValidK8sContextName(name) {
-		return a.usageError("k8s ca create: invalid context name %s (letters, digits, . _ @ -)", cluster.Display(name))
-	}
-	if src != nil && src.Insecure {
-		return a.errorf("cluster %s has insecure-skip-tls-verify: nazar cannot protect a cluster whose server certificate is not checked", cluster.Display(src.Name))
-	}
-	norm, err := cluster.NormalizeServer(server)
 	if err != nil {
-		return a.usageError("k8s ca create: %v", err)
+		return a.fail(err)
 	}
-	caHash, err := cluster.CAHash(caPEM)
+	name := ans.name
+	e, caHash, err := a.setupEntries(ans)
 	if err != nil {
-		return a.errorf("the server's CA: %v", err)
+		return a.fail(err)
 	}
-	caPEM = certsOnly(caPEM) // what was around the PEM blocks stays out of the kubeconfig
-	e := kubeconfig.Entries{Context: name, Server: norm, CAPEM: caPEM}
-	if src != nil {
-		e.TLSServerName, e.ProxyURL = src.TLSServerName, src.ProxyURL
-	}
-	self, err := a.selfPath()
-	if err != nil || !filepath.IsAbs(self) || filepath.Clean(self) != self {
-		return a.errorf("k8s ca create: can't tell this nazar's absolute path, which the kubeconfig must name")
-	}
-	e.Command = self
 	ch, err := set.Add(e)
 	setUp := errors.Is(err, kubeconfig.ErrSetUp)
 	if err != nil && !setUp {
 		return a.errorf("%v", err)
 	}
-	callArgs := map[string]string{"name": name, "server": norm, "caSHA256": caHash, "tlsServerName": e.TLSServerName,
+	callArgs := map[string]string{"name": name, "server": e.Server, "caSHA256": caHash, "tlsServerName": e.TLSServerName,
 		"proxyURL": e.ProxyURL}
 	withOnlyWhenUnlocked(callArgs, *onlyWhenUnlocked)
 	var pend *kubeconfig.Pending
@@ -291,37 +263,103 @@ func (a *app) k8sCACreate(args []string) int {
 		backup, err := pend.Commit(ch.Original, time.Now())
 		if err != nil {
 			return a.errorf("%s is set up in nazar, but the kubeconfig could not be written: %v; run nazar k8s ca create %s %s again to add its entries",
-				name, err, name, norm)
+				name, err, name, e.Server)
 		}
 		res.Added, res.Backup = true, backup
 	}
+	if err := a.checkSetupReply(ctx, name, *onlyWhenUnlocked); err != nil {
+		return a.fail(err)
+	}
+	return a.emit(res, func() { a.printK8sSetup(res, name, cur) })
+}
+
+// setupFromArgs is the setup without a terminal: both arguments, and the
+// CA of the kubeconfig cluster with exactly that server.
+func setupFromArgs(set *kubeconfig.Set, pos []string) (setupAnswer, error) {
+	if len(pos) != 2 {
+		return setupAnswer{}, control.NewProblem(control.CodeUsage, "k8s ca create: without a terminal, give the context and the server (nazar k8s ca create <context> <server>); the server's CA is then the one of the kubeconfig cluster entry with exactly that server")
+	}
+	ans := setupAnswer{name: pos[0], server: pos[1]}
+	src, err := set.ClusterByServer(ans.server)
+	if err != nil {
+		return ans, control.NewProblem(control.CodeError, "%v; run nazar k8s ca create at a terminal and give the server's CA", err)
+	}
+	if src == nil {
+		return ans, control.NewProblem(control.CodeUsage, "k8s ca create: no cluster in the kubeconfig has the server %s exactly; run it at a terminal to give the server's CA (on microk8s: %s on the node)", cluster.Display(ans.server), microk8sCA)
+	}
+	if src.CAErr != nil {
+		return ans, control.NewProblem(control.CodeError, "%v", src.CAErr)
+	}
+	ans.src, ans.caPEM = src, src.CAPEM
+	return ans, nil
+}
+
+// setupEntries checks the answer and turns it into the kubeconfig entries
+// to add (the server normalized, the CA as its certificates only, this
+// CLI as the exec command) and the hash of the CA.
+func (a *app) setupEntries(ans setupAnswer) (e kubeconfig.Entries, caHash string, err error) {
+	if !config.ValidK8sContextName(ans.name) {
+		return e, "", control.NewProblem(control.CodeUsage, "k8s ca create: invalid context name %s (letters, digits, . _ @ -)", cluster.Display(ans.name))
+	}
+	if ans.src != nil && ans.src.Insecure {
+		return e, "", control.NewProblem(control.CodeError, "cluster %s has insecure-skip-tls-verify: nazar cannot protect a cluster whose server certificate is not checked", cluster.Display(ans.src.Name))
+	}
+	norm, err := cluster.NormalizeServer(ans.server)
+	if err != nil {
+		return e, "", control.NewProblem(control.CodeUsage, "k8s ca create: %v", err)
+	}
+	if caHash, err = cluster.CAHash(ans.caPEM); err != nil {
+		return e, "", control.NewProblem(control.CodeError, "the server's CA: %v", err)
+	}
+	// What was around the PEM blocks stays out of the kubeconfig.
+	e = kubeconfig.Entries{Context: ans.name, Server: norm, CAPEM: certsOnly(ans.caPEM)}
+	if ans.src != nil {
+		e.TLSServerName, e.ProxyURL = ans.src.TLSServerName, ans.src.ProxyURL
+	}
+	self, err := a.selfPath()
+	if err != nil || !filepath.IsAbs(self) || filepath.Clean(self) != self {
+		return e, "", control.NewProblem(control.CodeError, "k8s ca create: can't tell this nazar's absolute path, which the kubeconfig must name")
+	}
+	e.Command = self
+	return e, caHash, nil
+}
+
+// checkSetupReply refuses a reply of nazar-agent's that the steps can't be
+// printed from, or a CA that is not locked as asked.
+func (a *app) checkSetupReply(ctx control.K8sContext, name string, onlyWhenUnlocked bool) error {
 	if ctx.CA == nil || !plainCertPEM(ctx.CA.CertPEM) || ctx.Identity == nil || !config.ValidK8sSubject(ctx.Identity.User) {
-		return a.errorf("k8s ca create: nazar-agent's reply has no usable CA certificate or identity; nazar k8s list shows the context")
+		return control.NewProblem(control.CodeError, "k8s ca create: nazar-agent's reply has no usable CA certificate or identity; nazar k8s list shows the context")
 	}
-	if *onlyWhenUnlocked && ctx.CA.WhileLocked {
-		return a.fail(a.wrongAccess("the CA of "+name, "nazar k8s forget "+name))
+	if onlyWhenUnlocked && ctx.CA.WhileLocked {
+		return a.wrongAccess("the CA of "+name, "nazar k8s forget "+name)
 	}
-	return a.emit(res, func() {
-		user := ctx.Identity.User
-		fmt.Fprintf(a.stdout, "%s is set up: its CA is in %s (SHA-256 %s), config.yaml has k8s.contexts.%s.\n",
-			name, a.traits().Chip, term(ctx.CA.Fingerprint), name)
-		fmt.Fprintln(a.stdout, a.caLockedLine(ctx.CA.WhileLocked))
-		if res.Added {
-			fmt.Fprintf(a.stdout, "Added the context %s and the cluster and user %s to %s.\n", name, kubeconfig.EntryName(name), term(ch.Path))
-		} else {
-			fmt.Fprintf(a.stdout, "%s already has nazar's entries for %s.\n", term(ch.Path), name)
-		}
-		if res.Backup != "" {
-			fmt.Fprintf(a.stdout, "The file as it was is at %s; delete it once kubectl works.\n", term(res.Backup))
-		}
-		fmt.Fprintf(a.stdout, "\nNext, make the cluster trust the CA.\n%s", microk8sSteps(name, ctx.CA.CertPEM))
-		admin := "kubectl"
-		if cur != "" && cur != name {
-			admin += " --context " + cur
-		}
-		fmt.Fprintf(a.stdout, "\nThen give %s a role, with your current admin access:\n  %s create clusterrolebinding %s --clusterrole=cluster-admin --user=%s\n", user, admin, user, user)
-		fmt.Fprintf(a.stdout, "\nThen use it (%s once per tab):\n  kubectl --context %s get pods\n", a.traits().LoginGate, name)
-	})
+	return nil
+}
+
+// printK8sSetup is the human view of `k8s ca create`: what was made, then
+// the steps that make the cluster trust the CA. cur is the kubeconfig's
+// current context, the admin one those steps use.
+func (a *app) printK8sSetup(res control.K8sSetup, name, cur string) {
+	ctx := res.Context
+	user := ctx.Identity.User
+	fmt.Fprintf(a.stdout, "%s is set up: its CA is in %s (SHA-256 %s), config.yaml has k8s.contexts.%s.\n",
+		name, a.traits().Chip, term(ctx.CA.Fingerprint), name)
+	fmt.Fprintln(a.stdout, a.caLockedLine(ctx.CA.WhileLocked))
+	if res.Added {
+		fmt.Fprintf(a.stdout, "Added the context %s and the cluster and user %s to %s.\n", name, kubeconfig.EntryName(name), term(res.Kubeconfig))
+	} else {
+		fmt.Fprintf(a.stdout, "%s already has nazar's entries for %s.\n", term(res.Kubeconfig), name)
+	}
+	if res.Backup != "" {
+		fmt.Fprintf(a.stdout, "The file as it was is at %s; delete it once kubectl works.\n", term(res.Backup))
+	}
+	fmt.Fprintf(a.stdout, "\nNext, make the cluster trust the CA.\n%s", microk8sSteps(name, ctx.CA.CertPEM))
+	admin := "kubectl"
+	if cur != "" && cur != name {
+		admin += " --context " + cur
+	}
+	fmt.Fprintf(a.stdout, "\nThen give %s a role, with your current admin access:\n  %s create clusterrolebinding %s --clusterrole=cluster-admin --user=%s\n", user, admin, user, user)
+	fmt.Fprintf(a.stdout, "\nThen use it (%s once per tab):\n  kubectl --context %s get pods\n", a.traits().LoginGate, name)
 }
 
 // askSetup asks for the context name, the server and the server's CA at
@@ -329,7 +367,7 @@ func (a *app) k8sCACreate(args []string) int {
 // context cur (Enter takes it). Questions go to stderr, so --json output
 // stays one object. The CA is shown as its fingerprints; another can be
 // given as the path of a PEM file.
-func (a *app) askSetup(set *kubeconfig.Set, cur, name, server string) (string, string, *kubeconfig.Cluster, []byte, error) {
+func (a *app) askSetup(set *kubeconfig.Set, cur, name, server string) (ans setupAnswer, err error) {
 	in := bufio.NewReaderSize(a.stdin, 4096)
 	w := a.stderr
 	_, curCl := set.CurrentContext()
@@ -338,47 +376,64 @@ func (a *app) askSetup(set *kubeconfig.Set, cur, name, server string) (string, s
 		viewCtx = "<context>"
 	}
 	fmt.Fprintf(w, "The defaults in [brackets] come from your kubeconfig; Enter takes one. These show the same:\n  kubectl config get-contexts\n  kubectl config view --minify --context %s -o jsonpath='{.clusters[0].cluster.server}'\n", viewCtx)
-	var err error
-	if name == "" {
-		def := ""
-		if cur != "" {
-			// The current context is the admin one the cluster steps need:
-			// nazar's gets its own name, unless it is nazar's already.
-			def = cur + "-nazar"
-			if set.IsNazarContext(cur) {
-				def = cur
-			}
-			if !config.ValidK8sContextName(def) {
-				def = ""
-			}
-		}
-		if name, err = ask(in, w, "Context name", def); err != nil {
-			return "", "", nil, nil, err
-		}
-	} else {
-		fmt.Fprintf(w, "Context name: %s\n", term(name))
+	if ans.name, err = askContextName(in, w, set, cur, name); err != nil {
+		return ans, err
 	}
-	if server == "" {
-		def := ""
-		if curCl != nil {
-			if _, err := cluster.NormalizeServer(curCl.Server); err == nil {
-				def = curCl.Server
-			}
-		}
-		if server, err = ask(in, w, "Server", def); err != nil {
-			return "", "", nil, nil, err
-		}
-	} else {
-		fmt.Fprintf(w, "Server: %s\n", term(server))
+	if ans.server, err = askServer(in, w, curCl, server); err != nil {
+		return ans, err
 	}
 	// A bad answer stops here, before the CA is asked for.
-	if !config.ValidK8sContextName(name) {
-		return "", "", nil, nil, control.NewProblem(control.CodeUsage, "k8s ca create: invalid context name %s (letters, digits, . _ @ -)", cluster.Display(name))
+	if !config.ValidK8sContextName(ans.name) {
+		return ans, control.NewProblem(control.CodeUsage, "k8s ca create: invalid context name %s (letters, digits, . _ @ -)", cluster.Display(ans.name))
 	}
-	if _, err := cluster.NormalizeServer(server); err != nil {
-		return "", "", nil, nil, control.NewProblem(control.CodeUsage, "k8s ca create: %v", err)
+	if _, err := cluster.NormalizeServer(ans.server); err != nil {
+		return ans, control.NewProblem(control.CodeUsage, "k8s ca create: %v", err)
 	}
-	var src *kubeconfig.Cluster
+	ans.src, ans.caPEM, err = a.askServerCA(in, w, set, curCl, ans.server)
+	return ans, err
+}
+
+// askContextName asks for the context's name, or says the one given.
+func askContextName(in *bufio.Reader, w io.Writer, set *kubeconfig.Set, cur, name string) (string, error) {
+	if name != "" {
+		fmt.Fprintf(w, "Context name: %s\n", term(name))
+		return name, nil
+	}
+	def := ""
+	if cur != "" {
+		// The current context is the admin one the cluster steps need:
+		// nazar's gets its own name, unless it is nazar's already.
+		def = cur + "-nazar"
+		if set.IsNazarContext(cur) {
+			def = cur
+		}
+		if !config.ValidK8sContextName(def) {
+			def = ""
+		}
+	}
+	return ask(in, w, "Context name", def)
+}
+
+// askServer asks for the server, or says the one given. The default is the
+// current context's cluster curCl's.
+func askServer(in *bufio.Reader, w io.Writer, curCl *kubeconfig.Cluster, server string) (string, error) {
+	if server != "" {
+		fmt.Fprintf(w, "Server: %s\n", term(server))
+		return server, nil
+	}
+	def := ""
+	if curCl != nil {
+		if _, err := cluster.NormalizeServer(curCl.Server); err == nil {
+			def = curCl.Server
+		}
+	}
+	return ask(in, w, "Server", def)
+}
+
+// askServerCA asks for the server's CA: the one the kubeconfig has for the
+// server, shown as its fingerprints, or the path of a PEM file. src is the
+// kubeconfig cluster with that server, when there is one.
+func (a *app) askServerCA(in *bufio.Reader, w io.Writer, set *kubeconfig.Set, curCl *kubeconfig.Cluster, server string) (src *kubeconfig.Cluster, caPEM []byte, err error) {
 	if curCl != nil && curCl.Server == server {
 		src = curCl
 	} else if src, err = set.ClusterByServer(server); err != nil {
@@ -399,13 +454,13 @@ func (a *app) askSetup(set *kubeconfig.Set, cur, name, server string) (string, s
 	}
 	ans, err := readAnswer(in)
 	if err != nil {
-		return "", "", nil, nil, err
+		return nil, nil, err
 	}
 	if ans == "" {
 		if def == nil {
-			return "", "", nil, nil, control.NewProblem(control.CodeUsage, "k8s ca create: no server CA; copy %s from the node (for example: scp <node>:%s ./ca.crt) and give its path", microk8sCA, microk8sCA)
+			return nil, nil, control.NewProblem(control.CodeUsage, "k8s ca create: no server CA; copy %s from the node (for example: scp <node>:%s ./ca.crt) and give its path", microk8sCA, microk8sCA)
 		}
-		return name, server, src, def, nil
+		return src, def, nil
 	}
 	p := ans
 	if strings.HasPrefix(p, "~/") {
@@ -413,14 +468,14 @@ func (a *app) askSetup(set *kubeconfig.Set, cur, name, server string) (string, s
 	}
 	data, err := readBounded(p, maxCAFile)
 	if err != nil {
-		return "", "", nil, nil, control.NewProblem(control.CodeError, "the CA file %s: %v", cluster.Display(p), err)
+		return nil, nil, control.NewProblem(control.CodeError, "the CA file %s: %v", cluster.Display(p), err)
 	}
 	fps := fingerprints(data)
 	if _, err := cluster.CAHash(data); err != nil || len(fps) == 0 {
-		return "", "", nil, nil, control.NewProblem(control.CodeError, "the CA file %s holds no plain PEM certificate", cluster.Display(p))
+		return nil, nil, control.NewProblem(control.CodeError, "the CA file %s holds no plain PEM certificate", cluster.Display(p))
 	}
 	fmt.Fprintf(w, "  %s: %s\n", term(p), strings.Join(fps, ", "))
-	return name, server, src, data, nil
+	return src, data, nil
 }
 
 // ask prints question with its default and reads the answer: the default
