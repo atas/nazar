@@ -65,34 +65,59 @@ func (c *Client) Do(ctx context.Context, req Request, fn func(kind string, raw j
 	if fn == nil {
 		fn = func(string, json.RawMessage) error { return nil }
 	}
-	d := net.Dialer{Timeout: dialTimeout}
-	conn, err := d.DialContext(ctx, "unix", c.Socket)
+	conn, err := c.connect(ctx)
 	if err != nil {
-		return NewProblem(CodeUnavailable, "nazar-agent isn't running (cannot connect to %s: %v); run `nazar install`", c.Socket, err)
+		return err
 	}
 	defer conn.Close()
-	uc, ok := conn.(*net.UnixConn)
-	if !ok {
-		return NewProblem(CodeError, "control: %s is not a unix socket", c.Socket)
-	}
-	if err := c.Verifier.VerifyPeer(uc); err != nil {
-		var self *SelfError
-		if errors.As(err, &self) {
-			return NewProblem(CodeError, "%v", self.Err)
-		}
-		return NewProblem(CodeError, "the process listening on %s is not nazar-agent: %v", c.Socket, err)
-	}
 	stop := context.AfterFunc(ctx, func() { conn.Close() })
 	defer stop()
-
-	req.TypeMeta = Meta(KindRequest)
-	if err := json.NewEncoder(conn).Encode(req); err != nil {
+	if err := send(conn, req); err != nil {
 		if ctx.Err() != nil {
 			return nil
 		}
+		return err
+	}
+	return c.readReplies(ctx, conn, fn)
+}
+
+// connect dials the socket and has the Verifier accept the process
+// listening on it; a connection that is refused is closed.
+func (c *Client) connect(ctx context.Context) (*net.UnixConn, error) {
+	d := net.Dialer{Timeout: dialTimeout}
+	conn, err := d.DialContext(ctx, "unix", c.Socket)
+	if err != nil {
+		return nil, NewProblem(CodeUnavailable, "nazar-agent isn't running (cannot connect to %s: %v); run `nazar install`", c.Socket, err)
+	}
+	uc, ok := conn.(*net.UnixConn)
+	if !ok {
+		conn.Close()
+		return nil, NewProblem(CodeError, "control: %s is not a unix socket", c.Socket)
+	}
+	if err := c.Verifier.VerifyPeer(uc); err != nil {
+		uc.Close()
+		var self *SelfError
+		if errors.As(err, &self) {
+			return nil, NewProblem(CodeError, "%v", self.Err)
+		}
+		return nil, NewProblem(CodeError, "the process listening on %s is not nazar-agent: %v", c.Socket, err)
+	}
+	return uc, nil
+}
+
+// send writes req as the connection's one request.
+func send(conn net.Conn, req Request) error {
+	req.TypeMeta = Meta(KindRequest)
+	if err := json.NewEncoder(conn).Encode(req); err != nil {
 		return NewProblem(CodeUnavailable, "control: sending request: %v", err)
 	}
+	return nil
+}
 
+// readReplies reads the reply objects until the server is done, checks
+// each one's API version and kind and hands it to fn; a Problem ends the
+// stream and is returned. It returns nil once ctx ends.
+func (c *Client) readReplies(ctx context.Context, conn net.Conn, fn func(kind string, raw json.RawMessage) error) error {
 	max := c.MaxObject
 	if max <= 0 {
 		max = defaultMaxObject
