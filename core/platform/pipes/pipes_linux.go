@@ -278,18 +278,14 @@ func pipeMount() (int64, error) {
 // shows its fds only there. Threads usually share one table, so an fd number
 // already seen in the process is not a second reference.
 func holders(target string, cutoff uint64) ([]holder, error) {
-	ents, err := os.ReadDir("/proc")
+	pids, err := procfs.PIDs()
 	if err != nil {
 		return nil, fmt.Errorf("pipes: list /proc: %w", err)
 	}
 	var hs []holder
 	var deadline time.Time // of the wait in readTask, set when first needed
-	for _, e := range ents {
-		pid, err := strconv.Atoi(e.Name())
-		if err != nil || pid <= 0 {
-			continue
-		}
-		tids, err := tasks(pid)
+	for _, pid := range pids {
+		tids, err := procfs.Tasks(pid)
 		if err != nil {
 			if err := unreadable(pid, pid, err, cutoff); err != nil {
 				return nil, err
@@ -383,21 +379,6 @@ func unreadable(pid, tid int, err error, cutoff uint64) error {
 		return nil
 	}
 	return fmt.Errorf("pipes: cannot tell who holds the pipe: process %d started after the program that asked and its fds cannot be read: %w", pid, err)
-}
-
-// tasks lists the thread ids of pid from /proc/<pid>/task.
-func tasks(pid int) ([]int, error) {
-	ents, err := os.ReadDir(procfs.Path(pid, "task"))
-	if err != nil {
-		return nil, err
-	}
-	tids := make([]int, 0, len(ents))
-	for _, e := range ents {
-		if tid, err := strconv.Atoi(e.Name()); err == nil {
-			tids = append(tids, tid)
-		}
-	}
-	return tids, nil
 }
 
 // taskState is the state letter of one thread, from its own stat record:

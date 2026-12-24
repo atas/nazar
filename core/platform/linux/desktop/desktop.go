@@ -83,7 +83,6 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -325,17 +324,13 @@ func (x *Index) appOf(tbl *table, info platform.ProcessInfo) (a platform.AppInfo
 // read in full.
 func (x *Index) Apps() []platform.AppInfo {
 	tbl := x.snapshot()
-	entries, err := os.ReadDir("/proc")
+	pids, err := procfs.PIDs()
 	if err != nil {
 		return nil
 	}
 	var apps []platform.AppInfo
-	for _, d := range entries {
-		pid, err := strconv.Atoi(d.Name())
-		if err != nil || pid <= 0 {
-			continue
-		}
-		exe, err := os.Readlink(filepath.Join("/proc", d.Name(), "exe"))
+	for _, pid := range pids {
+		exe, err := os.Readlink(procfs.Path(pid, "exe"))
 		if err != nil {
 			continue
 		}

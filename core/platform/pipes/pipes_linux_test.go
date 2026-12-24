@@ -224,7 +224,7 @@ func startHiddenHolder(t *testing.T, f *os.File) int {
 	startChild(t, cmd)
 	pid := cmd.Process.Pid
 	waitState(t, pid, 'Z')
-	if tids, err := tasks(pid); err != nil || len(tids) < 2 {
+	if tids, err := procfs.Tasks(pid); err != nil || len(tids) < 2 {
 		t.Fatalf("threads of the hidden holder: %v, %v; want the zombie main thread and others", tids, err)
 	}
 	return pid
@@ -463,7 +463,7 @@ func TestReferenceInAThreadTableCounts(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	tids, err := tasks(r.PID)
+	tids, err := procfs.Tasks(r.PID)
 	if err != nil || len(tids) < 2 {
 		t.Fatalf("threads of this process: %v, %v; want several", tids, err)
 	}

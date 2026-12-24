@@ -11,7 +11,6 @@ package pipes
 import (
 	"os"
 	"os/exec"
-	"strconv"
 	"syscall"
 	"testing"
 	"time"
@@ -26,16 +25,12 @@ func childOf(t *testing.T, pid, n int) int {
 	t.Helper()
 	deadline := time.Now().Add(10 * time.Second)
 	for time.Now().Before(deadline) {
-		ents, err := os.ReadDir("/proc")
+		pids, err := procfs.PIDs()
 		if err != nil {
 			t.Fatal(err)
 		}
 		var kids []int
-		for _, e := range ents {
-			p, err := strconv.Atoi(e.Name())
-			if err != nil {
-				continue
-			}
+		for _, p := range pids {
 			if st, err := procfs.ReadStat(p); err == nil && st.PPID == pid {
 				kids = append(kids, p)
 			}

@@ -92,6 +92,28 @@ func Path(pid int, file string) string {
 	return "/proc/" + strconv.Itoa(pid) + "/" + file
 }
 
+// PIDs lists the processes of /proc. The error is os.ReadDir's.
+func PIDs() ([]int, error) { return numericEntries("/proc") }
+
+// Tasks lists the thread ids of pid from /proc/<pid>/task. The error is
+// os.ReadDir's.
+func Tasks(pid int) ([]int, error) { return numericEntries(Path(pid, "task")) }
+
+// numericEntries is every entry of dir whose name is a positive number.
+func numericEntries(dir string) ([]int, error) {
+	ents, err := os.ReadDir(dir)
+	if err != nil {
+		return nil, err
+	}
+	ns := make([]int, 0, len(ents))
+	for _, e := range ents {
+		if n, err := strconv.Atoi(e.Name()); err == nil && n > 0 {
+			ns = append(ns, n)
+		}
+	}
+	return ns, nil
+}
+
 // noProcess maps a /proc read error to ErrNoProcess when the process is
 // gone (ENOENT: the directory vanished; ESRCH: it exited mid-read).
 func noProcess(err error) error {

@@ -139,12 +139,8 @@ func noValueInProc(t *testing.T, tree []int, controls map[int]string) {
 			t.Fatalf("/proc/%d/environ has no %s: the scan would prove nothing (%v)", pid, want, err)
 		}
 	}
-	ents, _ := os.ReadDir("/proc")
-	for _, d := range ents {
-		pid, err := strconv.Atoi(d.Name())
-		if err != nil {
-			continue
-		}
+	pids, _ := procfs.PIDs()
+	for _, pid := range pids {
 		for _, f := range []string{"environ", "cmdline"} {
 			b, err := os.ReadFile(fmt.Sprintf("/proc/%d/%s", pid, f))
 			if err != nil {
@@ -243,12 +239,8 @@ func skipOutsideCI(t *testing.T, why string) {
 // descendants is pid and every process below it, from /proc.
 func descendants(_ *testing.T, pid int) []int {
 	parent := map[int]int{}
-	ents, _ := os.ReadDir("/proc")
-	for _, d := range ents {
-		p, err := strconv.Atoi(d.Name())
-		if err != nil {
-			continue
-		}
+	pids, _ := procfs.PIDs()
+	for _, p := range pids {
 		if st, err := procfs.ReadStat(p); err == nil {
 			parent[p] = st.PPID
 		}
