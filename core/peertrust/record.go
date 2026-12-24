@@ -96,37 +96,11 @@ func ownedBy(fi fs.FileInfo, owner int) string {
 // or the file does not hold two SHA-256 hashes and a uid.
 func Read(d Dir) (Record, error) {
 	path := File(d.Path)
-	di, err := os.Lstat(d.Path)
+	f, err := openRecord(d)
 	if err != nil {
-		if errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENOTDIR) {
-			return Record{}, ErrNotInstalled
-		}
-		return Record{}, fmt.Errorf("peertrust: %s: %w", d.Path, err)
-	}
-	if !di.IsDir() {
-		return Record{}, fmt.Errorf("peertrust: %s is not a folder", d.Path)
-	}
-	if why := ownedBy(di, d.Owner); why != "" {
-		return Record{}, fmt.Errorf("peertrust: %s %s", d.Path, why)
-	}
-	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
-	if err != nil {
-		if errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENOTDIR) {
-			return Record{}, ErrNotInstalled
-		}
-		return Record{}, fmt.Errorf("peertrust: %s: %w", path, err)
+		return Record{}, err
 	}
 	defer f.Close()
-	fi, err := f.Stat()
-	if err != nil {
-		return Record{}, fmt.Errorf("peertrust: %s: %w", path, err)
-	}
-	if !fi.Mode().IsRegular() {
-		return Record{}, fmt.Errorf("peertrust: %s is not a regular file", path)
-	}
-	if why := ownedBy(fi, d.Owner); why != "" {
-		return Record{}, fmt.Errorf("peertrust: %s %s", path, why)
-	}
 	data, err := io.ReadAll(io.LimitReader(f, maxRecord+1))
 	if err != nil {
 		return Record{}, fmt.Errorf("peertrust: %s: %w", path, err)
@@ -138,15 +112,65 @@ func Read(d Dir) (Record, error) {
 	if err := json.Unmarshal(data, &r); err != nil {
 		return Record{}, fmt.Errorf("peertrust: %s: %v", path, err)
 	}
+	if err := r.check(); err != nil {
+		return Record{}, fmt.Errorf("peertrust: %s: %v", path, err)
+	}
+	return r, nil
+}
+
+// openRecord opens the record of d for reading once its folder and the
+// file itself are d.Owner's alone to write: neither is a link, and the
+// file is a regular one.
+func openRecord(d Dir) (*os.File, error) {
+	path := File(d.Path)
+	di, err := os.Lstat(d.Path)
+	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENOTDIR) {
+			return nil, ErrNotInstalled
+		}
+		return nil, fmt.Errorf("peertrust: %s: %w", d.Path, err)
+	}
+	if !di.IsDir() {
+		return nil, fmt.Errorf("peertrust: %s is not a folder", d.Path)
+	}
+	if why := ownedBy(di, d.Owner); why != "" {
+		return nil, fmt.Errorf("peertrust: %s %s", d.Path, why)
+	}
+	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENOTDIR) {
+			return nil, ErrNotInstalled
+		}
+		return nil, fmt.Errorf("peertrust: %s: %w", path, err)
+	}
+	fi, err := f.Stat()
+	switch {
+	case err != nil:
+		err = fmt.Errorf("peertrust: %s: %w", path, err)
+	case !fi.Mode().IsRegular():
+		err = fmt.Errorf("peertrust: %s is not a regular file", path)
+	case ownedBy(fi, d.Owner) != "":
+		err = fmt.Errorf("peertrust: %s %s", path, ownedBy(fi, d.Owner))
+	}
+	if err != nil {
+		f.Close()
+		return nil, err
+	}
+	return f, nil
+}
+
+// check reports what makes r no record: a hash that is not one HashFile
+// could have given, or a negative uid.
+func (r Record) check() error {
 	for _, b := range []struct{ what, hash string }{{"cli", r.CLI.SHA256}, {"agent", r.Agent.SHA256}} {
 		if !validHash(b.hash) {
-			return Record{}, fmt.Errorf("peertrust: %s: %s.sha256 is not a SHA-256 hash", path, b.what)
+			return fmt.Errorf("%s.sha256 is not a SHA-256 hash", b.what)
 		}
 	}
 	if r.AgentUID < 0 {
-		return Record{}, fmt.Errorf("peertrust: %s: agentUID %d is not a uid", path, r.AgentUID)
+		return fmt.Errorf("agentUID %d is not a uid", r.AgentUID)
 	}
-	return r, nil
+	return nil
 }
 
 // maxRecord bounds the file: two paths, two hashes and a uid fit in far less.
@@ -171,13 +195,8 @@ func validHash(s string) bool {
 // or the new one and never a part. dir must exist. Both hashes must be
 // ones HashFile could have given, and the uid must not be negative.
 func Write(dir string, r Record) error {
-	for _, b := range []struct{ what, hash string }{{"cli", r.CLI.SHA256}, {"agent", r.Agent.SHA256}} {
-		if !validHash(b.hash) {
-			return fmt.Errorf("peertrust: %s.sha256 %q is not a SHA-256 hash", b.what, b.hash)
-		}
-	}
-	if r.AgentUID < 0 {
-		return fmt.Errorf("peertrust: agentUID %d is not a uid", r.AgentUID)
+	if err := r.check(); err != nil {
+		return fmt.Errorf("peertrust: %v", err)
 	}
 	data, err := json.MarshalIndent(r, "", "  ")
 	if err != nil {

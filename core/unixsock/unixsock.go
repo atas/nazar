@@ -221,7 +221,7 @@ func WithFD(c *net.UnixConn, fn func(fd int) error) error {
 func PeerUID(c *net.UnixConn) (int, error) {
 	uid := -1
 	err := WithFD(c, func(fd int) error {
-		u, err := peerUID(fd)
+		u, err := PeerUIDOf(fd)
 		if err != nil {
 			return err
 		}
