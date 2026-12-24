@@ -2941,7 +2941,8 @@ both. Rotate the Brave key afterwards and confirm the old value is nowhere on di
 | `aws` helper shape | Is one JSON-valued secret acceptable, or should access key id and secret be two secrets with one approval? | Open | Two secrets, same rule, scope cache makes the second silent |
 | `gate: none` with `file` | Allow it (a trusted app reading a token file silently) or refuse like `env`/`stdout`? **Proposed: allow**, since the reader is checked live and nothing is printed or `ps`-visible | Review | Refuse |
 
-Spikes S9, S12, S14 and S16 are throwaway code under `spikes/` and run **before** the task
+Spikes S9, S12, S14 and S16 were throwaway code under `spikes/` (removed once their results
+were recorded here) and ran **before** the task
 that needs each (S9 before `file`, S12 and S14 before `nazar run`, S16 before `env`); S13 and
 S15 before any change to 3.5 or 3.4; their results are recorded in this document (S12 in 6.3
 "As built in M10", S14 below and in 6.3.4) and the fallback column is applied to this document
