@@ -346,28 +346,10 @@ func (a *app) installLinux(args []string) int {
 	if err != nil {
 		return a.errorf("install: can't tell where this nazar runs from: %v", err)
 	}
-	// The machine's part: the record names the CLI the agent accepts. One
-	// that is missing or names another CLI means install --system has not
-	// run for this version.
 	sys := a.system()
-	rec, err := peertrust.Read(a.recordDir())
-	switch {
-	case errors.Is(err, peertrust.ErrNotInstalled):
-		return a.errorf("install: nazar is not installed on this machine yet; run: sudo %s install --system", cli)
-	case err != nil:
-		return a.errorf("install: %v; run: sudo %s install --system", err, cli)
-	}
-	hash, err := peertrust.HashFile(cli)
-	if err != nil {
+	if err := a.checkMachineInstall(cli, sys); err != nil {
 		return a.fail(err)
 	}
-	if hash != rec.CLI.SHA256 {
-		return a.errorf("install: the nazar installed on this machine is not this one (an upgrade?); run: sudo %s install --system", cli)
-	}
-	if fi, err := os.Stat(filepath.Dir(sys.ConfigFile())); err != nil || !fi.IsDir() {
-		return a.errorf("install: nazar is not set up for you on this machine yet; run: sudo %s install --system", cli)
-	}
-	target := filepath.Join(sys.Lib, cliExeName)
 	var links []string
 	if !opts.noLinks {
 		if links, err = claimLinks(opts.binDir, isLinuxCLILink, "move it away or use --bin-dir"); err != nil {
@@ -375,63 +357,24 @@ func (a *app) installLinux(args []string) int {
 		}
 	}
 	root := layout.Root(a.home())
-	moved := ""
-	if fi, err := os.Lstat(root); err == nil {
-		if !fi.IsDir() {
-			return a.errorf("install: %s is not a folder; move it away", root)
-		}
-		if oldRoot(root) {
-			moved = root + ".v1"
-			if _, err := os.Lstat(moved); !errors.Is(err, fs.ErrNotExist) {
-				return a.errorf("install: %s is the old install's folder and %s exists already; move one of them away", root, moved)
-			}
-		}
-	} else if !errors.Is(err, fs.ErrNotExist) {
+	moved, err := planOldRoot(root)
+	if err != nil {
 		return a.fail(err)
 	}
 
-	// The per-user agent of the old install: stopped, then its unit and
-	// autostart entry go. A unit that is not there has nothing to stop.
-	oldUnit := a.oldUnitFile()
-	_, statErr := os.Lstat(oldUnit)
-	if err := a.systemctl("disable", "--now", oldAgentService); err != nil && statErr == nil {
-		return a.errorf("install: can't stop the old %s, so nothing was changed: %v", oldAgentService, err)
-	}
-	for _, p := range []string{oldUnit, a.oldAutostartFile()} {
-		if err := os.Remove(p); err != nil && !errors.Is(err, fs.ErrNotExist) {
-			return a.fail(err)
-		}
-	}
-	if moved != "" {
-		if err := os.Rename(root, moved); err != nil {
-			return a.fail(err)
-		}
-	}
-	if err := os.Mkdir(root, 0o700); err != nil && !errors.Is(err, fs.ErrExist) {
+	// The checks are done: from here on it writes.
+	if err := a.retireOldAgent(); err != nil {
 		return a.fail(err)
 	}
-	for _, n := range homeLinks {
-		to := filepath.Join(sys.State, n)
-		if n == "run" {
-			to = sys.Run
-		}
-		l := filepath.Join(root, n)
-		// oldRoot found no real file here: the name is free or a link.
-		if fi, err := os.Lstat(l); err == nil && fi.Mode()&fs.ModeSymlink != 0 {
-			if err := os.Remove(l); err != nil {
-				return a.fail(err)
-			}
-		}
-		if err := os.Symlink(to, l); err != nil {
-			return a.errorf("install: %v; only links are replaced in %s", err, root)
-		}
+	if err := linkHome(root, moved, sys); err != nil {
+		return a.fail(err)
 	}
 	if len(links) > 0 {
 		if err := os.MkdirAll(opts.binDir, 0o755); err != nil {
 			return a.fail(err)
 		}
 	}
-	if err := relink(links, target); err != nil {
+	if err := relink(links, filepath.Join(sys.Lib, cliExeName)); err != nil {
 		return a.fail(err)
 	}
 	for _, call := range [][]string{{"daemon-reload"}, {"start", sessionService}} {
@@ -460,23 +403,122 @@ func (a *app) installLinux(args []string) int {
 	if a.systemctl("is-active", graphicalTarget) != nil {
 		out.Warning = noGraphicalTargetWarning
 	}
-	return a.emit(out, func() {
-		fmt.Fprintf(a.stdout, "installed\n  agent %s (a system service, running as the %s user)\n", term(agent), agentUser)
-		fmt.Fprintf(a.stdout, "  session helper %s (it shows nazar's dialogs in your session)\n", term(sessionService))
-		fmt.Fprintf(a.stdout, "  %s, with links to your config, public keys, log and sockets\n", term(root))
-		if moved != "" {
-			fmt.Fprintf(a.stdout, "  the old install's folder is now %s; it still holds the old vault, so delete it once this setup works: rm -rf %s\n", term(moved), term(moved))
+	return a.emit(out, func() { a.printLinuxInstallation(out) })
+}
+
+// checkMachineInstall checks the machine's part of the install: the record
+// names the CLI the agent accepts, so one that is missing or names another
+// CLI means install --system has not run for this version; and this user
+// has a state folder.
+func (a *app) checkMachineInstall(cli string, sys layout.System) error {
+	rec, err := peertrust.Read(a.recordDir())
+	switch {
+	case errors.Is(err, peertrust.ErrNotInstalled):
+		return control.NewProblem(control.CodeError, "install: nazar is not installed on this machine yet; run: sudo %s install --system", cli)
+	case err != nil:
+		return control.NewProblem(control.CodeError, "install: %v; run: sudo %s install --system", err, cli)
+	}
+	hash, err := peertrust.HashFile(cli)
+	if err != nil {
+		return err
+	}
+	if hash != rec.CLI.SHA256 {
+		return control.NewProblem(control.CodeError, "install: the nazar installed on this machine is not this one (an upgrade?); run: sudo %s install --system", cli)
+	}
+	if fi, err := os.Stat(filepath.Dir(sys.ConfigFile())); err != nil || !fi.IsDir() {
+		return control.NewProblem(control.CodeError, "install: nazar is not set up for you on this machine yet; run: sudo %s install --system", cli)
+	}
+	return nil
+}
+
+// planOldRoot looks at ~/.nazar at root and writes nothing: when it is the
+// per-user install's folder (oldRoot), moved is where install will move it,
+// a name that must be free.
+func planOldRoot(root string) (moved string, err error) {
+	fi, err := os.Lstat(root)
+	if errors.Is(err, fs.ErrNotExist) {
+		return "", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	if !fi.IsDir() {
+		return "", control.NewProblem(control.CodeError, "install: %s is not a folder; move it away", root)
+	}
+	if !oldRoot(root) {
+		return "", nil
+	}
+	moved = root + ".v1"
+	if _, err := os.Lstat(moved); !errors.Is(err, fs.ErrNotExist) {
+		return "", control.NewProblem(control.CodeError, "install: %s is the old install's folder and %s exists already; move one of them away", root, moved)
+	}
+	return moved, nil
+}
+
+// retireOldAgent stops the per-user agent of the old install, then removes
+// its unit and autostart entry. A unit that is not there has nothing to
+// stop.
+func (a *app) retireOldAgent() error {
+	oldUnit := a.oldUnitFile()
+	_, statErr := os.Lstat(oldUnit)
+	if err := a.systemctl("disable", "--now", oldAgentService); err != nil && statErr == nil {
+		return control.NewProblem(control.CodeError, "install: can't stop the old %s, so nothing was changed: %v", oldAgentService, err)
+	}
+	for _, p := range []string{oldUnit, a.oldAutostartFile()} {
+		if err := os.Remove(p); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return err
 		}
-		if len(links) > 0 {
-			fmt.Fprintf(a.stdout, "  links %s\n", term(strings.Join(links, ", ")))
+	}
+	return nil
+}
+
+// linkHome makes ~/.nazar at root with its four links into sys, after
+// moving an old install's folder to moved (planOldRoot).
+func linkHome(root, moved string, sys layout.System) error {
+	if moved != "" {
+		if err := os.Rename(root, moved); err != nil {
+			return err
 		}
-		if out.PathHint != "" {
-			fmt.Fprintf(a.stdout, "  %s\n", term(out.PathHint))
+	}
+	if err := os.Mkdir(root, 0o700); err != nil && !errors.Is(err, fs.ErrExist) {
+		return err
+	}
+	for _, n := range homeLinks {
+		to := filepath.Join(sys.State, n)
+		if n == "run" {
+			to = sys.Run
 		}
-		if out.Warning != "" {
-			fmt.Fprintf(a.stdout, "  warning: %s\n", term(out.Warning))
+		l := filepath.Join(root, n)
+		// oldRoot found no real file here: the name is free or a link.
+		if fi, err := os.Lstat(l); err == nil && fi.Mode()&fs.ModeSymlink != 0 {
+			if err := os.Remove(l); err != nil {
+				return err
+			}
 		}
-	})
+		if err := os.Symlink(to, l); err != nil {
+			return control.NewProblem(control.CodeError, "install: %v; only links are replaced in %s", err, root)
+		}
+	}
+	return nil
+}
+
+// printLinuxInstallation is the human view of `nazar install`.
+func (a *app) printLinuxInstallation(out LinuxInstallation) {
+	fmt.Fprintf(a.stdout, "installed\n  agent %s (a system service, running as the %s user)\n", term(out.Agent), agentUser)
+	fmt.Fprintf(a.stdout, "  session helper %s (it shows nazar's dialogs in your session)\n", term(out.Unit))
+	fmt.Fprintf(a.stdout, "  %s, with links to your config, public keys, log and sockets\n", term(out.Root))
+	if out.Moved != "" {
+		fmt.Fprintf(a.stdout, "  the old install's folder is now %s; it still holds the old vault, so delete it once this setup works: rm -rf %s\n", term(out.Moved), term(out.Moved))
+	}
+	if len(out.Links) > 0 {
+		fmt.Fprintf(a.stdout, "  links %s\n", term(strings.Join(out.Links, ", ")))
+	}
+	if out.PathHint != "" {
+		fmt.Fprintf(a.stdout, "  %s\n", term(out.PathHint))
+	}
+	if out.Warning != "" {
+		fmt.Fprintf(a.stdout, "  warning: %s\n", term(out.Warning))
+	}
 }
 
 // graphicalTarget is the systemd user target that starts the session
@@ -772,6 +814,48 @@ func (a *app) stateUIDs() []int {
 	return uids
 }
 
+// openRootDir makes the root-owned folder at path (and the missing ones
+// above it), opens it without following a link at its last name and gives
+// it root and 0755 through the open folder.
+func (a *app) openRootDir(path string) (*os.File, error) {
+	if err := a.sysMkdirAll(path); err != nil {
+		return nil, err
+	}
+	dir, err := openDir(path)
+	if err != nil {
+		return nil, err
+	}
+	if err = a.chown(dir, 0, 0); err == nil {
+		err = dir.Chmod(0o755)
+	}
+	if err != nil {
+		dir.Close()
+		return nil, err
+	}
+	return dir, nil
+}
+
+// systemInstall is one run of install --system: what check found, then
+// what each step made.
+type systemInstall struct {
+	a *app
+	// who ran sudo, and the agent's account (haveNazar: it exists).
+	who, nazar account
+	haveNazar  bool
+	// The programs, read once, so what is hashed is what is installed.
+	cli, agent []byte
+	sys        layout.System
+	// links are the links in /usr/local/bin, wants the session unit's.
+	links []string
+	wants string
+	mig   *migrationPlan
+
+	files    []string
+	migrated *LinuxMigration
+	warning  string
+	unit     string
+}
+
 // installSystem is what needs root (design 15.7): the nazar user, the
 // programs and the record in /usr/lib/nazar, the units, the polkit action
 // and the udev rule, the state folder of the person who ran sudo, the
@@ -782,145 +866,152 @@ func (a *app) installSystem() int {
 	if a.sysCommand == nil || a.euid == nil || a.executable == nil || a.sysSystemctl == nil || a.chown == nil || a.getent == nil || a.oldAgentAnswers == nil {
 		return a.errorf("install: not available in this build")
 	}
-	fail := func(err error) int {
-		var p *control.Problem
-		if errors.As(err, &p) {
-			return a.fail(err)
+	in := &systemInstall{a: a}
+	defer func() {
+		if in.mig != nil {
+			in.mig.src.Close()
 		}
-		return a.errorf("install --system: %v", err)
+	}()
+	for _, step := range []func() error{in.check, in.ensureAccount, in.installPrograms, in.installUnits, in.makeState, in.startAgents} {
+		if err := step(); err != nil {
+			var p *control.Problem
+			if errors.As(err, &p) {
+				return a.fail(err)
+			}
+			return a.errorf("install --system: %v", err)
+		}
 	}
-	who, err := a.sudoUser()
-	if err != nil {
-		return a.fail(err)
+	const next = "next, as yourself: nazar install"
+	out := SystemInstallation{TypeMeta: control.Meta("SystemInstallation"), Lib: in.sys.Lib, State: in.sys.State, Unit: in.unit, Files: in.files, Links: in.links, Migration: in.migrated, Warning: in.warning, Next: next}
+	return a.emit(out, func() { a.printSystemInstallation(out, in.who.name) })
+}
+
+// check is everything before the first write: who ran sudo, the agent's
+// account, the two programs, the link slots and the old ~/.nazar.
+func (in *systemInstall) check() (err error) {
+	a := in.a
+	if in.who, err = a.sudoUser(); err != nil {
+		return err
 	}
 	// The agent's account. One that exists must be a system account.
-	nazar, haveNazar, err := a.passwd(agentUser)
-	if err != nil {
-		return fail(err)
+	if in.nazar, in.haveNazar, err = a.passwd(agentUser); err != nil {
+		return err
 	}
-	if haveNazar {
-		if why := systemAccount(nazar); why != "" {
-			return fail(fmt.Errorf("the account %s can't be nazar-agent's: %s; nazar-agent needs that name for a system account of its own, so nothing was installed", agentUser, why))
+	if in.haveNazar {
+		if why := systemAccount(in.nazar); why != "" {
+			return fmt.Errorf("the account %s can't be nazar-agent's: %s; nazar-agent needs that name for a system account of its own, so nothing was installed", agentUser, why)
 		}
 	}
-	// The programs: this CLI and the nazar-agent next to it, read once, so
-	// what is hashed is what is installed.
+	// The programs: this CLI and the nazar-agent next to it.
 	cli, err := a.executable()
 	if err != nil {
-		return fail(fmt.Errorf("can't tell where this nazar runs from: %v", err))
+		return fmt.Errorf("can't tell where this nazar runs from: %v", err)
 	}
 	if filepath.Base(cli) != cliExeName {
-		return fail(fmt.Errorf("run it from the program named nazar, not %s", cli))
+		return fmt.Errorf("run it from the program named nazar, not %s", cli)
 	}
-	cliData, err := readProgram(cli)
-	if err != nil {
-		return fail(err)
+	if in.cli, err = readProgram(cli); err != nil {
+		return err
 	}
-	agentData, err := readProgram(filepath.Join(filepath.Dir(cli), appExeName))
-	if err != nil {
-		return fail(fmt.Errorf("no nazar-agent next to %s: %v", cli, err))
+	if in.agent, err = readProgram(filepath.Join(filepath.Dir(cli), appExeName)); err != nil {
+		return fmt.Errorf("no nazar-agent next to %s: %v", cli, err)
 	}
-	sys := a.systemOf(who.uid)
-	target := filepath.Join(sys.Lib, cliExeName)
-	links, err := claimLinks(a.rooted(systemBinDir), isLinuxCLILink, "move it away")
-	if err != nil {
-		return a.fail(err)
+	in.sys = a.systemOf(in.who.uid)
+	if in.links, err = claimLinks(a.rooted(systemBinDir), isLinuxCLILink, "move it away"); err != nil {
+		return control.AsProblem(err) // said as it is, with no "install --system:" before it
 	}
-	wants := a.rooted(sessionWantsLink)
-	if fi, err := os.Lstat(wants); err == nil && fi.Mode()&fs.ModeSymlink == 0 {
-		return fail(fmt.Errorf("%s exists and is not a link; move it away", wants))
+	in.wants = a.rooted(sessionWantsLink)
+	if fi, err := os.Lstat(in.wants); err == nil && fi.Mode()&fs.ModeSymlink == 0 {
+		return fmt.Errorf("%s exists and is not a link; move it away", in.wants)
 	}
-	mig, err := a.planMigration(who, sys)
-	if err != nil {
-		return fail(err)
-	}
-	if mig != nil {
-		defer mig.src.Close()
-	}
+	in.mig, err = a.planMigration(in.who, in.sys)
+	return err
+}
 
-	// 1. The agent's group and user.
-	if !haveNazar {
-		if _, found, err := a.groupMembers(agentUser); err != nil {
-			return fail(err)
-		} else if !found {
-			if err := a.sysCommand("/usr/sbin/groupadd", "--system", agentUser); err != nil {
-				return fail(err)
-			}
-		}
-		if err := a.sysCommand("/usr/sbin/useradd", "--system", "--gid", agentUser, "--home-dir", stateRoot, "--no-create-home", "--shell", "/usr/sbin/nologin", agentUser); err != nil {
-			return fail(err)
-		}
-		if nazar, haveNazar, err = a.passwd(agentUser); err != nil {
-			return fail(err)
-		}
-		if !haveNazar {
-			return fail(fmt.Errorf("the account %s is not in the user database after useradd made it", agentUser))
-		}
-		if why := systemAccount(nazar); why != "" {
-			return fail(fmt.Errorf("the account %s useradd made can't be nazar-agent's: %s", agentUser, why))
+// ensureAccount makes the agent's group and user when they are missing.
+func (in *systemInstall) ensureAccount() (err error) {
+	a := in.a
+	if in.haveNazar {
+		return nil
+	}
+	if _, found, err := a.groupMembers(agentUser); err != nil {
+		return err
+	} else if !found {
+		if err := a.sysCommand("/usr/sbin/groupadd", "--system", agentUser); err != nil {
+			return err
 		}
 	}
+	if err := a.sysCommand("/usr/sbin/useradd", "--system", "--gid", agentUser, "--home-dir", stateRoot, "--no-create-home", "--shell", "/usr/sbin/nologin", agentUser); err != nil {
+		return err
+	}
+	if in.nazar, in.haveNazar, err = a.passwd(agentUser); err != nil {
+		return err
+	}
+	if !in.haveNazar {
+		return fmt.Errorf("the account %s is not in the user database after useradd made it", agentUser)
+	}
+	if why := systemAccount(in.nazar); why != "" {
+		return fmt.Errorf("the account %s useradd made can't be nazar-agent's: %s", agentUser, why)
+	}
+	return nil
+}
 
-	// 2. The programs, the loaders, the record and the links.
-	if err := a.sysMkdirAll(sys.Lib); err != nil {
-		return fail(err)
-	}
-	lib, err := openDir(sys.Lib)
+// installPrograms writes the programs, the loaders and the record into
+// /usr/lib/nazar, and the links into /usr/local/bin.
+func (in *systemInstall) installPrograms() error {
+	a := in.a
+	lib, err := a.openRootDir(in.sys.Lib)
 	if err != nil {
-		return fail(err)
+		return err
 	}
 	defer lib.Close()
-	if err := a.chown(lib, 0, 0); err != nil {
-		return fail(err)
+	if err := a.putFile(lib, cliExeName, in.cli, 0o755, 0, 0); err != nil {
+		return err
 	}
-	if err := lib.Chmod(0o755); err != nil {
-		return fail(err)
+	if err := a.putFile(lib, appExeName, in.agent, 0o755, 0, 0); err != nil {
+		return err
 	}
-	if err := a.putFile(lib, cliExeName, cliData, 0o755, 0, 0); err != nil {
-		return fail(err)
-	}
-	if err := a.putFile(lib, appExeName, agentData, 0o755, 0, 0); err != nil {
-		return fail(err)
-	}
-	if err := a.installLoaders(sys.LoaderDir()); err != nil {
-		return fail(err)
+	if err := a.installLoaders(in.sys.LoaderDir()); err != nil {
+		return err
 	}
 	rec := peertrust.Record{
-		CLI:      peertrust.Binary{Path: filepath.Join(layout.SystemLib, cliExeName), SHA256: sha256Hex(cliData)},
-		Agent:    peertrust.Binary{Path: filepath.Join(layout.SystemLib, appExeName), SHA256: sha256Hex(agentData)},
-		AgentUID: nazar.uid,
+		CLI:      peertrust.Binary{Path: filepath.Join(layout.SystemLib, cliExeName), SHA256: sha256Hex(in.cli)},
+		Agent:    peertrust.Binary{Path: filepath.Join(layout.SystemLib, appExeName), SHA256: sha256Hex(in.agent)},
+		AgentUID: in.nazar.uid,
 	}
-	if err := peertrust.Write(sys.Lib, rec); err != nil {
-		return fail(err)
+	if err := peertrust.Write(in.sys.Lib, rec); err != nil {
+		return err
 	}
 	if err := a.sysMkdirAll(a.rooted(systemBinDir)); err != nil {
-		return fail(err)
+		return err
 	}
-	if err := relink(links, target); err != nil {
-		return fail(err)
-	}
+	return relink(in.links, filepath.Join(in.sys.Lib, cliExeName))
+}
 
-	// 3. The units, the autostart entry, the polkit action, the udev rule
-	// and the tss group. The device goes to the group; no person does.
-	files := []string{a.rooted(agentUnitFile), a.rooted(sessionUnitFile), a.rooted(sessionAutostartFile), a.rooted(policyFile), a.rooted(udevRuleFile)}
+// installUnits writes the units, the autostart entry, the polkit action
+// and the udev rule, and makes the tss group. The device goes to the
+// group; no person does.
+func (in *systemInstall) installUnits() error {
+	a := in.a
+	in.files = []string{a.rooted(agentUnitFile), a.rooted(sessionUnitFile), a.rooted(sessionAutostartFile), a.rooted(policyFile), a.rooted(udevRuleFile)}
 	for i, data := range [][]byte{linuxfiles.AgentUnit, linuxfiles.SessionUnit, linuxfiles.SessionAutostart, linuxfiles.Policy, linuxfiles.UdevRule} {
-		if err := a.putSysFile(files[i], data, 0o644); err != nil {
-			return fail(err)
+		if err := a.putSysFile(in.files[i], data, 0o644); err != nil {
+			return err
 		}
 	}
-	if err := a.sysMkdirAll(filepath.Dir(wants)); err != nil {
-		return fail(err)
+	if err := a.sysMkdirAll(filepath.Dir(in.wants)); err != nil {
+		return err
 	}
-	os.Remove(wants) // a link, or nothing: checked above
-	if err := os.Symlink("../"+linuxfiles.SessionUnitName, wants); err != nil {
-		return fail(err)
+	os.Remove(in.wants) // a link, or nothing: check saw to it
+	if err := os.Symlink("../"+linuxfiles.SessionUnitName, in.wants); err != nil {
+		return err
 	}
-	files = append(files, wants)
+	in.files = append(in.files, in.wants)
 	if _, found, err := a.groupMembers("tss"); err != nil {
-		return fail(err)
+		return err
 	} else if !found {
 		if err := a.sysCommand("/usr/sbin/groupadd", "--system", "tss"); err != nil {
-			return fail(err)
+			return err
 		}
 	}
 	for _, c := range [][]string{
@@ -928,91 +1019,89 @@ func (a *app) installSystem() int {
 		{"/usr/bin/udevadm", "trigger", "--subsystem-match=tpmrm", "--action=change"},
 	} {
 		if err := a.sysCommand(c[0], c[1:]...); err != nil {
-			return fail(err)
+			return err
 		}
 	}
+	return nil
+}
 
-	// 4. The state folder of the person who ran sudo (design 15.2). The
-	// vault is the agent's to make.
-	if err := a.sysMkdirAll(a.rooted(stateRoot)); err != nil {
-		return fail(err)
-	}
-	states, err := openDir(a.rooted(stateRoot))
+// makeState makes the state folder of the person who ran sudo (design
+// 15.2; the vault is the agent's to make) and copies the old ~/.nazar into
+// it, when there is one.
+func (in *systemInstall) makeState() error {
+	a := in.a
+	states, err := a.openRootDir(a.rooted(stateRoot))
 	if err != nil {
-		return fail(err)
+		return err
 	}
 	defer states.Close()
-	if err := a.chown(states, 0, 0); err != nil {
-		return fail(err)
-	}
-	if err := states.Chmod(0o755); err != nil {
-		return fail(err)
-	}
-	state, err := a.subDir(states, strconv.Itoa(who.uid), 0o750, nazar.uid, who.gid)
+	state, err := a.subDir(states, strconv.Itoa(in.who.uid), 0o750, in.nazar.uid, in.who.gid)
 	if err != nil {
-		return fail(err)
+		return err
 	}
 	defer state.Close()
 	for _, n := range []string{"config", "keys", "log"} {
-		d, err := a.subDir(state, n, 0o750|fs.ModeSetgid, nazar.uid, who.gid)
+		d, err := a.subDir(state, n, 0o750|fs.ModeSetgid, in.nazar.uid, in.who.gid)
 		if err != nil {
-			return fail(err)
+			return err
 		}
 		d.Close()
 	}
-
-	// 5. The old ~/.nazar, when there is one.
-	var migrated *LinuxMigration
-	if mig != nil {
-		if migrated, err = a.migrateOld(mig, who, nazar, state); err != nil {
-			return fail(err)
+	if in.mig != nil {
+		if in.migrated, err = a.migrateOld(in.mig, in.who, in.nazar, state); err != nil {
+			return err
 		}
 	}
-
 	// Who else is in tss, after the migration took this person out.
 	tssMembers, _, err := a.groupMembers("tss")
 	if err != nil {
-		return fail(err)
+		return err
 	}
-	warning := tssWarning(tssMembers)
+	in.warning = tssWarning(tssMembers)
+	return nil
+}
 
-	// 6. The agents: every instance runs the new program, and this
-	// person's is enabled and started.
-	unit := agentInstance(who.uid)
+// startAgents makes every instance run the new program, and enables and
+// starts this person's.
+func (in *systemInstall) startAgents() error {
+	a := in.a
+	in.unit = agentInstance(in.who.uid)
 	calls := [][]string{{"daemon-reload"}}
 	for _, uid := range a.stateUIDs() {
 		calls = append(calls, []string{"try-restart", agentInstance(uid)})
 	}
-	calls = append(calls, []string{"enable", "--now", unit})
+	calls = append(calls, []string{"enable", "--now", in.unit})
 	for _, call := range calls {
 		if err := a.sysSystemctl(call...); err != nil {
-			return fail(fmt.Errorf("everything is installed but %s is not started: %v", unit, err))
+			return fmt.Errorf("everything is installed but %s is not started: %v", in.unit, err)
 		}
 	}
-	const next = "next, as yourself: nazar install"
-	out := SystemInstallation{TypeMeta: control.Meta("SystemInstallation"), Lib: sys.Lib, State: sys.State, Unit: unit, Files: files, Links: links, Migration: migrated, Warning: warning, Next: next}
-	return a.emit(out, func() {
-		fmt.Fprintf(a.stdout, "installed nazar in %s\n", term(sys.Lib))
-		fmt.Fprintf(a.stdout, "  agent %s, running as the %s user\n", term(unit), agentUser)
-		fmt.Fprintf(a.stdout, "  state %s\n", term(sys.State))
-		fmt.Fprintf(a.stdout, "  links %s\n", term(strings.Join(links, ", ")))
-		if migrated != nil {
-			fmt.Fprintf(a.stdout, "migrated %d files from %s\n", migrated.Copied, term(migrated.From))
-			for _, s := range migrated.Skipped {
-				fmt.Fprintf(a.stdout, "  skipped %s\n", term(s))
-			}
-			if migrated.TSSRemoved {
-				fmt.Fprintf(a.stdout, "  removed %s from the tss group\n", term(who.name))
-			}
-			for _, n := range migrated.Notes {
-				fmt.Fprintf(a.stdout, "  %s\n", n)
-			}
+	return nil
+}
+
+// printSystemInstallation is the human view of install --system, run for
+// user.
+func (a *app) printSystemInstallation(out SystemInstallation, user string) {
+	fmt.Fprintf(a.stdout, "installed nazar in %s\n", term(out.Lib))
+	fmt.Fprintf(a.stdout, "  agent %s, running as the %s user\n", term(out.Unit), agentUser)
+	fmt.Fprintf(a.stdout, "  state %s\n", term(out.State))
+	fmt.Fprintf(a.stdout, "  links %s\n", term(strings.Join(out.Links, ", ")))
+	if m := out.Migration; m != nil {
+		fmt.Fprintf(a.stdout, "migrated %d files from %s\n", m.Copied, term(m.From))
+		for _, s := range m.Skipped {
+			fmt.Fprintf(a.stdout, "  skipped %s\n", term(s))
 		}
-		if warning != "" {
-			fmt.Fprintf(a.stdout, "warning: %s\n", warning)
+		if m.TSSRemoved {
+			fmt.Fprintf(a.stdout, "  removed %s from the tss group\n", term(user))
 		}
-		fmt.Fprintln(a.stdout, next)
-	})
+		for _, n := range m.Notes {
+			fmt.Fprintf(a.stdout, "  %s\n", n)
+		}
+	}
+	if out.Warning != "" {
+		fmt.Fprintf(a.stdout, "warning: %s\n", out.Warning)
+	}
+	fmt.Fprintln(a.stdout, out.Next)
 }
 
 // installLoaders writes nazar run's loaders into dir, root's, readable by
