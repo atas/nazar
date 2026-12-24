@@ -117,38 +117,57 @@ type Migration struct {
 	SignGit string `json:"-"`
 }
 
-// installFlags parses install's and uninstall's arguments and checks the
-// label and the seams, before anything is written or run. noLinks is
+// installFlags are install's and uninstall's arguments. noLinks is
 // install's --no-links (a package manager links the CLI itself: Homebrew's
-// `binary` stanza).
-func (a *app) installFlags(name string, args []string) (binDir string, noLinks bool, err error) {
+// `binary` stanza); system is --system, which only Linux has.
+type installFlags struct {
+	binDir          string
+	noLinks, system bool
+}
+
+// parseInstall parses install's and uninstall's arguments, before anything
+// is written or run.
+func (a *app) parseInstall(name string, args []string) (installFlags, error) {
+	var out installFlags
 	fs := a.flags(name)
 	bin := fs.String("bin-dir", a.defaultBinDir(), "")
-	var nl *bool
+	var sys, nl *bool
+	if a.linux {
+		sys = fs.Bool("system", false, "")
+	}
 	if name == "install" {
 		nl = fs.Bool("no-links", false, "")
 	}
 	if _, err := a.parse(fs, args, 0); err != nil {
-		return "", false, err
+		return out, err
 	}
-	if nl != nil && *nl {
-		noLinks = true
-		set := false
-		fs.Visit(func(f *flag.Flag) { set = set || f.Name == "bin-dir" })
-		if set {
-			return "", false, control.NewProblem(control.CodeUsage, "%s: --no-links and --bin-dir don't go together", name)
-		}
+	binSet := false
+	fs.Visit(func(f *flag.Flag) { binSet = binSet || f.Name == "bin-dir" })
+	out.binDir = *bin
+	out.system = sys != nil && *sys
+	out.noLinks = nl != nil && *nl
+	if out.system && (binSet || out.noLinks) {
+		return out, control.NewProblem(control.CodeUsage, "%s: --system takes no other flag", name)
 	}
-	if !filepath.IsAbs(*bin) {
-		return "", false, control.NewProblem(control.CodeUsage, "%s: --bin-dir must be an absolute path", name)
+	if out.noLinks && binSet {
+		return out, control.NewProblem(control.CodeUsage, "%s: --no-links and --bin-dir don't go together", name)
 	}
+	if !out.system && !filepath.IsAbs(out.binDir) {
+		return out, control.NewProblem(control.CodeUsage, "%s: --bin-dir must be an absolute path", name)
+	}
+	return out, nil
+}
+
+// checkLaunchSeams checks the LaunchAgent label and the seams macOS's
+// install and uninstall need, before anything is written or run.
+func (a *app) checkLaunchSeams(name string) error {
 	if !labelRE.MatchString(a.launchLabel()) {
-		return "", false, control.NewProblem(control.CodeUsage, "%s: invalid LaunchAgent label %q", name, a.launchLabel())
+		return control.NewProblem(control.CodeUsage, "%s: invalid LaunchAgent label %q", name, a.launchLabel())
 	}
 	if a.launchctl == nil || a.uid == nil {
-		return "", false, control.NewProblem(control.CodeError, "%s: not available in this build", name)
+		return control.NewProblem(control.CodeError, "%s: not available in this build", name)
 	}
-	return *bin, noLinks, nil
+	return nil
 }
 
 // linkNames are the links install makes in the bin folder; signGitName is
@@ -169,10 +188,14 @@ func (a *app) install(args []string) int {
 	if a.linux {
 		return a.installLinux(args)
 	}
-	binDir, noLinks, err := a.installFlags("install", args)
+	opts, err := a.parseInstall("install", args)
+	if err == nil {
+		err = a.checkLaunchSeams("install")
+	}
 	if err != nil {
 		return a.fail(err)
 	}
+	binDir, noLinks := opts.binDir, opts.noLinks
 	var loc appLocation
 	if a.executable != nil {
 		if exe, err := a.executable(); err == nil {
@@ -418,10 +441,14 @@ func (a *app) uninstall(args []string) int {
 	if a.linux {
 		return a.uninstallLinux(args)
 	}
-	binDir, _, err := a.installFlags("uninstall", args)
+	opts, err := a.parseInstall("uninstall", args)
+	if err == nil {
+		err = a.checkLaunchSeams("uninstall")
+	}
 	if err != nil {
 		return a.fail(err)
 	}
+	binDir := opts.binDir
 	legacy := a.plistFor(a.legacyLabel())
 	if err := checkRemovable(legacy); err != nil {
 		return a.fail(err)

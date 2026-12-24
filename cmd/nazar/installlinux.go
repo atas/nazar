@@ -6,7 +6,6 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
-	"flag"
 	"fmt"
 	"io"
 	"io/fs"
@@ -285,41 +284,6 @@ func tssWarning(members []string) string {
 		strings.Join(others, ", "), verb)
 }
 
-// linuxInstallFlags are install's and uninstall's arguments on Linux.
-type linuxInstallFlags struct {
-	binDir  string
-	noLinks bool
-	system  bool
-}
-
-func (a *app) parseLinuxInstall(name string, args []string) (linuxInstallFlags, error) {
-	var out linuxInstallFlags
-	fs := a.flags(name)
-	bin := fs.String("bin-dir", a.defaultBinDir(), "")
-	sys := fs.Bool("system", false, "")
-	var nl *bool
-	if name == "install" {
-		nl = fs.Bool("no-links", false, "")
-	}
-	if _, err := a.parse(fs, args, 0); err != nil {
-		return out, err
-	}
-	binSet := false
-	fs.Visit(func(f *flag.Flag) { binSet = binSet || f.Name == "bin-dir" })
-	out.binDir, out.system = *bin, *sys
-	out.noLinks = nl != nil && *nl
-	if out.system && (binSet || out.noLinks) {
-		return out, control.NewProblem(control.CodeUsage, "%s: --system takes no other flag", name)
-	}
-	if out.noLinks && binSet {
-		return out, control.NewProblem(control.CodeUsage, "%s: --no-links and --bin-dir don't go together", name)
-	}
-	if !out.system && !filepath.IsAbs(out.binDir) {
-		return out, control.NewProblem(control.CodeUsage, "%s: --bin-dir must be an absolute path", name)
-	}
-	return out, nil
-}
-
 // rooted is a system path under a.sysRoot ("" in production).
 func (a *app) rooted(p string) string { return filepath.Join(a.sysRoot, p) }
 
@@ -370,7 +334,7 @@ func oldRoot(root string) bool {
 // write or systemctl call, so a refusal changes nothing, and running it
 // again repairs the setup.
 func (a *app) installLinux(args []string) int {
-	opts, err := a.parseLinuxInstall("install", args)
+	opts, err := a.parseInstall("install", args)
 	if err != nil {
 		return a.fail(err)
 	}
@@ -564,7 +528,7 @@ func (a *app) waitForAgent() error {
 // to remove, and the agent is the machine's (uninstall --system). A helper
 // that could not be stopped is still running, so nothing is removed then.
 func (a *app) uninstallLinux(args []string) int {
-	opts, err := a.parseLinuxInstall("uninstall", args)
+	opts, err := a.parseInstall("uninstall", args)
 	if err != nil {
 		return a.fail(err)
 	}
