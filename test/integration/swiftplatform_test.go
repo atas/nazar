@@ -79,50 +79,19 @@ func newSwiftWorld(t *testing.T) (*world, string) {
 	t.Helper()
 	host := smokeHost(t)
 	searchBefore := userSearchList(t)
-	home, err := os.MkdirTemp("/tmp", "nzsw") // short: sun_path is 104 bytes
-	if err != nil {
-		t.Fatal(err)
-	}
-	trackDir(home)
+	w := newHome(t, "nzsw")
 	var n [6]byte
 	rand.Read(n[:])
 	sub := "dev.nazar.test." + hex.EncodeToString(n[:])
-	w := &world{t: t, home: home, kh: filepath.Join(home, "known_hosts"),
-		sock: layout.AgentSocket(home), ctlSock: layout.ControlSocket(home)}
-	os.WriteFile(w.kh, nil, 0o600)
-	w.daemon = exec.Command(host, "--home", home, "--keychain-dir", filepath.Join(home, "kc"), "--log-subsystem", sub)
-	w.daemon.Env = w.env()
-	logf, _ := os.Create(filepath.Join(home, "host.log"))
-	w.daemon.Stdout, w.daemon.Stderr = logf, logf
-	if err := w.daemon.Start(); err != nil {
-		t.Fatal(err)
-	}
-	track(w.daemon)
-	t.Cleanup(func() {
-		w.daemon.Process.Signal(os.Interrupt)
-		done := make(chan struct{})
-		go func() { w.daemon.Wait(); close(done) }()
-		select {
-		case <-done:
-		case <-time.After(5 * time.Second):
-			w.daemon.Process.Kill()
-			<-done
-		}
-		logf.Close()
-		if _, err := os.Stat(filepath.Join(home, "kc")); !os.IsNotExist(err) {
+	kc := filepath.Join(w.home, "kc")
+	w.startDaemon(exec.Command(host, "--home", w.home, "--keychain-dir", kc, "--log-subsystem", sub), "host.log", 5*time.Second, func() {
+		if _, err := os.Stat(kc); !os.IsNotExist(err) {
 			t.Errorf("the smoke host left its temporary keychain behind")
 		}
 		if after := userSearchList(t); after != searchBefore {
 			t.Errorf("the user's keychain search list changed:\nbefore %s\nafter  %s", searchBefore, after)
 		}
-		if t.Failed() {
-			b, _ := os.ReadFile(filepath.Join(home, "host.log"))
-			t.Logf("smoke host log:\n%s", b)
-		}
-		os.RemoveAll(home)
 	})
-	w.waitFor(func() bool { _, err := os.Stat(w.sock); return err == nil })
-	w.waitFor(func() bool { _, err := os.Stat(w.ctlSock); return err == nil })
 	return w, sub
 }
 
@@ -229,22 +198,11 @@ func TestSwiftPlatformEndToEnd(t *testing.T) {
 	waitForLog(t, sub, "decision=approved", "target=ssh:work", "gate=dialog")
 
 	// git commit signing through nazar-sign-git with the same key.
-	repo := filepath.Join(w.home, "repo")
-	if out, code := w.run(nil, "git", "init", "-q", repo); code != 0 {
-		t.Fatalf("git init: %s", out)
-	}
-	git := func(args ...string) (string, int) {
-		base := []string{"-C", repo, "-c", "user.name=nazar test", "-c", "user.email=test@example.invalid",
-			"-c", "gpg.format=ssh", "-c", "user.signingkey=" + pub, "-c", "gpg.ssh.program=" + filepath.Join(bin, "nazar-sign-git")}
-		return w.run(nil, "git", append(base, args...)...)
-	}
-	if out, code := git("commit", "-q", "-S", "--allow-empty", "-m", "signed in the Secure Enclave"); code != 0 {
+	g := w.gitRepo(pub)
+	if out, code := g.git(nil, "commit", "-q", "-S", "--allow-empty", "-m", "signed in the Secure Enclave"); code != 0 {
 		t.Fatalf("signed commit: %d %s", code, out)
 	}
-	key, _ := os.ReadFile(pub)
-	allowed := filepath.Join(w.home, "allowed_signers")
-	os.WriteFile(allowed, []byte("test@example.invalid "+string(key)), 0o600)
-	if out, code := git("-c", "gpg.ssh.allowedSignersFile="+allowed, "verify-commit", "HEAD"); code != 0 || !strings.Contains(out, `Good "git" signature`) {
+	if out, code := g.git(nil, "-c", "gpg.ssh.allowedSignersFile="+g.allowedSigners(), "verify-commit", "HEAD"); code != 0 || !strings.Contains(out, `Good "git" signature`) {
 		t.Fatalf("verify-commit: %d %s", code, out)
 	}
 	waitForLog(t, sub, "decision=approved", "target=ssh:work", `operation="sign git commit"`)
