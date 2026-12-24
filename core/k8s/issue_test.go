@@ -97,7 +97,7 @@ func TestIssueProfile(t *testing.T) {
 		t.Fatal("the key is the certificate's P-256 key")
 	}
 	// The platform signed the TBS itself (SHA-256 inside), with the CA key.
-	if len(p.signed) == 0 || !bytes.Equal(p.signed[len(p.signed)-1], cert.RawTBSCertificate) {
+	if len(p.Signed) == 0 || !bytes.Equal(p.Signed[len(p.Signed)-1], cert.RawTBSCertificate) {
 		t.Fatal("Platform.Sign must receive the TBS bytes")
 	}
 	// A second issue: a fresh key and serial.
@@ -186,8 +186,8 @@ func TestIssuePassesTheApprovalRef(t *testing.T) {
 	if _, err := Issue(ca, p, identity("a"), 15*time.Minute, t0, platform.ApprovalRef(42)); err != nil {
 		t.Fatal(err)
 	}
-	if p.refs[len(p.refs)-1] != 42 {
-		t.Fatalf("refs %v", p.refs)
+	if p.Refs[len(p.Refs)-1] != 42 {
+		t.Fatalf("refs %v", p.Refs)
 	}
 }
 
@@ -197,12 +197,12 @@ func TestIssueRefusesABadSignature(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	p.wrongSig = true
+	p.WrongSig = true
 	if c, err := Issue(ca, p, identity("a"), 15*time.Minute, t0, 0); err == nil || c.CertPEM != nil || c.KeyPEM != nil {
 		t.Fatal("a signature that does not verify against the CA key mints nothing")
 	}
 	// An enclave error is returned as it is.
-	p.wrongSig = false
+	p.WrongSig = false
 	if err := p.Fake.DeleteKey(ca.Handle); err != nil {
 		t.Fatal(err)
 	}
@@ -224,7 +224,7 @@ func TestCACertProvider(t *testing.T) {
 		t.Fatal(err)
 	}
 	cert, _ := parseCred(t, c)
-	if cert.Subject.CommonName != "admin" || !cert.NotAfter.Equal(t0.Add(20*time.Minute)) || cert.CheckSignatureFrom(ca.Cert) != nil || p.refs[len(p.refs)-1] != 9 {
+	if cert.Subject.CommonName != "admin" || !cert.NotAfter.Equal(t0.Add(20*time.Minute)) || cert.CheckSignatureFrom(ca.Cert) != nil || p.Refs[len(p.Refs)-1] != 9 {
 		t.Fatalf("%v %v", cert.Subject, cert.NotAfter)
 	}
 	ctx.Name = "nope"

@@ -19,11 +19,11 @@ import (
 var t0 = time.Date(2026, 10, 18, 0, 0, 0, 0, time.UTC)
 
 // spyPlatform is the fake platform with the calls the store makes written to
-// a trace it shares with spyVault (so tests can check their order), and with
+// a trace it shares with the vault (so tests can check their order), and with
 // the failures a broken platform layer could produce.
 type spyPlatform struct {
 	*fake.Fake
-	trace     *[]string
+	trace     *fake.Trace
 	creates   []string                // "<purpose>/<auth>" of every CreateKey
 	handles   [][]byte                // every handle CreateKey returned
 	pubFunc   func(pub []byte) []byte // rewrites the public key CreateKey returns
@@ -31,7 +31,7 @@ type spyPlatform struct {
 }
 
 func (s *spyPlatform) CreateKey(p platform.Purpose, a platform.AuthPolicy, access platform.Access) ([]byte, []byte, error) {
-	*s.trace = append(*s.trace, "CreateKey")
+	s.trace.Add("CreateKey")
 	s.creates = append(s.creates, p.String()+"/"+a.String())
 	h, pub, err := s.Fake.CreateKey(p, a, access)
 	if err != nil {
@@ -45,46 +45,19 @@ func (s *spyPlatform) CreateKey(p platform.Purpose, a platform.AuthPolicy, acces
 }
 
 func (s *spyPlatform) DeleteKey(h []byte) error {
-	*s.trace = append(*s.trace, "DeleteKey")
+	s.trace.Add("DeleteKey")
 	if s.deleteErr != nil {
 		return s.deleteErr
 	}
 	return s.Fake.DeleteKey(h)
 }
 
-type spyVault struct {
-	*fake.Vault
-	trace      *[]string
-	FailGetOf  map[string]error // Get of these names (with prefix) fails; the rest work
-	FailDelete error
-}
-
-func (v *spyVault) Get(name string) ([]byte, error) {
-	if err := v.FailGetOf[name]; err != nil {
-		return nil, err
-	}
-	return v.Vault.Get(name)
-}
-
-func (v *spyVault) Put(name string, b []byte) error {
-	*v.trace = append(*v.trace, "Put "+name)
-	return v.Vault.Put(name, b)
-}
-
-func (v *spyVault) Delete(name string) error {
-	*v.trace = append(*v.trace, "Delete "+name)
-	if v.FailDelete != nil {
-		return v.FailDelete
-	}
-	return v.Vault.Delete(name)
-}
-
-func newStore(t *testing.T) (*Store, *spyPlatform, *spyVault) {
+func newStore(t *testing.T) (*Store, *spyPlatform, *fake.SpyVault) {
 	t.Helper()
-	trace := &[]string{}
+	trace := &fake.Trace{}
 	f := fake.New(t0)
 	p := &spyPlatform{Fake: f, trace: trace}
-	v := &spyVault{Vault: fake.NewVault(), trace: trace}
+	v := &fake.SpyVault{Vault: fake.NewVault(), Trace: trace}
 	return NewStore(p, v, f.Now), p, v
 }
 
@@ -120,7 +93,7 @@ func alive(t *testing.T, p platform.Platform, h []byte) bool {
 	return err == nil
 }
 
-func record0(t *testing.T, v *spyVault, name string) record {
+func record0(t *testing.T, v *fake.SpyVault, name string) record {
 	t.Helper()
 	b, err := v.Vault.Get(VaultPrefix + name)
 	if err != nil {
@@ -251,12 +224,12 @@ func TestAddLeavesNothingBehindOnFailure(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for name, setup := range map[string]func(p *spyPlatform, v *spyVault){
-		"the vault write fails": func(p *spyPlatform, v *spyVault) { v.FailPut = errors.New("keychain locked") },
-		"the public key is another key's": func(p *spyPlatform, v *spyVault) {
+	for name, setup := range map[string]func(p *spyPlatform, v *fake.SpyVault){
+		"the vault write fails": func(p *spyPlatform, v *fake.SpyVault) { v.FailPut = errors.New("keychain locked") },
+		"the public key is another key's": func(p *spyPlatform, v *fake.SpyVault) {
 			p.pubFunc = func([]byte) []byte { return other.PublicKey().Bytes() }
 		},
-		"the public key is not a point": func(p *spyPlatform, v *spyVault) { p.pubFunc = func([]byte) []byte { return []byte{4, 1, 2} } },
+		"the public key is not a point": func(p *spyPlatform, v *fake.SpyVault) { p.pubFunc = func([]byte) []byte { return []byte{4, 1, 2} } },
 	} {
 		t.Run(name, func(t *testing.T) {
 			s, p, v := newStore(t)
@@ -400,11 +373,11 @@ func TestDeleteErasesTheKeyThenTheRecord(t *testing.T) {
 	s, p, v := newStore(t)
 	mustAdd(t, s, "GH", "v")
 	h := p.handles[0]
-	*p.trace = nil
+	p.trace.Reset()
 	if err := s.Delete("GH"); err != nil {
 		t.Fatal(err)
 	}
-	if got := strings.Join(*p.trace, ","); got != "DeleteKey,Delete secret/GH" {
+	if got := strings.Join(p.trace.Calls(), ","); got != "DeleteKey,Delete secret/GH" {
 		t.Fatalf("Delete calls = %s; want the key first, then the record", got)
 	}
 	if alive(t, p, h) {
@@ -465,11 +438,11 @@ func TestDeleteKeepsAKeyAnotherRecordUses(t *testing.T) {
 	rec.Name = "B" // a duplicated item (a restore) under another name
 	b, _ := json.Marshal(rec)
 	v.Vault.Put("secret/B", b)
-	*p.trace = nil
+	p.trace.Reset()
 	if err := s.Delete("B"); err != nil {
 		t.Fatal(err)
 	}
-	if strings.Contains(strings.Join(*p.trace, ","), "DeleteKey") {
+	if strings.Contains(strings.Join(p.trace.Calls(), ","), "DeleteKey") {
 		t.Fatal("deleting B destroyed the key A still uses")
 	}
 	if mustOpen(t, s, "A") != "v" {
@@ -481,12 +454,12 @@ func TestDeleteNeverTouchesAnUnreadableRecord(t *testing.T) {
 	s, p, v := newStore(t)
 	mustAdd(t, s, "GH", "v")
 	v.FailGetOf = map[string]error{"secret/GH": errors.New("errSecInteractionNotAllowed")}
-	*p.trace = nil
+	p.trace.Reset()
 	if err := s.Delete("GH"); !errors.Is(err, ErrUnreadable) {
 		t.Fatalf("Delete of an unreadable record = %v, want ErrUnreadable", err)
 	}
-	if len(*p.trace) != 0 {
-		t.Fatalf("an unreadable record (a locked keychain reads the same as a lost one) must never be deleted: %v", *p.trace)
+	if len(p.trace.Calls()) != 0 {
+		t.Fatalf("an unreadable record (a locked keychain reads the same as a lost one) must never be deleted: %v", p.trace.Calls())
 	}
 	v.FailGetOf = nil
 	if mustOpen(t, s, "GH") != "v" {

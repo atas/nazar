@@ -212,11 +212,6 @@ func TestPinCertificateProfiles(t *testing.T) {
 	}
 }
 
-// listFailVault fails every List.
-type listFailVault struct{ *fake.Vault }
-
-func (listFailVault) List(string) ([]string, error) { return nil, errors.New("boom") }
-
 // pubPlatform returns pub from CreateKey in place of the key's.
 type pubPlatform struct {
 	*fake.Fake
@@ -265,14 +260,14 @@ func TestPinErrorTexts(t *testing.T) {
 	add(err, "k8s: unknown access access(3)", nil)
 	_, err = s.Create("Hydra", platform.AccessWhenUnlocked)
 	add(err, "k8s: a CA of that name exists", ErrExists)
-	_, err = NewCAStore(p, listFailVault{fake.NewVault()}, nil).Create("x", platform.AccessWhenUnlocked)
+	_, err = NewCAStore(p, &fake.SpyVault{Vault: fake.NewVault(), FailList: errors.New("boom")}, nil).Create("x", platform.AccessWhenUnlocked)
 	add(err, "k8s: listing CA records: boom", nil)
 	_, err = NewCAStore(&pubPlatform{Fake: fake.New(t0), pub: []byte{4, 1, 2}}, fake.NewVault(), nil).Create("x", platform.AccessWhenUnlocked)
 	addPrefix(err, "k8s: the enclave returned an unusable public key: ")
-	p.wrongPub = true
+	p.WrongPub = true
 	_, err = s.Create("x", platform.AccessWhenUnlocked)
 	addPrefix(err, "k8s: making the CA certificate: ")
-	p.wrongPub = false
+	p.WrongPub = false
 	locked := fake.New(t0)
 	locked.SetLocked(true)
 	_, err = NewCAStore(locked, fake.NewVault(), nil).Create("x", platform.AccessWhenUnlocked)
@@ -315,13 +310,13 @@ func TestPinErrorTexts(t *testing.T) {
 		"noparse":  func(m map[string]any) { m["certDER"] = base64.StdEncoding.EncodeToString([]byte("junk")) },
 		"leaf":     func(m map[string]any) { m["certDER"] = leafCert.Raw },
 		"ed":       func(m map[string]any) { m["certDER"] = edCA },
-		"swapped":  func(m map[string]any) { m["certDER"] = record(t, v, "k8s-ca/other")["certDER"] },
+		"swapped":  func(m map[string]any) { m["certDER"] = v.Vault.Record(t, "k8s-ca/other")["certDER"] },
 	}
 	for name, edit := range broken {
-		m := record(t, v, "k8s-ca/hydra")
+		m := v.Vault.Record(t, "k8s-ca/hydra")
 		m["name"] = name
 		edit(m)
-		put(t, v, "k8s-ca/"+name, m)
+		v.Vault.PutRecord(t, "k8s-ca/"+name, m)
 	}
 	if err := v.Vault.Put("k8s-ca/junk", []byte("{")); err != nil {
 		t.Fatal(err)

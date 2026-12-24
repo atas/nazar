@@ -66,7 +66,7 @@ func TestIssueProfile(t *testing.T) {
 		if pub == nil || !pub.Equal(&key.PublicKey) || key.Curve != elliptic.P256() {
 			t.Fatal("the key is the certificate's P-256 key")
 		}
-		if len(p.signed) == 0 || !bytes.Equal(p.signed[len(p.signed)-1], cert.RawTBSCertificate) {
+		if len(p.Signed) == 0 || !bytes.Equal(p.Signed[len(p.Signed)-1], cert.RawTBSCertificate) {
 			t.Fatal("Platform.Sign must receive the TBS bytes")
 		}
 		// No O=, as for AWS: the subject is the CN alone.
@@ -168,13 +168,13 @@ func TestIssueRefusesABadSignature(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	p.wrongSig = true
+	p.WrongSig = true
 	if leaf, err := ca.Issue(p, leafFor("a", t0), t0, 0); err == nil || leaf.Cert != nil || leaf.Key != nil {
 		t.Fatal("a signature that does not verify against the CA key mints nothing")
 	}
-	p.wrongSig = false
-	if _, err := ca.Issue(p, leafFor("a", t0), t0, 42); err != nil || p.refs[len(p.refs)-1] != 42 {
-		t.Fatalf("the approval ref reaches Platform.Sign: %v %v", err, p.refs)
+	p.WrongSig = false
+	if _, err := ca.Issue(p, leafFor("a", t0), t0, 42); err != nil || p.Refs[len(p.Refs)-1] != 42 {
+		t.Fatalf("the approval ref reaches Platform.Sign: %v %v", err, p.Refs)
 	}
 	if err := p.Fake.DeleteKey(ca.Handle); err != nil {
 		t.Fatal(err)
@@ -249,7 +249,7 @@ func TestSignerSignsOnlyMessages(t *testing.T) {
 		if !ecdsa.VerifyASN1(pub, sum[:], sig) {
 			t.Fatal("the signature verifies with the CA key over SHA-256(msg)")
 		}
-		if p.refs[len(p.refs)-1] != 7 {
+		if p.Refs[len(p.Refs)-1] != 7 {
 			t.Fatal("the approval ref reaches Platform.Sign")
 		}
 	})

@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/atas/nazar/core/platform"
+	"github.com/atas/nazar/core/platform/fake"
 )
 
 // linuxSpy is the spy platform describing itself as Linux.
@@ -14,7 +15,7 @@ type linuxSpy struct{ *spyPlatform }
 
 func (linuxSpy) Traits() platform.Traits { return platform.LinuxTraits }
 
-func newLinuxStore(t *testing.T) (*Store, *spyPlatform, *spyVault) {
+func newLinuxStore(t *testing.T) (*Store, *spyPlatform, *fake.SpyVault) {
 	t.Helper()
 	_, p, v := newStore(t)
 	return NewStore(linuxSpy{p}, v, p.Now), p, v

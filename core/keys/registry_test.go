@@ -113,44 +113,10 @@ func (s *spyPlatform) Handles() [][]byte {
 	return append([][]byte(nil), s.handles...)
 }
 
-// spyVault is the in-memory vault with scriptable read/list/delete failures
-// (Put failures come from fake.Vault.FailPut).
-type spyVault struct {
-	*fake.Vault
-	FailGet    error            // every Get fails with this
-	FailGetOf  map[string]error // Get of these names (with prefix) fails; the rest work
-	FailList   error
-	FailDelete error
-}
-
-func (v *spyVault) Get(name string) ([]byte, error) {
-	if v.FailGet != nil {
-		return nil, v.FailGet
-	}
-	if err := v.FailGetOf[name]; err != nil {
-		return nil, err
-	}
-	return v.Vault.Get(name)
-}
-
-func (v *spyVault) List(prefix string) ([]string, error) {
-	if v.FailList != nil {
-		return nil, v.FailList
-	}
-	return v.Vault.List(prefix)
-}
-
-func (v *spyVault) Delete(name string) error {
-	if v.FailDelete != nil {
-		return v.FailDelete
-	}
-	return v.Vault.Delete(name)
-}
-
-func newReg(t *testing.T) (*Registry, *spyPlatform, *spyVault, string) {
+func newReg(t *testing.T) (*Registry, *spyPlatform, *fake.SpyVault, string) {
 	t.Helper()
 	f := newSpy()
-	v := &spyVault{Vault: fake.NewVault()}
+	v := fake.NewSpyVault()
 	dir := filepath.Join(t.TempDir(), "keys")
 	return NewRegistry(f, v, dir, f.Now), f, v, dir
 }
@@ -164,7 +130,7 @@ func mustCreate(t *testing.T, r *Registry, name string, auth platform.AuthPolicy
 	return info
 }
 
-func vaultNames(t *testing.T, v *spyVault) []string {
+func vaultNames(t *testing.T, v *fake.SpyVault) []string {
 	t.Helper()
 	names, err := v.Vault.List("")
 	if err != nil {
@@ -191,7 +157,7 @@ func dirEntries(t *testing.T, dir string) []string {
 
 // assertNothingLeft checks that a failed Create left no trace: no live
 // enclave key, no Vault item, no file in the key folder, nothing listed.
-func assertNothingLeft(t *testing.T, r *Registry, f *spyPlatform, v *spyVault, dir string) {
+func assertNothingLeft(t *testing.T, r *Registry, f *spyPlatform, v *fake.SpyVault, dir string) {
 	t.Helper()
 	if n := f.Live(); n != 0 {
 		t.Errorf("%d enclave key(s) leaked", n)
@@ -918,7 +884,7 @@ func TestListVaultFailureIsAnError(t *testing.T) {
 
 // vaultRecord reads and parses the stored record of a key, for tests that
 // plant modified copies of a real record.
-func vaultRecord(t *testing.T, v *spyVault, name string) record {
+func vaultRecord(t *testing.T, v *fake.SpyVault, name string) record {
 	t.Helper()
 	b, err := v.Vault.Get(VaultPrefix + name)
 	if err != nil {
