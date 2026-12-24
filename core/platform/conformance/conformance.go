@@ -440,7 +440,11 @@ func k8sCA(t *testing.T, p platform.Platform) {
 		t.Fatalf("CAStore.Delete: %v", err)
 	}
 	deleted = true
-	wantSignErr(t, p, ca.Handle, 0, platform.ErrNotFound)
+	// Written out, not wantSignErr: core/certs' scan of who hands a CA's
+	// handle to Sign must see this call.
+	if sig, err := p.Sign(ca.Handle, []byte("x"), 0); !errors.Is(err, platform.ErrNotFound) || sig != nil {
+		t.Fatalf("Sign with a deleted CA's key = %x, %v; want ErrNotFound", sig, err)
+	}
 	if _, err := store.Get(name); !errors.Is(err, k8s.ErrNotFound) {
 		t.Fatalf("Get after Delete = %v, want ErrNotFound", err)
 	}
