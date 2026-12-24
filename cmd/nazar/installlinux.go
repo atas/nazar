@@ -132,34 +132,11 @@ func (a *app) installLinux(args []string) int {
 	if opts.system {
 		return a.installSystem()
 	}
-	if a.systemctl == nil || a.euid == nil || a.executable == nil {
-		return a.errorf("install: not available in this build")
-	}
-	if a.euid() == 0 {
-		return a.errorf("install: run it as yourself, not as root; only install --system takes sudo")
-	}
-	if !filepath.IsAbs(a.home()) {
-		return a.errorf("install: $HOME must be an absolute path")
-	}
-	cli, err := a.executable()
-	if err != nil {
-		return a.errorf("install: can't tell where this nazar runs from: %v", err)
-	}
-	sys := a.system()
-	if err := a.checkMachineInstall(cli, sys); err != nil {
-		return a.fail(err)
-	}
-	links := []string{}
-	if !opts.noLinks {
-		if links, err = claimLinks(opts.binDir, isLinuxCLILink, "move it away or use --bin-dir"); err != nil {
-			return a.fail(err)
-		}
-	}
-	root := layout.Root(a.home())
-	moved, err := planOldRoot(root)
+	p, err := a.planLinuxInstall(opts)
 	if err != nil {
 		return a.fail(err)
 	}
+	links, root, moved, sys := p.links, p.root, p.moved, p.sys
 
 	// The checks are done: from here on it writes.
 	if err := a.retireOldAgent(); err != nil {
@@ -193,6 +170,58 @@ func (a *app) installLinux(args []string) int {
 		out.Warning = noGraphicalTargetWarning
 	}
 	return a.emit(out, func() { a.printLinuxInstallation(out) })
+}
+
+// linuxInstallPlan is a user's install whose checks have passed: the links
+// to make in the bin folder, ~/.nazar (root), where an old install's
+// ~/.nazar moves to ("" for none) and the system layout.
+type linuxInstallPlan struct {
+	links       []string
+	root, moved string
+	sys         layout.System
+}
+
+// planLinuxInstall checks everything the user's install needs and writes
+// nothing.
+func (a *app) planLinuxInstall(opts installFlags) (p linuxInstallPlan, err error) {
+	if a.executable == nil {
+		return p, control.NewProblem(control.CodeError, "install: not available in this build")
+	}
+	if err := a.checkUserRun("install"); err != nil {
+		return p, err
+	}
+	cli, err := a.executable()
+	if err != nil {
+		return p, control.NewProblem(control.CodeError, "install: can't tell where this nazar runs from: %v", err)
+	}
+	p.sys = a.system()
+	if err := a.checkMachineInstall(cli, p.sys); err != nil {
+		return p, err
+	}
+	p.links = []string{}
+	if !opts.noLinks {
+		if p.links, err = claimLinks(opts.binDir, isLinuxCLILink, "move it away or use --bin-dir"); err != nil {
+			return p, err
+		}
+	}
+	p.root = layout.Root(a.home())
+	p.moved, err = planOldRoot(p.root)
+	return p, err
+}
+
+// checkUserRun is what the user's install and uninstall (name) both need:
+// the seams of this build, a user who is not root, and a home.
+func (a *app) checkUserRun(name string) error {
+	if a.systemctl == nil || a.euid == nil {
+		return control.NewProblem(control.CodeError, "%s: not available in this build", name)
+	}
+	if a.euid() == 0 {
+		return control.NewProblem(control.CodeError, "%s: run it as yourself, not as root; only %s --system takes sudo", name, name)
+	}
+	if !filepath.IsAbs(a.home()) {
+		return control.NewProblem(control.CodeError, "%s: $HOME must be an absolute path", name)
+	}
+	return nil
 }
 
 // checkMachineInstall checks the machine's part of the install: the record
@@ -356,14 +385,8 @@ func (a *app) uninstallLinux(args []string) int {
 	if opts.system {
 		return a.uninstallSystem()
 	}
-	if a.systemctl == nil || a.euid == nil {
-		return a.errorf("uninstall: not available in this build")
-	}
-	if a.euid() == 0 {
-		return a.errorf("uninstall: run it as yourself, not as root; only uninstall --system takes sudo")
-	}
-	if !filepath.IsAbs(a.home()) {
-		return a.errorf("uninstall: $HOME must be an absolute path")
+	if err := a.checkUserRun("uninstall"); err != nil {
+		return a.fail(err)
 	}
 	_, statErr := os.Lstat(a.rooted(sessionUnitFile))
 	if err := a.systemctl("stop", sessionService); err != nil && statErr == nil {

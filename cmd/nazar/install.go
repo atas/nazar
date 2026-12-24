@@ -199,54 +199,80 @@ func (a *app) install(args []string) int {
 	if err != nil {
 		return a.fail(err)
 	}
-	binDir, noLinks := opts.binDir, opts.noLinks
+	p, err := a.planInstall(opts)
+	if err != nil {
+		return a.fail(err)
+	}
+	out, err := p.apply()
+	if err != nil {
+		return a.fail(err)
+	}
+	return a.emit(out, func() { a.printInstallation(out) })
+}
+
+// installPlan is a macOS install whose checks have passed: the bundle to
+// start, and the links to make in the bin folder.
+type installPlan struct {
+	a     *app
+	opts  installFlags
+	loc   appLocation
+	links []string
+}
+
+// planInstall checks everything install needs and writes nothing: the
+// bundle this CLI runs from, its path in a plist, the link slots and the
+// old LaunchAgent's plist.
+func (a *app) planInstall(opts installFlags) (installPlan, error) {
+	p := installPlan{a: a, opts: opts, links: []string{}}
 	loc, ok, err := a.ownBundle()
 	if err != nil || !ok {
-		return a.errorf("run install from the CLI inside nazar-agent.app: /path/to/nazar-agent.app/Contents/MacOS/nazar install")
+		return p, control.NewProblem(control.CodeError, "run install from the CLI inside nazar-agent.app: /path/to/nazar-agent.app/Contents/MacOS/nazar install")
 	}
 	if !plistSafe(loc.MainExe) {
-		return a.errorf("the path %q cannot be written into a LaunchAgent plist; move nazar-agent.app to a plain path", loc.MainExe)
+		return p, control.NewProblem(control.CodeError, "the path %q cannot be written into a LaunchAgent plist; move nazar-agent.app to a plain path", loc.MainExe)
 	}
-	links := []string{}
-	if !noLinks {
+	p.loc = loc
+	if !opts.noLinks {
 		ours := func(t string) bool { return t == loc.CLI || isNazarCLI(t) }
-		if links, err = claimLinks(binDir, ours, "move it away or use --bin-dir"); err != nil {
-			return a.fail(err)
+		if p.links, err = claimLinks(opts.binDir, ours, "move it away or use --bin-dir"); err != nil {
+			return p, err
 		}
 	}
-	legacy := a.plistFor(a.legacyLabel())
-	if err := checkRemovable(legacy); err != nil {
-		return a.fail(err)
-	}
+	return p, checkRemovable(a.plistFor(a.legacyLabel()))
+}
+
+// apply is the install itself: the private ~/.nazar, the old install's
+// removal, the LaunchAgent, the links, and the agent started.
+func (p installPlan) apply() (Installation, error) {
+	a, loc, binDir, noLinks := p.a, p.loc, p.opts.binDir, p.opts.noLinks
 	if err := a.ensurePrivateRoot(); err != nil {
-		return a.fail(err)
+		return Installation{}, err
 	}
 	domain := "gui/" + strconv.Itoa(a.uid())
 	mig, err := a.migrate(domain, loc.CLI, binDir, noLinks)
 	if err != nil {
-		return a.fail(err)
+		return Installation{}, err
 	}
 	plist := a.launchAgentPlist()
 	if err := a.writeLaunchAgent(plist, loc); err != nil {
-		return a.fail(err)
+		return Installation{}, err
 	}
-	for _, l := range links {
+	for _, l := range p.links {
 		if t, err := os.Readlink(l); err == nil && t != loc.CLI && mig != nil {
 			mig.Links = append(mig.Links, l) // an old install's link, replaced
 		}
 	}
-	if err := relink(binDir, links, loc.CLI); err != nil {
-		return a.fail(err)
+	if err := relink(binDir, p.links, loc.CLI); err != nil {
+		return Installation{}, err
 	}
 	if err := a.restartAgent(domain, plist); err != nil {
-		return a.errorf("LaunchAgent written to %s but not started: %v", plist, err)
+		return Installation{}, control.NewProblem(control.CodeError, "LaunchAgent written to %s but not started: %v", plist, err)
 	}
 	if mig != nil && mig.Label == "" && len(mig.Links) == 0 {
 		mig = nil
 	}
-	out := Installation{TypeMeta: control.Meta("Installation"), Label: a.launchLabel(), Plist: plist, App: loc.Bundle, Links: links, Migrated: mig,
-		PathHint: a.pathHint(binDir, noLinks)}
-	return a.emit(out, func() { a.printInstallation(out) })
+	return Installation{TypeMeta: control.Meta("Installation"), Label: a.launchLabel(), Plist: plist, App: loc.Bundle, Links: p.links, Migrated: mig,
+		PathHint: a.pathHint(binDir, noLinks)}, nil
 }
 
 // ownBundle is the agent bundle this CLI ships in. ok is false when the CLI
