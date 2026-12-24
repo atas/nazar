@@ -5,11 +5,11 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
-	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
 
+	"github.com/atas/nazar/core/boundedio"
 	"github.com/atas/nazar/core/config"
 	"github.com/atas/nazar/core/control"
 	"github.com/atas/nazar/core/hexsum"
@@ -89,7 +89,7 @@ func (a *app) configEditor() int {
 	if err := edit(tmp); err != nil {
 		return a.errorf("config edit: the editor failed, nothing was written: %v", err)
 	}
-	data, err := readCapped(tmp, control.MaxConfigFileSize)
+	data, err := readEdited(tmp)
 	if err != nil {
 		return a.errorf("config edit: nothing was written: %v", err)
 	}
@@ -107,21 +107,18 @@ func (a *app) configEditor() int {
 	return a.configCheck()
 }
 
-// readCapped reads the regular file at path, at most max bytes of it.
-func readCapped(path string, max int) ([]byte, error) {
+// readEdited reads the copy the editor left, at most a config file's size.
+func readEdited(path string) ([]byte, error) {
 	f, err := os.Open(path)
 	if err != nil {
 		return nil, err
 	}
 	defer f.Close()
-	data, err := io.ReadAll(io.LimitReader(f, int64(max)+1))
-	if err != nil {
-		return nil, err
+	data, err := boundedio.ReadAll(f, control.MaxConfigFileSize)
+	if errors.Is(err, boundedio.ErrTooLarge) {
+		return nil, fmt.Errorf("the file is larger than %d bytes", control.MaxConfigFileSize)
 	}
-	if len(data) > max {
-		return nil, fmt.Errorf("the file is larger than %d bytes", max)
-	}
-	return data, nil
+	return data, err
 }
 
 // configApply is `nazar config apply`: for a change made by hand in

@@ -13,6 +13,7 @@ import (
 
 	"golang.org/x/sys/unix"
 
+	"github.com/atas/nazar/core/boundedio"
 	"github.com/atas/nazar/core/control"
 	"github.com/atas/nazar/core/layout"
 )
@@ -164,14 +165,11 @@ func (m *migrator) readFile(dir *os.File, rel, name string) ([]byte, error) {
 	case st.Size > maxMigrateSize:
 		return nil, tooLarge
 	}
-	data, err := io.ReadAll(io.LimitReader(f, maxMigrateSize+1))
-	if err != nil {
-		return nil, err
-	}
-	if len(data) > maxMigrateSize {
+	data, err := boundedio.ReadAll(f, maxMigrateSize)
+	if errors.Is(err, boundedio.ErrTooLarge) {
 		return nil, tooLarge
 	}
-	return data, nil
+	return data, err
 }
 
 // folder copies the files of the folder sub of src whose names match re

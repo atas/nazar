@@ -17,6 +17,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/atas/nazar/core/boundedio"
 	"github.com/atas/nazar/core/certs"
 	"github.com/atas/nazar/core/config"
 	"github.com/atas/nazar/core/display"
@@ -159,15 +160,15 @@ func (c *Client) CreateSession(ctx context.Context, e *config.AWSEntry, leaf cer
 		return Session{}, fmt.Errorf("aws: can't reach %s: %s", host, plain(errText(err)))
 	}
 	defer resp.Body.Close()
-	data, err := io.ReadAll(io.LimitReader(resp.Body, maxReply+1))
+	data, err := boundedio.ReadAll(resp.Body, maxReply)
+	if errors.Is(err, boundedio.ErrTooLarge) {
+		return Session{}, errors.New("aws: the reply is larger than 64 KiB")
+	}
 	if err != nil {
 		if errors.Is(err, context.DeadlineExceeded) || errors.Is(ctx.Err(), context.DeadlineExceeded) {
 			return Session{}, fmt.Errorf("aws: %s did not answer within %s", host, c.timeout())
 		}
 		return Session{}, fmt.Errorf("aws: reading the reply of %s: %s", host, plain(errText(err)))
-	}
-	if len(data) > maxReply {
-		return Session{}, errors.New("aws: the reply is larger than 64 KiB")
 	}
 	if resp.StatusCode != http.StatusCreated {
 		return Session{}, awsError(resp, data)

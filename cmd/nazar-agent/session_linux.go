@@ -31,6 +31,7 @@ import (
 
 	"github.com/godbus/dbus/v5"
 
+	"github.com/atas/nazar/core/boundedio"
 	"github.com/atas/nazar/core/layout"
 	"github.com/atas/nazar/core/peertrust"
 	"github.com/atas/nazar/core/platform"
@@ -63,12 +64,12 @@ func readKnownHosts(home string) ([]byte, error) {
 		return nil, err
 	}
 	defer f.Close()
-	data, err := io.ReadAll(io.LimitReader(f, knownhosts.MaxFileSize+1))
+	data, err := boundedio.ReadAll(f, knownhosts.MaxFileSize)
+	if errors.Is(err, boundedio.ErrTooLarge) {
+		return nil, fmt.Errorf("known_hosts is larger than %d bytes", knownhosts.MaxFileSize)
+	}
 	if err != nil {
 		return nil, err
-	}
-	if len(data) > knownhosts.MaxFileSize {
-		return nil, fmt.Errorf("known_hosts is larger than %d bytes", knownhosts.MaxFileSize)
 	}
 	return data, nil
 }

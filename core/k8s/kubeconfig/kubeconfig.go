@@ -20,6 +20,7 @@ import (
 
 	yaml "go.yaml.in/yaml/v3"
 
+	"github.com/atas/nazar/core/boundedio"
 	"github.com/atas/nazar/core/display"
 	"github.com/atas/nazar/core/k8s"
 	"github.com/atas/nazar/core/yamlnode"
@@ -151,25 +152,14 @@ func parse(raw []byte) (*yaml.Node, error) {
 // device (/dev/tty) is refused before it is opened, so it can neither hang
 // the CLI nor take what is typed at its questions.
 func readFile(p string) ([]byte, error) {
-	if fi, err := os.Stat(p); err != nil {
-		return nil, err
-	} else if !fi.Mode().IsRegular() {
+	data, err := boundedio.ReadRegular(p, maxFile)
+	switch {
+	case errors.Is(err, boundedio.ErrNotRegular):
 		return nil, fmt.Errorf("%s is not a regular file", display.Quote(p))
-	}
-	f, err := os.Open(p)
-	if err != nil {
-		return nil, err
-	}
-	defer f.Close()
-	var b bytes.Buffer
-	n, err := b.ReadFrom(io.LimitReader(f, maxFile+1))
-	if err != nil {
-		return nil, err
-	}
-	if n > maxFile {
+	case errors.Is(err, boundedio.ErrTooLarge):
 		return nil, fmt.Errorf("%s is larger than %d bytes", display.Quote(p), maxFile)
 	}
-	return b.Bytes(), nil
+	return data, err
 }
 
 // named is one entry of a kubeconfig list (clusters, users, contexts).

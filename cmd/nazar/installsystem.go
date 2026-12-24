@@ -3,7 +3,6 @@ package main
 import (
 	"errors"
 	"fmt"
-	"io"
 	"io/fs"
 	"os"
 	"os/exec"
@@ -16,6 +15,7 @@ import (
 
 	"golang.org/x/sys/unix"
 
+	"github.com/atas/nazar/core/boundedio"
 	"github.com/atas/nazar/core/control"
 	"github.com/atas/nazar/core/hexsum"
 	"github.com/atas/nazar/core/layout"
@@ -239,14 +239,11 @@ func readProgram(path string) ([]byte, error) {
 	if fi, err := f.Stat(); err != nil || !fi.Mode().IsRegular() {
 		return nil, fmt.Errorf("%s is not a regular file", path)
 	}
-	data, err := io.ReadAll(io.LimitReader(f, maxProgramSize+1))
-	if err != nil {
-		return nil, err
-	}
-	if len(data) == 0 || len(data) > maxProgramSize {
+	data, err := boundedio.ReadAll(f, maxProgramSize)
+	if errors.Is(err, boundedio.ErrTooLarge) || err == nil && len(data) == 0 {
 		return nil, fmt.Errorf("%s is empty or larger than %d bytes", path, maxProgramSize)
 	}
-	return data, nil
+	return data, err
 }
 
 // stateUIDs are the uids that have a state folder: the numeric folders of

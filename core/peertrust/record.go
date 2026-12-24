@@ -37,6 +37,7 @@ import (
 	"syscall"
 
 	"github.com/atas/nazar/core/atomicfile"
+	"github.com/atas/nazar/core/boundedio"
 	"github.com/atas/nazar/core/hexsum"
 	"github.com/atas/nazar/core/layout"
 )
@@ -102,12 +103,12 @@ func Read(d Dir) (Record, error) {
 		return Record{}, err
 	}
 	defer f.Close()
-	data, err := io.ReadAll(io.LimitReader(f, maxRecord+1))
+	data, err := boundedio.ReadAll(f, maxRecord)
+	if errors.Is(err, boundedio.ErrTooLarge) {
+		return Record{}, fmt.Errorf("peertrust: %s is larger than %d bytes", path, maxRecord)
+	}
 	if err != nil {
 		return Record{}, fmt.Errorf("peertrust: %s: %w", path, err)
-	}
-	if len(data) > maxRecord {
-		return Record{}, fmt.Errorf("peertrust: %s is larger than %d bytes", path, maxRecord)
 	}
 	var r Record
 	if err := json.Unmarshal(data, &r); err != nil {

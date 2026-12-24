@@ -5,8 +5,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"strings"
 
+	"github.com/atas/nazar/core/boundedio"
 	"github.com/atas/nazar/core/config"
 	"github.com/atas/nazar/core/control"
 	"github.com/atas/nazar/core/display"
@@ -118,9 +120,10 @@ func (a *app) askServerCA(in *bufio.Reader, w io.Writer, set *kubeconfig.Set, cu
 		return src, def, nil
 	}
 	p := layout.Untilde(a.home(), ans)
-	data, err := readBounded(p, maxCAFile)
+	// A FIFO or a device is refused: it could hang or take the terminal's input.
+	data, err := boundedio.ReadRegular(p, maxCAFile)
 	if err != nil {
-		return nil, nil, control.NewProblem(control.CodeError, "the CA file %s: %v", display.Quote(p), err)
+		return nil, nil, control.NewProblem(control.CodeError, "the CA file %s: %v", display.Quote(p), caFileError(err))
 	}
 	fps := fingerprints(data)
 	if _, err := cluster.CAHash(data); err != nil || len(fps) == 0 {
@@ -166,4 +169,18 @@ func readAnswer(in *bufio.Reader) (string, error) {
 		return "", control.NewProblem(control.CodeUsage, "k8s ca create: the answer has a control character; nothing was made")
 	}
 	return s, nil
+}
+
+// caFileError is why the CA file could not be read, without the path the
+// message has already: a file that could not be found or opened gives the
+// system's reason alone.
+func caFileError(err error) error {
+	var pe *fs.PathError
+	switch {
+	case errors.Is(err, boundedio.ErrTooLarge):
+		return fmt.Errorf("larger than %d bytes", maxCAFile)
+	case errors.As(err, &pe) && pe.Op != "read":
+		return pe.Err
+	}
+	return err
 }

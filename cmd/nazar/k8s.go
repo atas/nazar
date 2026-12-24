@@ -1,7 +1,6 @@
 package main
 
 import (
-	"bytes"
 	"crypto/sha256"
 	"crypto/x509"
 	"encoding/pem"
@@ -406,30 +405,6 @@ func abortOnSignal(sigs <-chan os.Signal, p *kubeconfig.Pending, exit func(int))
 		}
 	}()
 	return func() { once.Do(func() { close(done) }) }
-}
-
-// readBounded reads at most max bytes of the regular file at p (never a
-// FIFO or a device, which could hang or take the terminal's input).
-func readBounded(p string, max int64) ([]byte, error) {
-	if fi, err := os.Stat(p); err != nil {
-		return nil, errors.Unwrap(err)
-	} else if !fi.Mode().IsRegular() {
-		return nil, errors.New("not a regular file")
-	}
-	f, err := os.Open(p)
-	if err != nil {
-		return nil, errors.Unwrap(err)
-	}
-	defer f.Close()
-	var b bytes.Buffer
-	n, err := b.ReadFrom(io.LimitReader(f, max+1))
-	if err != nil {
-		return nil, err
-	}
-	if n > max {
-		return nil, fmt.Errorf("larger than %d bytes", max)
-	}
-	return b.Bytes(), nil
 }
 
 // printK8sList is the human view of `nazar k8s list`.
