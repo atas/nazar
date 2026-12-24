@@ -256,9 +256,66 @@ func (d *Daemon) configEdit(args map[string]string, peer *caller.Chain, out cont
 	if err != nil {
 		return err
 	}
-	env := d.configEnv()
+	if err := d.editable(e, data, args); err != nil {
+		return err
+	}
+	newData, err := edit(data)
+	if err != nil {
+		return control.NewProblem(control.CodeError, "%v", err)
+	}
+	nw, probs, err := d.parseEdited(newData)
+	if err != nil {
+		return err
+	}
+	if err := d.chipRefusal(nw, e); err != nil {
+		return err
+	}
+	res := control.ConfigEdit{TypeMeta: control.Meta(control.KindConfigEdit), Op: op, Path: d.o.ConfigPath,
+		Hash: contentHash(newData), Problems: []control.ConfigProblem{}}
+	named := e.Name // a key by its bare name, anything else by its target
+	if !e.IsKey() {
+		named = e.Target()
+	}
+	what := fmt.Sprintf("config edit (%s %s)", op, named)
+	switch {
+	case e.IsSecret():
+		res.Secret = e.Name
+	case e.IsK8s():
+		res.Context = e.Name
+	case e.IsAWS():
+		res.AWS = e.Name
+	default:
+		res.Key = e.Name
+	}
+	// What config check says about the file as written, the new rule's
+	// own warnings included.
+	res.Problems = d.fileProblems(nw, probs)
+	if bytes.Equal(newData, data) {
+		// Nothing to write, and the file is the approved config: in force.
+		res.Applied = true
+		return out.Emit(res)
+	}
+	if err := d.refuseLoosening(newData, args["allowLoosen"] == "true", what, peer); err != nil {
+		return err
+	}
+	if err := d.writeConfig(newData); err != nil {
+		return err
+	}
+	res.Changed = true
+	if err := d.observeEdit(newData, &res, what, peer); err != nil {
+		return err
+	}
+	return out.Emit(res)
+}
+
+// editable refuses an edit of entry e unless data, config.yaml as just
+// read, may be edited now: it is valid, exactly the approved config, has
+// the entry a context's or an aws entry's edit needs, no earlier edit holds
+// the background prompt, no login prompt is claimed or open, and it is
+// what the caller read (ifHash). The caller holds reloadMu.
+func (d *Daemon) editable(e config.Entry, data []byte, args map[string]string) error {
 	if data != nil {
-		if _, probs := config.Parse(data, env); probs.HasErrors() {
+		if _, probs := config.Parse(data, d.configEnv()); probs.HasErrors() {
 			return control.NewProblem(control.CodeError, "config.yaml is invalid; fix it first (`nazar config check`)")
 		}
 	}
@@ -295,11 +352,13 @@ func (d *Daemon) configEdit(args map[string]string, peer *caller.Chain, out cont
 	if want, ok := args["ifHash"]; ok && want != contentHash(data) {
 		return control.NewProblem(control.CodeError, "config.yaml changed since it was read; read it again (`%s`)", e.ListCommand())
 	}
-	newData, err := edit(data)
-	if err != nil {
-		return control.NewProblem(control.CodeError, "%v", err)
-	}
-	nw, probs := config.Parse(newData, env)
+	return nil
+}
+
+// parseEdited parses config.yaml as an edit would write it; an invalid
+// result is refused with its errors.
+func (d *Daemon) parseEdited(newData []byte) (*config.Config, config.Problems, error) {
+	nw, probs := config.Parse(newData, d.configEnv())
 	if probs.HasErrors() {
 		p := control.NewProblem(control.CodeError, "the edited config.yaml would be invalid; nothing was changed")
 		for _, pr := range probs {
@@ -307,76 +366,61 @@ func (d *Daemon) configEdit(args map[string]string, peer *caller.Chain, out cont
 				p.Details = append(p.Details, pr.Path+": "+pr.Message)
 			}
 		}
-		return p
+		return nil, nil, p
 	}
-	// A rule the key's recorded protection cannot serve is refused
-	// here, with the fix, instead of failing at sign time (keyadvice.go says
-	// why: the chip refuses a dialog or none gate, and a remembered login
-	// lapses after minutes). Every edit that adds such a policy is refused,
-	// whether or not it loosens access now: a rule added behind one that
-	// shadows it is no loosening when added, and removing the shadowing rule
-	// later adds no unfit policy, so a loosening-only check let it through
-	// (a security review of --always-ask). One already in the approved
-	// entry (a hand edit, or a rule added before Milestone 7) never stops
-	// a tightening or a fitting rule: only a growing count is refused. Only
-	// nazar's own edits are refused; a hand edit of the file is staged and
-	// warned about as before.
-	if old := d.stager.Active(); e.IsKey() && chipUnfit(nw, e.Name) > chipUnfit(old, e.Name) {
-		key := e.Name
-		if info, err := d.keys.Get(key); err == nil && info.Auth == platform.AuthUserPresence {
-			return control.NewProblem(control.CodeError, "SSH key %s asks on every use (enforced by %s); create another key for a looser rule (nothing was changed)", strconv.QuoteToASCII(key), d.traits.Enforcer)
-		}
+	return nw, probs, nil
+}
+
+// chipRefusal refuses an edit that gives key e a rule its recorded
+// protection cannot serve, with the fix, instead of failing at sign time
+// (keyadvice.go says why: the chip refuses a dialog or none gate, and a
+// remembered login lapses after minutes). Every edit that adds such a
+// policy is refused, whether or not it loosens access now: a rule added
+// behind one that shadows it is no loosening when added, and removing the
+// shadowing rule later adds no unfit policy, so a loosening-only check let
+// it through (a security review of --always-ask). One already in the
+// approved entry (a hand edit, or a rule added before Milestone 7) never
+// stops a tightening or a fitting rule: only a growing count is refused.
+// Only nazar's own edits are refused; a hand edit of the file is staged and
+// warned about as before.
+func (d *Daemon) chipRefusal(nw *config.Config, e config.Entry) error {
+	if !e.IsKey() || chipUnfit(nw, e.Name) <= chipUnfit(d.stager.Active(), e.Name) {
+		return nil
 	}
-	res := control.ConfigEdit{TypeMeta: control.Meta(control.KindConfigEdit), Op: op, Path: d.o.ConfigPath,
-		Hash: contentHash(newData), Problems: []control.ConfigProblem{}}
-	named := e.Name // a key by its bare name, anything else by its target
-	if !e.IsKey() {
-		named = e.Target()
+	if info, err := d.keys.Get(e.Name); err == nil && info.Auth == platform.AuthUserPresence {
+		return control.NewProblem(control.CodeError, "SSH key %s asks on every use (enforced by %s); create another key for a looser rule (nothing was changed)", strconv.QuoteToASCII(e.Name), d.traits.Enforcer)
 	}
-	what := fmt.Sprintf("config edit (%s %s)", op, named)
-	switch {
-	case e.IsSecret():
-		res.Secret = e.Name
-	case e.IsK8s():
-		res.Context = e.Name
-	case e.IsAWS():
-		res.AWS = e.Name
-	default:
-		res.Key = e.Name
-	}
-	// What config check says about the file as written, the new rule's
-	// own warnings included.
-	res.Problems = d.fileProblems(nw, probs)
-	if bytes.Equal(newData, data) {
-		// Nothing to write, and the file is the approved config: in force.
-		res.Applied = true
-		return out.Emit(res)
-	}
-	// An edit that loosens access is written only when the caller said so
-	// (allowLoosen, the CLI's --allow-loosen-access, which then approves it
-	// at once): without it, the file stays the approved config and the
-	// caller is told what the change would loosen, so an agent can show a
-	// rule to the person without touching the file or the prompt. The
-	// classification is the one Observe would make of the written file:
-	// the file is the approved config with nothing pending (notApproved
-	// above), which is exactly what Preview compares against.
+	return nil
+}
+
+// refuseLoosening refuses an edit that loosens access unless the caller
+// said so (allowLoosen, the CLI's --allow-loosen-access, which then
+// approves it at once): without it, the file stays the approved config and
+// the caller is told what the change would loosen, so an agent can show a
+// rule to the person without touching the file or the prompt. The
+// classification is the one Observe would make of the written file: the
+// file is the approved config with nothing pending (notApproved), which is
+// exactly what Preview compares against.
+func (d *Daemon) refuseLoosening(newData []byte, allowLoosen bool, what string, peer *caller.Chain) error {
 	pv, err := d.stager.Preview(newData)
 	if err != nil {
 		return control.NewProblem(control.CodeError, "%v", err)
 	}
-	if pv.Diff.Loosens() && args["allowLoosen"] != "true" {
+	if pv.Diff.Loosens() && !allowLoosen {
 		p := control.NewProblem(control.CodeUsage, "%s", control.LoosensRefusal)
 		p.Details = append(p.Details, pv.Diff.PromptLines()...)
 		d.logOp("config", audit.Blocked, what+": refused: it loosens access and --allow-loosen-access was not given; nothing was changed", peer)
 		return p
 	}
-	if err := d.writeConfig(newData); err != nil {
-		return err
-	}
-	res.Changed = true
-	// Observe exactly the bytes written, never a re-read of the file: a
-	// hand edit that lands after the write is the poller's to see (and to
-	// prompt for); this edit must not stage it, or mark it seen, as its own.
+	return nil
+}
+
+// observeEdit observes the edit just written and records in res whether it
+// is staged or in force. It observes exactly the bytes written, never a
+// re-read of the file: a hand edit that lands after the write is the
+// poller's to see (and to prompt for); this edit must not stage it, or mark
+// it seen, as its own. The caller holds reloadMu.
+func (d *Daemon) observeEdit(newData []byte, res *control.ConfigEdit, what string, peer *caller.Chain) error {
 	d.mu.Lock()
 	d.lastSeen = contentHash(newData)
 	d.mu.Unlock()
@@ -401,7 +445,7 @@ func (d *Daemon) configEdit(args map[string]string, peer *caller.Chain, out cont
 		d.logOp("config", audit.Error, what+": written, but it could not be observed", peer)
 		return control.NewProblem(control.CodeError, "config.yaml was written but the edit could not be observed; run `nazar config check`")
 	}
-	return out.Emit(res)
+	return nil
 }
 
 // chipUnfit counts the policies that can apply to key which a
@@ -450,9 +494,29 @@ func (d *Daemon) notApproved(data []byte) *control.Problem {
 // design 2.1); nor does an aws entry's: the program that runs
 // credential_process receives it (aws design 6.1).
 func editFor(args map[string]string) (config.Entry, func([]byte) ([]byte, error), error) {
-	usage := func(format string, a ...any) (config.Entry, func([]byte) ([]byte, error), error) {
-		return config.Entry{}, nil, control.NewProblem(control.CodeUsage, format, a...)
+	e, err := entryArg(args)
+	if err != nil {
+		return config.Entry{}, nil, err
 	}
+	f, err := parseFields(args)
+	if err != nil {
+		return config.Entry{}, nil, err
+	}
+	edit, err := editOp(args, e, f)
+	if err != nil {
+		return config.Entry{}, nil, err
+	}
+	return e, edit, nil
+}
+
+// usageError is a usage problem as an error.
+func usageError(format string, a ...any) error {
+	return control.NewProblem(control.CodeUsage, format, a...)
+}
+
+// entryArg is the entry config.edit's args name: exactly one of key,
+// secret, context and aws, with a valid name.
+func entryArg(args map[string]string) (config.Entry, error) {
 	key, isKey := args["key"]
 	secret, isSecret := args["secret"]
 	ctx, isK8s := args["context"]
@@ -463,36 +527,44 @@ func editFor(args map[string]string) (config.Entry, func([]byte) ([]byte, error)
 			named++
 		}
 	}
-	var e config.Entry
+	_, hasTo := args["to"]
 	switch {
 	case named != 1:
-		return usage("give exactly one of key, secret, context or aws, not both or neither")
+		return config.Entry{}, usageError("give exactly one of key, secret, context or aws, not both or neither")
 	case isKey && !config.ValidKeyName(key):
-		return usage("invalid key name %q", key)
+		return config.Entry{}, usageError("invalid key name %q", key)
 	case isKey:
-		e = config.KeyEntry(key)
+		return config.KeyEntry(key), nil
 	case isSecret && !config.ValidSecretName(secret):
-		return usage("invalid secret name %q", secret)
+		return config.Entry{}, usageError("invalid secret name %q", secret)
 	case isSecret:
-		e = config.SecretEntry(secret)
+		return config.SecretEntry(secret), nil
 	case isAWS && !config.ValidAWSName(awsName):
-		return usage("invalid aws entry name %q", awsName)
+		return config.Entry{}, usageError("invalid aws entry name %q", awsName)
+	case isAWS && hasTo:
+		return config.Entry{}, usageError("aws rules take no to: the program that runs credential_process receives the credential")
 	case isAWS:
-		if _, ok := args["to"]; ok {
-			return usage("aws rules take no to: the program that runs credential_process receives the credential")
-		}
-		e = config.AWSRef(awsName)
+		return config.AWSRef(awsName), nil
 	case !config.ValidK8sContextName(ctx):
-		return usage("invalid context name %q", ctx)
-	default:
-		if _, ok := args["to"]; ok {
-			return usage("k8s rules take no to: the program that runs the plugin receives the credential")
-		}
-		e = config.K8sEntry(ctx)
+		return config.Entry{}, usageError("invalid context name %q", ctx)
+	case hasTo:
+		return config.Entry{}, usageError("k8s rules take no to: the program that runs the plugin receives the credential")
 	}
-	edit := func(fn func([]byte) ([]byte, error)) (config.Entry, func([]byte) ([]byte, error), error) {
-		return e, fn, nil
-	}
+	return config.K8sEntry(ctx), nil
+}
+
+// ruleFields are the rule fields config.edit's args carry. A nil pointer
+// and a false has mean the field was not given.
+type ruleFields struct {
+	apps, to       []string
+	hasApps, hasTo bool
+	scope          *config.Scope
+	gate           *config.Gate
+	expire         *time.Duration
+}
+
+// parseFields reads and checks the rule fields of config.edit's args.
+func parseFields(args map[string]string) (ruleFields, error) {
 	refs := func(name string) ([]string, bool, error) {
 		raw, ok := args[name]
 		if !ok {
@@ -511,40 +583,43 @@ func editFor(args map[string]string) (config.Entry, func([]byte) ([]byte, error)
 		}
 		return list, true, nil
 	}
-	apps, hasApps, err := refs("apps")
-	if err != nil {
-		return usage("%v", err)
+	var f ruleFields
+	var err error
+	if f.apps, f.hasApps, err = refs("apps"); err != nil {
+		return f, usageError("%v", err)
 	}
-	to, hasTo, err := refs("to")
-	if err != nil {
-		return usage("%v", err)
+	if f.to, f.hasTo, err = refs("to"); err != nil {
+		return f, usageError("%v", err)
 	}
-	var scope *config.Scope
 	if v, ok := args["scope"]; ok {
 		s := config.Scope(v)
 		if s != config.ScopeUse && s != config.ScopeSession && s != config.ScopeApp {
-			return usage("scope must be use, session or app, not %q", v)
+			return f, usageError("scope must be use, session or app, not %q", v)
 		}
-		scope = &s
+		f.scope = &s
 	}
-	var gate *config.Gate
 	if v, ok := args["gate"]; ok {
 		g := config.Gate(v)
 		if g != config.GateLogin && g != config.GateDialog && g != config.GateNone && g != config.GateBlock {
-			return usage("gate must be login, dialog, none or block, not %q", v)
+			return f, usageError("gate must be login, dialog, none or block, not %q", v)
 		}
-		gate = &g
+		f.gate = &g
 	}
-	var expire *time.Duration
 	if v, ok := args["expire"]; ok {
 		var d time.Duration
 		if v != "" {
 			if d, err = config.ParseDuration(v); err != nil {
-				return usage("expire: %v", err)
+				return f, usageError("expire: %v", err)
 			}
 		}
-		expire = &d
+		f.expire = &d
 	}
+	return f, nil
+}
+
+// editOp is the edit args' op makes to entry e with the fields f, to run
+// on config.yaml's bytes.
+func editOp(args map[string]string, e config.Entry, f ruleFields) (func([]byte) ([]byte, error), error) {
 	index := func(name string, zeroOK bool) (int, error) {
 		v, ok := args[name]
 		if !ok && zeroOK {
@@ -552,63 +627,64 @@ func editFor(args map[string]string) (config.Entry, func([]byte) ([]byte, error)
 		}
 		n, err := strconv.Atoi(v)
 		if err != nil || n < 1 {
-			return 0, fmt.Errorf("%s must be a rule number from 1", name)
+			return 0, usageError("%s must be a rule number from 1", name)
 		}
 		return n, nil
 	}
 	switch args["op"] {
 	case control.EditRuleAdd:
-		if !hasApps || len(apps) == 0 || gate == nil {
-			return usage("rule.add needs apps and gate")
+		if !f.hasApps || len(f.apps) == 0 || f.gate == nil {
+			return nil, usageError("rule.add needs apps and gate")
 		}
 		at, err := index("at", true)
 		if err != nil {
-			return usage("%v", err)
+			return nil, err
 		}
-		spec := config.RuleSpec{Apps: apps, To: to, Gate: *gate}
-		if scope != nil {
-			spec.Scope = *scope
+		spec := config.RuleSpec{Apps: f.apps, To: f.to, Gate: *f.gate}
+		if f.scope != nil {
+			spec.Scope = *f.scope
 		}
-		if expire != nil {
-			spec.Expire = *expire
+		if f.expire != nil {
+			spec.Expire = *f.expire
 		}
-		return edit(func(b []byte) ([]byte, error) { return config.AddRule(b, e, spec, at) })
+		return func(b []byte) ([]byte, error) { return config.AddRule(b, e, spec, at) }, nil
 	case control.EditRuleSet:
 		i, err := index("index", false)
 		if err != nil {
-			return usage("%v", err)
+			return nil, err
 		}
-		if hasApps && len(apps) == 0 {
-			return usage("a rule needs at least one apps matcher")
+		if f.hasApps && len(f.apps) == 0 {
+			return nil, usageError("a rule needs at least one apps matcher")
 		}
-		p := config.RulePatch{Scope: scope, Gate: gate, Expire: expire}
-		if hasApps {
-			p.Apps = apps
+		p := config.RulePatch{Scope: f.scope, Gate: f.gate, Expire: f.expire}
+		if f.hasApps {
+			p.Apps = f.apps
 		}
-		if hasTo {
+		if f.hasTo {
+			to := f.to
 			if to == nil {
 				to = []string{}
 			}
 			p.To = &to
 		}
-		return edit(func(b []byte) ([]byte, error) { return config.SetRule(b, e, i, p) })
+		return func(b []byte) ([]byte, error) { return config.SetRule(b, e, i, p) }, nil
 	case control.EditRuleRemove:
 		i, err := index("index", false)
 		if err != nil {
-			return usage("%v", err)
+			return nil, err
 		}
-		return edit(func(b []byte) ([]byte, error) { return config.RemoveRule(b, e, i) })
+		return func(b []byte) ([]byte, error) { return config.RemoveRule(b, e, i) }, nil
 	case control.EditKeySet:
 		if !e.IsKey() {
-			return usage("key.set is for SSH keys; a %s's own gate stays what config.yaml says", e.Noun())
+			return nil, usageError("key.set is for SSH keys; a %s's own gate stays what config.yaml says", e.Noun())
 		}
-		if hasApps || hasTo {
-			return usage("key.set changes scope, gate and expire only")
+		if f.hasApps || f.hasTo {
+			return nil, usageError("key.set changes scope, gate and expire only")
 		}
-		p := config.PolicyPatch{Scope: scope, Gate: gate, Expire: expire}
-		return edit(func(b []byte) ([]byte, error) { return config.SetKeyPolicy(b, key, p) })
+		p := config.PolicyPatch{Scope: f.scope, Gate: f.gate, Expire: f.expire}
+		return func(b []byte) ([]byte, error) { return config.SetKeyPolicy(b, e.Name, p) }, nil
 	}
-	return usage("unknown edit %q (rule.add, rule.set, rule.remove, key.set)", args["op"])
+	return nil, usageError("unknown edit %q (rule.add, rule.set, rule.remove, key.set)", args["op"])
 }
 
 // keyUses remembers, per key, the last request the agent signed for
