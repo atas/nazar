@@ -2,6 +2,7 @@ package certs
 
 import (
 	"bytes"
+	"crypto/ecdsa"
 	"crypto/sha256"
 	"crypto/x509"
 	"encoding/hex"
@@ -108,8 +109,12 @@ func TestStoreCreateGetDelete(t *testing.T) {
 			t.Fatalf("CA profile: %+v", c)
 		}
 		ski := sha256.Sum256(ca.PublicKey)
-		if !bytes.Equal(c.SubjectKeyId, ski[:20]) || len(c.AuthorityKeyId) != 0 || c.SerialNumber.BitLen() != 127 {
-			t.Fatalf("SKI %x, AKI %x, serial %d bits", c.SubjectKeyId, c.AuthorityKeyId, c.SerialNumber.BitLen())
+		if !bytes.Equal(c.SubjectKeyId, ski[:20]) || len(c.AuthorityKeyId) != 0 || c.SerialNumber.Sign() <= 0 || c.SerialNumber.BitLen() != 127 {
+			t.Fatalf("SKI %x, AKI %x, serial %v (%d bits)", c.SubjectKeyId, c.AuthorityKeyId, c.SerialNumber, c.SerialNumber.BitLen())
+		}
+		pub, ok := c.PublicKey.(*ecdsa.PublicKey)
+		if raw, _ := pub.Bytes(); !ok || !bytes.Equal(raw, ca.PublicKey) {
+			t.Fatal("the certificate's key is the enclave key")
 		}
 		if !c.NotBefore.Equal(t0.Add(-time.Minute)) || !c.NotAfter.Equal(t0.AddDate(10, 0, 0)) {
 			t.Fatalf("validity %v – %v", c.NotBefore, c.NotAfter)
@@ -163,6 +168,9 @@ func TestStoreCreateRollsBack(t *testing.T) {
 		if _, err := s.Create("hydra", platform.AccessWhenUnlocked); err == nil {
 			t.Fatal("a failed vault write must fail the create")
 		}
+		if len(p.Deleted) != 1 {
+			t.Fatalf("the new key must be deleted: %d deletes", len(p.Deleted))
+		}
 		v.FailPut = nil
 		p.WrongPub = true
 		_, err := s.Create("hydra", platform.AccessWhenUnlocked)
@@ -184,6 +192,9 @@ func TestStoreCreateRollsBack(t *testing.T) {
 		p.SetLocked(false)
 		if _, err := s.Create("hydra", platform.Access(3)); err == nil || err.Error() != k.tag+": unknown access access(3)" {
 			t.Fatalf("unknown access: %v", err)
+		}
+		if _, err := v.Get(k.prefix + "hydra"); !errors.Is(err, platform.ErrNotFound) || len(p.Deleted) != 2 {
+			t.Fatalf("a refused access left a record or made a key: %v, %d deletes", err, len(p.Deleted))
 		}
 		if _, err := s.Create("hydra", platform.AccessWhenUnlocked); err != nil {
 			t.Fatalf("the name stays free: %v", err)
@@ -254,6 +265,9 @@ func TestStoreBrokenAndUnreadableRecords(t *testing.T) {
 			default:
 				states[i.Name] = "ok"
 			}
+			if strings.Contains(i.Problem, "PRIVATE") {
+				t.Fatal("problem text")
+			}
 			if i.Name == "a:b" && i.Problem != "not a CA nazar made: its name is not "+k.article()+" "+k.noun+" name" {
 				t.Errorf("foreign item: %q", i.Problem)
 			}
@@ -278,6 +292,9 @@ func TestStoreBrokenAndUnreadableRecords(t *testing.T) {
 		// The copy shares hydra's handle: its delete keeps hydra's key.
 		if err := s.Delete("copy"); err != nil {
 			t.Fatal(err)
+		}
+		if _, err := s.Get("hydra"); err != nil {
+			t.Fatalf("hydra must survive the copy's delete: %v", err)
 		}
 		if _, err := hydra.Issue(p, leafFor("x", t0), t0, 0); err != nil {
 			t.Fatalf("hydra's key must still sign: %v", err)
@@ -337,12 +354,19 @@ func TestStoreKeepsAccess(t *testing.T) {
 	})
 }
 
+// Security review: two creates of one name (or, where the kind's names
+// allow it, of two names equal ignoring case) at once make one CA; the
+// other is refused.
 func TestStoreCreateIsSerialised(t *testing.T) {
 	kinds(t, func(t *testing.T, k *Kind) {
 		s, _, v := newStore(t, k)
 		var wg sync.WaitGroup
 		errs := make([]error, 2)
-		for i, n := range []string{"hydra", "hydra"} {
+		second := "hydra"
+		if k.valid("HYDRA") {
+			second = "HYDRA"
+		}
+		for i, n := range []string{"hydra", second} {
 			wg.Add(1)
 			go func() {
 				defer wg.Done()
@@ -361,6 +385,39 @@ func TestStoreCreateIsSerialised(t *testing.T) {
 		}
 		if names, _ := v.List(""); ok != 1 || len(names) != 1 {
 			t.Fatalf("one CA: %d made, %v", ok, names)
+		}
+	})
+}
+
+// Spec review: an item under the prefix whose name the kind can't make is
+// listed as broken (main spec 9: listed, never used), in name order, and
+// never read.
+func TestStoreListsForeignItems(t *testing.T) {
+	kinds(t, func(t *testing.T, k *Kind) {
+		s, _, v := newStore(t, k)
+		if _, err := s.Create("zeta", platform.AccessWhenUnlocked); err != nil {
+			t.Fatal(err)
+		}
+		_ = v.Vault.Put(k.prefix+"a:b", []byte("{}"))
+		if _, err := s.Create("alpha", platform.AccessWhenUnlocked); err != nil {
+			t.Fatal(err)
+		}
+		list, err := s.List()
+		if err != nil {
+			t.Fatal(err)
+		}
+		var names []string
+		for _, i := range list {
+			names = append(names, i.Name)
+			if i.Name == "a:b" && !i.Broken {
+				t.Fatal("a foreign item is broken")
+			}
+		}
+		if strings.Join(names, ",") != "a:b,alpha,zeta" {
+			t.Fatalf("listed in order, foreign items included: %v", names)
+		}
+		if _, err := s.Get("a:b"); !errors.Is(err, k.ErrInvalidName()) {
+			t.Fatalf("Get of a foreign name: %v", err)
 		}
 	})
 }

@@ -51,16 +51,20 @@ func TestIssueProfile(t *testing.T) {
 			!slices.Equal(cert.ExtKeyUsage, []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth}) || len(cert.UnknownExtKeyUsage) != 0 {
 			t.Fatalf("usages: CA=%v ku=%v eku=%v", cert.IsCA, cert.KeyUsage, cert.ExtKeyUsage)
 		}
-		if len(cert.DNSNames)+len(cert.IPAddresses)+len(cert.URIs)+len(cert.EmailAddresses) != 0 || len(cert.SubjectKeyId) != 0 {
-			t.Fatal("no names, no key id of its own")
+		if len(cert.DNSNames)+len(cert.IPAddresses)+len(cert.URIs)+len(cert.EmailAddresses) != 0 || len(cert.SubjectKeyId) != 0 ||
+			len(cert.CRLDistributionPoints) != 0 || len(cert.OCSPServer) != 0 {
+			t.Fatal("no names, no key id of its own, no CRL or OCSP")
 		}
-		if cert.SerialNumber.BitLen() != 127 || cert.SignatureAlgorithm != x509.ECDSAWithSHA256 || cert.CheckSignatureFrom(ca.Cert) != nil {
+		if cert.SerialNumber.Sign() <= 0 || cert.SerialNumber.BitLen() != 127 || cert.SignatureAlgorithm != x509.ECDSAWithSHA256 || cert.CheckSignatureFrom(ca.Cert) != nil {
 			t.Fatal("a 127-bit serial, signed by the CA with ecdsa-with-SHA256")
 		}
 		roots := x509.NewCertPool()
 		roots.AddCert(ca.Cert)
 		if _, err := cert.Verify(x509.VerifyOptions{Roots: roots, CurrentTime: now, KeyUsages: []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth}}); err != nil {
 			t.Fatalf("a client chain to the CA: %v", err)
+		}
+		if _, err := cert.Verify(x509.VerifyOptions{Roots: roots, CurrentTime: now, KeyUsages: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}}); err == nil {
+			t.Fatal("not a server certificate")
 		}
 		pub, _ := cert.PublicKey.(*ecdsa.PublicKey)
 		if pub == nil || !pub.Equal(&key.PublicKey) || key.Curve != elliptic.P256() {

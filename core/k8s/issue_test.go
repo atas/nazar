@@ -8,7 +8,6 @@ import (
 	"errors"
 	"slices"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
@@ -19,7 +18,10 @@ import (
 
 // K8s design 6.1: a client certificate for a throwaway key, signed
 // through the platform on the context's CA key, with the client profile and
-// nothing more, ending at ttl_cert (or the CA's end, if sooner).
+// nothing more, ending at ttl_cert (or the CA's end, if sooner). The leaf's
+// profile and checks are tested in core/certs, and pinned field by field in
+// pin_test.go; here is what Issue adds: the identity, ttl_cert's range and
+// the PEM.
 
 func identity(user string, groups ...string) config.K8sIdentity {
 	return config.K8sIdentity{User: user, Groups: groups}
@@ -44,71 +46,6 @@ func parseCred(t *testing.T, c Credential) (*x509.Certificate, *ecdsa.PrivateKey
 		t.Fatal(err)
 	}
 	return cert, key
-}
-
-func TestIssueProfile(t *testing.T) {
-	s, p, _ := newStore(t)
-	ca, err := s.Create("hydra", platform.AccessWhenUnlocked)
-	if err != nil {
-		t.Fatal(err)
-	}
-	now := t0.Add(90 * time.Minute)
-	c, err := Issue(ca, p, identity("admin", "system:masters", "devs"), 15*time.Minute, now, 0)
-	if err != nil {
-		t.Fatal(err)
-	}
-	cert, key := parseCred(t, c)
-	// Go writes every O= in one multi-valued RDN, a DER SET, so their order
-	// is the encoding's; Kubernetes reads them as a set of groups.
-	orgs := slices.Sorted(slices.Values(cert.Subject.Organization))
-	if cert.Subject.CommonName != "admin" || !slices.Equal(orgs, []string{"devs", "system:masters"}) ||
-		len(cert.Subject.OrganizationalUnit) != 0 || len(cert.Subject.Country) != 0 {
-		t.Fatalf("subject %v", cert.Subject)
-	}
-	if !bytes.Equal(cert.RawIssuer, ca.Cert.RawSubject) || !bytes.Equal(cert.AuthorityKeyId, ca.Cert.SubjectKeyId) {
-		t.Fatal("issuer and authority key id are the CA's")
-	}
-	if !cert.NotBefore.Equal(now.Add(-time.Minute)) || !cert.NotAfter.Equal(now.Add(15*time.Minute)) || !c.NotAfter.Equal(cert.NotAfter) {
-		t.Fatalf("validity %v – %v (NotAfter %v)", cert.NotBefore, cert.NotAfter, c.NotAfter)
-	}
-	if cert.IsCA || !cert.BasicConstraintsValid || cert.KeyUsage != x509.KeyUsageDigitalSignature ||
-		!slices.Equal(cert.ExtKeyUsage, []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth}) || len(cert.UnknownExtKeyUsage) != 0 {
-		t.Fatalf("usages: CA=%v ku=%v eku=%v", cert.IsCA, cert.KeyUsage, cert.ExtKeyUsage)
-	}
-	if len(cert.DNSNames)+len(cert.IPAddresses)+len(cert.URIs)+len(cert.EmailAddresses) != 0 || len(cert.CRLDistributionPoints) != 0 || len(cert.OCSPServer) != 0 {
-		t.Fatal("no names, no CRL or OCSP")
-	}
-	if cert.SerialNumber.Sign() <= 0 || cert.SerialNumber.BitLen() < 100 {
-		t.Fatalf("serial %v", cert.SerialNumber)
-	}
-	if cert.SignatureAlgorithm != x509.ECDSAWithSHA256 || cert.CheckSignatureFrom(ca.Cert) != nil {
-		t.Fatal("signed by the CA with ecdsa-with-SHA256")
-	}
-	roots := x509.NewCertPool()
-	roots.AddCert(ca.Cert)
-	if _, err := cert.Verify(x509.VerifyOptions{Roots: roots, CurrentTime: now, KeyUsages: []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth}}); err != nil {
-		t.Fatalf("a client chain to the CA: %v", err)
-	}
-	if _, err := cert.Verify(x509.VerifyOptions{Roots: roots, CurrentTime: now, KeyUsages: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}}); err == nil {
-		t.Fatal("not a server certificate")
-	}
-	pub, _ := cert.PublicKey.(*ecdsa.PublicKey)
-	if pub == nil || !pub.Equal(&key.PublicKey) || key.Curve.Params().Name != "P-256" {
-		t.Fatal("the key is the certificate's P-256 key")
-	}
-	// The platform signed the TBS itself (SHA-256 inside), with the CA key.
-	if len(p.Signed) == 0 || !bytes.Equal(p.Signed[len(p.Signed)-1], cert.RawTBSCertificate) {
-		t.Fatal("Platform.Sign must receive the TBS bytes")
-	}
-	// A second issue: a fresh key and serial.
-	c2, err := Issue(ca, p, identity("admin"), 15*time.Minute, now, 0)
-	if err != nil {
-		t.Fatal(err)
-	}
-	cert2, key2 := parseCred(t, c2)
-	if key2.Equal(key) || cert2.SerialNumber.Cmp(cert.SerialNumber) == 0 || len(cert2.Subject.Organization) != 0 {
-		t.Fatal("every issue has its own key and serial")
-	}
 }
 
 func TestIssueLifetime(t *testing.T) {
@@ -142,28 +79,6 @@ func TestIssueLifetime(t *testing.T) {
 	}
 }
 
-func TestIssueStopsAtTheCAEnd(t *testing.T) {
-	s, p, _ := newStore(t)
-	ca, err := s.Create("hydra", platform.AccessWhenUnlocked)
-	if err != nil {
-		t.Fatal(err)
-	}
-	near := ca.Cert.NotAfter.Add(-5 * time.Minute)
-	c, err := Issue(ca, p, identity("a"), 15*time.Minute, near, 0)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if cert, _ := parseCred(t, c); !cert.NotAfter.Equal(ca.Cert.NotAfter) {
-		t.Fatalf("a certificate never outlives its CA: %v vs %v", cert.NotAfter, ca.Cert.NotAfter)
-	}
-	if _, err := Issue(ca, p, identity("a"), 15*time.Minute, ca.Cert.NotAfter.Add(time.Second), 0); err == nil {
-		t.Fatal("an expired CA must not issue")
-	}
-	if _, err := Issue(ca, p, identity("a"), 15*time.Minute, ca.Cert.NotBefore.Add(-time.Hour), 0); err == nil {
-		t.Fatal("a CA not yet valid must not issue")
-	}
-}
-
 func TestIssueRefusesBadIdentities(t *testing.T) {
 	s, p, _ := newStore(t)
 	ca, err := s.Create("hydra", platform.AccessWhenUnlocked)
@@ -174,40 +89,6 @@ func TestIssueRefusesBadIdentities(t *testing.T) {
 		if _, err := Issue(ca, p, id, 15*time.Minute, t0, 0); err == nil {
 			t.Errorf("%+v must be refused", id)
 		}
-	}
-}
-
-func TestIssuePassesTheApprovalRef(t *testing.T) {
-	s, p, _ := newStore(t)
-	ca, err := s.Create("hydra", platform.AccessWhenUnlocked)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := Issue(ca, p, identity("a"), 15*time.Minute, t0, platform.ApprovalRef(42)); err != nil {
-		t.Fatal(err)
-	}
-	if p.Refs[len(p.Refs)-1] != 42 {
-		t.Fatalf("refs %v", p.Refs)
-	}
-}
-
-func TestIssueRefusesABadSignature(t *testing.T) {
-	s, p, _ := newStore(t)
-	ca, err := s.Create("hydra", platform.AccessWhenUnlocked)
-	if err != nil {
-		t.Fatal(err)
-	}
-	p.WrongSig = true
-	if c, err := Issue(ca, p, identity("a"), 15*time.Minute, t0, 0); err == nil || c.CertPEM != nil || c.KeyPEM != nil {
-		t.Fatal("a signature that does not verify against the CA key mints nothing")
-	}
-	// An enclave error is returned as it is.
-	p.WrongSig = false
-	if err := p.Fake.DeleteKey(ca.Handle); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := Issue(ca, p, identity("a"), 15*time.Minute, t0, 0); !errors.Is(err, platform.ErrNotFound) {
-		t.Fatalf("a dead CA key: %v", err)
 	}
 }
 
@@ -223,9 +104,14 @@ func TestCACertProvider(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	cert, _ := parseCred(t, c)
-	if cert.Subject.CommonName != "admin" || !cert.NotAfter.Equal(t0.Add(20*time.Minute)) || cert.CheckSignatureFrom(ca.Cert) != nil || p.Refs[len(p.Refs)-1] != 9 {
-		t.Fatalf("%v %v", cert.Subject, cert.NotAfter)
+	cert, key := parseCred(t, c)
+	if cert.Subject.CommonName != "admin" || !slices.Equal(cert.Subject.Organization, []string{"system:masters"}) ||
+		!cert.NotBefore.Equal(t0.Add(-time.Minute)) || !cert.NotAfter.Equal(t0.Add(20*time.Minute)) || !c.NotAfter.Equal(cert.NotAfter) ||
+		cert.CheckSignatureFrom(ca.Cert) != nil || p.Refs[len(p.Refs)-1] != 9 {
+		t.Fatalf("%v %v – %v (NotAfter %v)", cert.Subject, cert.NotBefore, cert.NotAfter, c.NotAfter)
+	}
+	if pub, _ := cert.PublicKey.(*ecdsa.PublicKey); pub == nil || !pub.Equal(&key.PublicKey) {
+		t.Fatal("KeyPEM is the certificate's key")
 	}
 	ctx.Name = "nope"
 	if _, err := IssueCACert(s, p, IssueInput{Context: ctx, Now: t0}); !errors.Is(err, ErrNotFound) {
@@ -234,67 +120,6 @@ func TestCACertProvider(t *testing.T) {
 	ctx.Name, ctx.Credential = "hydra", "stored"
 	if _, err := IssueCACert(s, p, IssueInput{Context: ctx, Now: t0}); err == nil {
 		t.Fatal("another kind's context must be refused")
-	}
-}
-
-// Security review: two creates of one name (or of two names
-// equal ignoring case) at once make one CA; the other is refused and its
-// key deleted.
-func TestCAStoreCreateIsSerialised(t *testing.T) {
-	s, p, v := newStore(t)
-	var wg sync.WaitGroup
-	errs := make([]error, 2)
-	for i, n := range []string{"hydra", "HYDRA"} {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			_, errs[i] = s.Create(n, platform.AccessWhenUnlocked)
-		}()
-	}
-	wg.Wait()
-	ok := 0
-	for _, err := range errs {
-		switch {
-		case err == nil:
-			ok++
-		case !errors.Is(err, ErrExists):
-			t.Fatal(err)
-		}
-	}
-	names, _ := v.List(VaultPrefix)
-	if ok != 1 || len(names) != 1 {
-		t.Fatalf("one CA: %d made, %v", ok, names)
-	}
-	_ = p
-}
-
-// Spec review: an item under k8s-ca/ whose name nazar can't make
-// is listed as broken (main spec 9: listed, never used), in name order.
-func TestCAStoreListsForeignItems(t *testing.T) {
-	s, _, v := newStore(t)
-	if _, err := s.Create("zeta", platform.AccessWhenUnlocked); err != nil {
-		t.Fatal(err)
-	}
-	_ = v.Vault.Put("k8s-ca/a:b", []byte("{}"))
-	if _, err := s.Create("alpha", platform.AccessWhenUnlocked); err != nil {
-		t.Fatal(err)
-	}
-	list, err := s.List()
-	if err != nil {
-		t.Fatal(err)
-	}
-	var names []string
-	for _, i := range list {
-		names = append(names, i.Name)
-		if i.Name == "a:b" && !i.Broken {
-			t.Fatal("a foreign item is broken")
-		}
-	}
-	if strings.Join(names, ",") != "a:b,alpha,zeta" {
-		t.Fatalf("listed in order, foreign items included: %v", names)
-	}
-	if _, err := s.Get("a:b"); !errors.Is(err, ErrInvalidName) {
-		t.Fatalf("Get of a foreign name: %v", err)
 	}
 }
 
