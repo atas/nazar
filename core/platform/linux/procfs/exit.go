@@ -4,6 +4,7 @@ package procfs
 
 import (
 	"os"
+	"syscall"
 	"time"
 
 	"github.com/atas/nazar/core/platform"
@@ -48,29 +49,54 @@ func (p *Procs) alive(ref platform.ProcessRef) bool {
 	return err == nil
 }
 
-// watchPidfd hands the pidfd to the runtime's poller and runs fn on its
-// goroutine when the process exits. It reports false, with the fd closed,
-// when the poller can't take the fd; the caller polls then.
-func (p *Procs) watchPidfd(fd int, ref platform.ProcessRef, fn func()) bool {
-	if unix.SetNonblock(fd, true) != nil {
+// PidfdWait waits for a process to exit: its pidfd, which turns readable
+// when it exits, in the hands of the runtime's poller (no polling).
+type PidfdWait struct {
+	f  *os.File
+	rc syscall.RawConn
+}
+
+// NewPidfdWait takes the pidfd fd, and closes it when the poller can't
+// take it.
+func NewPidfdWait(fd int) (*PidfdWait, error) {
+	if err := unix.SetNonblock(fd, true); err != nil {
 		unix.Close(fd)
-		return false
+		return nil, err
 	}
 	f := os.NewFile(uintptr(fd), "pidfd")
 	rc, err := f.SyscallConn()
 	if err != nil {
 		f.Close()
+		return nil, err
+	}
+	return &PidfdWait{f: f, rc: rc}, nil
+}
+
+// Wait returns nil once the process has exited, and an error when the
+// poller can't wait on the pidfd or Close ended the wait.
+func (w *PidfdWait) Wait() error {
+	// The first call asks the poller to wait; the next one is the exit.
+	woken := false
+	return w.rc.Read(func(uintptr) bool {
+		defer func() { woken = true }()
+		return woken
+	})
+}
+
+// Close closes the pidfd; a Wait in progress returns an error.
+func (w *PidfdWait) Close() { w.f.Close() }
+
+// watchPidfd waits on the pidfd and runs fn on the wait's goroutine when
+// the process exits. It reports false, with the fd closed, when the poller
+// can't take the fd; the caller polls then.
+func (p *Procs) watchPidfd(fd int, ref platform.ProcessRef, fn func()) bool {
+	w, err := NewPidfdWait(fd)
+	if err != nil {
 		return false
 	}
 	go func() {
-		defer f.Close()
-		// The first call asks the poller to wait; the next one is the exit.
-		woken := false
-		err := rc.Read(func(uintptr) bool {
-			defer func() { woken = true }()
-			return woken
-		})
-		if err != nil { // the poller can't wait on it
+		defer w.Close()
+		if w.Wait() != nil { // the poller can't wait on it
 			p.poll(ref, fn)
 			return
 		}

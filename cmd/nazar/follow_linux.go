@@ -8,6 +8,8 @@ import (
 	"time"
 
 	"golang.org/x/sys/unix"
+
+	"github.com/atas/nazar/core/platform/linux/procfs"
 )
 
 // watchParent calls gone when the parent the CLI had at start exits: a
@@ -32,30 +34,17 @@ func watchParent(ctx context.Context, gone func()) {
 		gone()
 		return
 	}
-	if err == nil && unix.SetNonblock(fd, true) != nil {
-		unix.Close(fd)
-		err = unix.EINVAL
+	var w *procfs.PidfdWait
+	if err == nil {
+		w, err = procfs.NewPidfdWait(fd)
 	}
 	if err != nil {
 		go pollParent(ctx, ppid, gone)
 		return
 	}
-	f := os.NewFile(uintptr(fd), "parent pidfd")
-	rc, err := f.SyscallConn()
-	if err != nil {
-		f.Close()
-		go pollParent(ctx, ppid, gone)
-		return
-	}
-	context.AfterFunc(ctx, func() { f.Close() })
+	context.AfterFunc(ctx, w.Close)
 	go func() {
-		// The first call asks the poller to wait; the next one is the exit.
-		woken := false
-		err := rc.Read(func(uintptr) bool {
-			defer func() { woken = true }()
-			return woken
-		})
-		switch {
+		switch err := w.Wait(); {
 		case err == nil:
 			gone()
 		case ctx.Err() == nil: // the poller can't wait on it
