@@ -54,7 +54,7 @@ func (d *Daemon) usableCA(k *caKind, name, makes string, peer *caller.Chain) err
 		return control.NewProblem(control.CodeRefused, "refused: %s has no CA; %s makes one", name, makes)
 	case err != nil:
 		d.logOp(target, audit.Error, k.credOp+": the "+k.noun+"'s CA is unusable: "+err.Error(), peer)
-		return control.NewProblem(control.CodeError, "the CA of %s can't be used by this nazar-agent; fix: %s", name, d.vault.caFix(k, name, errors.Is(err, k.errBroken)))
+		return control.NewProblem(control.CodeError, "the CA of %s can't be used by this nazar-agent; fix: %s", name, d.vault.fix(&k.item, name, errors.Is(err, k.errBroken)))
 	}
 	return nil
 }

@@ -40,7 +40,7 @@ func (d *Daemon) keyAdvice(c *config.Config) []control.ConfigProblem {
 		if k.Broken {
 			continue
 		}
-		msg := presenceAdviceOn(d.traits, c, k.Name, k.Auth)
+		msg := presenceAdvice(d.traits, c, k.Name, k.Auth)
 		if msg == "" {
 			continue
 		}
@@ -75,14 +75,9 @@ func gateSources(c *config.Config, name string) []gateSource {
 }
 
 // presenceAdvice is the advice for key name created with auth under c, or
-// "", worded for macOS. The name is quoted ASCII-only like every
-// config-derived value shown.
-func presenceAdvice(c *config.Config, name string, auth platform.AuthPolicy) string {
-	return presenceAdviceOn(platform.MacTraits, c, name, auth)
-}
-
-// presenceAdviceOn is presenceAdvice worded for a platform with traits tr.
-func presenceAdviceOn(tr platform.Traits, c *config.Config, name string, auth platform.AuthPolicy) string {
+// "", worded for a platform with traits tr. The name is quoted ASCII-only
+// like every config-derived value shown.
+func presenceAdvice(tr platform.Traits, c *config.Config, name string, auth platform.AuthPolicy) string {
 	// byNazar: nazar, not a chip, asks for a user-presence key (Linux,
 	// THREAT-MODEL 7.3). Its approval of such a key lasts as long
 	// as nazar remembers it, and nothing below nazar holds a compromised

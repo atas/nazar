@@ -142,7 +142,7 @@ func (d *Daemon) sshKeyRules(name string, out control.Emitter) error {
 func (d *Daemon) keyWarnings(k keys.Info, c *config.Config) []string {
 	w := []string{}
 	if !k.Broken {
-		if msg := presenceAdviceOn(d.traits, c, k.Name, k.Auth); msg != "" {
+		if msg := presenceAdvice(d.traits, c, k.Name, k.Auth); msg != "" {
 			w = append(w, msg)
 		}
 	}

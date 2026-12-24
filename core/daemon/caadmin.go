@@ -45,8 +45,6 @@ type caKind struct {
 	title   string // on the prompts: "Kubernetes context", "AWS entry"
 	// Message fragments that differ.
 	finish  string // after "run this again with --only-when-unlocked"
-	fixAlso string // what forget deletes with a broken record
-	fixThen string // what must follow a new CA
 	outlive string // what a destroyed CA leaves valid
 	noCA    string // what a missing CA means
 	credOp  string // the audit operation of a credential request
@@ -54,21 +52,25 @@ type caKind struct {
 }
 
 var k8sKind = &caKind{
-	item: itemKind{prefix: k8s.VaultPrefix, noun: "CA", valid: config.ValidK8sContextName, checkRest: k8sCACheckRest,
+	item: itemKind{prefix: k8s.VaultPrefix, noun: "CA", valid: config.ValidK8sContextName, quote: strconv.QuoteToASCII,
+		logAs: "k8s", list: func(d *Daemon) ([]vaultItem, error) { return caItems(d.k8sCA.List()) }, ownReason: true,
+		checkRest: k8sCACheckRest,
 		// ca create refuses a context set up already, so forget comes first; it
 		// also drops the context's rules, which the user adds again.
 		steps: func(name string) string {
 			return fmt.Sprintf(", then nazar k8s forget %s (it removes the context's config entry, its rules and nazar's kubeconfig entries), then nazar k8s ca create %s, then add its certificate to the cluster's client CA bundle (nazar k8s ca show %s --microk8s), then add the context's rules again", name, name, name)
 		},
+		brokenFix: func(name string) string {
+			return fmt.Sprintf("nazar k8s forget %s deletes it (and the context's config entry), then nazar k8s ca create %s; the cluster must then trust the new CA", name, name)
+		},
 		effect: func(name string) string { return "kubectl gets no credential for context " + name },
-		quote:  strconv.QuoteToASCII,
 	},
 	cli: "k8s", store: func(d *Daemon) *certs.Store { return d.k8sCA },
 	errNotFound: k8s.ErrNotFound, errBroken: k8s.ErrBroken, errUnreadable: k8s.ErrUnreadable,
 	objKind: control.KindK8sCA, entry: config.K8sEntry, names: (*config.Config).K8sNames, remove: config.RemoveK8sContext,
 	display: cluster.Display,
 	noun:    "context", called: "context", aCalled: "a context", title: "Kubernetes context",
-	finish: " to finish its setup", fixAlso: "the context's config entry", fixThen: "the cluster must then trust the new CA",
+	finish:  " to finish its setup",
 	outlive: "Certificates it minted", noCA: "so kubectl gets nothing for it",
 	credOp: opK8sCredential,
 	stdout: stdoutWords{refused: errStdout, cantCheck: "this system can't check where the plugin's output goes",
@@ -76,19 +78,22 @@ var k8sKind = &caKind{
 }
 
 var awsKind = &caKind{
-	item: itemKind{prefix: aws.VaultPrefix, noun: "CA", valid: config.ValidAWSName, checkRest: awsCACheckRest,
+	item: itemKind{prefix: aws.VaultPrefix, noun: "CA", valid: config.ValidAWSName, quote: awsDisplay,
+		logAs: "aws", list: func(d *Daemon) ([]vaultItem, error) { return caItems(d.awsCA.List()) }, ownReason: true,
+		checkRest: awsCACheckRest,
 		steps: func(name string) string {
 			return fmt.Sprintf(", then nazar aws forget %s, then nazar aws ca create %s, then give the trust anchor its certificate (nazar aws ca show %s)", name, name, name)
 		},
+		brokenFix: func(name string) string {
+			return fmt.Sprintf("nazar aws forget %s deletes it (and the entry's config), then nazar aws ca create %s; the trust anchor must then hold the new CA", name, name)
+		},
 		effect: func(name string) string { return "the AWS CLI and SDKs get no credential for aws entry " + name },
-		quote:  awsDisplay,
 	},
 	cli: "aws", store: func(d *Daemon) *certs.Store { return d.awsCA },
 	errNotFound: aws.ErrNotFound, errBroken: aws.ErrBroken, errUnreadable: aws.ErrUnreadable,
 	objKind: control.KindAWSCA, entry: config.AWSRef, names: (*config.Config).AWSNames, remove: config.RemoveAWSEntry,
 	display: awsDisplay,
 	noun:    "entry", called: "aws entry", aCalled: "an aws entry", title: "AWS entry",
-	fixAlso: "the entry's config", fixThen: "the trust anchor must then hold the new CA",
 	outlive: "Sessions it gave", noCA: "so it gets no credential",
 	credOp: opAWSCredential,
 	stdout: stdoutWords{refused: errAWSStdout, cantCheck: "this system can't check where the credential's output goes",
@@ -119,23 +124,13 @@ func writePublic(path string, data []byte) error {
 	return atomicfile.Write(path, data, 0o644)
 }
 
-// caFix is the fix for a CA store error: a record that reads but can't be
-// used (broken) is nazar's to delete, so forget removes it; one the vault
-// refuses gets the spec 9 remedy.
-func (w vaultWords) caFix(k *caKind, name string, broken bool) string {
-	if broken && k.item.valid(name) {
-		return fmt.Sprintf("nazar %s forget %s deletes it (and %s), then nazar %s ca create %s; %s", k.cli, name, k.fixAlso, k.cli, name, k.fixThen)
-	}
-	return w.remedy(&k.item, name)
-}
-
 // caProblem turns a CA store error into a refusal with the spec 9 remedy.
 func (d *Daemon) caProblem(k *caKind, name string, err error) error {
 	switch {
 	case errors.Is(err, k.errNotFound):
 		return control.NewProblem(control.CodeError, "%s has no CA; nazar %s ca create %s makes one", name, k.cli, name)
 	case errors.Is(err, k.errBroken):
-		return control.NewProblem(control.CodeError, "the CA record of %s reads but can't be used; nothing was changed. To fix it: %s", name, d.vault.caFix(k, name, true))
+		return control.NewProblem(control.CodeError, "the CA record of %s reads but can't be used; nothing was changed. To fix it: %s", name, d.vault.fix(&k.item, name, true))
 	case errors.Is(err, k.errUnreadable):
 		return control.NewProblem(control.CodeError, "the CA of %s can't be used by this nazar-agent: %s; nothing was changed. To fix it: %s", name, d.vault.caUnreadable(), d.vault.remedy(&k.item, name))
 	}
@@ -339,7 +334,7 @@ func (d *Daemon) caStatus(k *caKind, name string, configured bool) caStatus {
 	case errors.Is(err, k.errNotFound):
 		return caStatus{state: control.K8sStateAbsent}
 	}
-	return caStatus{state: control.K8sStateCAUnusable, broken: true, reason: err.Error(), remedy: d.vault.caFix(k, name, errors.Is(err, k.errBroken))}
+	return caStatus{state: control.K8sStateCAUnusable, broken: true, reason: err.Error(), remedy: d.vault.fix(&k.item, name, errors.Is(err, k.errBroken))}
 }
 
 // certPEM is the certificate of the CA of name, or "" when it can't be
@@ -465,29 +460,6 @@ func (d *Daemon) caAdvice(k *caKind, c *config.Config) []control.ConfigProblem {
 			out = append(out, control.ConfigProblem{Severity: string(config.SevWarning), Path: k.entry(name).String(),
 				Message: fmt.Sprintf("%s %s has no CA, %s; run `nazar %s forget %s`, then `nazar %s ca create %s`", k.called, name, k.noCA, k.cli, name, k.cli, name)})
 		}
-	}
-	return out
-}
-
-// caProblems lists the unusable CA items for nazar status, with the reason
-// the store gives and the remedy its list command gives each.
-func (d *Daemon) caProblems(k *caKind) []control.VaultProblem {
-	list, err := k.store(d).List()
-	if err != nil {
-		d.o.Logf("%s: %v", k.cli, err)
-		return nil
-	}
-	var out []control.VaultProblem
-	for _, i := range list {
-		if !i.Broken {
-			continue
-		}
-		p := control.VaultProblem{Item: k.item.prefix + i.Name, Reason: i.Problem,
-			Effect: k.item.effect(i.Name), Remedy: d.vault.caFix(k, i.Name, !i.Unreadable)}
-		if !k.item.valid(i.Name) {
-			p.Item, p.Effect = k.item.quote(p.Item), "none: nazar never uses it as a CA; it is listed so that it can be removed"
-		}
-		out = append(out, p)
 	}
 	return out
 }

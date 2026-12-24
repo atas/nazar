@@ -89,7 +89,7 @@ func (d *Daemon) secretObj(name string, info *secrets.Info, c *config.Config) co
 		s.UserPresence = info.Auth == platform.AuthUserPresence
 		s.WhileLocked = !info.Broken && info.Access == platform.AccessAfterFirstUnlock
 		if info.Broken {
-			s.Broken, s.UnusableReason, s.Remedy = true, d.vault.secretReason(*info), d.vault.secretRemedy(name)
+			s.Broken, s.UnusableReason, s.Remedy = true, d.vault.reason(secretItem, info.Name, info.Unreadable, info.Problem), d.vault.remedy(secretItem, name)
 		} else {
 			created := info.Created
 			s.Created = &created
@@ -321,7 +321,7 @@ func (d *Daemon) secretDelete(name string, peer *caller.Chain, out control.Emitt
 		return err
 	}
 	if info.Unreadable {
-		return control.NewProblem(control.CodeError, "secret %s can't be deleted by this nazar-agent: %s; nothing was changed. To fix it: %s", name, d.vault.unreadable(), d.vault.secretRemedy(name))
+		return control.NewProblem(control.CodeError, "secret %s can't be deleted by this nazar-agent: %s; nothing was changed. To fix it: %s", name, d.vault.unreadable(), d.vault.remedy(secretItem, name))
 	}
 	target := "secret:" + name
 	cl, reason, err := d.askLogin("delete secret", "not deleted", target, platform.Prompt{
@@ -380,7 +380,7 @@ func (d *Daemon) usableSecret(name, op, hint string, peer *caller.Chain) (secret
 		return info, err
 	case info.Broken:
 		d.logOp("secret:"+name, audit.Error, op+": the secret's record is unusable", peer)
-		return info, control.NewProblem(control.CodeError, "secret %s can't be used: %s; fix: %s", name, d.vault.secretReason(info), d.vault.secretRemedy(name))
+		return info, control.NewProblem(control.CodeError, "secret %s can't be used: %s; fix: %s", name, d.vault.reason(secretItem, info.Name, info.Unreadable, info.Problem), d.vault.remedy(secretItem, name))
 	}
 	return info, nil
 }

@@ -133,12 +133,9 @@ func TestPresenceAdviceWording(t *testing.T) {
 			`SSH key "github" was created with user presence enforced by nazar, but ` + gateWhat(t, dialog) + ` can reach it, so those requests fail; re-create the key without user presence`},
 		{"linux use", platform.LinuxTraits, use, platform.AuthUserPresence, ""},
 	} {
-		if got := presenceAdviceOn(tc.tr, tc.c, "github", tc.auth); got != tc.want {
+		if got := presenceAdvice(tc.tr, tc.c, "github", tc.auth); got != tc.want {
 			t.Errorf("%s:\n got %q\nwant %q", tc.name, got, tc.want)
 		}
-	}
-	if presenceAdvice(use, "github", platform.AuthNone) != presenceAdviceOn(platform.MacTraits, use, "github", platform.AuthNone) {
-		t.Error("presenceAdvice is the macOS wording")
 	}
 }
 

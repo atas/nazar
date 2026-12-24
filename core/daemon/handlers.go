@@ -116,7 +116,7 @@ func (d *Daemon) sshKey(info keys.Info) control.SSHKey {
 		Created: info.Created, Rules: []string{}, Usable: !info.Broken,
 	}
 	if info.Broken {
-		k.UnusableReason, k.Remedy = d.vault.keyReason(info), d.vault.keyRemedy(info.Name)
+		k.UnusableReason, k.Remedy = d.vault.reason(keyItem, info.Name, info.Unreadable, info.Problem), d.vault.remedy(keyItem, info.Name)
 	}
 	shown, staged := d.shownConfig()
 	policy := entryRules(config.KeyEntry(info.Name), shown, staged)
@@ -459,7 +459,7 @@ func (d *Daemon) sshKeyRecreate(name string, alwaysAsk, onlyWhenUnlocked bool, p
 // the Keychain won't give this agent (Info.Unreadable: securityd refuses
 // the agent's delete of another signature's item as it refuses its read,
 // so a prompt would be a Touch ID for nothing; the reply is the fix,
-// keyRemedy). A name that reaches ErrNotFound passed
+// vaultWords.remedy). A name that reaches ErrNotFound passed
 // config.ValidKeyName (Registry.load checks it first), so it is a plain
 // word.
 func (d *Daemon) sshKeyDelete(name string, peer *caller.Chain, out control.Emitter) error {
@@ -476,7 +476,7 @@ func (d *Daemon) sshKeyDelete(name string, peer *caller.Chain, out control.Emitt
 		return err
 	}
 	if info.Unreadable {
-		return control.NewProblem(control.CodeError, "SSH key %s can't be deleted by this nazar-agent: %s; nothing was changed. To fix it: %s", name, d.vault.unreadable(), d.vault.keyRemedy(name))
+		return control.NewProblem(control.CodeError, "SSH key %s can't be deleted by this nazar-agent: %s; nothing was changed. To fix it: %s", name, d.vault.unreadable(), d.vault.remedy(keyItem, name))
 	}
 	target := "ssh:" + name
 	cl, reason, err := d.askLogin("delete key", "not deleted", target, platform.Prompt{
