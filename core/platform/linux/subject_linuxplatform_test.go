@@ -32,14 +32,7 @@ import (
 func subjectBus(t *testing.T) func() *dbus.Conn {
 	t.Helper()
 	address := dbustest.Start(t)
-	return func() *dbus.Conn {
-		conn, err := dbus.Connect(address)
-		if err != nil {
-			t.Fatalf("connect %s: %v", address, err)
-		}
-		t.Cleanup(func() { conn.Close() })
-		return conn
-	}
+	return func() *dbus.Conn { return dbustest.Connect(t, address) }
 }
 
 // wantSessionSubject checks s is the unix-session subject of session id.

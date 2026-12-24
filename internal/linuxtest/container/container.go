@@ -13,6 +13,13 @@ import (
 	"testing"
 )
 
+// The image's test user (test/linux/Dockerfile), as whom the tests run,
+// and the password a test polkit agent gives PAM on an allow.
+const (
+	TestUser     = "nazartest"
+	TestPassword = "nazar-test-password"
+)
+
 // envVar is set by the image (ENV in test/linux/Dockerfile).
 const envVar = "NAZAR_LINUX_TEST_CONTAINER"
 

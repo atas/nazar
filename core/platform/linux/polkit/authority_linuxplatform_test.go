@@ -42,23 +42,7 @@ type handler = map[string]any
 func privateBus(t *testing.T) (server, client *dbus.Conn) {
 	t.Helper()
 	address := dbustest.Start(t)
-	connect := func() *dbus.Conn {
-		conn, err := dbus.Connect(address)
-		if err != nil {
-			t.Fatalf("connect: %v", err)
-		}
-		t.Cleanup(func() { conn.Close() })
-		return conn
-	}
-	return connect(), connect()
-}
-
-func own(t *testing.T, conn *dbus.Conn, name string) {
-	t.Helper()
-	r, err := conn.RequestName(name, dbus.NameFlagDoNotQueue)
-	if err != nil || r != dbus.RequestNameReplyPrimaryOwner {
-		t.Fatalf("own %s: %v, %v", name, r, err)
-	}
+	return dbustest.Connect(t, address), dbustest.Connect(t, address)
 }
 
 // serveAuthority answers on server as polkitd, with the method table given.
@@ -67,7 +51,7 @@ func serveAuthority(t *testing.T, server *dbus.Conn, methods handler) {
 	if err := server.ExportMethodTable(methods, authorityPath, authorityIface); err != nil {
 		t.Fatal(err)
 	}
-	own(t, server, "org.freedesktop.PolicyKit1")
+	dbustest.OwnName(t, server, "org.freedesktop.PolicyKit1")
 }
 
 // authorityReturning is an authority whose CheckAuthorization returns fn's
@@ -92,7 +76,7 @@ func serveLogindManager(t *testing.T, server *dbus.Conn) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	own(t, server, "org.freedesktop.login1")
+	dbustest.OwnName(t, server, "org.freedesktop.login1")
 }
 
 // serveSessionUser answers the session's User property with value.
@@ -423,7 +407,7 @@ func TestSessionSubjectWedgedLogind(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	own(t, server, "org.freedesktop.login1")
+	dbustest.OwnName(t, server, "org.freedesktop.login1")
 	done := make(chan error, 1)
 	go func() { done <- checkWith(client, polkit.SessionSubject("c2")) }()
 	select {

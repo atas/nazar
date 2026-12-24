@@ -9,6 +9,18 @@ import (
 	"github.com/godbus/dbus/v5"
 )
 
+// Connect opens one connection to the private bus at address, closed at
+// cleanup.
+func Connect(t testing.TB, address string) *dbus.Conn {
+	t.Helper()
+	conn, err := dbus.Connect(address)
+	if err != nil {
+		t.Fatalf("dbustest: connect %s: %v", address, err)
+	}
+	t.Cleanup(func() { conn.Close() })
+	return conn
+}
+
 // OwnName makes conn the owner of name on its bus, for a fake that stands
 // in for a system service. The name is released at cleanup; conn stays the
 // caller's to close.

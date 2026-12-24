@@ -41,13 +41,6 @@ import (
 	"github.com/atas/nazar/internal/testutil"
 )
 
-// The image's test user (test/linux/Dockerfile), whose password the test
-// agent gives PAM on an allow.
-const (
-	testUser     = "nazartest"
-	testPassword = "nazar-test-password"
-)
-
 // childEnv names the socket the test binary, re-executed as the Peer
 // hook's child, connects to and then holds until its stdin closes.
 const childEnv = "NAZAR_LINUX_CONFORMANCE_CHILD"
@@ -146,21 +139,21 @@ func newEnv(t *testing.T) conformance.Env {
 	t.Cleanup(func() { system.Close() })
 	self := stdoutcase.Ref(t, os.Getpid())
 	subject := polkit.ProcessSubject(self.PID, self.Generation-1, os.Getuid())
-	polkitagent.Register(t, system, subject, testUser, testPassword, q)
+	polkitagent.Register(t, system, subject, container.TestUser, container.TestPassword, q)
 
 	// logind and the notification server: fakes on one private bus, each
 	// part of the platform on its own connection, as on the real buses.
 	address := dbustest.Start(t)
 	uid := os.Getuid()
-	fakelogind.Serve(t, connect(t, address), uid)
-	fakenotify.Serve(t, connect(t, address))
+	fakelogind.Serve(t, dbustest.Connect(t, address), uid)
+	fakenotify.Serve(t, dbustest.Connect(t, address))
 
 	p, err := linux.New(linux.Options{
 		TPM:     tr,
 		Vault:   v,
 		Polkit:  system,
-		Logind:  connect(t, address),
-		Notify:  connect(t, address),
+		Logind:  dbustest.Connect(t, address),
+		Notify:  dbustest.Connect(t, address),
 		Subject: func() (polkit.Subject, error) { return subject, nil },
 		Dialog:  fakeDialog(t, q),
 		UID:     uid,
@@ -231,17 +224,6 @@ func (c *children) execer(env []string) conformance.Execer {
 		n++
 		return images[n-1]
 	}}
-}
-
-// connect opens one connection to the private bus at address, closed at cleanup.
-func connect(t *testing.T, address string) *dbus.Conn {
-	t.Helper()
-	conn, err := dbus.Connect(address)
-	if err != nil {
-		t.Fatalf("connect %s: %v", address, err)
-	}
-	t.Cleanup(func() { conn.Close() })
-	return conn
 }
 
 // fakeDialog is a zenity stand-in: a wrapper that gives fakedialog the

@@ -69,13 +69,8 @@ import (
 	"github.com/atas/nazar/loaders"
 )
 
-// The image's test user (test/linux/Dockerfile), whose password the test
-// polkit agent gives PAM on an allow, and the system user the agent runs as.
-const (
-	testUser     = "nazartest"
-	testPassword = "nazar-test-password"
-	agentUser    = "nazar"
-)
+// The system user the agent runs as.
+const agentUser = "nazar"
 
 // The programs under test and the image's, by absolute path.
 const (
@@ -438,7 +433,7 @@ func (w *world) startSessionProcess() {
 		t.Fatal(err)
 	}
 	w.subject = polkit.ProcessSubject(session.Process.Pid, st.StartTicks, os.Getuid())
-	w.pk = polkitagent.Register(t, system, w.subject, testUser, testPassword, w.q)
+	w.pk = polkitagent.Register(t, system, w.subject, container.TestUser, container.TestPassword, w.q)
 	w.sessionPID = session.Process.Pid
 }
 
@@ -576,12 +571,7 @@ func (w *world) spawnHelper() {
 // connect opens one connection to the private bus, closed at cleanup.
 func (w *world) connect() *dbus.Conn {
 	w.t.Helper()
-	conn, err := dbus.Connect(w.bus)
-	if err != nil {
-		w.t.Fatalf("connect %s: %v", w.bus, err)
-	}
-	w.t.Cleanup(func() { conn.Close() })
-	return conn
+	return dbustest.Connect(w.t, w.bus)
 }
 
 func (w *world) read(path string) string {

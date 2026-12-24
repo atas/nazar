@@ -23,6 +23,7 @@ import (
 	"time"
 
 	"github.com/atas/nazar/core/aws/awstest"
+	"github.com/atas/nazar/internal/linuxtest/container"
 	"github.com/atas/nazar/internal/testutil"
 )
 
@@ -134,7 +135,7 @@ func TestAWSCredentialProcess(t *testing.T) {
 		t.Fatal(err)
 	}
 	srv.SetAnchors(caPEM)
-	w.approveConfig("apiVersion: nazar/v1\nkind: Config\naws:\n  dev:\n    identity: {user: " + testUser + "-nazar}\n" +
+	w.approveConfig("apiVersion: nazar/v1\nkind: Config\naws:\n  dev:\n    identity: {user: " + container.TestUser + "-nazar}\n" +
 		"    trustAnchorArn: " + anchor + "\n    profileArn: " + profile + "\n    roleArn: " + role + "\n" +
 		"    rules:\n      - apps: [any]\n        gate: dialog\n        scope: use\n")
 

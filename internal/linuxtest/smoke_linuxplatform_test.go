@@ -64,11 +64,7 @@ func TestSystemBusHasPolkit(t *testing.T) {
 
 func TestPrivateBus(t *testing.T) {
 	address := dbustest.Start(t)
-	conn, err := dbus.Connect(address)
-	if err != nil {
-		t.Fatalf("connect %s: %v", address, err)
-	}
-	defer conn.Close()
+	conn := dbustest.Connect(t, address)
 	for _, name := range []string{"org.freedesktop.login1", "org.freedesktop.Notifications"} {
 		dbustest.OwnName(t, conn, name)
 	}

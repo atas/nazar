@@ -27,6 +27,7 @@ import (
 	"github.com/atas/nazar/core/control"
 	"github.com/atas/nazar/core/platform"
 	"github.com/atas/nazar/core/platform/linux/polkit"
+	"github.com/atas/nazar/internal/linuxtest/container"
 	"github.com/atas/nazar/internal/testutil"
 )
 
@@ -423,7 +424,7 @@ func TestLoginGateWithNazarAsTheOnlyOwner(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := `<annotate key="` + polkit.OwnerAnnotation + `">unix-user:` + agentUser + `</annotate>`; !strings.Contains(string(policy), want) || strings.Contains(string(policy), testUser) {
+	if want := `<annotate key="` + polkit.OwnerAnnotation + `">unix-user:` + agentUser + `</annotate>`; !strings.Contains(string(policy), want) || strings.Contains(string(policy), container.TestUser) {
 		t.Fatalf("the installed action is not owned by nazar alone:\n%s", policy)
 	}
 	if got, err := actionOwners(); err != nil || got != "unix-user:"+agentUser {

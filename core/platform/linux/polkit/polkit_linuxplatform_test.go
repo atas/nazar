@@ -24,12 +24,6 @@ import (
 	"github.com/atas/nazar/internal/linuxtest/polkitagent"
 )
 
-// The test image's user (test/linux/Dockerfile).
-const (
-	testUser     = "nazartest"
-	testPassword = "nazar-test-password"
-)
-
 func TestMain(m *testing.M) { os.Exit(container.Require(m)) }
 
 func systemBus(t *testing.T) *dbus.Conn {
@@ -59,7 +53,7 @@ func gate(t *testing.T) (*polkit.Authority, *polkitagent.Agent, *answers.Queue) 
 	conn := systemBus(t)
 	subject := selfSubject(t)
 	q := answers.NewQueue(t)
-	agent := polkitagent.Register(t, conn, subject, testUser, testPassword, q)
+	agent := polkitagent.Register(t, conn, subject, container.TestUser, container.TestPassword, q)
 	auth := polkit.New(conn, os.Getuid(), func() (polkit.Subject, error) { return subject, nil })
 	return auth, agent, q
 }
