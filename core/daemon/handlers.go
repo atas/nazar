@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/atas/nazar/core/approval"
+	"github.com/atas/nazar/core/atomicfile"
 	"github.com/atas/nazar/core/audit"
 	"github.com/atas/nazar/core/caller"
 	"github.com/atas/nazar/core/config"
@@ -985,35 +986,7 @@ func writeFileAtomic(path string, data []byte, fixed fs.FileMode) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return err
 	}
-	tmp, err := os.CreateTemp(filepath.Dir(path), ".config-*.yaml")
-	if err != nil {
-		return err
-	}
-	tmpName := tmp.Name()
-	done := false
-	defer func() {
-		if !done {
-			tmp.Close()
-			os.Remove(tmpName)
-		}
-	}()
-	if _, err := tmp.Write(data); err != nil {
-		return err
-	}
-	if err := tmp.Chmod(mode); err != nil {
-		return err
-	}
-	if err := tmp.Sync(); err != nil {
-		return err
-	}
-	if err := tmp.Close(); err != nil {
-		return err
-	}
-	if err := os.Rename(tmpName, path); err != nil {
-		return err
-	}
-	done = true
-	return nil
+	return atomicfile.Write(path, data, mode)
 }
 
 // configFile serves config.read and config.write (design 15.6): how the

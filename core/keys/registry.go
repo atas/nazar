@@ -26,6 +26,7 @@ import (
 
 	"golang.org/x/crypto/ssh"
 
+	"github.com/atas/nazar/core/atomicfile"
 	"github.com/atas/nazar/core/config"
 	"github.com/atas/nazar/core/platform"
 	"github.com/atas/nazar/core/ssh/agentproto"
@@ -186,35 +187,7 @@ func (r *Registry) writePub(name, authorizedKey string) error {
 	if err := os.MkdirAll(r.pubDir, 0o755); err != nil {
 		return err
 	}
-	tmp, err := os.CreateTemp(r.pubDir, "."+name+".pub.tmp-*")
-	if err != nil {
-		return err
-	}
-	tmpName := tmp.Name()
-	done := false
-	defer func() {
-		if !done {
-			tmp.Close()
-			os.Remove(tmpName)
-		}
-	}()
-	if _, err := tmp.WriteString(authorizedKey + "\n"); err != nil {
-		return err
-	}
-	if err := tmp.Chmod(0o644); err != nil {
-		return err
-	}
-	if err := tmp.Sync(); err != nil {
-		return err
-	}
-	if err := tmp.Close(); err != nil {
-		return err
-	}
-	if err := os.Rename(tmpName, r.pubPath(name)); err != nil {
-		return err
-	}
-	done = true
-	return nil
+	return atomicfile.Write(r.pubPath(name), []byte(authorizedKey+"\n"), 0o644)
 }
 
 // pubPath is the .pub file for a name that passed config.ValidKeyName.

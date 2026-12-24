@@ -17,6 +17,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/atas/nazar/core/atomicfile"
 	"github.com/atas/nazar/core/control"
 	"github.com/atas/nazar/core/layout"
 	"github.com/atas/nazar/core/unixsock"
@@ -209,7 +210,7 @@ func (a *app) install(args []string) int {
 	if err := os.MkdirAll(filepath.Dir(plist), 0o755); err != nil {
 		return a.fail(err)
 	}
-	if err := writeFileAtomic(plist, launchAgentPlist(a.launchLabel(), loc.MainExe), 0o644); err != nil {
+	if err := atomicfile.Write(plist, launchAgentPlist(a.launchLabel(), loc.MainExe), 0o644); err != nil {
 		return a.fail(err)
 	}
 	if len(links) > 0 {
@@ -465,27 +466,4 @@ func onPath(path, dir string) bool {
 		}
 	}
 	return false
-}
-
-// writeFileAtomic writes via a temp file in the same folder and a rename,
-// so a reader never sees a partial file and a symlink at path is replaced
-// rather than written through.
-func writeFileAtomic(path string, data []byte, mode os.FileMode) error {
-	f, err := os.CreateTemp(filepath.Dir(path), ".nazar-*")
-	if err != nil {
-		return err
-	}
-	defer os.Remove(f.Name())
-	if _, err := f.Write(data); err != nil {
-		f.Close()
-		return err
-	}
-	if err := f.Chmod(mode); err != nil {
-		f.Close()
-		return err
-	}
-	if err := f.Close(); err != nil {
-		return err
-	}
-	return os.Rename(f.Name(), path)
 }

@@ -3,9 +3,8 @@ package daemon
 import (
 	"bytes"
 	"io/fs"
-	"os"
-	"path/filepath"
 
+	"github.com/atas/nazar/core/atomicfile"
 	"github.com/atas/nazar/core/audit"
 	"github.com/atas/nazar/core/config"
 )
@@ -62,26 +61,5 @@ func writeBackup(path string, data []byte, fixed fs.FileMode) error {
 	if fixed != 0 {
 		mode = fixed.Perm()
 	}
-	tmp, err := os.CreateTemp(filepath.Dir(path), ".config-bak-*")
-	if err != nil {
-		return err
-	}
-	name := tmp.Name()
-	_, err = tmp.Write(data)
-	if err == nil {
-		err = tmp.Chmod(mode)
-	}
-	if err == nil {
-		err = tmp.Sync()
-	}
-	if cerr := tmp.Close(); err == nil {
-		err = cerr
-	}
-	if err == nil {
-		err = os.Rename(name, path)
-	}
-	if err != nil {
-		_ = os.Remove(name)
-	}
-	return err
+	return atomicfile.Write(path, data, mode)
 }
