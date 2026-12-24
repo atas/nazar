@@ -189,16 +189,17 @@ func (s *Server) extension(body []byte, st *conn) []byte {
 	if err != nil || ext.Name != agentproto.SessionBindName {
 		return agentproto.Failure()
 	}
-	if len(st.binds) >= MaxBinds {
+	refuse := func(format string, args ...any) []byte {
 		st.bindFailed = true
-		s.logf("agent: refusing session-bind beyond %d per connection", MaxBinds)
+		s.logf(format, args...)
 		return agentproto.Failure()
+	}
+	if len(st.binds) >= MaxBinds {
+		return refuse("agent: refusing session-bind beyond %d per connection", MaxBinds)
 	}
 	b, err := agentproto.ParseSessionBind(ext.Contents)
 	if err != nil {
-		st.bindFailed = true
-		s.logf("agent: refusing session-bind: %s", errText(err))
-		return agentproto.Failure()
+		return refuse("agent: refusing session-bind: %s", errText(err))
 	}
 	// The same rules as OpenSSH's process_ext_session_bind, checked against
 	// every recorded bind. An authentication bind (is_forwarding false) is
@@ -211,14 +212,10 @@ func (s *Server) extension(body []byte, st *conn) []byte {
 	// as a no-op); no ssh sends it, and refusing keeps the rule simple.
 	for _, prev := range st.binds {
 		if !prev.Forwarding {
-			st.bindFailed = true
-			s.logf("agent: refusing session-bind: the connection is already bound for authentication")
-			return agentproto.Failure()
+			return refuse("agent: refusing session-bind: the connection is already bound for authentication")
 		}
 		if bytes.Equal(prev.SessionID, b.SessionID) {
-			st.bindFailed = true
-			s.logf("agent: refusing session-bind: session ID already recorded on this connection")
-			return agentproto.Failure()
+			return refuse("agent: refusing session-bind: session ID already recorded on this connection")
 		}
 	}
 	st.binds = append(st.binds, b)
