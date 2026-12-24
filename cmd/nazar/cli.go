@@ -9,12 +9,12 @@ import (
 
 // The command tree (spf13/cobra) is the CLI's help and its shell
 // completion, and nothing else. Every command still runs through a.run's
-// switch and its own flag.FlagSet: cobra never parses a command line that
-// runs, so the arguments, defaults, messages and exit codes are the ones
-// the commands always had (TestCLIContract pins them). The flags declared
-// here mirror those FlagSets (TestTreeMirrorsTheParsers): they are what
-// help shows and completion offers, and they tell helpRequested which flag
-// takes the next argument as its value.
+// table (topCommands) and its own flag.FlagSet: cobra never parses a
+// command line that runs, so the arguments, defaults, messages and exit
+// codes are the ones the commands always had (TestCLIContract pins them).
+// The flags declared here mirror those FlagSets (TestTreeMirrorsTheParsers):
+// they are what help shows and completion offers, and they tell
+// helpRequested which flag takes the next argument as its value.
 
 func noRun(*cobra.Command, []string) {}
 
@@ -604,7 +604,7 @@ does is a nazar command.`, "  nazar ui")
 }
 
 // find walks args from the root along subcommand names, the way a.run's
-// switch and each command's own switch take them (always the first
+// table and each command's own switch take them (always the first
 // argument left), and returns the command reached and the arguments after
 // its name.
 func find(root *cobra.Command, args []string) (*cobra.Command, []string) {

@@ -282,6 +282,30 @@ func (a *app) client() *control.Client {
 	return &control.Client{Socket: a.controlSocket(), Verifier: v}
 }
 
+// topCommands are the commands a.run dispatches, by name; each parses its
+// own arguments. The command tree names the same ones
+// (TestTreeNamesEveryCommand).
+var topCommands = map[string]func(*app, []string) int{
+	"completion": (*app).completion,
+	"version":    func(a *app, _ []string) int { return a.version() },
+	"ssh-key":    (*app).sshKey,
+	"secret":     (*app).secret,
+	"get":        (*app).get,
+	"run":        (*app).runSecret,
+	"k8s":        (*app).k8s,
+	"aws":        (*app).aws,
+	"status":     (*app).status,
+	"revoke":     (*app).revoke,
+	"config":     (*app).config,
+	"trust":      (*app).trust,
+	"log":        (*app).log,
+	"sign-git":   (*app).signGit,
+	"apps":       (*app).apps,
+	"ui":         (*app).ui,
+	"install":    (*app).install,
+	"uninstall":  (*app).uninstall,
+}
+
 // run executes one command line and returns the exit code.
 func (a *app) run(args []string) int {
 	a.suggest = nil
@@ -292,15 +316,29 @@ func (a *app) run(args []string) int {
 	if len(args) > 0 && (args[0] == cobra.ShellCompRequestCmd || args[0] == cobra.ShellCompNoDescRequestCmd) {
 		return a.complete(args)
 	}
-	// Global flags may appear before the command, or after it for every
-	// command except sign-git, whose arguments belong to ssh-keygen byte for
-	// byte and are never interpreted here, and run, whose command after its
-	// `--` is the program's, byte for byte.
+	rest := a.globalFlags(args)
+	if len(rest) == 0 {
+		return a.usageError("a command is required")
+	}
+	if code, done := a.commandHelp(rest); done {
+		return code
+	}
+	if cmd, ok := topCommands[rest[0]]; ok {
+		return cmd(a, rest[1:])
+	}
+	return a.usageError("unknown command %q", rest[0])
+}
+
+// globalFlags takes --json and --yes out of args and returns the rest.
+// They may appear before the command, or after it for every command except
+// sign-git, whose arguments belong to ssh-keygen byte for byte and are
+// never interpreted here, and run, whose command after its `--` is the
+// program's, byte for byte.
+func (a *app) globalFlags(args []string) []string {
 	var rest []string
 	for i, x := range args {
 		if len(rest) > 0 && (rest[0] == "sign-git" || (rest[0] == "run" && x == "--")) {
-			rest = append(rest, args[i:]...)
-			break
+			return append(rest, args[i:]...)
 		}
 		switch x {
 		case "--json":
@@ -311,66 +349,31 @@ func (a *app) run(args []string) int {
 			rest = append(rest, x)
 		}
 	}
-	if len(rest) == 0 {
-		return a.usageError("a command is required")
-	}
+	return rest
+}
+
+// commandHelp answers a command line that asks for help (done), and
+// otherwise notes what a usage error of this command line points at.
+// Help asked for anywhere a command's own parser would have stopped at -h
+// or --help is that command's help; an unknown subcommand gets cobra's
+// suggestions. Nothing else of cobra's touches the arguments.
+func (a *app) commandHelp(rest []string) (code int, done bool) {
 	switch rest[0] {
 	case "help", "-h", "--help":
-		return a.help(rest[1:])
+		return a.help(rest[1:]), true
 	}
-	// Help asked for anywhere a command's own parser would have stopped at
-	// -h or --help is that command's help; an unknown subcommand gets
-	// cobra's suggestions. Nothing else of cobra's touches the arguments.
 	root := a.commands(false)
-	if c, after := find(root, rest); c != root {
-		if helpRequested(c, after) {
-			return a.showHelp(root, c)
-		}
-		a.suggest = suggestions(c, after)
-		a.helpFor = strings.TrimPrefix(c.CommandPath(), root.Name()+" ")
-	} else {
+	c, after := find(root, rest)
+	if c == root {
 		a.suggest = suggestions(root, rest)
+		return 0, false
 	}
-	cmd, rest := rest[0], rest[1:]
-	switch cmd {
-	case "completion":
-		return a.completion(rest)
-	case "version":
-		return a.version()
-	case "ssh-key":
-		return a.sshKey(rest)
-	case "secret":
-		return a.secret(rest)
-	case "get":
-		return a.get(rest)
-	case "run":
-		return a.runSecret(rest)
-	case "k8s":
-		return a.k8s(rest)
-	case "aws":
-		return a.aws(rest)
-	case "status":
-		return a.status(rest)
-	case "revoke":
-		return a.revoke(rest)
-	case "config":
-		return a.config(rest)
-	case "trust":
-		return a.trust(rest)
-	case "log":
-		return a.log(rest)
-	case "sign-git":
-		return a.signGit(rest)
-	case "apps":
-		return a.apps(rest)
-	case "ui":
-		return a.ui(rest)
-	case "install":
-		return a.install(rest)
-	case "uninstall":
-		return a.uninstall(rest)
+	if helpRequested(c, after) {
+		return a.showHelp(root, c), true
 	}
-	return a.usageError("unknown command %q", cmd)
+	a.suggest = suggestions(c, after)
+	a.helpFor = strings.TrimPrefix(c.CommandPath(), root.Name()+" ")
+	return 0, false
 }
 
 // version is `nazar version`. A Linux build is a preview until it has been
