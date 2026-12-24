@@ -1486,16 +1486,16 @@ func TestInstallSystemLinkSlots(t *testing.T) {
 // an instance.
 func TestInstallSystemRestartsEveryInstance(t *testing.T) {
 	l := newLinuxInstall(t)
-	for _, n := range []string{"1001", "77", "0", "007", "junk", "1002x", "-5"} {
+	other := l.uid + 1 // another person, whatever uid the test runs as
+	for _, n := range []string{strconv.Itoa(other), "77", "0", "007", "junk", "1002x", "-5"} {
 		if err := os.MkdirAll(l.sysPath("var/lib/nazar/"+n), 0o750); err != nil {
 			t.Fatal(err)
 		}
 	}
 	l.write(l.sysPath("var/lib/nazar/4000"), "a file, not a folder", 0o600)
 	l.systemInstall()
-	uids := []int{77, 1001, l.uid}
+	uids := []int{77, other, l.uid}
 	slices.Sort(uids)
-	uids = slices.Compact(uids) // the test's own uid may be 1001
 	want := []string{"daemon-reload"}
 	for _, u := range uids {
 		want = append(want, "try-restart nazar-agent@"+strconv.Itoa(u)+".service")
@@ -1944,7 +1944,8 @@ func TestNoMigrationWithoutAnOldInstall(t *testing.T) {
 func TestUninstallSystem(t *testing.T) {
 	l := newLinuxInstall(t)
 	root := l.oldInstall()
-	if err := os.MkdirAll(l.sysPath("var/lib/nazar/1001/vault"), 0o700); err != nil {
+	other := strconv.Itoa(l.uid + 1) // another person, whatever uid the test runs as
+	if err := os.MkdirAll(l.sysPath("var/lib/nazar/"+other+"/vault"), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	l.systemInstall()
@@ -1967,7 +1968,7 @@ func TestUninstallSystem(t *testing.T) {
 	}
 	// An agent that can't be stopped still runs: nothing goes.
 	l.a.euid = func() int { return 0 }
-	l.sysctlFail = "disable --now nazar-agent@1001.service"
+	l.sysctlFail = "disable --now nazar-agent@" + other + ".service"
 	if code := l.run("uninstall", "--system"); code != control.ExitError || !strings.Contains(l.errb.String(), "nothing was removed") {
 		t.Fatalf("exit %d %q", code, l.errb)
 	}
@@ -1980,9 +1981,8 @@ func TestUninstallSystem(t *testing.T) {
 	if code := l.run("uninstall", "--system"); code != 0 {
 		t.Fatalf("exit %d %s", code, l.errb)
 	}
-	uids := []int{1001, l.uid}
+	uids := []int{l.uid, l.uid + 1}
 	slices.Sort(uids)
-	uids = slices.Compact(uids) // the test's own uid may be 1001
 	var want []string
 	for _, u := range uids {
 		want = append(want, "disable --now nazar-agent@"+strconv.Itoa(u)+".service")
@@ -2017,7 +2017,7 @@ func TestUninstallSystem(t *testing.T) {
 	}
 	// Again, with nothing there: fine. The instances are still named, and
 	// systemctl not knowing them is no error once the unit is gone.
-	l.sysctlFail = "disable --now nazar-agent@1001.service"
+	l.sysctlFail = "disable --now nazar-agent@" + other + ".service"
 	if code := l.run("--json", "uninstall", "--system"); code != 0 {
 		t.Fatalf("second: exit %d %s", code, l.errb)
 	}
