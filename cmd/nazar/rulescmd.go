@@ -14,6 +14,7 @@ import (
 	"github.com/atas/nazar/core/config"
 	"github.com/atas/nazar/core/configstage"
 	"github.com/atas/nazar/core/control"
+	"github.com/atas/nazar/core/display"
 )
 
 // The commands behind the Nazar window (spec 6, 6.1; Milestone 5): reading
@@ -590,15 +591,7 @@ func suggestedCommand(argv []string) string {
 // and flag values are made of these), and not starting with = (zsh's
 // =command expansion).
 func plainShellWord(w string) bool {
-	if w == "" || w[0] == '=' {
-		return false
-	}
-	for _, r := range w {
-		if !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || strings.ContainsRune("._-/:,@+=", r)) {
-			return false
-		}
-	}
-	return true
+	return w != "" && w[0] != '=' && display.Plain(w, "._-/:,@+=")
 }
 
 // approveEdit is the config.apply the edit that staged hash sends at once

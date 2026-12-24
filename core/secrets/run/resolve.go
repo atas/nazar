@@ -15,6 +15,7 @@ import (
 	"strings"
 
 	"github.com/atas/nazar/core/config"
+	"github.com/atas/nazar/core/display"
 	"github.com/atas/nazar/core/platform"
 )
 
@@ -153,12 +154,10 @@ func (r *Resolver) worded(err error) error {
 
 // show is s for a message: as is when plain, Go-quoted otherwise.
 func show(s string) string {
-	for _, r := range s {
-		if !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || strings.ContainsRune("/._-+@~", r)) {
-			return strconv.QuoteToASCII(s)
-		}
+	if display.Plain(s, "/._-+@~") {
+		return s
 	}
-	return s
+	return strconv.QuoteToASCII(s)
 }
 
 // why words a file error for a message: the errno alone, since a PathError

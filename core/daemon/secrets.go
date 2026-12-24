@@ -15,6 +15,7 @@ import (
 	"github.com/atas/nazar/core/config"
 	"github.com/atas/nazar/core/configstage"
 	"github.com/atas/nazar/core/control"
+	"github.com/atas/nazar/core/display"
 	"github.com/atas/nazar/core/platform"
 	"github.com/atas/nazar/core/secrets"
 	"github.com/atas/nazar/core/secrets/seal"
@@ -508,12 +509,10 @@ func isHelperShell(p platform.ProcessInfo) bool {
 // from whoever ran the CLI.
 func urlText(protocol, host string) string {
 	u := protocol + "://" + host
-	for _, r := range protocol + host {
-		if !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '.' || r == '-' || r == ':') {
-			return strconv.QuoteToASCII(u)
-		}
+	if display.Plain(protocol+host, ".-:") {
+		return u
 	}
-	return u
+	return strconv.QuoteToASCII(u)
 }
 
 // secretHelper answers git's credential protocol (secrets design 6.1):
