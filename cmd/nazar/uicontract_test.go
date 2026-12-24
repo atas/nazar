@@ -26,6 +26,7 @@ import (
 	"github.com/atas/nazar/core/layout"
 	"github.com/atas/nazar/core/platform"
 	"github.com/atas/nazar/core/platform/fake"
+	"github.com/atas/nazar/internal/testutil"
 )
 
 // The Nazar window (macos/Sources/NazarUI, spec 6.1) runs this CLI and
@@ -83,16 +84,10 @@ func newUIWorld(t *testing.T) *uiWorld {
 	done := make(chan error, 1)
 	go func() { done <- d.Run(ctx) }()
 	t.Cleanup(func() { cancel(); <-done })
-	deadline := time.Now().Add(3 * time.Second)
-	for {
-		if _, err := os.Stat(h.env["NAZAR_CONTROL_SOCKET"]); err == nil {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatal("daemon did not listen")
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
+	testutil.WaitFor(t, "the daemon to listen", func() bool {
+		_, err := os.Stat(h.env["NAZAR_CONTROL_SOCKET"])
+		return err == nil
+	})
 	return &uiWorld{h: h, f: f, d: d, v: v, tab: tab}
 }
 

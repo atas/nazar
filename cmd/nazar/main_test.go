@@ -19,6 +19,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 	"unicode"
@@ -27,6 +28,7 @@ import (
 	"github.com/atas/nazar/core/control"
 	"github.com/atas/nazar/core/layout"
 	"github.com/atas/nazar/core/unixsock"
+	"github.com/atas/nazar/internal/testutil"
 )
 
 type handlerFunc func(ctx context.Context, req control.Request, out control.Emitter)
@@ -51,11 +53,7 @@ type harness struct {
 
 func newHarness(t *testing.T) *harness {
 	t.Helper()
-	home, err := os.MkdirTemp("/tmp", "nzcli")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { os.RemoveAll(home) })
+	home := testutil.ShortDir(t)
 	h := &harness{out: &bytes.Buffer{}, errb: &bytes.Buffer{}, home: home,
 		env: map[string]string{"HOME": home, "NAZAR_CONTROL_SOCKET": filepath.Join(home, "c.sock")}}
 	h.a = &app{
@@ -113,21 +111,56 @@ func fakeBundle(t *testing.T, dir string) appLocation {
 	return loc
 }
 
-// serve runs a stub Nazar.app control server.
-func (h *harness) serve(t *testing.T, fn handlerFunc) {
+// startControl runs a stub control server on sock and counts the
+// connections it resolves.
+func startControl(sock string, handler handlerFunc) (net.Listener, *atomic.Int32, error) {
+	l, err := unixsock.Listen(sock)
+	if err != nil {
+		return nil, nil, err
+	}
+	dials := new(atomic.Int32)
+	srv := &control.Server{Resolve: func(int) *caller.Chain { dials.Add(1); return &caller.Chain{} }, Handler: handler}
+	go func() { _ = srv.Serve(l) }()
+	return l, dials, nil
+}
+
+// serveControl is startControl for a test: the server ends with it.
+func serveControl(t *testing.T, sock string, handler handlerFunc) (dials *atomic.Int32) {
 	t.Helper()
-	l, err := unixsock.Listen(h.env["NAZAR_CONTROL_SOCKET"])
+	l, dials, err := startControl(sock, handler)
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { l.Close() })
-	srv := &control.Server{Resolve: func(int) *caller.Chain { return &caller.Chain{} }, Handler: handlerFunc(func(ctx context.Context, req control.Request, out control.Emitter) {
+	return dials
+}
+
+// credentialServer runs a stub nazar-agent at <dir>/.nazar/run/control.sock
+// that answers every request with reply's value (a credential, or a
+// Problem), and returns the requests it got and its connection count.
+func credentialServer(t *testing.T, reply func(control.Request) any) (dir string, reqs *[]control.Request, dials *atomic.Int32) {
+	t.Helper()
+	dir = testutil.ShortDir(t)
+	if err := os.MkdirAll(layout.Root(dir), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	var got []control.Request
+	dials = serveControl(t, layout.ControlSocket(dir), func(_ context.Context, req control.Request, out control.Emitter) {
+		got = append(got, req)
+		_ = out.Emit(reply(req))
+	})
+	return dir, &got, dials
+}
+
+// serve runs a stub Nazar.app control server.
+func (h *harness) serve(t *testing.T, fn handlerFunc) {
+	t.Helper()
+	serveControl(t, h.env["NAZAR_CONTROL_SOCKET"], func(ctx context.Context, req control.Request, out control.Emitter) {
 		h.mu.Lock()
 		h.reqs = append(h.reqs, req)
 		h.mu.Unlock()
 		fn(ctx, req, out)
-	})}
-	go srv.Serve(l)
+	})
 }
 
 // requests returns a copy of the requests the stub server received.
@@ -1000,11 +1033,7 @@ func buildNazar(t *testing.T, dir string) string {
 // socket, not at the caller's SSH_AUTH_SOCK and not at a ssh-keygen on PATH.
 // Uses a throwaway public key and a socket in a temp dir; nothing prompts.
 func TestSignGitBinaryReachesNazarAgent(t *testing.T) {
-	dir, err := os.MkdirTemp("/tmp", "nzsg")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { os.RemoveAll(dir) })
+	dir := testutil.ShortDir(t)
 	bin := buildNazar(t, dir)
 	if err := os.Symlink(bin, filepath.Join(dir, "nazar-sign-git")); err != nil {
 		t.Fatal(err)
@@ -1076,7 +1105,7 @@ func TestSignGitBinaryReachesNazarAgent(t *testing.T) {
 	// Invoked as plain `nazar`, git's arguments are not a command.
 	cmd := exec.Command(bin, "-Y", "sign", "-n", "git", "-f", key+".pub", buf)
 	cmd.Env = []string{"HOME=" + dir, "PATH=" + fake + ":/usr/bin:/bin"}
-	err = cmd.Run()
+	err := cmd.Run()
 	var ee *exec.ExitError
 	if !errors.As(err, &ee) || ee.ExitCode() != control.ExitUsage {
 		t.Fatalf("nazar -Y ...: %v, want exit 2", err)

@@ -12,6 +12,7 @@ import (
 
 	"github.com/atas/nazar/core/codesign"
 	"github.com/atas/nazar/core/unixsock"
+	"github.com/atas/nazar/internal/testutil"
 )
 
 // signedBundle makes <dir>/Nazar.app with a real, ad-hoc-signed executable
@@ -59,11 +60,7 @@ func TestCheckAgentPeerReachesCheckPeer(t *testing.T) {
 
 	// Socket served by this test binary; sun_path is 104 bytes, so keep the
 	// directory short.
-	short, err := os.MkdirTemp("/tmp", "nzcli")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { os.RemoveAll(short) })
+	short := testutil.ShortDir(t)
 	sock := filepath.Join(short, "s")
 	l, err := net.Listen("unix", sock)
 	if err != nil {

@@ -24,6 +24,7 @@ import (
 	"github.com/atas/nazar/core/layout"
 	"github.com/atas/nazar/core/platform"
 	"github.com/atas/nazar/core/platform/fake"
+	"github.com/atas/nazar/internal/testutil"
 )
 
 type env struct {
@@ -142,13 +143,7 @@ func startWith(t *testing.T, mod func(f *fake.Fake, o *Options)) *env {
 
 func waitFor(t *testing.T, cond func() bool) {
 	t.Helper()
-	deadline := time.Now().Add(3 * time.Second)
-	for !cond() {
-		if time.Now().After(deadline) {
-			t.Fatal("condition not met in time")
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
+	testutil.WaitFor(t, "the condition", cond)
 }
 
 func (e *env) call(t *testing.T, cmd string, args map[string]string, kind string, out any) error {

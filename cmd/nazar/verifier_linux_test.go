@@ -14,6 +14,7 @@ import (
 	"github.com/atas/nazar/core/control"
 	"github.com/atas/nazar/core/layout"
 	"github.com/atas/nazar/core/peertrust"
+	"github.com/atas/nazar/internal/testutil"
 )
 
 // startControlChild runs the test binary as a stub control server on the
@@ -328,11 +329,7 @@ func credentialHarness(t *testing.T) (h *harness, sock, forged string) {
 // tmpHome is a short folder of its own, not the harness's.
 func tmpHome(t *testing.T) string {
 	t.Helper()
-	dir, err := os.MkdirTemp("/tmp", "nzhome")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { os.RemoveAll(dir) })
+	dir := testutil.ShortDir(t)
 	return dir
 }
 

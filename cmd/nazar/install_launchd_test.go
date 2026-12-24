@@ -12,6 +12,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/atas/nazar/internal/testutil"
 )
 
 // TestInstallWithRealLaunchd (make check-launchd; opt-in because launchd
@@ -20,11 +22,7 @@ import (
 // label in a temporary HOME, launchd runs it, and uninstall stops it. The
 // real dev.nazar label and the real HOME are never touched.
 func TestInstallWithRealLaunchd(t *testing.T) {
-	home, err := os.MkdirTemp("/tmp", "nzld")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer os.RemoveAll(home)
+	home := testutil.ShortDir(t)
 	var n [4]byte
 	rand.Read(n[:])
 	label := "dev.nazar.test." + hex.EncodeToString(n[:])

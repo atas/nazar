@@ -19,6 +19,7 @@ import (
 	"github.com/atas/nazar/core/layout"
 	"github.com/atas/nazar/core/platform"
 	"github.com/atas/nazar/core/platform/fake"
+	"github.com/atas/nazar/internal/testutil"
 )
 
 // k8s design 11: the real kubectl, through the real exec plugin
@@ -50,11 +51,7 @@ type decoy struct {
 func newDecoy(t *testing.T) *decoy {
 	t.Helper()
 	// A short dir: macOS limits a unix socket path to 104 bytes.
-	dir, err := os.MkdirTemp("/tmp", "nzk")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { os.RemoveAll(dir) })
+	dir := testutil.ShortDir(t)
 	d := &decoy{dir: dir}
 	if err := os.MkdirAll(layout.RunDir(d.dir), 0o700); err != nil {
 		t.Fatal(err)

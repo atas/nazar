@@ -12,23 +12,14 @@ import (
 	"syscall"
 	"testing"
 	"time"
-)
 
-// shortDir returns a temp dir short enough for sun_path (macOS: 104 bytes).
-func shortDir(t *testing.T) string {
-	t.Helper()
-	d, err := os.MkdirTemp("/tmp", "nzs")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { os.RemoveAll(d) })
-	return d
-}
+	"github.com/atas/nazar/internal/testutil"
+)
 
 // privateDir returns a short temp dir that already is 0700.
 func privateDir(t *testing.T) string {
 	t.Helper()
-	d := shortDir(t)
+	d := testutil.ShortDir(t)
 	if err := os.Chmod(d, 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -62,7 +53,7 @@ func TestMaxPathLen(t *testing.T) {
 }
 
 func TestListenCreatesPrivateSocket(t *testing.T) {
-	dir := filepath.Join(shortDir(t), "sock")
+	dir := filepath.Join(testutil.ShortDir(t), "sock")
 	path := filepath.Join(dir, "a.sock")
 	l, err := Listen(path)
 	if err != nil {
@@ -112,7 +103,7 @@ func TestListenSocketIsUsable(t *testing.T) {
 func TestListenPermissionsIgnoreUmask(t *testing.T) {
 	old := syscall.Umask(0)
 	defer syscall.Umask(old)
-	base := shortDir(t)
+	base := testutil.ShortDir(t)
 	dir := filepath.Join(base, "x", "y")
 	p := filepath.Join(dir, "a.sock")
 	l, err := Listen(p)
@@ -139,7 +130,7 @@ func TestListenPermissionsIgnoreUmask(t *testing.T) {
 }
 
 func TestListenRefusesLooseDir(t *testing.T) {
-	dir := shortDir(t)
+	dir := testutil.ShortDir(t)
 	if err := os.Chmod(dir, 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -153,7 +144,7 @@ func TestListenRefusesLooseDir(t *testing.T) {
 // nothing and leaves the mode alone.
 func TestListenRefusesAnyGroupOrOtherBit(t *testing.T) {
 	for _, mode := range []fs.FileMode{0o710, 0o701, 0o720, 0o702, 0o740, 0o704, 0o750, 0o770, 0o707, 0o777, 0o777 | fs.ModeSticky} {
-		dir := shortDir(t)
+		dir := testutil.ShortDir(t)
 		if err := os.Chmod(dir, mode); err != nil {
 			t.Fatal(err)
 		}
@@ -176,7 +167,7 @@ func TestListenRefusesAnyGroupOrOtherBit(t *testing.T) {
 }
 
 func TestListenRefusesSymlinkDir(t *testing.T) {
-	base := shortDir(t)
+	base := testutil.ShortDir(t)
 	real := filepath.Join(base, "real")
 	os.Mkdir(real, 0o700)
 	link := filepath.Join(base, "link")
@@ -212,7 +203,7 @@ func TestListenRefusesSharedSystemDir(t *testing.T) {
 }
 
 func TestListenRefusesNonSocketFile(t *testing.T) {
-	dir := shortDir(t)
+	dir := testutil.ShortDir(t)
 	os.Chmod(dir, 0o700)
 	p := filepath.Join(dir, "a.sock")
 	os.WriteFile(p, []byte("x"), 0o600)
@@ -310,7 +301,7 @@ func TestListenRefusesParentThatIsAFile(t *testing.T) {
 }
 
 func TestListenReplacesStaleSocket(t *testing.T) {
-	dir := shortDir(t)
+	dir := testutil.ShortDir(t)
 	os.Chmod(dir, 0o700)
 	p := filepath.Join(dir, "a.sock")
 	l1, err := Listen(p)
@@ -343,7 +334,7 @@ func TestListenReplacesStaleSocket(t *testing.T) {
 }
 
 func TestListenRefusesLiveSocket(t *testing.T) {
-	dir := shortDir(t)
+	dir := testutil.ShortDir(t)
 	os.Chmod(dir, 0o700)
 	p := filepath.Join(dir, "a.sock")
 	l1, err := Listen(p)
@@ -544,13 +535,13 @@ func TestCheckPrivateDir(t *testing.T) {
 		t.Fatalf("0700 dir refused: %v", err)
 	}
 
-	loose := shortDir(t)
+	loose := testutil.ShortDir(t)
 	os.Chmod(loose, 0o750)
 	if err := CheckPrivateDir(loose); err == nil {
 		t.Error("0750 dir accepted")
 	}
 
-	link := filepath.Join(shortDir(t), "link")
+	link := filepath.Join(testutil.ShortDir(t), "link")
 	os.Symlink(dir, link)
 	if err := CheckPrivateDir(link); err == nil {
 		t.Error("symlink to a private dir accepted")
@@ -596,7 +587,7 @@ func TestCheckPrivateDirRefusesOtherOwner(t *testing.T) {
 }
 
 func TestPeerUIDIsCurrentUser(t *testing.T) {
-	dir := shortDir(t)
+	dir := testutil.ShortDir(t)
 	os.Chmod(dir, 0o700)
 	p := filepath.Join(dir, "a.sock")
 	l, err := Listen(p)
@@ -745,7 +736,7 @@ func TestWithFD(t *testing.T) {
 func TestListenSharedSocketIsOpenToConnect(t *testing.T) {
 	old := syscall.Umask(0o077)
 	defer syscall.Umask(old)
-	dir := filepath.Join(shortDir(t), "run")
+	dir := filepath.Join(testutil.ShortDir(t), "run")
 	p := filepath.Join(dir, "a.sock")
 	l, err := ListenShared(p)
 	if err != nil {
@@ -781,7 +772,7 @@ func TestListenSharedSocketIsOpenToConnect(t *testing.T) {
 // mode is left alone.
 func TestListenSharedAcceptsFolderOthersCanEnter(t *testing.T) {
 	for _, mode := range []fs.FileMode{0o700, 0o711, 0o750, 0o755} {
-		dir := shortDir(t)
+		dir := testutil.ShortDir(t)
 		if err := os.Chmod(dir, mode); err != nil {
 			t.Fatal(err)
 		}
@@ -802,7 +793,7 @@ func TestListenSharedAcceptsFolderOthersCanEnter(t *testing.T) {
 // socket. Nothing is made and the mode is left alone.
 func TestListenSharedRefusesWritableFolder(t *testing.T) {
 	for _, mode := range []fs.FileMode{0o730, 0o703, 0o720, 0o702, 0o775, 0o757, 0o777, 0o777 | fs.ModeSticky} {
-		dir := shortDir(t)
+		dir := testutil.ShortDir(t)
 		if err := os.Chmod(dir, mode); err != nil {
 			t.Fatal(err)
 		}
@@ -825,7 +816,7 @@ func TestListenSharedRefusesWritableFolder(t *testing.T) {
 }
 
 func TestListenSharedRefusesSymlinkDir(t *testing.T) {
-	base := shortDir(t)
+	base := testutil.ShortDir(t)
 	real := filepath.Join(base, "real")
 	if err := os.Mkdir(real, 0o711); err != nil {
 		t.Fatal(err)
@@ -878,7 +869,7 @@ func TestListenSharedRefusesOtherOwner(t *testing.T) {
 // The folder is made only one level deep: a missing parent is an error, not
 // a tree of folders made on the way.
 func TestListenSharedDoesNotMakeParents(t *testing.T) {
-	base := shortDir(t)
+	base := testutil.ShortDir(t)
 	if l, err := ListenShared(filepath.Join(base, "x", "y", "a.sock")); err == nil {
 		l.Close()
 		t.Fatal("want an error for a missing parent")
@@ -887,7 +878,7 @@ func TestListenSharedDoesNotMakeParents(t *testing.T) {
 }
 
 func TestListenSharedStaleAndLive(t *testing.T) {
-	dir := shortDir(t)
+	dir := testutil.ShortDir(t)
 	os.Chmod(dir, 0o711)
 	p := filepath.Join(dir, "a.sock")
 	// A stale socket: bound, then the listener's file is closed without unlink.

@@ -12,9 +12,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/atas/nazar/core/caller"
 	"github.com/atas/nazar/core/control"
-	"github.com/atas/nazar/core/unixsock"
+	"github.com/atas/nazar/internal/testutil"
 )
 
 // Secrets design 6.1, 6.5: git-credential-nazar speaks git's
@@ -178,11 +177,7 @@ func TestGitRunsTheHelperThroughGitConfig(t *testing.T) {
 	if err != nil {
 		t.Skip("no git on this machine")
 	}
-	dir, err := os.MkdirTemp("/tmp", "nzgc")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { os.RemoveAll(dir) })
+	dir := testutil.ShortDir(t)
 	bin := buildNazar(t, dir)
 	if err := os.Symlink(bin, filepath.Join(dir, "git-credential-nazar")); err != nil {
 		t.Fatal(err)
@@ -204,18 +199,12 @@ func TestGitRunsTheHelperThroughGitConfig(t *testing.T) {
 		}
 	}
 	sock := filepath.Join(dir, "c.sock")
-	l, err := unixsock.Listen(sock)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { l.Close() })
 	reqs := make(chan control.Request, 8)
-	srv := &control.Server{Resolve: func(int) *caller.Chain { return &caller.Chain{} }, Handler: handlerFunc(func(ctx context.Context, req control.Request, out control.Emitter) {
+	serveControl(t, sock, func(ctx context.Context, req control.Request, out control.Emitter) {
 		reqs <- req
 		out.Emit(control.SecretValue{TypeMeta: control.Meta(control.KindSecretValue), Name: "GH_TOKEN", Username: "atas",
 			ValueBase64: base64.StdEncoding.EncodeToString([]byte(helperValue))})
-	})}
-	go srv.Serve(l)
+	})
 
 	fill := func(in string) (string, error) {
 		cmd := exec.Command(gitBin, "credential", "fill")

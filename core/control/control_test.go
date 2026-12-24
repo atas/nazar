@@ -20,6 +20,7 @@ import (
 
 	"github.com/atas/nazar/core/caller"
 	"github.com/atas/nazar/core/unixsock"
+	"github.com/atas/nazar/internal/testutil"
 )
 
 // ---------------------------------------------------------------------------
@@ -30,11 +31,7 @@ import (
 // sun_path is 104 bytes, so t.TempDir() is too long).
 func shortSocket(t *testing.T) string {
 	t.Helper()
-	dir, err := os.MkdirTemp("/tmp", "nzc")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { os.RemoveAll(dir) })
+	dir := testutil.ShortDir(t)
 	return filepath.Join(dir, "control.sock")
 }
 
@@ -1104,11 +1101,7 @@ func TestServeConnWithoutUnixSocket(t *testing.T) {
 // ---------------------------------------------------------------------------
 
 func TestUnavailable(t *testing.T) {
-	dir, err := os.MkdirTemp("/tmp", "nzc")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer os.RemoveAll(dir)
+	dir := testutil.ShortDir(t)
 
 	// A stale socket: the file exists but nobody listens.
 	stale := filepath.Join(dir, "stale.sock")

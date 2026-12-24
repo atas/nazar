@@ -38,6 +38,7 @@ import (
 	"github.com/atas/nazar/core/ssh/knownhosts"
 	"github.com/atas/nazar/core/trust"
 	"github.com/atas/nazar/core/unixsock"
+	"github.com/atas/nazar/internal/testutil"
 )
 
 var t0 = time.Date(2026, 10, 4, 0, 0, 0, 0, time.UTC)
@@ -627,8 +628,7 @@ func TestOversizedFrameClosesConnection(t *testing.T) {
 
 func TestServeOverUnixSocket(t *testing.T) {
 	e := newEnv(t)
-	dir, _ := os.MkdirTemp("/tmp", "nzag")
-	defer os.RemoveAll(dir)
+	dir := testutil.ShortDir(t)
 	path := filepath.Join(dir, "agent.sock")
 	l, err := unixsock.Listen(path)
 	if err != nil {
@@ -1112,11 +1112,7 @@ func TestConnectionUsableAfterDenial(t *testing.T) {
 
 func listenAgent(t *testing.T, e *env) (string, *net.UnixListener, chan error) {
 	t.Helper()
-	dir, err := os.MkdirTemp("/tmp", "nzag")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { os.RemoveAll(dir) })
+	dir := testutil.ShortDir(t)
 	path := filepath.Join(dir, "agent.sock")
 	l, err := unixsock.Listen(path)
 	if err != nil {
@@ -1137,8 +1133,7 @@ func listenAgent(t *testing.T, e *env) (string, *net.UnixListener, chan error) {
 
 func TestServeReturnsNilWhenListenerClosed(t *testing.T) {
 	e := newEnv(t)
-	dir, _ := os.MkdirTemp("/tmp", "nzag")
-	defer os.RemoveAll(dir)
+	dir := testutil.ShortDir(t)
 	l, err := unixsock.Listen(filepath.Join(dir, "agent.sock"))
 	if err != nil {
 		t.Fatal(err)
@@ -1350,11 +1345,7 @@ func TestServeRunsPeerCheckBeforeResolving(t *testing.T) {
 // passes a live same-user conn and fails closed on one whose peer cannot be
 // read, never letting it in.
 func TestServerDefaultPeerCheckFailsClosed(t *testing.T) {
-	dir, err := os.MkdirTemp("/tmp", "nzag")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { os.RemoveAll(dir) })
+	dir := testutil.ShortDir(t)
 	path := filepath.Join(dir, "agent.sock")
 	l, err := unixsock.Listen(path) // never accepted: the conn sits in the backlog
 	if err != nil {

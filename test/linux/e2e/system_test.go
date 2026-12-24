@@ -27,6 +27,7 @@ import (
 	"github.com/atas/nazar/core/control"
 	"github.com/atas/nazar/core/platform"
 	"github.com/atas/nazar/core/platform/linux/polkit"
+	"github.com/atas/nazar/internal/testutil"
 )
 
 // owner is who owns path and its permission bits (setgid included).
@@ -510,12 +511,8 @@ func TestLoginGateWithNazarAsTheOnlyOwner(t *testing.T) {
 func TestRunRefusesAProgramTheAgentCannotReach(t *testing.T) {
 	const value = "nazar-e2e-run-value-0d4e"
 	w, probeFile, report := runWorld(t, value)
-	private, err := os.MkdirTemp("/tmp", "nzpriv")
+	private, err := filepath.EvalSymlinks(testutil.ShortDir(t))
 	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { os.RemoveAll(private) })
-	if private, err = filepath.EvalSymlinks(private); err != nil {
 		t.Fatal(err)
 	}
 	// 0700, as a home is: the nazar user can't enter it.

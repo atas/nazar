@@ -13,6 +13,8 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/atas/nazar/internal/testutil"
 )
 
 // bundle builds testdata/peerlistener into <dir>/<name>.app as NazarApp
@@ -39,18 +41,6 @@ func bundle(t *testing.T, dir, name, id string) string {
 	return app
 }
 
-// shortDir is a fresh folder under /tmp (sun_path is 104 bytes), removed
-// after the test.
-func shortDir(t *testing.T) string {
-	t.Helper()
-	dir, err := os.MkdirTemp("/tmp", "nzcs")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { os.RemoveAll(dir) })
-	return dir
-}
-
 // dial connects to sock, waiting up to 10 s for the listener to come up.
 func dial(t *testing.T, sock string) *net.UnixConn {
 	t.Helper()
@@ -73,7 +63,7 @@ func dial(t *testing.T, sock string) *net.UnixConn {
 // to it and the process.
 func listen(t *testing.T, app string) (*net.UnixConn, *exec.Cmd) {
 	t.Helper()
-	sock := filepath.Join(shortDir(t), "s")
+	sock := filepath.Join(testutil.ShortDir(t), "s")
 	cmd := exec.Command(filepath.Join(app, "Contents", "MacOS", "NazarApp"), sock)
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
@@ -167,7 +157,7 @@ func TestThisProcessIsNotTheApp(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	sock := filepath.Join(shortDir(t), "s")
+	sock := filepath.Join(testutil.ShortDir(t), "s")
 	l, err := net.Listen("unix", sock)
 	if err != nil {
 		t.Fatal(err)
@@ -275,7 +265,7 @@ func TestUnsignedHasNoRequirement(t *testing.T) {
 // PeerAuditToken needs a connected Unix socket: a listening socket and a
 // regular file have no peer.
 func TestPeerAuditTokenNeedsAPeer(t *testing.T) {
-	l, err := net.Listen("unix", filepath.Join(shortDir(t), "s"))
+	l, err := net.Listen("unix", filepath.Join(testutil.ShortDir(t), "s"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -358,7 +348,7 @@ func TestTokenNamesTheLastTouchingProcessNotTheServicer(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	sock := filepath.Join(shortDir(t), "s")
+	sock := filepath.Join(testutil.ShortDir(t), "s")
 	l, err := net.ListenUnix("unix", &net.UnixAddr{Name: sock, Net: "unix"})
 	if err != nil {
 		t.Fatal(err)
@@ -453,7 +443,7 @@ func TestCLIRequirementCompiles(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	sock := filepath.Join(shortDir(t), "s")
+	sock := filepath.Join(testutil.ShortDir(t), "s")
 	l, err := net.Listen("unix", sock)
 	if err != nil {
 		t.Fatal(err)

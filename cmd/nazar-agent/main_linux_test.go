@@ -19,6 +19,7 @@ import (
 	"github.com/atas/nazar/core/peertrust"
 	"github.com/atas/nazar/core/platform/linux/vault"
 	"github.com/atas/nazar/core/ssh/knownhosts"
+	"github.com/atas/nazar/internal/testutil"
 )
 
 // seams sets the start checks' seams for one test: the process's uid, the
@@ -383,11 +384,7 @@ func TestHelperWaitsForTheSessionSocket(t *testing.T) {
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			dir, err := os.MkdirTemp("/tmp", "nzh") // short: sun_path is 108 bytes
-			if err != nil {
-				t.Fatal(err)
-			}
-			t.Cleanup(func() { os.RemoveAll(dir) })
+			dir := testutil.ShortDir(t)
 			sys := layout.System{State: dir, Run: filepath.Join(dir, "run"), Lib: filepath.Join(dir, "lib")}
 			seams(t, os.Getuid(), map[int]string{os.Getuid(): dir}, 0)
 			s, td, sw := systemFor, trustDir, socketWait
@@ -461,11 +458,7 @@ func TestHelperRefusesAListenerThatIsNotTheAgent(t *testing.T) {
 }
 
 func helperRefusesListener(t *testing.T, withRecord bool) {
-	dir, err := os.MkdirTemp("/tmp", "nzh")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { os.RemoveAll(dir) })
+	dir := testutil.ShortDir(t)
 	sys := layout.System{State: dir, Run: dir, Lib: filepath.Join(dir, "lib")}
 	seams(t, os.Getuid(), map[int]string{os.Getuid(): dir}, 0)
 	s := systemFor

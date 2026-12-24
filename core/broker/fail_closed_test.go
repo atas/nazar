@@ -11,6 +11,7 @@ import (
 	"github.com/atas/nazar/core/audit"
 	"github.com/atas/nazar/core/platform"
 	"github.com/atas/nazar/core/platform/fake"
+	"github.com/atas/nazar/internal/testutil"
 )
 
 // ---------------------------------------------------------------------------
@@ -189,7 +190,7 @@ func TestPanickingSharedPromptLeaderFailsClosed(t *testing.T) {
 		wg.Add(1)
 		go func(i int) { defer wg.Done(); results[i], panics[i] = handleRecovering(e.b, e.req("github", peer)) }(i)
 	}
-	waitFor(t, "the shared dialog was not shown", func() bool { return e.f.CountShown(fake.KindConfirm) == 1 })
+	testutil.WaitFor(t, "the shared dialog was not shown", func() bool { return e.f.CountShown(fake.KindConfirm) == 1 })
 	time.Sleep(50 * time.Millisecond) // let the others queue on the shared prompt
 	close(release)
 	wg.Wait()
@@ -268,7 +269,7 @@ func TestPanickingLonePromptFailsClosed(t *testing.T) {
 	if len(e.cache.List()) != 0 {
 		t.Fatalf("cache %+v", e.cache.List())
 	}
-	waitFor(t, "the login approval of the refused request was not released", func() bool { return e.f.LiveApprovals() == 0 })
+	testutil.WaitFor(t, "the login approval of the refused request was not released", func() bool { return e.f.LiveApprovals() == 0 })
 }
 
 // Every audit line the broker writes carries one of the six decisions of

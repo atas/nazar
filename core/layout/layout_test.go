@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/atas/nazar/core/unixsock"
+	"github.com/atas/nazar/internal/testutil"
 )
 
 func TestTildeFormsAreTheFunctions(t *testing.T) {
@@ -99,11 +100,7 @@ func TestSocketsFitSunPath(t *testing.T) {
 // fakeHome is a temp home short enough for a socket.
 func fakeHome(t *testing.T) string {
 	t.Helper()
-	home, err := os.MkdirTemp("/tmp", "nzl")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { os.RemoveAll(home) })
+	home := testutil.ShortDir(t)
 	return home
 }
 

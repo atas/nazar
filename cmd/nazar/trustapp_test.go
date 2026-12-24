@@ -13,6 +13,7 @@ import (
 	"github.com/atas/nazar/core/daemon"
 	"github.com/atas/nazar/core/platform"
 	"github.com/atas/nazar/core/platform/fake"
+	"github.com/atas/nazar/internal/testutil"
 )
 
 // `nazar trust --app <bundle id>` (spec 4.2, 4.8, 6): the fix every
@@ -178,16 +179,10 @@ func startDaemon(t *testing.T, h *harness) (*fake.Fake, *audit.MemorySink) {
 	done := make(chan error, 1)
 	go func() { done <- d.Run(ctx) }()
 	t.Cleanup(func() { cancel(); <-done })
-	deadline := time.Now().Add(3 * time.Second)
-	for {
-		if _, err := os.Stat(h.env["NAZAR_CONTROL_SOCKET"]); err == nil {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatal("daemon did not listen")
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
+	testutil.WaitFor(t, "the daemon to listen", func() bool {
+		_, err := os.Stat(h.env["NAZAR_CONTROL_SOCKET"])
+		return err == nil
+	})
 	return f, sink
 }
 

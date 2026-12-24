@@ -22,6 +22,7 @@ import (
 	"github.com/atas/nazar/core/platform"
 	"github.com/atas/nazar/core/platform/fake"
 	"github.com/atas/nazar/core/secrets/envpolicy"
+	"github.com/atas/nazar/internal/testutil"
 	"github.com/atas/nazar/loaders"
 )
 
@@ -44,12 +45,8 @@ const elfNode = "\x7fELF fake node for the daemon tests"
 func startRun(t *testing.T, mod func(f *fake.Fake, o *Options)) *runEnv {
 	t.Helper()
 	tmp := func() string {
-		d, err := os.MkdirTemp("/tmp", "nzr")
+		d, err := filepath.EvalSymlinks(testutil.ShortDir(t)) // /tmp is a symlink on macOS
 		if err != nil {
-			t.Fatal(err)
-		}
-		t.Cleanup(func() { os.RemoveAll(d) })
-		if d, err = filepath.EvalSymlinks(d); err != nil { // /tmp is a symlink on macOS
 			t.Fatal(err)
 		}
 		return d

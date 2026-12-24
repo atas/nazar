@@ -25,6 +25,7 @@ import (
 
 	"github.com/atas/nazar/internal/linuxtest/container"
 	"github.com/atas/nazar/internal/linuxtest/swtpm"
+	"github.com/atas/nazar/internal/testutil"
 )
 
 func TestMain(m *testing.M) { os.Exit(container.Require(m)) }
@@ -38,12 +39,7 @@ func TestAgentWithoutTPMExplains(t *testing.T) {
 	if _, err := os.Stat(tpmDevice); !errors.Is(err, fs.ErrNotExist) {
 		t.Fatalf("%s is present (%v): this test runs only where there is no TPM device", tpmDevice, err)
 	}
-	dir, err := os.MkdirTemp("/tmp", "nzag")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { os.RemoveAll(dir) })
-	dir, err = filepath.EvalSymlinks(dir)
+	dir, err := filepath.EvalSymlinks(testutil.ShortDir(t))
 	if err != nil {
 		t.Fatal(err)
 	}

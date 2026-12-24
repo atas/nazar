@@ -9,6 +9,7 @@ import (
 	"github.com/atas/nazar/core/caller"
 	"github.com/atas/nazar/core/platform"
 	"github.com/atas/nazar/core/platform/fake"
+	"github.com/atas/nazar/internal/testutil"
 )
 
 // Milestone 7: a session approval given to a tool the rule names
@@ -152,7 +153,7 @@ func TestRunEndsDuringPrompt(t *testing.T) {
 		return fake.Answer{Allow: true}
 	})
 	e.b.Handle(e.req("github", tab.Peer()))
-	waitFor(t, "an approval for a run that already ended was kept", func() bool {
+	testutil.WaitFor(t, "an approval for a run that already ended was kept", func() bool {
 		return len(e.cache.List()) == 0 && e.f.LiveApprovals() == 0
 	})
 }

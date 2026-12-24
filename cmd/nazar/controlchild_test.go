@@ -8,9 +8,7 @@ import (
 	"path/filepath"
 	"sync"
 
-	"github.com/atas/nazar/core/caller"
 	"github.com/atas/nazar/core/control"
-	"github.com/atas/nazar/core/unixsock"
 )
 
 // controlChildEnv names a control socket; set, the test binary is a stub
@@ -26,14 +24,8 @@ const controlChildEnv = "NAZAR_CLI_TEST_CONTROL_SERVER"
 func controlChildRequests(sock string) string { return filepath.Join(filepath.Dir(sock), "requests") }
 
 func serveControlChild(sock string) int {
-	l, err := unixsock.Listen(sock)
-	if err != nil {
-		fmt.Fprintln(os.Stderr, err)
-		return 1
-	}
-	defer l.Close()
 	var mu sync.Mutex
-	srv := &control.Server{Resolve: func(int) *caller.Chain { return &caller.Chain{} }, Handler: handlerFunc(func(ctx context.Context, req control.Request, out control.Emitter) {
+	l, _, err := startControl(sock, func(ctx context.Context, req control.Request, out control.Emitter) {
 		mu.Lock()
 		f, err := os.OpenFile(controlChildRequests(sock), os.O_WRONLY|os.O_CREATE|os.O_APPEND, 0o600)
 		if err == nil {
@@ -42,8 +34,12 @@ func serveControlChild(sock string) int {
 		}
 		mu.Unlock()
 		replyFor(req, out)
-	})}
-	go srv.Serve(l)
+	})
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return 1
+	}
+	defer l.Close()
 	fmt.Println("ok")
 	io.Copy(io.Discard, os.Stdin)
 	return 0

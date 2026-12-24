@@ -7,6 +7,8 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+
+	"github.com/atas/nazar/internal/testutil"
 )
 
 // socketAnswers reaches the old agent's socket from the open ~/.nazar and
@@ -17,11 +19,7 @@ import (
 // user's, a socket nobody listens on, a file and a missing name do not.
 func TestSocketAnswersFollowsNoLink(t *testing.T) {
 	// Short paths: a socket's name is at most 107 bytes.
-	base, err := os.MkdirTemp("/tmp", "nzo")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { os.RemoveAll(base) })
+	base := testutil.ShortDir(t)
 	uid := os.Getuid()
 	listen := func(path string) {
 		t.Helper()

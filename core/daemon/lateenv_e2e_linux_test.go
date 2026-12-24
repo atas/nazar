@@ -27,6 +27,7 @@ import (
 	"github.com/atas/nazar/core/platform/mounts"
 	"github.com/atas/nazar/core/secrets/envpolicy"
 	"github.com/atas/nazar/internal/rune2e"
+	"github.com/atas/nazar/internal/testutil"
 )
 
 // nazar run end to end on Linux, with real processes: the real
@@ -69,11 +70,7 @@ func newE2EWorld(t *testing.T, cfg func(w *e2eWorld) string) *e2eWorld {
 	}
 	_, here, _, _ := runtime.Caller(0)
 	repo := filepath.Join(filepath.Dir(here), "..", "..")
-	tmp, err := os.MkdirTemp("/tmp", "nze")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { os.RemoveAll(tmp) })
+	tmp := testutil.ShortDir(t)
 	tmp, _ = filepath.EvalSymlinks(tmp)
 	w := &e2eWorld{tmp: tmp, cli: filepath.Join(tmp, "nazar"), rhome: filepath.Join(tmp, "home")}
 	// The nazartest build, for NAZAR_TEST_PEER: the agent here is the test
@@ -87,11 +84,7 @@ func newE2EWorld(t *testing.T, cfg func(w *e2eWorld) string) *e2eWorld {
 	// Python writes no __pycache__ into the repository, in a folder of its
 	// own: the agent pins the folders above them, and runs write their
 	// reports into tmp.
-	top, err := os.MkdirTemp("/tmp", "nzl")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { os.RemoveAll(top) })
+	top := testutil.ShortDir(t)
 	top, _ = filepath.EvalSymlinks(top)
 	loaders := filepath.Join(top, "loaders")
 	for _, f := range []string{"node/env.cjs", "python/sitecustomize.py"} {

@@ -64,6 +64,7 @@ import (
 	"github.com/atas/nazar/internal/linuxtest/fakenotify"
 	"github.com/atas/nazar/internal/linuxtest/polkitagent"
 	"github.com/atas/nazar/internal/linuxtest/swtpm"
+	"github.com/atas/nazar/internal/testutil"
 	"github.com/atas/nazar/loaders"
 )
 
@@ -346,12 +347,8 @@ func asNazar(t *testing.T, args ...string) (string, int) {
 // and the helper and waits for both.
 func newWorld(t *testing.T, setup ...func(w *world)) *world {
 	t.Helper()
-	home, err := os.MkdirTemp("/tmp", "nze") // short: sun_path is 108 bytes
+	home, err := filepath.EvalSymlinks(testutil.ShortDir(t))
 	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { os.RemoveAll(home) })
-	if home, err = filepath.EvalSymlinks(home); err != nil {
 		t.Fatal(err)
 	}
 	// Others may pass through the home, as `setfacl -m u:nazar:x ~` lets
@@ -1430,12 +1427,8 @@ type runReport struct {
 func runWorld(t *testing.T, value string) (w *world, probe, report string) {
 	t.Helper()
 	w = newWorld(t)
-	dir, err := os.MkdirTemp("/tmp", "nzrun")
+	dir, err := filepath.EvalSymlinks(testutil.ShortDir(t))
 	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { os.RemoveAll(dir) })
-	if dir, err = filepath.EvalSymlinks(dir); err != nil {
 		t.Fatal(err)
 	}
 	// The nazar user must be able to enter the folder: the agent pins the
