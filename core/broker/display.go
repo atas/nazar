@@ -544,7 +544,7 @@ func unsignedProgram(c *caller.Chain) (string, bool) {
 		case platform.AppleTeam:
 			continue
 		case "":
-			if filepath.IsAbs(p.Path) && filepath.Clean(p.Path) == p.Path && !config.SystemPath(p.Path) && !config.Interpreter(filepath.Base(p.Path)) {
+			if layout.CleanAbs(p.Path) && !config.SystemPath(p.Path) && !config.Interpreter(filepath.Base(p.Path)) {
 				return p.Path, true
 			}
 		}

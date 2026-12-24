@@ -11,6 +11,7 @@ import (
 	"golang.org/x/sys/unix"
 
 	"github.com/atas/nazar/core/control"
+	"github.com/atas/nazar/core/layout"
 	"github.com/atas/nazar/core/secrets/envpolicy"
 )
 
@@ -108,18 +109,15 @@ func callerEnv(env []string) []string {
 // errPlan is a plan the CLI can't use as sent.
 var errPlan = control.NewProblem(control.CodeError, "run: the plan nazar-agent sent can't be used; nothing was run")
 
-// cleanAbs reports whether p is a clean absolute path.
-func cleanAbs(p string) bool { return filepath.IsAbs(p) && filepath.Clean(p) == p }
-
 // checkPlan checks the plan's shape: what runs, by an absolute path the
 // agent pinned, in /, with named variables only.
 func checkPlan(p control.RunPlan) error {
-	if !cleanAbs(p.ExecPath) || len(p.ExecArgv) == 0 || p.Cwd != "/" {
+	if !layout.CleanAbs(p.ExecPath) || len(p.ExecArgv) == 0 || p.Cwd != "/" {
 		return errPlan
 	}
 	pinned := false
 	for _, f := range p.Files {
-		if !cleanAbs(f.Path) {
+		if !layout.CleanAbs(f.Path) {
 			return errPlan
 		}
 		pinned = pinned || f.Path == p.ExecPath

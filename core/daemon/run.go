@@ -91,7 +91,7 @@ func defaultRunHost(served, uid int) (envpolicy.Host, error) {
 // Node's option parser nor Python's path splitting can read it as more
 // than one path.
 func loaderOK(dir string) bool {
-	if dir == "" || !filepath.IsAbs(dir) || filepath.Clean(dir) != dir || strings.ContainsAny(dir, "\"\\:") || !utf8.ValidString(dir) {
+	if dir == "" || !layout.CleanAbs(dir) || strings.ContainsAny(dir, "\"\\:") || !utf8.ValidString(dir) {
 		return false
 	}
 	for _, r := range dir {

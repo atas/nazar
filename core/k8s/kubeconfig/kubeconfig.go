@@ -23,6 +23,7 @@ import (
 	"github.com/atas/nazar/core/boundedio"
 	"github.com/atas/nazar/core/display"
 	"github.com/atas/nazar/core/k8s"
+	"github.com/atas/nazar/core/layout"
 	"github.com/atas/nazar/core/yamlnode"
 )
 
@@ -271,7 +272,7 @@ func exactEntry(u *yaml.Node, context string) (string, bool) {
 	}
 	cmd := scalar(ex, "command")
 	if scalar(ex, "apiVersion") != k8s.ExecAPIVersion || scalar(ex, "provideClusterInfo") != "true" || scalar(ex, "interactiveMode") != "Never" ||
-		!filepath.IsAbs(cmd) || filepath.Clean(cmd) != cmd {
+		!layout.CleanAbs(cmd) {
 		return "", false
 	}
 	return cmd, true

@@ -1,7 +1,6 @@
 package daemon
 
 import (
-	"path/filepath"
 	"slices"
 	"strings"
 
@@ -10,6 +9,7 @@ import (
 	"github.com/atas/nazar/core/control"
 	"github.com/atas/nazar/core/display"
 	"github.com/atas/nazar/core/k8s/cluster"
+	"github.com/atas/nazar/core/layout"
 	"github.com/atas/nazar/core/platform"
 )
 
@@ -38,7 +38,7 @@ func (d *Daemon) k8sSetupSpec(args map[string]string) (config.K8sContextSpec, er
 	if norm, err := cluster.NormalizeServer(s.Cluster.Server); err != nil || norm != s.Cluster.Server {
 		return bad("cluster server")
 	}
-	if kc := args["kubeconfig"]; kc != "" && (!filepath.IsAbs(kc) || filepath.Clean(kc) != kc) {
+	if kc := args["kubeconfig"]; kc != "" && !layout.CleanAbs(kc) {
 		return bad("kubeconfig path")
 	}
 	host, err := d.o.RunHost(d.o.UID)
@@ -173,7 +173,7 @@ func (d *Daemon) k8sForget(args map[string]string, peer *caller.Chain, out contr
 	if !config.ValidK8sContextName(name) {
 		return control.NewProblem(control.CodeUsage, "invalid context name %s", display.Quote(name))
 	}
-	if kc != "" && (!filepath.IsAbs(kc) || filepath.Clean(kc) != kc) {
+	if kc != "" && !layout.CleanAbs(kc) {
 		return control.NewProblem(control.CodeUsage, "k8s forget: invalid kubeconfig path")
 	}
 	last := "The kubeconfig is not touched."

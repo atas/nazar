@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"path/filepath"
 	"reflect"
 	"slices"
 	"sort"
@@ -18,6 +17,7 @@ import (
 	"github.com/atas/nazar/core/display"
 	"github.com/atas/nazar/core/k8s"
 	"github.com/atas/nazar/core/k8s/cluster"
+	"github.com/atas/nazar/core/layout"
 	"github.com/atas/nazar/core/yamlnode"
 )
 
@@ -59,7 +59,7 @@ func (e Entries) check() error {
 	if _, err := cluster.CAHash(e.CAPEM); err != nil {
 		return err
 	}
-	if !filepath.IsAbs(e.Command) || filepath.Clean(e.Command) != e.Command {
+	if !layout.CleanAbs(e.Command) {
 		return fmt.Errorf("the nazar path %s is not a clean absolute path", display.Quote(e.Command))
 	}
 	return nil

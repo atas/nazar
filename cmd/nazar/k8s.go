@@ -10,7 +10,6 @@ import (
 	"io"
 	"os"
 	"os/signal"
-	"path/filepath"
 	"strings"
 	"sync"
 	"syscall"
@@ -21,6 +20,7 @@ import (
 	"github.com/atas/nazar/core/display"
 	"github.com/atas/nazar/core/k8s/cluster"
 	"github.com/atas/nazar/core/k8s/kubeconfig"
+	"github.com/atas/nazar/core/layout"
 )
 
 // k8s is `nazar k8s …` (k8s design 7, Milestone 12).
@@ -325,7 +325,7 @@ func (a *app) setupEntries(ans setupAnswer) (e kubeconfig.Entries, caHash string
 		e.TLSServerName, e.ProxyURL = ans.src.TLSServerName, ans.src.ProxyURL
 	}
 	self, err := a.selfPath()
-	if err != nil || !filepath.IsAbs(self) || filepath.Clean(self) != self {
+	if err != nil || !layout.CleanAbs(self) {
 		return e, "", control.NewProblem(control.CodeError, "k8s ca create: can't tell this nazar's absolute path, which the kubeconfig must name")
 	}
 	e.Command = self

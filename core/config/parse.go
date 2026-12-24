@@ -432,7 +432,7 @@ func (p *parser) trustedPath(n *yaml.Node, path string) ([]string, bool) {
 		}
 		d := p.expand(raw)
 		switch {
-		case !filepath.IsAbs(d) || filepath.Clean(d) != d || strings.ContainsAny(d, "\x00\n"):
+		case !layout.CleanAbs(d) || strings.ContainsAny(d, "\x00\n"):
 			p.errorf(it, path, "must be a clean absolute path, not %q", raw)
 		case strings.Contains(d, ":"):
 			p.errorf(it, path, "%q holds \":\", which would split it in two as the receiver's PATH", raw)
@@ -618,7 +618,7 @@ func (p *parser) appMatcher(app, team *yaml.Node, path string) Matcher {
 func (p *parser) pathMatcher(n *yaml.Node, path string) Matcher {
 	m := Matcher{Kind: MatchPath}
 	var ok bool
-	if m.Path, ok = p.text(n, join(path, "path")); ok && !cleanAbs(m.Path) {
+	if m.Path, ok = p.text(n, join(path, "path")); ok && !layout.CleanAbs(m.Path) {
 		p.errorf(n, join(path, "path"), "must be a clean absolute path, not %q", m.Path)
 	}
 	return m
@@ -657,7 +657,7 @@ func (p *parser) appleTeam(team string, n *yaml.Node, path string) {
 // receiver runs in / and a relative one would never mean what was meant.
 func (p *parser) command(n *yaml.Node, path string, argv []string) {
 	a0 := argv[0]
-	if a0 == "" || a0 == "." || a0 == ".." || (strings.Contains(a0, "/") && (!filepath.IsAbs(a0) || filepath.Clean(a0) != a0)) {
+	if a0 == "" || a0 == "." || a0 == ".." || (strings.Contains(a0, "/") && !layout.CleanAbs(a0)) {
 		p.errorf(n.Content[0], path, "argv[0] must be a bare name (found through defaults.trustedPath) or a clean absolute path, not %q", a0)
 		return
 	}

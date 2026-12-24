@@ -2,7 +2,6 @@ package config
 
 import (
 	"maps"
-	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -106,6 +105,3 @@ func SystemPath(p string) bool {
 	}
 	return false
 }
-
-// cleanAbs reports whether p is a clean absolute path.
-func cleanAbs(p string) bool { return filepath.IsAbs(p) && filepath.Clean(p) == p }

@@ -11,6 +11,7 @@ import (
 
 	yaml "go.yaml.in/yaml/v3"
 
+	"github.com/atas/nazar/core/layout"
 	"github.com/atas/nazar/core/yamlnode"
 )
 
@@ -261,7 +262,7 @@ func ParseMatcherRef(ref string) (*yaml.Node, error) {
 		}
 		return mapNode(str("signed"), inner), nil
 	case "path":
-		if !cleanAbs(val) {
+		if !layout.CleanAbs(val) {
 			return bad("needs a clean absolute path")
 		}
 		return mapNode(str("path"), str(val)), nil

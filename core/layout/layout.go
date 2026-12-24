@@ -48,6 +48,10 @@ const (
 	AgentSocketTilde = "~/.nazar/run/agent.sock"
 )
 
+// CleanAbs reports whether p is a clean absolute path: no ".", "..",
+// doubled or trailing slash in it.
+func CleanAbs(p string) bool { return filepath.IsAbs(p) && filepath.Clean(p) == p }
+
 // Root is ~/.nazar.
 func Root(home string) string { return filepath.Join(home, ".nazar") }
 
