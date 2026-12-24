@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
+	"slices"
 	"strconv"
 	"sync"
 	"time"
@@ -156,64 +157,66 @@ func readBy(writer, via, reader int, cutoff uint64) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	target, flags, err := pipeAt(writer, 1, mnt)
-	if err != nil {
-		if errors.Is(err, fs.ErrNotExist) {
-			return false, nil // fd 1 is closed
-		}
-		return false, err
-	}
-	if target == "" || flags&unix.O_ACCMODE != unix.O_WRONLY {
-		return false, nil
+	target, flags, open, err := endOf(writer, 1, mnt)
+	if err != nil || !open || target == "" || flags&unix.O_ACCMODE != unix.O_WRONLY {
+		return false, err // fd 1 is closed, no pipe or no write end
 	}
 	hs, err := holders(target, cutoff)
 	if err != nil {
 		return false, err
 	}
-	want := 2
+	writers := []int{writer}
 	if via != 0 {
-		want = 3
+		writers = append(writers, via)
 	}
-	if len(hs) != want {
+	readerFD, ok := classify(hs, writers, reader)
+	if !ok {
 		return false, nil
 	}
-	readerFD, viaSeen := -1, false
+	for _, w := range writers[1:] {
+		// via's fd 1 is the write end it passed on: open for writing
+		// only, so via cannot read what writer writes.
+		t, flags, open, err := endOf(w, 1, mnt)
+		if err != nil || !open || t != target || flags&unix.O_ACCMODE != unix.O_WRONLY {
+			return false, err
+		}
+	}
+	t, flags, open, err := endOf(reader, readerFD, mnt)
+	if err != nil || !open { // closed since the scan
+		return false, err
+	}
+	return t == target && flags&unix.O_ACCMODE == unix.O_RDONLY && flags&unix.O_CLOEXEC != 0, nil
+}
+
+// classify sorts the pipe's holders into the fd 1 of each of writers and
+// one fd of reader, which it returns. Any other holder, a writer without
+// its fd 1 on the pipe or no fd of the reader is not ok.
+func classify(hs []holder, writers []int, reader int) (readerFD int, ok bool) {
+	if len(hs) != len(writers)+1 {
+		return -1, false
+	}
+	readerFD = -1
+	seen := map[int]bool{}
 	for _, h := range hs {
 		switch {
-		case h.pid == writer && h.fd == 1:
-		case via != 0 && h.pid == via && h.fd == 1 && !viaSeen:
-			viaSeen = true
+		case h.fd == 1 && slices.Contains(writers, h.pid) && !seen[h.pid]:
+			seen[h.pid] = true
 		case h.pid == reader && readerFD < 0:
 			readerFD = h.fd
 		default:
-			return false, nil
+			return -1, false
 		}
 	}
-	if readerFD < 0 || (via != 0 && !viaSeen) {
-		return false, nil
+	return readerFD, readerFD >= 0 && len(seen) == len(writers)
+}
+
+// endOf is pipeAt with a closed fd as open false, not an error.
+func endOf(pid, fd int, mnt int64) (target string, flags uint64, open bool, err error) {
+	target, flags, err = pipeAt(pid, fd, mnt)
+	if errors.Is(err, fs.ErrNotExist) {
+		return "", 0, false, nil
 	}
-	if via != 0 {
-		// via's fd 1 is the write end it passed on: open for writing
-		// only, so via cannot read what writer writes.
-		viaTarget, flags, err := pipeAt(via, 1, mnt)
-		if err != nil {
-			if errors.Is(err, fs.ErrNotExist) {
-				return false, nil
-			}
-			return false, err
-		}
-		if viaTarget != target || flags&unix.O_ACCMODE != unix.O_WRONLY {
-			return false, nil
-		}
-	}
-	readerTarget, flags, err := pipeAt(reader, readerFD, mnt)
-	if err != nil {
-		if errors.Is(err, fs.ErrNotExist) {
-			return false, nil // closed since the scan
-		}
-		return false, err
-	}
-	return readerTarget == target && flags&unix.O_ACCMODE == unix.O_RDONLY && flags&unix.O_CLOEXEC != 0, nil
+	return target, flags, err == nil, err
 }
 
 // pipeAt reads fd of pid: the pipe it is an end of ("" when it is no pipe)
