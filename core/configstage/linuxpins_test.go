@@ -183,8 +183,8 @@ func TestRecordPinsStaleWording(t *testing.T) {
 		w    pinWords
 		want string
 	}{
-		{pinWords{}, `configstage: the staged change is no longer what the file says: app "org.gnome.Terminal" is now pinned to team "sha256:0c0d", not the "sha256:0a0b" that was approved`},
-		{pinWords{hash: true}, `configstage: the staged change is no longer what the file says: app "org.gnome.Terminal" is now pinned to executable hash "sha256:0c0d", not the "sha256:0a0b" that was approved`},
+		{macWords, `configstage: the staged change is no longer what the file says: app "org.gnome.Terminal" is now pinned to team "sha256:0c0d", not the "sha256:0a0b" that was approved`},
+		{linuxWords, `configstage: the staged change is no longer what the file says: app "org.gnome.Terminal" is now pinned to executable hash "sha256:0c0d", not the "sha256:0a0b" that was approved`},
 	} {
 		st, err := trust.Open(fake.NewVault())
 		if err != nil {
