@@ -113,111 +113,160 @@ func fromSender(e logEntry, uuid string) bool {
 // logShowTime is the timestamp layout of `log show --style ndjson`.
 const logShowTime = "2006-01-02 15:04:05.000000-0700"
 
-func (a *app) log(args []string) int {
-	summary := len(args) > 0 && args[0] == "summary"
-	if summary {
+// logQuery is what `nazar log` was asked for: its flags, with summary for
+// `nazar log summary`.
+type logQuery struct {
+	follow, summary          bool
+	since                    time.Duration
+	target, caller, decision string
+}
+
+// parseLog parses the arguments of `nazar log` and `nazar log summary`.
+func (a *app) parseLog(args []string) (logQuery, error) {
+	var q logQuery
+	name, since := "log", "24h"
+	if len(args) > 0 && args[0] == "summary" {
+		q.summary = true
 		args = args[1:]
+		name, since = "log summary", "7d"
 	}
-	fs := a.flags("log")
-	if summary {
-		fs = a.flags("log summary")
-	}
-	follow := fs.Bool("follow", false, "")
-	since := fs.String("since", "24h", "")
-	target := fs.String("target", "", "")
-	callerF := fs.String("caller", "", "")
-	decision := fs.String("decision", "", "")
-	if summary {
-		*since = "7d"
-	}
+	fs := a.flags(name)
+	fs.BoolVar(&q.follow, "follow", false, "")
+	fs.StringVar(&since, "since", since, "")
+	fs.StringVar(&q.target, "target", "", "")
+	fs.StringVar(&q.caller, "caller", "", "")
+	fs.StringVar(&q.decision, "decision", "", "")
 	if _, err := a.parse(fs, args, 0); err != nil {
+		return q, err
+	}
+	var err error
+	if q.since, err = config.ParseDuration(since); err != nil {
+		return q, control.NewProblem(control.CodeUsage, "log: --since: %v", err)
+	}
+	if q.since < time.Second {
+		return q, control.NewProblem(control.CodeUsage, "log: --since must be at least 1s")
+	}
+	return q, nil
+}
+
+// errSummaryFollow: a summary is printed at the end, and a stream has none.
+var errSummaryFollow = control.NewProblem(control.CodeUsage, "log summary can't --follow")
+
+// logPrinter takes the log's messages one by one: it prints those the query
+// asks for, or counts them into sums for the summary.
+type logPrinter struct {
+	a    *app
+	q    logQuery
+	sums map[string]*control.AuditSummary
+}
+
+// entry is one message of the log, with its time for --json and its stamp
+// for the human view.
+func (p *logPrinter) entry(message string, t time.Time, stamp string) {
+	// ParseLine accepts exactly what the audit formatter writes: after it
+	// succeeds the message is printable ASCII (plus the ellipsis). The
+	// human view still prints it through term rather than trusting that.
+	// The parsed fields are unquoted, though, and carry the caller's raw
+	// runes again: anything printed from them goes through safe.
+	fields, err := audit.ParseLine(message)
+	if err != nil {
+		return
+	}
+	if !matchLog(fields, p.q.target, p.q.caller, p.q.decision) {
+		return
+	}
+	if p.q.summary {
+		s := p.sums[fields["target"]]
+		if s == nil {
+			s = &control.AuditSummary{TypeMeta: control.Meta(control.KindAuditSummary), Target: fields["target"], Decisions: map[string]int{}, Callers: map[string]int{}}
+			p.sums[fields["target"]] = s
+		}
+		s.Total++
+		s.Decisions[fields["decision"]]++
+		s.Callers[callerName(fields)]++
+		return
+	}
+	ev := control.AuditEvent{TypeMeta: control.Meta(control.KindAuditEvent), Time: t, Fields: fields}
+	p.a.emit(ev, func() {
+		fmt.Fprintf(p.a.stdout, "%s %s\n", stamp, term(message))
+	})
+}
+
+func (a *app) log(args []string) int {
+	q, err := a.parseLog(args)
+	if err != nil {
 		return a.fail(err)
 	}
-	d, err := config.ParseDuration(*since)
-	if err != nil {
-		return a.usageError("log: --since: %v", err)
-	}
-	if d < time.Second {
-		return a.usageError("log: --since must be at least 1s")
-	}
-	sums := map[string]*control.AuditSummary{}
-	// entry is one message of the log, with its time for --json and its
-	// stamp for the human view.
-	entry := func(message string, t time.Time, stamp string) {
-		// ParseLine accepts exactly what the audit formatter writes: after it
-		// succeeds the message is printable ASCII (plus the ellipsis). The
-		// human view still prints it through term rather than trusting that.
-		// The parsed fields are unquoted, though, and carry the caller's raw
-		// runes again: anything printed from them goes through safe.
-		fields, err := audit.ParseLine(message)
-		if err != nil {
-			return
-		}
-		if !matchLog(fields, *target, *callerF, *decision) {
-			return
-		}
-		if summary {
-			s := sums[fields["target"]]
-			if s == nil {
-				s = &control.AuditSummary{TypeMeta: control.Meta(control.KindAuditSummary), Target: fields["target"], Decisions: map[string]int{}, Callers: map[string]int{}}
-				sums[fields["target"]] = s
-			}
-			s.Total++
-			s.Decisions[fields["decision"]]++
-			s.Callers[callerName(fields)]++
-			return
-		}
-		ev := control.AuditEvent{TypeMeta: control.Meta(control.KindAuditEvent), Time: t, Fields: fields}
-		a.emit(ev, func() {
-			fmt.Fprintf(a.stdout, "%s %s\n", stamp, term(message))
-		})
-	}
-	finish := func() int {
-		if summary {
-			a.printSummary(sums)
-		}
-		return control.ExitOK
-	}
+	p := &logPrinter{a: a, q: q, sums: map[string]*control.AuditSummary{}}
 	if a.linux {
-		if *follow && summary {
-			return a.usageError("log summary can't --follow")
-		}
-		ctx, stop := commandContext(*follow)
-		defer stop()
-		if *follow {
-			err = a.followAuditFile(ctx, a.system().AuditLog(), entry)
-		} else {
-			err = a.readAuditLog(a.system().AuditLog(), time.Now().Add(-d), entry)
-		}
-		if err != nil {
-			return a.errorf("reading the audit log: %v", err)
-		}
-		return finish()
+		err = a.readLinuxLog(q, p.entry)
+	} else {
+		err = a.readMacLog(q, p.entry)
 	}
-	// The identity is read before /usr/bin/log runs: without it no entry
-	// could be told from a forged one, so none is shown.
+	if err != nil {
+		return a.fail(err)
+	}
+	if q.summary {
+		a.printSummary(p.sums)
+	}
+	return control.ExitOK
+}
+
+// readLinuxLog reads nazar-agent's audit file, or follows it.
+func (a *app) readLinuxLog(q logQuery, entry func(string, time.Time, string)) error {
+	if q.follow && q.summary {
+		return errSummaryFollow
+	}
+	ctx, stop := commandContext(q.follow)
+	defer stop()
+	var err error
+	if q.follow {
+		err = a.followAuditFile(ctx, a.system().AuditLog(), entry)
+	} else {
+		err = a.readAuditLog(a.system().AuditLog(), time.Now().Add(-q.since), entry)
+	}
+	if err != nil {
+		return control.NewProblem(control.CodeError, "reading the audit log: %v", err)
+	}
+	return nil
+}
+
+// trustedLogSender is the image whose entries readMacLog keeps: the
+// installed agent's main executable and its LC_UUID.
+func (a *app) trustedLogSender() (trustedSender, error) {
 	loc, err := a.locateApp()
 	if err != nil {
-		return a.fail(err)
+		return trustedSender{}, err
 	}
 	uuid, err := a.imageUUID(loc.MainExe)
 	if err == nil && uuid == "" {
 		err = errors.New("empty LC_UUID")
 	}
 	if err != nil {
-		return a.errorf("reading the identity of %s: %v", loc.MainExe, err)
+		return trustedSender{}, control.NewProblem(control.CodeError, "reading the identity of %s: %v", loc.MainExe, err)
 	}
-	sender := trustedSender{UUID: uuid, Path: loc.MainExe}
+	return trustedSender{UUID: uuid, Path: loc.MainExe}, nil
+}
+
+// readMacLog reads nazar-agent's entries in the macOS log with
+// /usr/bin/log, or streams them.
+func (a *app) readMacLog(q logQuery, entry func(string, time.Time, string)) error {
+	// The identity is read before /usr/bin/log runs: without it no entry
+	// could be told from a forged one, so none is shown.
+	sender, err := a.trustedLogSender()
+	if err != nil {
+		return err
+	}
 	var logArgs []string
-	if *follow {
-		if summary {
-			return a.usageError("log summary can't --follow")
+	if q.follow {
+		if q.summary {
+			return errSummaryFollow
 		}
 		logArgs = []string{"stream", "--style", "ndjson", "--level", "default", "--predicate", logPredicate}
 	} else {
-		logArgs = []string{"show", "--style", "ndjson", "--predicate", logPredicate, "--last", lastWindow(d)}
+		logArgs = []string{"show", "--style", "ndjson", "--predicate", logPredicate, "--last", lastWindow(q.since)}
 	}
-	ctx, stop := commandContext(*follow)
+	ctx, stop := commandContext(q.follow)
 	defer stop()
 	err = a.runLog(ctx, logArgs, func(b []byte) {
 		var e logEntry
@@ -232,9 +281,9 @@ func (a *app) log(args []string) int {
 		entry(e.EventMessage, t, stamp)
 	})
 	if err != nil {
-		return a.errorf("reading the macOS log: %v", err)
+		return control.NewProblem(control.CodeError, "reading the macOS log: %v", err)
 	}
-	return finish()
+	return nil
 }
 
 // logStamp is how the human view of `nazar log` writes a time.
