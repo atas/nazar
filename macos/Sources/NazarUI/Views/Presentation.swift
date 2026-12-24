@@ -116,23 +116,6 @@ public enum Presentation {
     public static let alwaysAskLabel = "Ask for Touch ID on every use (enforced by the chip)"
     public static let alwaysAskHelp = "Strongest protection, for keys like production root logins. Can't be loosened later."
 
-    /// When a key was last used, relative to since.
-    public static func lastUsed(_ k: SSHKey, since: Date?, now: Date = Date()) -> String {
-        guard let u = k.lastUsed else {
-            guard let since else { return "not used" }
-            return "not used since Nazar started " + relative(since, now: now)
-        }
-        var s = "\(u.decision) " + relative(u.time, now: now)
-        if let app = u.app, !app.isEmpty { s += " by " + app }
-        return s
-    }
-
-    static func relative(_ t: Date, now: Date) -> String {
-        let f = RelativeDateTimeFormatter()
-        f.unitsStyle = .full
-        return f.localizedString(for: t, relativeTo: now)
-    }
-
     /// A rule as one line: "claude, iterm → signed:apple · session · dialog · 8h".
     public static func rule(_ r: RuleInfo) -> String {
         var s = r.apps.map(matcher).joined(separator: ", ")

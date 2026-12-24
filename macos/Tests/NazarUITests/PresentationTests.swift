@@ -31,8 +31,6 @@ import Testing
         #expect(Presentation.rule(p.rules[1]) == "kubectl · use · login")
         #expect(Presentation.others(p) == "Everyone else: session · dialog (the key's own gate)")
         #expect(Presentation.keyState(l.items[1]) == "can't be used")
-        #expect(Presentation.lastUsed(l.items[0], since: l.since).hasPrefix("approved "))
-        #expect(Presentation.lastUsed(l.items[1], since: l.since).hasPrefix("not used since Nazar started"))
         let r = RuleInfo(index: 1, apps: [MatcherInfo(name: nil, kind: "app", team: nil, id: "x", path: nil, command: nil, ref: "app:x")],
                          to: [MatcherInfo(name: nil, kind: "signed", team: "apple", id: nil, path: nil, command: nil, ref: "signed:apple")],
                          policy: PolicyInfo(scope: "app", gate: "none", expire: nil))
@@ -132,23 +130,6 @@ import Testing
         #expect(Presentation.vaultLine(v("ssh-key/t-dialog")) == "Key t-dialog can't be used. It was probably made by an earlier build of Nazar; make it again.")
         #expect(Presentation.vaultLine(v("state/trust")) == "Item state/trust: e")
         #expect(Presentation.setupTitle.contains("outside nazar") && !Presentation.setupTitle.contains("ssh -G"))
-    }
-
-    /// Last use: decision, when (localized, not checked), by which app.
-    @Test func lastUsedLine() throws {
-        let l = try #require(CLIClient.outcome(try Fixture.result("ssh-key-list", exit: 0)).first(Kind.sshKeyList, as: SSHKeyList.self))
-        var k = l.items[0]
-        let now = l.since.addingTimeInterval(7200)
-        let s = Presentation.lastUsed(k, since: l.since, now: now)
-        #expect(s.hasPrefix("approved "))
-        #expect(s.hasSuffix(" by com.googlecode.iterm2"))
-        k.lastUsed?.app = nil
-        #expect(!Presentation.lastUsed(k, since: l.since, now: now).contains(" by "))
-        k.lastUsed?.app = ""
-        #expect(!Presentation.lastUsed(k, since: l.since, now: now).contains(" by "))
-        k.lastUsed = nil
-        #expect(Presentation.lastUsed(k, since: nil, now: now) == "not used")
-        #expect(Presentation.lastUsed(k, since: l.since, now: now).hasPrefix("not used since Nazar started "))
     }
 
     @Test func refsFieldSplitsLikeTheCLI() {

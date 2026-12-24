@@ -69,7 +69,6 @@ public final class SecretsModel: ObservableObject {
 
     /// A secret's audit target.
     public static func target(_ name: String) -> String { "secret:" + name }
-    public var activityError: String? { activityLog.error }
     /// The audit lines read for name, newest first; nil until read.
     public func activity(for name: String) -> [AuditEvent]? { activityLog.events(for: Self.target(name)) }
     public func loadActivity(_ name: String) async { await activityLog.load(Self.target(name)) }

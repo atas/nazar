@@ -36,8 +36,6 @@ public final class NazarModels {
         approvals.start()
     }
 
-    public func windowClosed() { stopAll() }
-
     /// Stops every stream and keeps them stopped: no CLI child outlives the
     /// window (or the app: Nazar UI quits when its window closes).
     public func stopAll() {
@@ -230,7 +228,7 @@ struct KeysTab: View {
             VStack(alignment: .leading, spacing: 8) {
                 if let k = model.keys.first(where: { $0.name == selection }) {
                     GroupBox {
-                        KeyDetail(key: k, since: model.since, model: model, editing: $editing, confirmDelete: $confirmDelete)
+                        KeyDetail(key: k, model: model, editing: $editing, confirmDelete: $confirmDelete)
                             .padding(6)
                             .frame(maxWidth: .infinity, alignment: .topLeading)
                     } label: {
@@ -333,7 +331,6 @@ struct RecentActivity: View {
 
 struct KeyDetail: View {
     let key: SSHKey
-    let since: Date?
     let model: KeysModel
     @Binding var editing: RuleEdit?
     @Binding var confirmDelete: SSHKey?

@@ -172,7 +172,7 @@ import Testing
         try #require(events.count == 2)
         #expect(events.allSatisfy { $0.fields["target"] == "secret:GH_TOKEN" })
         #expect(events[0].fields["decision"] == "blocked" && events[1].fields["decision"] == "allowed")
-        #expect(m.activity(for: "NOTES") == nil && m.activityError == nil)
+        #expect(m.activity(for: "NOTES") == nil && m.activityLog.error == nil)
         r.callDelay = .milliseconds(200)
         let slow = Task { await m.loadActivity("OLD") }
         #expect(await eventually { r.calls.count == 2 })
@@ -188,7 +188,7 @@ import Testing
         let (r, m) = world()
         r.on(["log"], try Fixture.result("unavailable", exit: 5))
         await m.loadActivity("GH_TOKEN")
-        #expect(m.activity(for: "GH_TOKEN") == nil && (m.activityError ?? "").contains("isn't running"))
+        #expect(m.activity(for: "GH_TOKEN") == nil && (m.activityLog.error ?? "").contains("isn't running"))
         #expect(r.calls == [["--json", "log", "--since", "24h", "--target", "secret:GH_TOKEN"]])
     }
 
