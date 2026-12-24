@@ -3,10 +3,8 @@
 package main
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"net"
 	"os"
@@ -104,25 +102,11 @@ func (w *daemonWorld) start(t *testing.T, more func(o *daemon.Options)) {
 // nazar runs the CLI and returns its stdout and exit code.
 func (w *daemonWorld) nazar(t *testing.T, args ...string) (string, int) {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
-	defer cancel()
-	cmd := exec.CommandContext(ctx, w.cli, args...)
+	cmd := exec.Command(w.cli, args...)
 	cmd.Env = w.env
 	cmd.WaitDelay = 5 * time.Second
-	var out bytes.Buffer
-	cmd.Stdout = &out
-	err := cmd.Run()
-	if ctx.Err() != nil {
-		t.Fatalf("nazar %v hung", args)
-	}
-	var ee *exec.ExitError
-	if errors.As(err, &ee) {
-		return out.String(), ee.ExitCode()
-	}
-	if err != nil {
-		t.Fatal(err)
-	}
-	return out.String(), 0
+	out, _, code := testutil.RunCmd(t, cmd, time.Minute)
+	return out, code
 }
 
 // approve writes body and waits until the daemon enforces it: it asks its

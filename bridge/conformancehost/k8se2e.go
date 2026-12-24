@@ -22,12 +22,10 @@ package main
 import (
 	"bufio"
 	"bytes"
-	"context"
 	"crypto/x509"
 	"encoding/base64"
 	"encoding/json"
 	"encoding/pem"
-	"errors"
 	"io"
 	"os"
 	"os/exec"
@@ -49,6 +47,7 @@ import (
 	"github.com/atas/nazar/core/platform/fake"
 	"github.com/atas/nazar/core/platform/pipes"
 	"github.com/atas/nazar/core/policy"
+	"github.com/atas/nazar/internal/testutil"
 )
 
 // core/daemon's refusals of check 0 and of the stdout check.
@@ -126,9 +125,9 @@ func (w *k8sWorld) createHydraCA(t *testing.T, kubectl string) *x509.Certificate
 		"\n    certificate-authority-data: "+base64.StdEncoding.EncodeToString(w.srv.CAPEM)+"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	cmd := w.command(t, w.cli, "--json", "k8s", "ca", "create", "hydra", w.srv.URL)
+	cmd := w.command(w.cli, "--json", "k8s", "ca", "create", "hydra", w.srv.URL)
 	cmd.Env = append(cmd.Env, "KUBECONFIG="+seed, "PATH="+filepath.Dir(kubectl)+":/usr/bin:/bin")
-	code, out, errs := runCmd(t, cmd)
+	out, errs, code := testutil.RunCmd(t, cmd, time.Minute)
 	var setup struct {
 		Context struct {
 			CA struct {
@@ -162,31 +161,13 @@ func (w *k8sWorld) cliEnv() []string {
 		"NAZAR_CONTROL_SOCKET=" + w.sock, "NAZAR_TEST_CONTROL_SOCKET=" + w.sock}
 }
 
-// command is name args with the world's environment, killed after a
-// minute. stdin is /dev/null, so nothing can wait for an answer.
-func (w *k8sWorld) command(t *testing.T, name string, args ...string) *exec.Cmd {
-	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
-	t.Cleanup(cancel)
-	cmd := exec.CommandContext(ctx, name, args...)
+// command is name args with the world's environment. stdin is /dev/null,
+// so nothing can wait for an answer.
+func (w *k8sWorld) command(name string, args ...string) *exec.Cmd {
+	cmd := exec.Command(name, args...)
 	cmd.Env = w.cliEnv()
 	cmd.WaitDelay = 5 * time.Second
 	return cmd
-}
-
-// runCmd runs cmd and returns its exit code, stdout and stderr.
-func runCmd(t *testing.T, cmd *exec.Cmd) (int, string, string) {
-	t.Helper()
-	var out, errb bytes.Buffer
-	cmd.Stdout, cmd.Stderr = &out, &errb
-	err := cmd.Run()
-	var ee *exec.ExitError
-	switch {
-	case errors.As(err, &ee):
-		return ee.ExitCode(), out.String(), errb.String()
-	case err != nil:
-		t.Fatalf("%s: %v", cmd.Path, err)
-	}
-	return 0, out.String(), errb.String()
 }
 
 // kubeconfig writes a kubeconfig for the test server whose exec entry
@@ -225,11 +206,11 @@ func (w *k8sWorld) execInfo(t *testing.T) string {
 
 // runKubectl runs `kubectl get --raw` of the pods through kc (the verb
 // first, so the audit receiver shows it).
-func (w *k8sWorld) runKubectl(t *testing.T, kubectl, kc string) (int, string, string) {
+func (w *k8sWorld) runKubectl(t *testing.T, kubectl, kc string) (stdout, stderr string, code int) {
 	t.Helper()
-	cmd := w.command(t, kubectl, "get", "--raw", "/api/v1/namespaces/default/pods", "--kubeconfig", kc, "--request-timeout", "30s")
+	cmd := w.command(kubectl, "get", "--raw", "/api/v1/namespaces/default/pods", "--kubeconfig", kc, "--request-timeout", "30s")
 	cmd.Env = append(cmd.Env, "KUBECONFIG="+kc)
-	return runCmd(t, cmd)
+	return testutil.RunCmd(t, cmd, time.Minute)
 }
 
 // k8sCounts is what a request may change: signatures (the CA signing a
@@ -266,7 +247,7 @@ func (w *k8sWorld) lastAudit(t *testing.T) map[string]string {
 func (w *k8sWorld) minted(t *testing.T, kubectl, kc string) map[string]string {
 	t.Helper()
 	before := w.counts()
-	code, out, errs := w.runKubectl(t, kubectl, kc)
+	out, errs, code := w.runKubectl(t, kubectl, kc)
 	if code != 0 || !strings.Contains(out, "web-1") || !strings.Contains(out, `"k8stest/user":"admin"`) {
 		t.Fatalf("kubectl %s: exit %d\nstdout: %s\nstderr: %s", kubectl, code, out, errs)
 	}
@@ -310,7 +291,7 @@ func (w *k8sWorld) refused(t *testing.T, before k8sCounts, stderr, reason string
 func (w *k8sWorld) kubectlRefused(t *testing.T, kubectl, kc, reason string, warned bool) {
 	t.Helper()
 	before := w.counts()
-	code, out, errs := w.runKubectl(t, kubectl, kc)
+	out, errs, code := w.runKubectl(t, kubectl, kc)
 	if code == 0 || !strings.Contains(errs, "exit code 3") || strings.Contains(out, "web-1") {
 		t.Fatalf("kubectl %s: exit %d\nstdout: %s\nstderr: %s", kubectl, code, out, errs)
 	}
@@ -380,9 +361,9 @@ func testK8sRealKubectl(t *testing.T, b *cbridge.Bridge) {
 			t.Skip("no developer tools: /usr/bin/python3 would offer to install them")
 		}
 		before := w.counts()
-		cmd := w.command(t, "/usr/bin/python3", "-I", "-c", pyRunsCLI, w.cli)
+		cmd := w.command("/usr/bin/python3", "-I", "-c", pyRunsCLI, w.cli)
 		cmd.Env = append(cmd.Env, "KUBERNETES_EXEC_INFO="+w.execInfo(t))
-		code, out, errs := runCmd(t, cmd)
+		out, errs, code := testutil.RunCmd(t, cmd, time.Minute)
 		now := w.counts()
 		if code != 0 || !strings.Contains(out, "BEGIN CERTIFICATE") || now.dialogs != before.dialogs+1 || now.signs <= before.signs {
 			t.Fatalf("python3 running the CLI: exit %d, before %+v, after %+v\nstderr: %s", code, before, now, errs)
@@ -399,7 +380,7 @@ func testK8sRealKubectl(t *testing.T, b *cbridge.Bridge) {
 		// exits. The shell waits for the gate, then becomes the genuine CLI,
 		// launchd's child: the CLI does not exist before the test has seen
 		// its parent go.
-		cmd := w.command(t, "/bin/sh", "-c",
+		cmd := w.command("/bin/sh", "-c",
 			`/bin/sh -c 'while [ ! -e "$1" ]; do sleep 0.05; done; exec "$0" k8s credential hydra' "$0" "$1" & echo $!`, w.cli, gate)
 		cmd.Env = append(cmd.Env, "KUBERNETES_EXEC_INFO="+w.execInfo(t))
 		r, pw, err := os.Pipe()
@@ -416,7 +397,9 @@ func testK8sRealKubectl(t *testing.T, b *cbridge.Bridge) {
 		if err := cmd.Start(); err != nil {
 			t.Fatal(err)
 		}
+		defer cmd.Process.Kill() // a launcher that hung; nothing once it was waited for
 		pw.Close()
+		r.SetReadDeadline(time.Now().Add(time.Minute))
 		br := bufio.NewReader(r)
 		line, err := br.ReadString('\n')
 		if err != nil {
