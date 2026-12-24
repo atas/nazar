@@ -9,7 +9,6 @@ import (
 	"net"
 	"os"
 	"path/filepath"
-	"regexp"
 	"slices"
 	"sort"
 	"strings"
@@ -456,8 +455,6 @@ func fixtureSet(t *testing.T) map[string]string {
 }
 
 var timeKeys = map[string]bool{"time": true, "created": true, "expires": true, "trustedAt": true, "since": true, "notAfter": true}
-
-var sessionRE = regexp.MustCompile(`[0-9]+@[0-9]+`)
 
 // normalizeFixture makes CLI output reproducible: times, hashes, keys and
 // the temporary home are replaced by fixed values; every object is written

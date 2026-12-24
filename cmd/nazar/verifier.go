@@ -47,7 +47,7 @@ func (a *app) defaultVerifier() control.PeerVerifier {
 func (a *app) agentVerifier() control.PeerVerifier {
 	return control.VerifierFunc(func(c *net.UnixConn) error {
 		if a.linux {
-			return unixsock.WithFD(c, func(fd int) error { return checkLinuxAgent(fd, a.recordDir(), a.selfUID()) })
+			return unixsock.WithFD(c, func(fd int) error { return checkLinuxAgent(fd, a.recordDir(), a.uid()) })
 		}
 		if err := unixsock.RequireSameUser(c); err != nil {
 			return err

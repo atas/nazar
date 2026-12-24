@@ -408,7 +408,7 @@ func TestLinuxInstallMakesTheHomeLinks(t *testing.T) {
 }
 
 // agentUnitForTest is the unit install names for this CLI's own uid.
-func (a *app) agentUnitForTest() string { return agentInstance(a.selfUID()) }
+func (a *app) agentUnitForTest() string { return agentInstance(a.uid()) }
 
 // Without the machine's part, or with one that is another version's,
 // `nazar install` changes nothing and prints the sudo line.

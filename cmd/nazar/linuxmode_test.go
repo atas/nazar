@@ -35,7 +35,7 @@ func linuxSystemIn(h *harness) {
 	sys := layout.System{State: filepath.Join(h.home, "state"), Run: filepath.Join(h.home, "run"), Lib: filepath.Join(h.home, "lib")}
 	h.a.linuxSystem = func() layout.System { return sys }
 	h.a.trustDir = peertrust.Dir{Path: sys.Lib, Owner: os.Getuid()}
-	h.a.ownUID = func() int { return os.Getuid() + 1 }
+	h.a.uid = func() int { return os.Getuid() + 1 }
 }
 
 func TestLinuxTraits(t *testing.T) {

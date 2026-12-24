@@ -26,14 +26,18 @@ import (
 // labelRE: a LaunchAgent label is written into XML and file names.
 var labelRE = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9.-]{0,127}$`)
 
-// runLaunchctl runs /bin/launchctl (absolute path, never $PATH).
-func runLaunchctl(args ...string) error {
-	out, err := exec.Command("/bin/launchctl", args...).CombinedOutput()
+// runProgram runs argv0 (an absolute path, never $PATH) and waits for it.
+// An error names the program as label, with its arguments and its output.
+func runProgram(label, argv0 string, args ...string) error {
+	out, err := exec.Command(argv0, args...).CombinedOutput()
 	if err != nil {
-		return fmt.Errorf("launchctl %s: %v: %s", strings.Join(args, " "), err, strings.TrimSpace(string(out)))
+		return fmt.Errorf("%s %s: %v: %s", label, strings.Join(args, " "), err, strings.TrimSpace(string(out)))
 	}
 	return nil
 }
+
+// runLaunchctl runs /bin/launchctl.
+func runLaunchctl(args ...string) error { return runProgram("launchctl", "/bin/launchctl", args...) }
 
 // launchAgentPlist is the user LaunchAgent that starts Nazar.app at login
 // (spec 4, 12) and restarts it if it crashes.

@@ -123,11 +123,10 @@ type app struct {
 	// /usr/lib/nazar, by the process's own uid, never through the ~/.nazar
 	// links or $HOME). trustDir is the folder of the install record and
 	// the uid that must own it (zero = the layout's lib folder, root's).
-	// ownUID is this process's uid for the check of the agent's (nil =
-	// os.Getuid). Tests set all three.
+	// Tests set both, and uid, which is also this process's uid for the
+	// check of the agent's.
 	linuxSystem func() layout.System
 	trustDir    peertrust.Dir
-	ownUID      func() int
 	// editor runs the user's editor on a file and waits for it: `nazar
 	// config edit` (nil = runEditor).
 	editor func(path string) error
@@ -262,14 +261,6 @@ func (a *app) recordDir() peertrust.Dir {
 	d := peertrust.System()
 	d.Path = a.system().Lib
 	return d
-}
-
-// selfUID is this process's uid.
-func (a *app) selfUID() int {
-	if a.ownUID != nil {
-		return a.ownUID()
-	}
-	return os.Getuid()
 }
 
 func (a *app) configPath() string {

@@ -90,11 +90,7 @@ func runSystemctl(args ...string) error {
 
 // runSystemSystemctl runs /usr/bin/systemctl against the system manager.
 func runSystemSystemctl(args ...string) error {
-	out, err := exec.Command("/usr/bin/systemctl", args...).CombinedOutput()
-	if err != nil {
-		return fmt.Errorf("systemctl %s: %v: %s", strings.Join(args, " "), err, strings.TrimSpace(string(out)))
-	}
-	return nil
+	return runProgram("systemctl", "/usr/bin/systemctl", args...)
 }
 
 // runSysCommand runs one of install --system's programs by absolute path.
@@ -102,11 +98,7 @@ func runSysCommand(argv0 string, args ...string) error {
 	if !filepath.IsAbs(argv0) {
 		return fmt.Errorf("%s: not an absolute path", argv0)
 	}
-	out, err := exec.Command(argv0, args...).CombinedOutput()
-	if err != nil {
-		return fmt.Errorf("%s %s: %v: %s", argv0, strings.Join(args, " "), err, strings.TrimSpace(string(out)))
-	}
-	return nil
+	return runProgram(argv0, argv0, args...)
 }
 
 // runGetent asks the machine's user database (/usr/bin/getent, so every
@@ -447,7 +439,7 @@ func (a *app) installLinux(args []string) int {
 			return a.errorf("install: the links are made but %s is not started: %v", sessionService, err)
 		}
 	}
-	agent := agentInstance(a.selfUID())
+	agent := agentInstance(a.uid())
 	if err := a.waitForAgent(); err != nil {
 		return a.errorf("install: nazar-agent did not answer in %v: %v; see its log: journalctl -u %s", agentAnswerWait, err, agent)
 	}
@@ -566,7 +558,7 @@ func (a *app) uninstallLinux(args []string) int {
 			kept = append(kept, p)
 		}
 	}
-	agent := agentInstance(a.selfUID())
+	agent := agentInstance(a.uid())
 	out := LinuxInstallation{TypeMeta: control.Meta("Installation"), Unit: sessionService, Agent: agent, Root: root, Links: removed, Kept: kept, Uninstalled: true}
 	return a.emit(out, func() {
 		fmt.Fprintf(a.stdout, "removed your links and stopped %s\n", term(sessionService))

@@ -162,11 +162,11 @@ func TestLinuxCLIRefusesUnrecordedAgent(t *testing.T) {
 
 // A listener that runs as the CLI's own user is never the agent, though
 // the record names that uid: the agent is another user's process. This is
-// the CLI's real uid (ownUID unset), so the stub server is its own user.
+// the CLI's real uid, so the stub server is its own user.
 func TestLinuxCLIRefusesAgentOfOwnUser(t *testing.T) {
 	h := linuxHarness(t)
 	h.a.verifier = nil
-	h.a.ownUID = nil
+	h.a.uid = os.Getuid
 	startControlChild(t, h)
 	self, err := os.Executable()
 	if err != nil {
