@@ -443,17 +443,16 @@ func (d *Daemon) sshKeyRecreate(name string, alwaysAsk, onlyWhenUnlocked bool, p
 		return err
 	}
 	defer cl.close() // any return before cl.end(true) is an approval that applied nothing
-	dec, reason := d.broker.Login(platform.Prompt{
+	reason, err := d.showLogin(cl, "create key again", "not created", target, platform.Prompt{
 		Title: fmt.Sprintf("Create SSH key %q?", name),
 		Lines: []string{"for its entry in config.yaml (ssh_agent.keys." + name + "; its rules are kept)",
 			"a previous key of this name stops working", accessLine(access, d.traits), presenceLine(auth, d.traits)},
 		Reason: fmt.Sprintf("create SSH key %q", name),
-	})
-	d.logOp(target, dec, "create key again: "+reason, peer)
-	if dec != audit.Approved {
-		cl.end(false)
-		return control.NewProblem(control.CodeRefused, "not created: %s", reason)
+	}, peer)
+	if err != nil {
+		return err
 	}
+	d.logOp(target, audit.Approved, "create key again: "+reason, peer)
 	// Approvals remembered for the old key never sign with the new one:
 	// they go before the key exists, and again once it does, so none made
 	// for the old key's name in between survives either.

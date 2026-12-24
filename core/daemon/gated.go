@@ -72,17 +72,26 @@ func ruleForPeer(peer *caller.Chain, base config.RuleSpec) *config.RuleSpec {
 }
 
 // askLogin claims the login prompt of a gated command (claimLogin) and
-// shows it. A prompt that was not approved is audited with its decision,
-// ends the claim as not applied and is exit 3, spelling refusal and the
-// reason. On approval nothing is audited yet: the caller defers the claim's
-// close at once, logs the approval (a create command only once the file
-// was read again), and ends the claim as applied once the change took
-// effect.
+// shows it (showLogin). On approval the caller defers the claim's close at
+// once, logs the approval (a create command only once the file was read
+// again), and ends the claim as applied once the change took effect.
 func (d *Daemon) askLogin(op, refusal, target string, prompt platform.Prompt, peer *caller.Chain) (*loginClaim, string, error) {
 	cl, err := d.claimLogin(target, op, refusal, peer)
 	if err != nil {
 		return nil, "", err
 	}
+	reason, err := d.showLogin(cl, op, refusal, target, prompt, peer)
+	if err != nil {
+		return nil, "", err
+	}
+	return cl, reason, nil
+}
+
+// showLogin shows the login prompt that cl claimed. A prompt that was not
+// approved is audited with its decision (op names the command there), ends
+// the claim as not applied and is exit 3, spelling refusal and the reason.
+// On approval nothing is audited yet and the claim stays open.
+func (d *Daemon) showLogin(cl *loginClaim, op, refusal, target string, prompt platform.Prompt, peer *caller.Chain) (string, error) {
 	approved := false
 	defer func() {
 		if !approved {
@@ -92,10 +101,10 @@ func (d *Daemon) askLogin(op, refusal, target string, prompt platform.Prompt, pe
 	dec, reason := d.broker.Login(prompt)
 	if dec != audit.Approved {
 		d.logOp(target, dec, op+": "+reason, peer)
-		return nil, "", control.NewProblem(control.CodeRefused, "%s: %s", refusal, reason)
+		return "", control.NewProblem(control.CodeRefused, "%s: %s", refusal, reason)
 	}
 	approved = true
-	return cl, reason, nil
+	return reason, nil
 }
 
 // unchangedSince reads config.yaml again and reports whether it is still
