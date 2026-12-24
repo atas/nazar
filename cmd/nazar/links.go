@@ -63,6 +63,22 @@ func relink(dir string, links []string, target string) error {
 	return nil
 }
 
+// removeIfPresent removes a file or a link; a missing one is fine.
+func removeIfPresent(path string) error {
+	if err := os.Remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	return nil
+}
+
+// removeLink removes path when it is a link, and leaves anything else.
+func removeLink(path string) error {
+	if fi, err := os.Lstat(path); err != nil || fi.Mode()&fs.ModeSymlink == 0 {
+		return nil
+	}
+	return os.Remove(path)
+}
+
 // removeLinks removes the links in dir whose target is ours and returns
 // them. Anything else (the user's own files, foreign links) is left alone.
 func removeLinks(dir string, ours func(target string) bool) []string {

@@ -254,7 +254,7 @@ func (a *app) retireOldAgent() error {
 		return control.NewProblem(control.CodeError, "install: can't stop the old %s, so nothing was changed: %v", oldAgentService, err)
 	}
 	for _, p := range []string{oldUnit, a.oldAutostartFile()} {
-		if err := os.Remove(p); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		if err := removeIfPresent(p); err != nil {
 			return err
 		}
 	}
@@ -279,10 +279,8 @@ func linkHome(root, moved string, sys layout.System) error {
 		}
 		l := filepath.Join(root, n)
 		// oldRoot found no real file here: the name is free or a link.
-		if fi, err := os.Lstat(l); err == nil && fi.Mode()&fs.ModeSymlink != 0 {
-			if err := os.Remove(l); err != nil {
-				return err
-			}
+		if err := removeLink(l); err != nil {
+			return err
 		}
 		if err := os.Symlink(to, l); err != nil {
 			return control.NewProblem(control.CodeError, "install: %v; only links are replaced in %s", err, root)
@@ -373,11 +371,8 @@ func (a *app) uninstallLinux(args []string) int {
 	}
 	root := layout.Root(a.home())
 	for _, n := range homeLinks {
-		l := filepath.Join(root, n)
-		if fi, err := os.Lstat(l); err == nil && fi.Mode()&fs.ModeSymlink != 0 {
-			if err := os.Remove(l); err != nil {
-				return a.fail(err)
-			}
+		if err := removeLink(filepath.Join(root, n)); err != nil {
+			return a.fail(err)
 		}
 	}
 	os.Remove(root) // goes only when it is empty

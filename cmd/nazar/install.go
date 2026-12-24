@@ -272,14 +272,6 @@ func (a *app) writeLaunchAgent(plist string, loc appLocation) error {
 	return atomicfile.Write(plist, launchAgentPlist(a.launchLabel(), loc.MainExe), 0o644)
 }
 
-// removeLaunchAgent removes a LaunchAgent's plist; a missing one is fine.
-func removeLaunchAgent(plist string) error {
-	if err := os.Remove(plist); err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return err
-	}
-	return nil
-}
-
 // printInstallation is the human view of `nazar install`.
 func (a *app) printInstallation(out Installation) {
 	fmt.Fprintf(a.stdout, "installed %s\n  LaunchAgent %s (%s)\n", term(out.App), term(out.Plist), term(out.Label))
@@ -360,7 +352,7 @@ func (a *app) migrate(domain, cli, binDir string, noLinks bool) (*Migration, err
 		if !a.waitGone(service) {
 			return nil, control.NewProblem(control.CodeError, "the old LaunchAgent %s did not stop; run `launchctl bootout %s` and install again", label, service)
 		}
-		if err := removeLaunchAgent(plist); err != nil {
+		if err := removeIfPresent(plist); err != nil {
 			return nil, err
 		}
 		m.Label, m.Plist = label, plist
@@ -474,13 +466,13 @@ func (a *app) uninstall(args []string) int {
 	domain := "gui/" + strconv.Itoa(a.uid())
 	plist := a.launchAgentPlist()
 	_ = a.launchctl("bootout", domain+"/"+a.launchLabel()) // not loaded is fine
-	if err := removeLaunchAgent(plist); err != nil {
+	if err := removeIfPresent(plist); err != nil {
 		return a.fail(err)
 	}
 	var mig *Migration
 	if _, err := os.Lstat(legacy); err == nil {
 		_ = a.launchctl("bootout", domain+"/"+a.legacyLabel()) // it does not wait, as migrate does
-		if err := removeLaunchAgent(legacy); err != nil {
+		if err := removeIfPresent(legacy); err != nil {
 			return a.fail(err)
 		}
 		mig = &Migration{Label: a.legacyLabel(), Plist: legacy}

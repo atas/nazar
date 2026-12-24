@@ -213,6 +213,20 @@ func (a *app) sudoUser() (account, error) {
 	return who, nil
 }
 
+// systemFiles are the files install --system writes outside the lib
+// folder, in the order it writes them; uninstall --system removes them, and
+// sessionWantsLink.
+var systemFiles = []struct {
+	path string
+	data []byte
+}{
+	{agentUnitFile, linuxfiles.AgentUnit},
+	{sessionUnitFile, linuxfiles.SessionUnit},
+	{sessionAutostartFile, linuxfiles.SessionAutostart},
+	{policyFile, linuxfiles.Policy},
+	{udevRuleFile, linuxfiles.UdevRule},
+}
+
 // uidRE is a uid in plain digits.
 var uidRE = regexp.MustCompile(`^[0-9]{1,10}$`)
 
@@ -419,11 +433,11 @@ func (in *systemInstall) installPrograms() error {
 // group; no person does.
 func (in *systemInstall) installUnits() error {
 	a := in.a
-	in.files = []string{a.rooted(agentUnitFile), a.rooted(sessionUnitFile), a.rooted(sessionAutostartFile), a.rooted(policyFile), a.rooted(udevRuleFile)}
-	for i, data := range [][]byte{linuxfiles.AgentUnit, linuxfiles.SessionUnit, linuxfiles.SessionAutostart, linuxfiles.Policy, linuxfiles.UdevRule} {
-		if err := a.putSysFile(in.files[i], data, 0o644); err != nil {
+	for _, f := range systemFiles {
+		if err := a.putSysFile(a.rooted(f.path), f.data, 0o644); err != nil {
 			return err
 		}
+		in.files = append(in.files, a.rooted(f.path))
 	}
 	if err := a.sysMkdirAll(filepath.Dir(in.wants)); err != nil {
 		return err
@@ -580,9 +594,14 @@ func (a *app) uninstallSystem() int {
 		}
 	}
 	lib := a.rooted(layout.SystemLib)
-	files := []string{unitFile, a.rooted(sessionUnitFile), a.rooted(sessionWantsLink), a.rooted(sessionAutostartFile), a.rooted(policyFile), a.rooted(udevRuleFile)}
+	var files []string
+	for _, f := range systemFiles {
+		files = append(files, a.rooted(f.path))
+	}
+	// The link is listed after the unit it points at, as it always was.
+	files = slices.Insert(files, 2, a.rooted(sessionWantsLink))
 	for _, p := range files {
-		if err := os.Remove(p); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		if err := removeIfPresent(p); err != nil {
 			return a.fail(err)
 		}
 	}
