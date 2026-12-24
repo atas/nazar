@@ -24,6 +24,7 @@ import (
 	"github.com/atas/nazar/core/config"
 	"github.com/atas/nazar/core/platform"
 	"github.com/atas/nazar/core/secrets/seal"
+	"github.com/atas/nazar/core/vaultrec"
 )
 
 // VaultPrefix is the Vault name prefix of secret records: secret/<name>.
@@ -78,7 +79,8 @@ type Store struct {
 	p   platform.Platform
 	v   platform.Vault
 	now func() time.Time
-	tr  platform.Traits // p's, for the words of its errors
+	tr  platform.Traits  // p's, for the words of its errors
+	rec vaultrec.Records // what the store shares with the key registry
 }
 
 // NewStore returns a store over p and v. A nil now means time.Now.
@@ -86,7 +88,8 @@ func NewStore(p platform.Platform, v platform.Vault, now func() time.Time) *Stor
 	if now == nil {
 		now = time.Now
 	}
-	return &Store{p: p, v: v, now: now, tr: platform.TraitsOf(p)}
+	return &Store{p: p, v: v, now: now, tr: platform.TraitsOf(p),
+		rec: vaultrec.Records{Platform: p, Vault: v, Prefix: VaultPrefix, Tag: "secrets", ErrExists: ErrExists}}
 }
 
 // Add stores a new secret: a new key-agreement key without Secure Enclave
@@ -105,7 +108,7 @@ func (s *Store) Add(name string, value []byte, access platform.Access) (Info, er
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if err := s.checkFree(name); err != nil {
+	if err := s.rec.CheckFree(name); err != nil {
 		return Info{}, err
 	}
 	handle, pub, err := s.p.CreateKey(platform.PurposeKeyAgreement, platform.AuthNone, access)
@@ -118,10 +121,10 @@ func (s *Store) Add(name string, value []byte, access platform.Access) (Info, er
 	rec := record{Version: recordVersion, Name: name, Handle: handle, PublicKey: pub,
 		Auth: platform.AuthNone, Access: access, Created: s.now().UTC()}
 	if err := s.sealTo(&rec, value); err != nil {
-		return Info{}, s.discard(handle, err)
+		return Info{}, s.rec.Discard(handle, err)
 	}
 	if err := s.put(rec); err != nil {
-		return Info{}, s.discard(handle, err)
+		return Info{}, s.rec.Discard(handle, err)
 	}
 	return infoOf(rec), nil
 }
@@ -183,16 +186,12 @@ func (s *Store) Get(name string) (Info, error) {
 // name is not a valid secret name are listed as broken. Only a Vault whose
 // listing fails is an error.
 func (s *Store) List() ([]Info, error) {
-	names, err := s.v.List(VaultPrefix)
+	names, err := s.rec.Names()
 	if err != nil {
-		return nil, fmt.Errorf("secrets: list vault: %w", err)
+		return nil, err
 	}
 	out := make([]Info, 0, len(names))
-	for _, n := range names {
-		if !strings.HasPrefix(n, VaultPrefix) {
-			continue
-		}
-		name := strings.TrimPrefix(n, VaultPrefix)
+	for _, name := range names {
 		info, err := s.Get(name)
 		switch {
 		case errors.Is(err, ErrNotFound):
@@ -220,14 +219,8 @@ func (s *Store) Delete(name string) error {
 		return err
 	}
 	if rec.Name == name && len(rec.Handle) > 0 {
-		shared, err := s.handleShared(name, rec.Handle)
-		if err != nil {
+		if err := s.rec.FreeKey(name, rec.Handle); err != nil {
 			return err
-		}
-		if !shared {
-			if err := s.p.DeleteKey(rec.Handle); err != nil && !errors.Is(err, platform.ErrNotFound) {
-				return fmt.Errorf("secrets: delete %s key: %w", s.tr.KeyChip(), err)
-			}
 		}
 	}
 	if err := s.v.Delete(VaultPrefix + name); err != nil && !errors.Is(err, platform.ErrNotFound) {
@@ -271,64 +264,6 @@ func (s *Store) put(rec record) error {
 		return fmt.Errorf("secrets: store %s: %w", rec.Name, err)
 	}
 	return nil
-}
-
-// checkFree reports ErrExists when name, or a name differing only in letter
-// case, is taken (FIFO paths live on a case-insensitive volume, 3.3). A
-// Vault that cannot be read is an error: Add must not guess.
-func (s *Store) checkFree(name string) error {
-	if _, err := s.v.Get(VaultPrefix + name); err == nil {
-		return ErrExists
-	} else if !errors.Is(err, platform.ErrNotFound) {
-		return fmt.Errorf("secrets: read vault: %w", err)
-	}
-	names, err := s.v.List(VaultPrefix)
-	if err != nil {
-		return fmt.Errorf("secrets: list vault: %w", err)
-	}
-	for _, n := range names {
-		if strings.EqualFold(strings.TrimPrefix(n, VaultPrefix), name) {
-			return ErrExists
-		}
-	}
-	return nil
-}
-
-// discard deletes a freshly created enclave key after a failed Add and
-// returns cause, joined with the delete error if that fails too.
-func (s *Store) discard(handle []byte, cause error) error {
-	if err := s.p.DeleteKey(handle); err != nil && !errors.Is(err, platform.ErrNotFound) {
-		return errors.Join(cause, fmt.Errorf("secrets: delete orphaned %s key: %w", s.tr.KeyChip(), err))
-	}
-	return cause
-}
-
-// handleShared reports whether a Vault record other than name's carries the
-// same enclave handle. Any record whose JSON parses counts, broken or not: a
-// duplicated Keychain item (a restore) must never let one delete wipe
-// another secret's key. A Vault that cannot be read is an error.
-func (s *Store) handleShared(name string, handle []byte) (bool, error) {
-	names, err := s.v.List(VaultPrefix)
-	if err != nil {
-		return false, fmt.Errorf("secrets: list vault: %w", err)
-	}
-	for _, n := range names {
-		if !strings.HasPrefix(n, VaultPrefix) || n == VaultPrefix+name {
-			continue
-		}
-		b, err := s.v.Get(n)
-		if errors.Is(err, platform.ErrNotFound) {
-			continue
-		}
-		if err != nil {
-			return false, fmt.Errorf("secrets: read vault item %s: %w", n, err)
-		}
-		var other record
-		if json.Unmarshal(b, &other) == nil && bytes.Equal(other.Handle, handle) {
-			return true, nil
-		}
-	}
-	return false, nil
 }
 
 // load reads and decodes the record for name: ErrInvalidName, ErrNotFound,
