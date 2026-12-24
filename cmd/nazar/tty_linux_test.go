@@ -16,31 +16,8 @@ import (
 	"golang.org/x/sys/unix"
 
 	"github.com/atas/nazar/core/control"
+	"github.com/atas/nazar/internal/linuxtest/pty"
 )
-
-// openPty opens a pseudo-terminal, returning its controlling side and the
-// terminal a program would have as stdin.
-func openPty(t *testing.T) (ptmx, pts *os.File) {
-	t.Helper()
-	ptmx, err := os.OpenFile("/dev/ptmx", os.O_RDWR|unix.O_NOCTTY, 0)
-	if err != nil {
-		t.Fatalf("open /dev/ptmx: %v", err)
-	}
-	t.Cleanup(func() { ptmx.Close() })
-	if err := unix.IoctlSetPointerInt(int(ptmx.Fd()), unix.TIOCSPTLCK, 0); err != nil {
-		t.Fatalf("unlock pty: %v", err)
-	}
-	n, err := unix.IoctlGetInt(int(ptmx.Fd()), unix.TIOCGPTN)
-	if err != nil {
-		t.Fatalf("pty number: %v", err)
-	}
-	pts, err = os.OpenFile(fmt.Sprintf("/dev/pts/%d", n), os.O_RDWR|unix.O_NOCTTY, 0)
-	if err != nil {
-		t.Fatalf("open the pty's terminal: %v", err)
-	}
-	t.Cleanup(func() { pts.Close() })
-	return ptmx, pts
-}
 
 // TestIsTerminalOnlyForATerminal: /dev/null is a character device but not
 // a terminal, so `nazar k8s ca create` run with stdin from /dev/null must
@@ -75,7 +52,7 @@ func TestIsTerminalOnlyForATerminal(t *testing.T) {
 		t.Error("a regular file is taken for a terminal")
 	}
 
-	_, pts := openPty(t)
+	_, pts := pty.Open(t)
 	if !isTerminal(int(pts.Fd())) {
 		t.Error("a pty is not taken for a terminal")
 	}
@@ -171,7 +148,7 @@ func waitingInput(t *testing.T, pts *os.File) int {
 // settings before and after.
 func hiddenRead(t *testing.T, typed string) (line []byte, err error, out string, before, after *unix.Termios) {
 	t.Helper()
-	ptmx, pts := openPty(t)
+	ptmx, pts := pty.Open(t)
 	before, e := unix.IoctlGetTermios(int(pts.Fd()), unix.TCGETS)
 	if e != nil {
 		t.Fatal(e)
@@ -229,7 +206,7 @@ func TestHiddenLineRefusesOnLinux(t *testing.T) {
 		{"an escape sequence", "\x1b[200~pasted\n", "escape sequence"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			ptmx, pts := openPty(t)
+			ptmx, pts := pty.Open(t)
 			before, _ := unix.IoctlGetTermios(int(pts.Fd()), unix.TCGETS)
 			done := make(chan error, 1)
 			go func() {
@@ -302,7 +279,7 @@ func TestHiddenLineEmptyOnLinux(t *testing.T) {
 func startSecretAdd(t *testing.T, ctty bool) (cmd *exec.Cmd, ptmx, pts *os.File, before *unix.Termios, stderr *bytes.Buffer, done chan error) {
 	t.Helper()
 	cli := buildNazar(t, t.TempDir())
-	ptmx, pts = openPty(t)
+	ptmx, pts = pty.Open(t)
 	before, err := unix.IoctlGetTermios(int(pts.Fd()), unix.TCGETS)
 	if err != nil {
 		t.Fatal(err)

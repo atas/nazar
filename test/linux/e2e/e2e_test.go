@@ -63,6 +63,7 @@ import (
 	"github.com/atas/nazar/internal/linuxtest/fakelogind"
 	"github.com/atas/nazar/internal/linuxtest/fakenotify"
 	"github.com/atas/nazar/internal/linuxtest/polkitagent"
+	"github.com/atas/nazar/internal/linuxtest/pty"
 	"github.com/atas/nazar/internal/linuxtest/swtpm"
 	"github.com/atas/nazar/internal/testutil"
 	"github.com/atas/nazar/loaders"
@@ -646,34 +647,6 @@ func (w *world) configCheck() control.ConfigCheck {
 	return c
 }
 
-// pty is a terminal for one command: the test holds the master, the
-// command gets the other end as its stdin.
-type pty struct {
-	master, slave *os.File
-}
-
-func openPTY(t *testing.T) *pty {
-	t.Helper()
-	ptmx, err := os.OpenFile("/dev/ptmx", os.O_RDWR|unix.O_NOCTTY, 0)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { ptmx.Close() })
-	if err := unix.IoctlSetPointerInt(int(ptmx.Fd()), unix.TIOCSPTLCK, 0); err != nil {
-		t.Fatal(err)
-	}
-	n, err := unix.IoctlGetInt(int(ptmx.Fd()), unix.TIOCGPTN)
-	if err != nil {
-		t.Fatal(err)
-	}
-	pts, err := os.OpenFile(fmt.Sprintf("/dev/pts/%d", n), os.O_RDWR|unix.O_NOCTTY, 0)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { pts.Close() })
-	return &pty{master: ptmx, slave: pts}
-}
-
 // editConfig is `nazar config edit` at a terminal, with an editor that
 // replaces the file's content with body: the one way a person changes
 // config.yaml by hand, since the file is the agent's to write (design
@@ -684,15 +657,15 @@ func (w *world) editConfig(body string) (string, int) {
 	if err := os.WriteFile(src, []byte(body), 0o600); err != nil {
 		w.t.Fatal(err)
 	}
-	p := openPTY(w.t)
-	defer p.slave.Close()
-	defer p.master.Close()
+	ptmx, pts := pty.Open(w.t)
+	defer pts.Close()
+	defer ptmx.Close()
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, filepath.Join(bin, "nazar"), "config", "edit")
 	// The editor is run by the shell with the copy as its argument.
 	cmd.Env = w.env("EDITOR=cp "+shellQuote([]string{src}), "XDG_RUNTIME_DIR="+w.home)
-	cmd.Stdin = p.slave
+	cmd.Stdin = pts
 	var out bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, &out
 	err := cmd.Run()
