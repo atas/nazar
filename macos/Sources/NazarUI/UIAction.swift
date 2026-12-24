@@ -101,6 +101,9 @@ public enum UIAction: Equatable, Sendable {
     case log(since: String, target: String = "")
     case followLog
     case listApps
+    /// `trust --app`: pins the installed app's team again after an update
+    /// changed it. It loosens access, so the CLI asks for the login gate.
+    case trustApp(String)
     case listSecrets
     /// A new secret: its value goes to the CLI's stdin as a CLIInput, never
     /// an argument; from the window the agent writes its entry
@@ -181,6 +184,7 @@ public enum UIAction: Equatable, Sendable {
             return ["log", "--since", v("<duration>", since)] + (target.isEmpty ? [] : ["--target", v("<target>", target)])
         case .followLog: return ["log", "--follow"]
         case .listApps: return ["apps", "list"]
+        case .trustApp(let a): return ["trust", "--app", v("<bundle-id>", a)]
         case .listSecrets: return ["secret", "list"]
         case let .addSecret(n, unlocked): return ["secret", "add", v("<secret>", n)] + (unlocked ? ["--only-when-unlocked"] : [])
         case .removeSecret(let n): return ["secret", "rm", v("<secret>", n)]
@@ -213,7 +217,7 @@ public enum UIAction: Equatable, Sendable {
             .configCheck, .configApply, .status, .followStatus, .revokeAll, .revokeKey("github"),
             .revokeSession("4120@1791072000"), .revokeApp("com.googlecode.iterm2"), .log(since: "1h"),
             .log(since: "24h", target: "secret:GH_TOKEN"), .followLog,
-            .listApps,
+            .listApps, .trustApp("com.googlecode.iterm2"),
         ]
     }
 }

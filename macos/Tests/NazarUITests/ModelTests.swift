@@ -279,15 +279,47 @@ import Testing
         #expect(!r.calls.contains { $0.contains("--follow") }, "a stream started after stop(): \(r.calls)")
     }
 
-    /// The Apps tab only reads: it lists the matchers and runs nothing else.
-    @Test func appsTabOnlyReads() async throws {
-        let (r, c, _) = world()
+    /// Reading the apps only reads: it lists the matchers and runs nothing
+    /// else. With no problem there is nothing for the banner.
+    @Test func appsOnlyReads() async throws {
+        let (r, c, ch) = world()
         r.on(["apps", "list"], try Fixture.result("apps-list", exit: 0))
-        let m = AppsModel(client: c)
+        let m = AppsModel(client: c, changes: ch)
         await m.refresh()
         #expect(m.apps.map(\.name) == ["iterm", "kubectl", ""])
-        #expect(m.error == nil)
+        #expect(m.problems.isEmpty)
         #expect(r.calls == [["--json", "apps", "list"]])
+    }
+
+    /// The banner shows each app with a problem once (a named and an inline
+    /// matcher of one app are one line), and never a matcher that is fine.
+    @Test func appProblemsAreOnePerApp() async throws {
+        let (r, c, ch) = world()
+        // iTerm2's team changed: its named and its inline matcher both carry
+        // the problem; kubectl's matcher is fine.
+        r.on(["apps", "list"], try Fixture.result("apps-list-team-changed", exit: 0))
+        let m = AppsModel(client: c, changes: ch)
+        await m.refresh()
+        #expect(m.apps.filter { $0.problem != nil }.map(\.matcher.ref) == ["iterm", "app:com.googlecode.iterm2"])
+        #expect(m.problems.map(\.id) == ["com.googlecode.iterm2"])
+        #expect(m.problems.first?.reason.contains("NEWTEAM000") == true)
+        #expect(m.problems.first?.fix == "nazar trust --app com.googlecode.iterm2")
+    }
+
+    /// Trust runs `nazar trust --app <bundle-id>` once and nothing else: the
+    /// gate is the agent's. A denial is reported, not retried.
+    @Test func trustAppRunsOneCommand() async throws {
+        let (r, c, ch) = world()
+        r.on(["trust", "--app"], try Fixture.result("trust-app", exit: 0))
+        let m = AppsModel(client: c, changes: ch)
+        #expect(await m.trust("com.googlecode.iterm2") == .done("Trusted com.googlecode.iterm2"))
+        #expect(r.calls == [["--json", "trust", "--app", "com.googlecode.iterm2"]])
+
+        let (r2, c2, ch2) = world()
+        r2.on(["trust", "--app"], try Fixture.result("trust-app-denied", exit: 3))
+        let m2 = AppsModel(client: c2, changes: ch2)
+        #expect(await m2.trust("com.googlecode.iterm2") == .notApproved("not pinned: user denied"))
+        #expect(r2.calls.count == 1)
     }
 
     // MARK: Edge and attack cases (test author)

@@ -70,6 +70,9 @@ public enum Presentation {
         return "Item " + v.item + ": " + v.effect
     }
 
+    /// The apps banner's headline.
+    public static let appsTitle = "An app's rules match nothing. Trust it again only if you updated the app yourself."
+
     /// The setup banner's headline: the lines under it are the
     /// CLI's own words, each ending with the fix.
     public static let setupTitle = "Something outside nazar isn't wired to it. Each line says what to change."

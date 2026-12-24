@@ -40,5 +40,6 @@
   ["--json", "log", "--since", "<duration>"],
   ["--json", "log", "--since", "<duration>", "--target", "<target>"],
   ["--json", "log", "--follow"],
-  ["--json", "apps", "list"]
+  ["--json", "apps", "list"],
+  ["--json", "trust", "--app", "<bundle-id>"]
 ]

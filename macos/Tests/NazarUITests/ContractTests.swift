@@ -64,7 +64,7 @@ import Testing
     @Test func samplesCoverEveryCase() {
         func name(_ a: UIAction) -> String { String(describing: a).split(separator: "(").first.map(String.init) ?? "" }
         let names = Set(UIAction.samples.map(name))
-        #expect(names.count == 25, "\(names.sorted())")
+        #expect(names.count == 26, "\(names.sorted())")
     }
 
     // MARK: Edge and attack cases (test author)

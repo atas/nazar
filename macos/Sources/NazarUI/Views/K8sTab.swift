@@ -9,15 +9,15 @@ import SwiftUI
 /// after an alert. No set-up: with no context the tab shows the CLI steps.
 struct K8sTab: View {
     @ObservedObject var model: K8sModel
-    @ObservedObject var apps: AppsModel
+    let namedApps: [String]
     @State private var selection: String?
     @State private var editing: RuleEdit?
     @State private var confirmForget: K8sContext?
 
     // Explicit: the private @State properties make the memberwise init private.
-    init(model: K8sModel, apps: AppsModel) {
+    init(model: K8sModel, namedApps: [String]) {
         self.model = model
-        self.apps = apps
+        self.namedApps = namedApps
     }
 
     var body: some View {
@@ -60,9 +60,9 @@ struct K8sTab: View {
             .padding(.leading)
             .frame(minWidth: 480, maxWidth: .infinity, alignment: .topLeading)
         }
-        .task { await model.refresh(); await apps.refresh() }
+        .task { await model.refresh() }
         .task(id: selection) { if let n = selection { await model.loadActivity(n) } }
-        .sheet(item: $editing) { e in RuleSheet(edit: e, apps: apps.apps) }
+        .sheet(item: $editing) { e in RuleSheet(edit: e, namedApps: namedApps) }
         .alert("Forget this context?", isPresented: Binding(get: { confirmForget != nil }, set: { if !$0 { confirmForget = nil } })) {
             Button("Forget", role: .destructive) {
                 if let c = confirmForget { Task { await model.forget(c) } }
