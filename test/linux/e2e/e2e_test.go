@@ -811,10 +811,9 @@ func TestGitSigning(t *testing.T) {
 	if out, code := git("commit", "-q", "-S", "--allow-empty", "-m", "signed by nazar"); code != 0 {
 		t.Fatalf("signed commit: %d\n%s", code, out)
 	}
-	allowed := testutil.AllowedSigners(t, w.home, pub)
-	if out, code := git("-c", "gpg.ssh.allowedSignersFile="+allowed, "verify-commit", "HEAD"); code != 0 || !strings.Contains(out, `Good "git" signature`) {
-		t.Fatalf("verify-commit: %d\n%s", code, out)
-	}
+	allowed := filepath.Join(w.home, "allowed_signers")
+	testutil.AllowedSigners(t, allowed, pub, testutil.GitSigner)
+	testutil.WantGoodGitSignature(t, git, allowed, "verify-commit", "HEAD")
 	w.wantLog(nil, "decision=approved", "target=ssh:gitsign", `operation="sign git commit"`)
 	w.wantDialogs(1)
 }

@@ -4,10 +4,8 @@ package integration
 
 import (
 	"net"
-	"os"
 	"os/exec"
 	"path/filepath"
-	"strings"
 	"sync/atomic"
 	"testing"
 
@@ -52,9 +50,13 @@ func (g *gitWorld) git(env []string, args ...string) (string, int) {
 	return g.run(env, "git", append(base, args...)...)
 }
 
-func (g *gitWorld) allowedSigners() string {
+// wantGoodSignature fails the test unless git verifies object
+// ("verify-commit", "HEAD") as signed with the world's key.
+func (g *gitWorld) wantGoodSignature(object ...string) {
 	g.t.Helper()
-	return testutil.AllowedSigners(g.t, g.home, g.pub)
+	allowed := filepath.Join(g.home, "allowed_signers")
+	testutil.AllowedSigners(g.t, allowed, g.pub, testutil.GitSigner)
+	testutil.WantGoodGitSignature(g.t, func(args ...string) (string, int) { return g.git(nil, args...) }, allowed, object...)
 }
 
 func TestGitCommitSigningThroughSignGit(t *testing.T) {
@@ -63,20 +65,14 @@ func TestGitCommitSigningThroughSignGit(t *testing.T) {
 	if out, code := g.git([]string{"NAZAR_AGENT_SOCK=" + g.sock}, "commit", "-q", "-S", "--allow-empty", "-m", "signed by nazar"); code != 0 {
 		t.Fatalf("signed commit failed: %d\n%s", code, out)
 	}
-	allowed := g.allowedSigners()
-	if out, code := g.git(nil, "-c", "gpg.ssh.allowedSignersFile="+allowed, "verify-commit", "HEAD"); code != 0 || !strings.Contains(out, `Good "git" signature`) {
-		t.Fatalf("verify-commit: %d\n%s", code, out)
-	}
+	g.wantGoodSignature("verify-commit", "HEAD")
 	g.wantAudit("decision=approved", "target=ssh:gitsign", `operation="sign git commit"`)
 	// A signer the allowed-signers file doesn't list is not accepted: the
 	// signature really is the nazar key's.
 	other := filepath.Join(g.home, "other_signers")
 	throwaway := filepath.Join(g.home, "throwaway")
-	if out, err := exec.Command("/usr/bin/ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", throwaway).CombinedOutput(); err != nil {
-		t.Fatalf("%v %s", err, out)
-	}
-	tk, _ := os.ReadFile(throwaway + ".pub")
-	os.WriteFile(other, []byte("test@example.invalid "+string(tk)), 0o600)
+	testutil.Keygen(t, throwaway)
+	testutil.AllowedSigners(t, other, throwaway+".pub", testutil.GitSigner)
 	if out, code := g.git(nil, "-c", "gpg.ssh.allowedSignersFile="+other, "verify-commit", "HEAD"); code == 0 {
 		t.Fatalf("verify-commit accepted the commit for a different key:\n%s", out)
 	}
@@ -92,10 +88,7 @@ func TestGitTagSigningUsesDefaultSocket(t *testing.T) {
 	if out, code := g.git(nil, "tag", "-s", "-m", "signed tag", "v1"); code != 0 {
 		t.Fatalf("signed tag failed: %d\n%s", code, out)
 	}
-	allowed := g.allowedSigners()
-	if out, code := g.git(nil, "-c", "gpg.ssh.allowedSignersFile="+allowed, "verify-tag", "v1"); code != 0 || !strings.Contains(out, `Good "git" signature`) {
-		t.Fatalf("verify-tag: %d\n%s", code, out)
-	}
+	g.wantGoodSignature("verify-tag", "v1")
 	g.wantAudit("target=ssh:gitsign", `operation="sign git commit"`)
 }
 
@@ -126,10 +119,7 @@ func TestSignGitIgnoresInheritedAgent(t *testing.T) {
 	if n := hits.Load(); n != 0 {
 		t.Fatalf("the decoy agent in SSH_AUTH_SOCK was contacted %d times", n)
 	}
-	allowed := g.allowedSigners()
-	if out, code := g.git(nil, "-c", "gpg.ssh.allowedSignersFile="+allowed, "verify-commit", "HEAD"); code != 0 {
-		t.Fatalf("verify-commit: %d\n%s", code, out)
-	}
+	g.wantGoodSignature("verify-commit", "HEAD")
 	g.wantAudit("decision=approved", "target=ssh:gitsign")
 }
 

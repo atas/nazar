@@ -374,9 +374,7 @@ func TestAgentRefusesKeyManagement(t *testing.T) {
 		t.Fatalf("ssh-add -L does not list the exported key: %d %s", code, out)
 	}
 	throwaway := filepath.Join(w.home, "throwaway")
-	if out, err := exec.Command("/usr/bin/ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", throwaway).CombinedOutput(); err != nil {
-		t.Fatalf("%v %s", err, out)
-	}
+	testutil.Keygen(t, throwaway)
 	if out, code := run(throwaway); code == 0 {
 		t.Fatalf("ADD_IDENTITY must be refused: %s", out)
 	}
@@ -445,9 +443,8 @@ func TestSSHSIGThroughAgentVerifies(t *testing.T) {
 	if out, code := w.sshsign(pub, "file", msg); code != 0 {
 		t.Fatalf("ssh-keygen -Y sign: %d %s", code, out)
 	}
-	key, _ := os.ReadFile(pub)
 	allowed := filepath.Join(w.home, "allowed_signers")
-	os.WriteFile(allowed, []byte("tester "+string(key)), 0o600)
+	testutil.AllowedSigners(t, allowed, pub, "tester")
 	verify := func(namespace string) (string, error) {
 		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 		defer cancel()

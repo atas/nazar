@@ -36,9 +36,7 @@ func StartSSHD(t testing.TB, dir, pubFile, knownHosts string, agentForwarding bo
 		t.Fatal(err)
 	}
 	hostKey := filepath.Join(dir, "host_ed25519")
-	if out, err := exec.Command("/usr/bin/ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", hostKey).CombinedOutput(); err != nil {
-		t.Fatalf("ssh-keygen: %v %s", err, out)
-	}
+	Keygen(t, hostKey)
 	pub, err := os.ReadFile(pubFile)
 	if err != nil {
 		t.Fatal(err)
@@ -101,6 +99,15 @@ func StartSSHD(t testing.TB, dir, pubFile, knownHosts string, agentForwarding bo
 	return s
 }
 
+// Keygen makes an ed25519 key with no passphrase at path, and its public
+// half at path.pub.
+func Keygen(t testing.TB, path string) {
+	t.Helper()
+	if out, err := exec.Command("/usr/bin/ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", path).CombinedOutput(); err != nil {
+		t.Fatalf("ssh-keygen: %v %s", err, out)
+	}
+}
+
 // SSHArgs are the /usr/bin/ssh arguments, up to the port, for logging in
 // to the sshd on port with only the key in pubFile, through the agent at
 // agentSocket: -F /dev/null, the known_hosts file given and no other,
@@ -113,27 +120,41 @@ func SSHArgs(port int, pubFile, agentSocket, knownHosts string) []string {
 		"-p", fmt.Sprint(port)}
 }
 
+// GitSigner is the identity GitSignArgs commits as: the principal of its
+// commits' signatures.
+const GitSigner = "test@example.invalid"
+
 // GitSignArgs are the git arguments, before the subcommand, for working in
 // repo and signing with the key in pub through signProgram
 // (nazar-sign-git).
 func GitSignArgs(repo, pub, signProgram string) []string {
 	return []string{"-C", repo,
-		"-c", "user.name=nazar test", "-c", "user.email=test@example.invalid",
+		"-c", "user.name=nazar test", "-c", "user.email=" + GitSigner,
 		"-c", "gpg.format=ssh", "-c", "user.signingkey=" + pub,
 		"-c", "gpg.ssh.program=" + signProgram}
 }
 
-// AllowedSigners writes, in dir, an allowed-signers file that lists the
-// key in pub for the identity GitSignArgs commits as, and returns its path.
-func AllowedSigners(t testing.TB, dir, pub string) string {
+// AllowedSigners writes file, an allowed-signers file that lists the key
+// in pub for principal.
+func AllowedSigners(t testing.TB, file, pub, principal string) {
 	t.Helper()
 	key, err := os.ReadFile(pub)
 	if err != nil {
 		t.Fatal(err)
 	}
-	allowed := filepath.Join(dir, "allowed_signers")
-	if err := os.WriteFile(allowed, []byte("test@example.invalid "+string(key)), 0o600); err != nil {
+	if err := os.WriteFile(file, []byte(principal+" "+string(key)), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	return allowed
+}
+
+// WantGoodGitSignature fails the test unless git, a runner with
+// GitSignArgs that returns the output and the exit code, verifies object
+// ("verify-commit", "HEAD" or "verify-tag", "v1") against the
+// allowed-signers file and reports a good signature.
+func WantGoodGitSignature(t testing.TB, git func(args ...string) (string, int), allowed string, object ...string) {
+	t.Helper()
+	out, code := git(append([]string{"-c", "gpg.ssh.allowedSignersFile=" + allowed}, object...)...)
+	if code != 0 || !strings.Contains(out, `Good "git" signature`) {
+		t.Fatalf("%s: %d\n%s", strings.Join(object, " "), code, out)
+	}
 }

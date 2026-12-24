@@ -202,9 +202,7 @@ func TestSwiftPlatformEndToEnd(t *testing.T) {
 	if out, code := g.git(nil, "commit", "-q", "-S", "--allow-empty", "-m", "signed in the Secure Enclave"); code != 0 {
 		t.Fatalf("signed commit: %d %s", code, out)
 	}
-	if out, code := g.git(nil, "-c", "gpg.ssh.allowedSignersFile="+g.allowedSigners(), "verify-commit", "HEAD"); code != 0 || !strings.Contains(out, `Good "git" signature`) {
-		t.Fatalf("verify-commit: %d %s", code, out)
-	}
+	g.wantGoodSignature("verify-commit", "HEAD")
 	waitForLog(t, sub, "decision=approved", "target=ssh:work", `operation="sign git commit"`)
 
 	// Deleting the key removes it from the Vault (the temporary keychain).
