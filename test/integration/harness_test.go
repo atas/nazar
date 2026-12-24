@@ -21,7 +21,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
-	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -331,63 +330,6 @@ func (w *world) auditCount(parts ...string) int {
 
 func (w *world) auditDump() string {
 	return strings.Join(w.auditLines(), "\n")
-}
-
-// auditFields splits one audit line into its key=value fields as spec 4.6
-// writes them: values are bare words or Go-quoted strings. A leading
-// timestamp (the test sink's stand-in for the log's own) is skipped. A line
-// that does not split cleanly fails the test: every line must be
-// machine-readable.
-func auditFields(t *testing.T, line string) [][2]string {
-	t.Helper()
-	var out [][2]string
-	s := line
-	if sp := strings.IndexByte(s, ' '); sp > 0 && !strings.Contains(s[:sp], "=") {
-		s = s[sp+1:]
-	}
-	for len(s) > 0 {
-		eq := strings.IndexByte(s, '=')
-		if eq <= 0 || strings.ContainsAny(s[:eq], " \"") {
-			t.Fatalf("audit line does not split into fields at %q: %s", s, line)
-		}
-		key := s[:eq]
-		s = s[eq+1:]
-		var val string
-		if strings.HasPrefix(s, `"`) {
-			end := 1
-			for ; end < len(s); end++ {
-				if s[end] == '\\' {
-					end++
-					continue
-				}
-				if s[end] == '"' {
-					break
-				}
-			}
-			if end >= len(s) {
-				t.Fatalf("unterminated quoted value in audit line: %s", line)
-			}
-			v, err := strconv.Unquote(s[:end+1])
-			if err != nil {
-				t.Fatalf("bad quoted value %q in audit line: %v", s[:end+1], err)
-			}
-			val, s = v, s[end+1:]
-		} else {
-			sp := strings.IndexByte(s, ' ')
-			if sp < 0 {
-				sp = len(s)
-			}
-			val, s = s[:sp], s[sp:]
-		}
-		out = append(out, [2]string{key, val})
-		if len(s) > 0 {
-			if s[0] != ' ' {
-				t.Fatalf("audit value not followed by a space at %q: %s", s, line)
-			}
-			s = s[1:]
-		}
-	}
-	return out
 }
 
 // createKey makes key `name` through the CLI (the login gate is allowed by

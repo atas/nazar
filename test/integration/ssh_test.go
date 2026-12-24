@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/atas/nazar/core/audit"
 	"github.com/atas/nazar/core/layout"
 	"github.com/atas/nazar/internal/testutil"
 )
@@ -508,25 +509,23 @@ func TestCraftedNamespaceCannotForgeAuditFields(t *testing.T) {
 	}
 	signs := 0
 	for _, l := range w.auditLines() {
-		fields := auditFields(t, l)
-		if len(fields) == 0 || fields[0][0] != "decision" {
+		_, msg, err := audit.ParseFileLine(l)
+		if err != nil {
+			t.Fatalf("%v: %s", err, l)
+		}
+		if !strings.HasPrefix(msg, "decision=") {
 			t.Fatalf("line does not start with decision=: %s", l)
 		}
-		count := map[string]int{}
-		get := map[string]string{}
-		for _, f := range fields {
-			count[f[0]]++
-			get[f[0]] = f[1]
-			if strings.Contains(f[1], "forged") && f[0] != "operation" {
-				t.Fatalf("crafted namespace text in field %s: %s", f[0], l)
+		get, err := audit.ParseLine(msg)
+		if err != nil {
+			t.Fatalf("%v: %s", err, l)
+		}
+		for k, v := range get {
+			if strings.Contains(v, "forged") && k != "operation" {
+				t.Fatalf("crafted namespace text in field %s: %s", k, l)
 			}
 		}
-		for k, n := range count {
-			if n != 1 {
-				t.Fatalf("field %s appears %d times in: %s", k, n, l)
-			}
-		}
-		if count["operation"] == 1 {
+		if _, sign := get["operation"]; sign {
 			signs++
 			if get["target"] != "ssh:itest" || get["decision"] != "approved" || get["gate"] != "dialog" {
 				t.Fatalf("sign line fields were forged: %s", l)
