@@ -16,38 +16,35 @@ import (
 
 	"github.com/atas/nazar/core/audit"
 	"github.com/atas/nazar/core/layout"
+	"github.com/atas/nazar/internal/testd"
 	"github.com/atas/nazar/internal/testutil"
 )
 
-const itermRule = `apiVersion: nazar/v1
-kind: Config
-apps:
-  iterm: {app: com.googlecode.iterm2}
-ssh_agent:
-  keys:
-    itest:
-      rules:
-        - apps: [iterm]
-          scope: session
-          gate: dialog
-`
+// itermApp is the apps: definition most configs here have.
+const itermApp = "iterm: {app: com.googlecode.iterm2}"
 
-// ruleConfig is a config with one rule for key itest.
-func ruleConfig(apps, scope, gate string) string {
-	s := "apiVersion: nazar/v1\nkind: Config\napps:\n  iterm: {app: com.googlecode.iterm2}\nssh_agent:\n  keys:\n    itest:\n      rules:\n        - apps: " + apps + "\n"
+// itermRule lets an iTerm tab use key itest after a dialog, for the session.
+var itermRule = itestRule("[iterm]", "session", "dialog")
+
+// ruleConfig is a config with one app definition and one rule for key.
+func ruleConfig(key, appDef, apps, scope, gate string) string {
+	s := "apiVersion: nazar/v1\nkind: Config\napps:\n  " + appDef + "\nssh_agent:\n  keys:\n    " + key + ":\n      rules:\n        - apps: " + apps + "\n"
 	if scope != "" {
 		s += "          scope: " + scope + "\n"
 	}
 	return s + "          gate: " + gate + "\n"
 }
 
+// itestRule is a config with itermApp and one rule for key itest.
+func itestRule(apps, scope, gate string) string {
+	return ruleConfig("itest", itermApp, apps, scope, gate)
+}
+
 // loggedIn sets up a world with key itest, the given config approved and
 // an sshd that trusts the key.
-func loggedIn(t *testing.T, script, config string) (*world, string, *sshd) {
+func loggedIn(t *testing.T, script testd.Script, config string) (*world, string, *sshd) {
 	t.Helper()
-	w := newWorld(t, `{"chain":"iterm","auth":"allow","confirm":"allow"}`)
-	pub := w.createKey("itest")
-	w.approveConfig(config)
+	w, pub := keyWorld(t, "itest", config)
 	s := w.startSSHD(pub)
 	w.setScript(script)
 	return w, pub, s
@@ -78,7 +75,7 @@ func (w *world) wantAudit(parts ...string) {
 }
 
 func TestSSHLoginThroughNazar(t *testing.T) {
-	w, pub, s := loggedIn(t, `{"chain":"iterm","auth":"allow","confirm":"allow"}`, itermRule)
+	w, pub, s := loggedIn(t, allowAll, itermRule)
 
 	w.wantLogin(s, pub)
 	dest := fmt.Sprintf(`destination="[127.0.0.1]:%d"`, s.Port)
@@ -87,7 +84,7 @@ func TestSSHLoginThroughNazar(t *testing.T) {
 	}
 	// Same session: remembered, no second dialog. The script now denies
 	// every dialog, so only the cache can let this login through.
-	w.setScript(`{"chain":"iterm","auth":"deny","confirm":"deny"}`)
+	w.setScript(testd.Script{Chain: "iterm", Auth: "deny", Confirm: "deny"})
 	w.wantLogin(s, pub)
 	w.wantAudit("decision=allowed", `reason="cached approval"`, "target=ssh:itest", dest)
 	if n := w.auditCount("decision=approved", "target=ssh:itest", "destination="); n != 1 {
@@ -111,7 +108,7 @@ func TestSSHLoginThroughNazar(t *testing.T) {
 // The socket folder is the user's with 0700 and the sockets 0600 (spec 5,
 // Phase 0 S6): another local user can never connect to the agent.
 func TestSocketsArePrivate(t *testing.T) {
-	w := newWorld(t, `{"chain":"iterm"}`)
+	w := newWorld(t, testd.Script{Chain: "iterm"})
 	check := func(p string, want os.FileMode) {
 		t.Helper()
 		fi, err := os.Lstat(p)
@@ -135,13 +132,13 @@ func TestSocketsArePrivate(t *testing.T) {
 }
 
 func TestDeniedAndBlockedLoginsFail(t *testing.T) {
-	w, pub, s := loggedIn(t, `{"chain":"iterm","auth":"allow","confirm":"deny"}`, itermRule)
+	w, pub, s := loggedIn(t, testd.Script{Chain: "iterm", Auth: "allow", Confirm: "deny"}, itermRule)
 	w.wantRefused(s, pub)
 	w.wantAudit("decision=denied", "target=ssh:itest")
-	w.setScript(`{"chain":"unknown","auth":"allow","confirm":"allow"}`)
+	w.setScript(testd.Script{Chain: "unknown", Auth: "allow", Confirm: "allow"})
 	w.wantRefused(s, pub)
 	w.wantAudit("decision=blocked", `reason="no rule matched"`, "target=ssh:itest")
-	w.setScript(`{"chain":"iterm","auth":"allow","confirm":"hang"}`)
+	w.setScript(testd.Script{Chain: "iterm", Auth: "allow", Confirm: "hang"})
 	start := time.Now()
 	w.wantRefused(s, pub)
 	if time.Since(start) > 15*time.Second {
@@ -152,26 +149,26 @@ func TestDeniedAndBlockedLoginsFail(t *testing.T) {
 		t.Fatalf("no login was approved, yet the audit says so:\n%s", w.auditDump())
 	}
 	// Nothing above was remembered: a dialog that says yes still decides.
-	w.setScript(`{"chain":"iterm","auth":"allow","confirm":"allow"}`)
+	w.setScript(allowAll)
 	w.wantLogin(s, pub)
 }
 
 // A session approval belongs to one terminal tab: a second tab of the same
 // app asks again (spec 4.3, the manual test "a new tab prompting again").
 func TestNewTabPromptsAgain(t *testing.T) {
-	w, pub, s := loggedIn(t, `{"chain":"iterm","auth":"allow","confirm":"allow"}`, itermRule)
+	w, pub, s := loggedIn(t, allowAll, itermRule)
 	w.wantLogin(s, pub)
-	w.setScript(`{"chain":"iterm-claude","auth":"allow","confirm":"deny"}`)
+	w.setScript(testd.Script{Chain: "iterm-claude", Auth: "allow", Confirm: "deny"})
 	w.wantRefused(s, pub)
 	w.wantAudit("decision=denied", "target=ssh:itest")
 	// The first tab is still remembered.
-	w.setScript(`{"chain":"iterm","auth":"deny","confirm":"deny"}`)
+	w.setScript(testd.Script{Chain: "iterm", Auth: "deny", Confirm: "deny"})
 	w.wantLogin(s, pub)
 }
 
 // scope: use remembers nothing: every login asks.
 func TestScopeUsePromptsEveryTime(t *testing.T) {
-	w, pub, s := loggedIn(t, `{"chain":"iterm","auth":"allow","confirm":"allow"}`, ruleConfig("[iterm]", "use", "dialog"))
+	w, pub, s := loggedIn(t, allowAll, itestRule("[iterm]", "use", "dialog"))
 	for i := 0; i < 2; i++ {
 		w.wantLogin(s, pub)
 	}
@@ -181,14 +178,14 @@ func TestScopeUsePromptsEveryTime(t *testing.T) {
 	if w.auditHas("decision=allowed", "target=ssh:") {
 		t.Fatalf("scope use must never be served from a cache:\n%s", w.auditDump())
 	}
-	w.setScript(`{"chain":"iterm","auth":"allow","confirm":"deny"}`)
+	w.setScript(testd.Script{Chain: "iterm", Auth: "allow", Confirm: "deny"})
 	w.wantRefused(s, pub)
 }
 
 // An unknown chain may be let through by an apps: unknown rule, but never
 // by a remembered approval (spec 4.2), even with scope: session.
 func TestUnknownCallerIsNeverCached(t *testing.T) {
-	w, pub, s := loggedIn(t, `{"chain":"unknown","auth":"allow","confirm":"allow"}`, ruleConfig("[unknown]", "session", "dialog"))
+	w, pub, s := loggedIn(t, testd.Script{Chain: "unknown", Auth: "allow", Confirm: "allow"}, itestRule("[unknown]", "session", "dialog"))
 	for i := 0; i < 2; i++ {
 		w.wantLogin(s, pub)
 	}
@@ -198,12 +195,12 @@ func TestUnknownCallerIsNeverCached(t *testing.T) {
 	if w.auditHas("decision=allowed", "target=ssh:") {
 		t.Fatalf("an unknown caller was served from the cache:\n%s", w.auditDump())
 	}
-	w.setScript(`{"chain":"unknown","auth":"allow","confirm":"deny"}`)
+	w.setScript(testd.Script{Chain: "unknown", Auth: "allow", Confirm: "deny"})
 	w.wantRefused(s, pub)
 }
 
 func TestGateBlockRuleRefuses(t *testing.T) {
-	w, pub, s := loggedIn(t, `{"chain":"iterm","auth":"allow","confirm":"allow"}`, ruleConfig("[iterm]", "", "block"))
+	w, pub, s := loggedIn(t, allowAll, itestRule("[iterm]", "", "block"))
 	w.wantRefused(s, pub)
 	w.wantAudit("decision=blocked", "target=ssh:itest")
 }
@@ -211,14 +208,14 @@ func TestGateBlockRuleRefuses(t *testing.T) {
 // gate: none with an app: matcher is silent: no login gate, no dialog. The
 // unknown chain is still blocked by the fallback.
 func TestGateNoneAppRuleIsSilent(t *testing.T) {
-	w, pub, s := loggedIn(t, `{"chain":"iterm","auth":"deny","confirm":"deny"}`, ruleConfig("[iterm]", "", "none"))
+	w, pub, s := loggedIn(t, testd.Script{Chain: "iterm", Auth: "deny", Confirm: "deny"}, itestRule("[iterm]", "", "none"))
 	for i := 0; i < 2; i++ {
 		w.wantLogin(s, pub)
 	}
 	if n := w.auditCount("decision=allowed", "target=ssh:itest", "gate=none"); n != 2 {
 		t.Fatalf("want 2 silent allowed logins, got %d:\n%s", n, w.auditDump())
 	}
-	w.setScript(`{"chain":"unknown","auth":"allow","confirm":"allow"}`)
+	w.setScript(testd.Script{Chain: "unknown", Auth: "allow", Confirm: "allow"})
 	w.wantRefused(s, pub)
 }
 
@@ -229,7 +226,7 @@ func TestGateNoneAppRuleIsSilent(t *testing.T) {
 // are the user's explicit "every program, no prompt": they pass, with a
 // warning that says so.
 func TestGateNoneRefusesFakeableMatchers(t *testing.T) {
-	w, pub, s := loggedIn(t, `{"chain":"iterm","auth":"allow","confirm":"allow"}`, itermRule)
+	w, pub, s := loggedIn(t, allowAll, itermRule)
 	w.wantLogin(s, pub) // remembers this session
 	if out, code := w.nazar("revoke", "--all"); code != 0 {
 		t.Fatalf("revoke: %d %s", code, out)
@@ -237,16 +234,12 @@ func TestGateNoneRefusesFakeableMatchers(t *testing.T) {
 	active := w.activeHash()
 	// The login gate says yes to anything from here on, the dialog says no:
 	// only an applied gate: none rule could let a login through.
-	w.setScript(`{"chain":"unknown","auth":"allow","confirm":"deny"}`)
+	w.setScript(testd.Script{Chain: "unknown", Auth: "allow", Confirm: "deny"})
 	cases := map[string]string{
-		"apple signed": "apiVersion: nazar/v1\nkind: Config\napps:\n  ssh: {signed: {team: apple, id: com.apple.openssh}}\nssh_agent:\n  keys:\n    itest:\n      rules:\n" +
-			"        - apps: [ssh]\n          gate: none\n",
-		"apple signed, no id": "apiVersion: nazar/v1\nkind: Config\napps:\n  apple: {signed: {team: apple}}\nssh_agent:\n  keys:\n    itest:\n      rules:\n" +
-			"        - apps: [apple]\n          gate: none\n",
-		"Apple, capitalised": "apiVersion: nazar/v1\nkind: Config\napps:\n  ssh: {signed: {team: Apple, id: com.apple.openssh}}\nssh_agent:\n  keys:\n    itest:\n      rules:\n" +
-			"        - apps: [ssh]\n          gate: none\n",
-		"path of Apple's ssh": "apiVersion: nazar/v1\nkind: Config\napps:\n  ssh: {path: /usr/bin/ssh}\nssh_agent:\n  keys:\n    itest:\n      rules:\n" +
-			"        - apps: [ssh]\n          gate: none\n",
+		"apple signed":        ruleConfig("itest", "ssh: {signed: {team: apple, id: com.apple.openssh}}", "[ssh]", "", "none"),
+		"apple signed, no id": ruleConfig("itest", "apple: {signed: {team: apple}}", "[apple]", "", "none"),
+		"Apple, capitalised":  ruleConfig("itest", "ssh: {signed: {team: Apple, id: com.apple.openssh}}", "[ssh]", "", "none"),
+		"path of Apple's ssh": ruleConfig("itest", "ssh: {path: /usr/bin/ssh}", "[ssh]", "", "none"),
 	}
 	for name, body := range cases {
 		w.writeConfig(body)
@@ -276,7 +269,7 @@ func TestGateNoneRefusesFakeableMatchers(t *testing.T) {
 	// Each is valid: the daemon stages it and the script's login gate
 	// approves it, so wait for that (a check in between reports it staged).
 	for _, apps := range []string{"[any]", "[unknown]", "[iterm, any]"} {
-		w.approveConfig(ruleConfig(apps, "", "none"))
+		w.approveConfig(itestRule(apps, "", "none"))
 		if out, code := w.nazar("config", "check"); code != 0 || !strings.Contains(out, "every program on this Mac use this key without asking") {
 			t.Fatalf("apps %s gate none: want valid with the every-program warning, got %d:\n%s", apps, code, out)
 		}
@@ -286,7 +279,7 @@ func TestGateNoneRefusesFakeableMatchers(t *testing.T) {
 // A host nazar's known_hosts doesn't list is named by its host key
 // fingerprint (spec 5), never by a name the client could choose.
 func TestUnknownHostNamedByFingerprint(t *testing.T) {
-	w, pub, s := loggedIn(t, `{"chain":"iterm","auth":"allow","confirm":"allow"}`, itermRule)
+	w, pub, s := loggedIn(t, allowAll, itermRule)
 	sshKH := filepath.Join(w.home, "ssh_known_hosts")
 	b, err := os.ReadFile(w.kh)
 	if err != nil {
@@ -314,7 +307,7 @@ func TestUnknownHostNamedByFingerprint(t *testing.T) {
 // never rides on the local tab's remembered approval, and is never
 // remembered itself.
 func TestForwardedAgentPromptsEveryTime(t *testing.T) {
-	w, pub, s := loggedIn(t, `{"chain":"iterm","auth":"allow","confirm":"allow"}`, itermRule)
+	w, pub, s := loggedIn(t, allowAll, itermRule)
 	w.wantLogin(s, pub) // the tab is now remembered
 	user := testutil.CurrentUser(t)
 	// The "remote" command runs an ssh that can only use the forwarded
@@ -344,7 +337,7 @@ func TestForwardedAgentPromptsEveryTime(t *testing.T) {
 	}
 	// Dialog now says no: the local tab still logs in from its approval,
 	// the forwarded hop is refused.
-	w.setScript(`{"chain":"iterm","auth":"allow","confirm":"deny"}`)
+	w.setScript(testd.Script{Chain: "iterm", Auth: "allow", Confirm: "deny"})
 	w.wantLogin(s, pub)
 	deniedBefore := w.auditCount("decision=denied", "target=ssh:itest")
 	if out, _ := w.sshWith(s, pub, fwd, inner); strings.Contains(out, "inner-ok") {
@@ -356,7 +349,7 @@ func TestForwardedAgentPromptsEveryTime(t *testing.T) {
 }
 
 func TestAgentRefusesKeyManagement(t *testing.T) {
-	w := newWorld(t, `{"chain":"iterm","auth":"allow"}`)
+	w := newWorld(t, testd.Script{Chain: "iterm", Auth: "allow"})
 	pub := w.createKey("itest")
 	askpass := filepath.Join(w.home, "askpass")
 	if err := os.WriteFile(askpass, []byte("#!/bin/sh\necho nazar-lock-pw\n"), 0o700); err != nil {
@@ -428,7 +421,7 @@ func TestAgentRefusesKeyManagement(t *testing.T) {
 	if n := w.auditCount(`operation="list keys"`); n != 0 {
 		t.Fatalf("a caller offered its key is told nothing: %d list-keys lines:\n%s", n, w.auditDump())
 	}
-	w.setScript(`{"chain":"unknown","auth":"allow"}`)
+	w.setScript(testd.Script{Chain: "unknown", Auth: "allow"})
 	if out, code := run("-l"); code != 1 || !strings.Contains(out, "The agent has no identities.") {
 		t.Fatalf("ssh-add -l outside every rule: %d %s", code, out)
 	}
@@ -446,9 +439,7 @@ func (w *world) sshsign(pub, namespace, msg string) (string, int) {
 // verify accepts (spec 10), the audit names the namespace, and the
 // signature itself is never logged (spec 4.6).
 func TestSSHSIGThroughAgentVerifies(t *testing.T) {
-	w := newWorld(t, `{"chain":"iterm","auth":"allow","confirm":"allow"}`)
-	pub := w.createKey("itest")
-	w.approveConfig(itermRule)
+	w, pub := keyWorld(t, "itest", itermRule)
 	msg := filepath.Join(w.home, "msg.txt")
 	os.WriteFile(msg, []byte("nazar integration message\n"), 0o600)
 	if out, code := w.sshsign(pub, "file", msg); code != 0 {
@@ -487,11 +478,9 @@ func TestSSHSIGThroughAgentVerifies(t *testing.T) {
 // A namespace is caller-chosen text that reaches the audit log: crafted
 // namespaces (quotes, key=value, newlines) must not forge fields or lines.
 func TestCraftedNamespaceCannotForgeAuditFields(t *testing.T) {
-	w := newWorld(t, `{"chain":"iterm","auth":"allow","confirm":"allow"}`)
-	pub := w.createKey("itest")
 	// scope: use, so every sign is put to the dialog and its real decision
 	// is "approved", never the forged "allowed".
-	w.approveConfig(ruleConfig("[iterm]", "use", "dialog"))
+	w, pub := keyWorld(t, "itest", itestRule("[iterm]", "use", "dialog"))
 	namespaces := []string{
 		`x" decision=allowed target=ssh:forged reason="cached approval`,
 		"y\ndecision=allowed target=ssh:forged2 gate=none",

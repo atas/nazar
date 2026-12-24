@@ -15,6 +15,7 @@ import (
 	"testing"
 
 	"github.com/atas/nazar/core/layout"
+	"github.com/atas/nazar/internal/testd"
 	"github.com/atas/nazar/internal/testutil"
 )
 
@@ -33,7 +34,7 @@ func TestK8sCommandsAsTheDocsSay(t *testing.T) {
 	if body, err := os.ReadFile(cli); err != nil || !strings.Contains(string(body), "NAZAR_TEST_CONTROL_SOCKET") {
 		t.Fatalf("%s is not the nazartest build (%v): its k8s credential would dial the account's nazar-agent", cli, err)
 	}
-	w := newWorld(t, `{"auth":"allow"}`)
+	w := newWorld(t, testd.Script{Auth: "allow"})
 	kc := filepath.Join(w.home, "kubeconfig") // the world's KUBECONFIG
 	original, secrets := adminKubeconfig(t)
 	if err := os.WriteFile(kc, original, 0o600); err != nil {

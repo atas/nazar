@@ -11,6 +11,7 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/atas/nazar/internal/testd"
 	"github.com/atas/nazar/internal/testutil"
 )
 
@@ -27,9 +28,7 @@ func newGitWorld(t *testing.T) *gitWorld {
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Skip("git not installed")
 	}
-	w := newWorld(t, `{"chain":"iterm","auth":"allow","confirm":"allow"}`)
-	pub := w.createKey("gitsign")
-	w.approveConfig(strings.Replace(itermRule, "itest:", "gitsign:", 1))
+	w, pub := keyWorld(t, "gitsign", ruleConfig("gitsign", itermApp, "[iterm]", "session", "dialog"))
 	return w.gitRepo(pub)
 }
 
@@ -138,7 +137,7 @@ func TestSignGitIgnoresInheritedAgent(t *testing.T) {
 // caller is blocked.
 func TestGitSigningDeniedOrBlockedFailsCommit(t *testing.T) {
 	g := newGitWorld(t)
-	g.setScript(`{"chain":"iterm","auth":"allow","confirm":"deny"}`)
+	g.setScript(testd.Script{Chain: "iterm", Auth: "allow", Confirm: "deny"})
 	if out, code := g.git(nil, "commit", "-q", "-S", "--allow-empty", "-m", "must not exist"); code == 0 {
 		t.Fatalf("a denied signature still committed:\n%s", out)
 	}
@@ -146,7 +145,7 @@ func TestGitSigningDeniedOrBlockedFailsCommit(t *testing.T) {
 		t.Fatalf("a commit exists after a denied signature: %s", out)
 	}
 	g.wantAudit("decision=denied", "target=ssh:gitsign", `operation="sign git commit"`)
-	g.setScript(`{"chain":"unknown","auth":"allow","confirm":"allow"}`)
+	g.setScript(testd.Script{Chain: "unknown", Auth: "allow", Confirm: "allow"})
 	if out, code := g.git(nil, "commit", "-q", "-S", "--allow-empty", "-m", "must not exist"); code == 0 {
 		t.Fatalf("an unknown caller signed a commit:\n%s", out)
 	}

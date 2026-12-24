@@ -28,6 +28,7 @@ import (
 
 	"github.com/atas/nazar/core/layout"
 	"github.com/atas/nazar/internal/linuxtest/container"
+	"github.com/atas/nazar/internal/testd"
 	"github.com/atas/nazar/internal/testutil"
 )
 
@@ -136,7 +137,11 @@ type world struct {
 	daemon  *exec.Cmd
 }
 
-func newWorld(t *testing.T, script string) *world {
+// allowAll is the script of most worlds: the caller is an iTerm tab and both
+// gates say yes.
+var allowAll = testd.Script{Chain: "iterm", Auth: "allow", Confirm: "allow"}
+
+func newWorld(t *testing.T, script testd.Script) *world {
 	t.Helper()
 	w := newHome(t, "nzit")
 	w.script, w.audit = filepath.Join(w.home, "script.json"), filepath.Join(w.home, "audit.log")
@@ -209,10 +214,24 @@ func (w *world) startDaemon(cmd *exec.Cmd, logName string, grace time.Duration, 
 	w.waitFor(func() bool { _, err := os.Stat(w.ctlSock); return err == nil })
 }
 
-func (w *world) setScript(s string) {
-	if err := os.WriteFile(w.script, []byte(s), 0o600); err != nil {
+func (w *world) setScript(s testd.Script) {
+	b, err := json.Marshal(s)
+	if err != nil {
 		w.t.Fatal(err)
 	}
+	if err := os.WriteFile(w.script, b, 0o600); err != nil {
+		w.t.Fatal(err)
+	}
+}
+
+// keyWorld is a world with key `key` and the given config approved, under
+// allowAll. It returns the world and the key's .pub path.
+func keyWorld(t *testing.T, key, config string) (*world, string) {
+	t.Helper()
+	w := newWorld(t, allowAll)
+	pub := w.createKey(key)
+	w.approveConfig(config)
+	return w, pub
 }
 
 func (w *world) waitFor(cond func() bool) {

@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/atas/nazar/core/layout"
+	"github.com/atas/nazar/internal/testd"
 )
 
 // aws design 8, 11.3: every nazar aws command of the test build against
@@ -28,7 +29,7 @@ func TestAWSCommandsAsTheDocsSay(t *testing.T) {
 	if body, err := os.ReadFile(cli); err != nil || !strings.Contains(string(body), "NAZAR_TEST_CONTROL_SOCKET") {
 		t.Fatalf("%s is not the nazartest build (%v): its aws credential would dial the account's nazar-agent", cli, err)
 	}
-	w := newWorld(t, `{"auth":"allow"}`)
+	w := newWorld(t, testd.Script{Auth: "allow"})
 	// No aws on PATH: ca create pins no program, so it needs none (aws
 	// design 6.1).
 	path := "PATH=/usr/bin:/bin"
