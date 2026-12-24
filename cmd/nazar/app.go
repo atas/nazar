@@ -426,9 +426,7 @@ func (a *app) fail(err error) int {
 		return p.ExitCode()
 	}
 	fmt.Fprintf(a.stderr, "nazar: %s\n", term(p.Message))
-	for _, d := range p.Details {
-		fmt.Fprintf(a.stderr, "  %s\n", term(d))
-	}
+	printLines(a.stderr, "  ", p.Details)
 	if p.Code == control.CodeUsage {
 		if len(a.suggest) > 0 {
 			fmt.Fprintf(a.stderr, "\nDid you mean this?\n")
@@ -460,6 +458,13 @@ func term(v string) string {
 		return v
 	}
 	return strconv.QuoteToASCII(v)
+}
+
+// printLines prints each item on its own line after prefix, through term.
+func printLines(w io.Writer, prefix string, items []string) {
+	for _, item := range items {
+		fmt.Fprintf(w, "%s%s\n", prefix, term(item))
+	}
 }
 
 // emit prints v as one JSON line with --json, otherwise calls human.

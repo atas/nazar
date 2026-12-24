@@ -157,9 +157,7 @@ func (a *app) configApply() int {
 	return a.emit(d, func() {
 		if d.Applied {
 			fmt.Fprintln(a.stdout, "config change approved and applied")
-			for _, c := range d.Changes {
-				fmt.Fprintf(a.stdout, "  %s\n", term(c))
-			}
+			printLines(a.stdout, "  ", d.Changes)
 		} else {
 			fmt.Fprintln(a.stdout, "nothing is staged")
 		}
@@ -169,12 +167,8 @@ func (a *app) configApply() int {
 // printStaged is the human view of a staged change: what changes, then
 // what of it loosens access.
 func (a *app) printStaged(changes, loosening []string) {
-	for _, c := range changes {
-		fmt.Fprintf(a.stdout, "  %s\n", term(c))
-	}
-	for _, l := range loosening {
-		fmt.Fprintf(a.stdout, "  loosens: %s\n", term(l))
-	}
+	printLines(a.stdout, "  ", changes)
+	printLines(a.stdout, "  loosens: ", loosening)
 }
 
 // validConfigHash reports whether h is the content hash of a config file

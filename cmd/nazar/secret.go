@@ -79,9 +79,7 @@ func (a *app) secretAdd(args []string) int {
 		fmt.Fprintf(a.stdout, "deliver: %s\n", term(strings.Join(s.Deliver, ", ")))
 		fmt.Fprintln(a.stdout, a.lockedLine(s.WhileLocked))
 		fmt.Fprintln(a.stdout, "its rules (config.yaml, secrets."+term(s.Name)+"):")
-		for _, r := range s.Rules {
-			fmt.Fprintf(a.stdout, "  %s\n", term(r))
-		}
+		printLines(a.stdout, "  ", s.Rules)
 	})
 }
 

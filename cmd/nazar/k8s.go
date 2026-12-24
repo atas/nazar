@@ -604,12 +604,8 @@ func (a *app) printK8sList(l control.K8sContextList) {
 			}
 			fmt.Fprintf(a.stdout, "  %s for %s (ttl_cert %s)\n  cluster: %s\n", term(c.Credential), term(id), term(c.TTLCert),
 				term(c.Cluster.Server))
-			for _, r := range c.Rules {
-				fmt.Fprintf(a.stdout, "  rule %s\n", term(r))
-			}
-			for _, w := range c.Warnings {
-				fmt.Fprintf(a.stdout, "  warning: %s\n", term(w))
-			}
+			printLines(a.stdout, "  rule ", c.Rules)
+			printLines(a.stdout, "  warning: ", c.Warnings)
 		} else if !c.CABroken {
 			fmt.Fprintln(a.stdout, "  not in config.yaml: "+term(c.Remedy))
 		}
@@ -717,9 +713,7 @@ func (r *kubeRemoval) print(w io.Writer, name string) {
 	}
 	if len(r.left) > 0 {
 		fmt.Fprintf(w, "These kubeconfig entries are not exactly nazar's (or could not be removed); remove them yourself:\n")
-		for _, l := range r.left {
-			fmt.Fprintf(w, "  %s\n", term(l))
-		}
+		printLines(w, "  ", r.left)
 	}
 }
 

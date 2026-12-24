@@ -120,9 +120,7 @@ func (a *app) sshKeyCreate(args []string) int {
 		fmt.Fprintln(a.stdout, a.lockedLine(k.WhileLocked))
 		fmt.Fprintf(a.stdout, "public key: %s\n", term(filepath.Join(layout.KeysDir(a.home()), k.Name+".pub")))
 		fmt.Fprintf(a.stdout, "its rules (nazar ssh-key rules %s):\n", term(k.Name))
-		for _, r := range k.Rules {
-			fmt.Fprintf(a.stdout, "  %s\n", term(r))
-		}
+		printLines(a.stdout, "  ", k.Rules)
 	})
 }
 

@@ -528,9 +528,7 @@ func (a *app) refusedLoosening(p *control.Problem) int {
 		return p.ExitCode()
 	}
 	fmt.Fprintf(a.stderr, "nazar: %s:\n", term(p.Message))
-	for _, d := range p.Details {
-		fmt.Fprintf(a.stderr, "  %s\n", term(d))
-	}
+	printLines(a.stderr, "  ", p.Details)
 	if fix == "" {
 		fmt.Fprintf(a.stderr, "to make it, add %s to the command (%s)\n", allowLoosenFlag, a.traits().LoginGate)
 	} else {

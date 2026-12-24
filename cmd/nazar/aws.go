@@ -156,9 +156,7 @@ func (a *app) printAWSList(l control.AWSEntryList) {
 			if e.RoleArn != "" {
 				fmt.Fprintf(a.stdout, "  role: %s\n  trust anchor: %s\n  profile: %s\n", term(e.RoleArn), term(e.TrustAnchorArn), term(e.ProfileArn))
 			}
-			for _, r := range e.Rules {
-				fmt.Fprintf(a.stdout, "  rule %s\n", term(r))
-			}
+			printLines(a.stdout, "  rule ", e.Rules)
 		} else if !e.CABroken {
 			fmt.Fprintln(a.stdout, "  not in config.yaml: "+term(e.Remedy))
 		}

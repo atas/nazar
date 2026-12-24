@@ -1083,9 +1083,7 @@ func (a *app) printSystemInstallation(out SystemInstallation, user string) {
 	fmt.Fprintf(a.stdout, "  links %s\n", term(strings.Join(out.Links, ", ")))
 	if m := out.Migration; m != nil {
 		fmt.Fprintf(a.stdout, "migrated %d files from %s\n", m.Copied, term(m.From))
-		for _, s := range m.Skipped {
-			fmt.Fprintf(a.stdout, "  skipped %s\n", term(s))
-		}
+		printLines(a.stdout, "  skipped ", m.Skipped)
 		if m.TSSRemoved {
 			fmt.Fprintf(a.stdout, "  removed %s from the tss group\n", term(user))
 		}
