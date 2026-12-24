@@ -14,6 +14,7 @@ import (
 	"strings"
 
 	"github.com/atas/nazar/core/platform"
+	"github.com/atas/nazar/core/platform/linux/procfs"
 	"golang.org/x/sys/unix"
 )
 
@@ -531,37 +532,16 @@ func readEntryFile(path string) ([]byte, bool) {
 // file, or one larger than it was asked to open.
 var errNotRegular = errors.New("not a regular file of the allowed size")
 
-// openRegular opens the regular file at path (through links) for reading,
-// or returns the error: the open's (fs.ErrPermission for a file the agent
-// may not read), or errNotRegular when path names anything else or, with
-// maxSize > 0, a larger file. The file is not opened until it is known to
-// be a regular file: a path handle (O_PATH) is taken first, which opens
-// nothing and so has no effect on a FIFO or a device (opening some
-// character devices does something), its fstat is checked, and the same
-// inode is then opened through the handle's /proc/self/fd link, so nothing
-// swapped in between is read. The read descriptor is non-blocking all the
-// same.
+// openRegular opens the regular file at path (through links) for reading
+// (procfs.OpenRegular: the file is not opened until it is known to be a
+// regular file, and the file opened is the one checked), or returns the
+// error: the open's (fs.ErrPermission for a file the agent may not read),
+// or errNotRegular when path names anything else or, with maxSize > 0, a
+// larger file.
 func openRegular(path string, maxSize int64) (*os.File, error) {
-	h, err := unix.Open(path, unix.O_PATH|unix.O_CLOEXEC, 0)
-	if err != nil {
-		return nil, err
-	}
-	defer unix.Close(h)
-	var st unix.Stat_t
-	if err := unix.Fstat(h, &st); err != nil {
-		return nil, err
-	}
-	if st.Mode&unix.S_IFMT != unix.S_IFREG || (maxSize > 0 && st.Size > maxSize) {
+	f, _, err := procfs.OpenRegular(path, maxSize)
+	if errors.Is(err, procfs.ErrNotRegular) {
 		return nil, errNotRegular
 	}
-	fd, err := unix.Open(fmt.Sprintf("/proc/self/fd/%d", h), unix.O_RDONLY|unix.O_NONBLOCK|unix.O_CLOEXEC|unix.O_NOCTTY, 0)
-	if err != nil {
-		return nil, err
-	}
-	f := os.NewFile(uintptr(fd), path)
-	if fst, err := f.Stat(); err != nil || !fst.Mode().IsRegular() {
-		f.Close()
-		return nil, errNotRegular
-	}
-	return f, nil
+	return f, err
 }

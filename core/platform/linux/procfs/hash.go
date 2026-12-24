@@ -113,94 +113,148 @@ func (p *Procs) ExeHash(ref platform.ProcessRef) ([]byte, error) {
 }
 
 // hashPath hashes the regular file at path through the cache and names
-// the file that was hashed. The result is the caller's own copy. The name
-// is resolved once, to a descriptor that holds the file without opening
-// it (O_PATH: no device is woken, no FIFO rendezvous happens); the file's
-// type and size are checked on that descriptor, and the file is then
-// opened for reading through the descriptor itself (/proc/self/fd), not
-// through the name again, which could have come to mean another file in
-// between. So nothing but a regular file is ever opened or read, and the
-// file read is the file checked.
+// the file that was hashed (openRegular: nothing but a regular file is
+// ever opened or read, and the file read is the file checked). The result
+// is the caller's own copy.
 func (p *Procs) hashPath(path string) ([]byte, fileID, error) {
-	pfd, err := unix.Open(path, unix.O_PATH|unix.O_CLOEXEC, 0)
+	f, st, err := openRegular(path, maxImage, p.beforeRead)
 	if err != nil {
-		return nil, fileID{}, &fs.PathError{Op: "open", Path: path, Err: err}
-	}
-	defer unix.Close(pfd)
-	var st unix.Stat_t
-	if err := unix.Fstat(pfd, &st); err != nil {
-		return nil, fileID{}, &fs.PathError{Op: "stat", Path: path, Err: err}
-	}
-	if err := regular(path, &st); err != nil {
 		return nil, fileID{}, err
 	}
-	if p.beforeRead != nil {
-		p.beforeRead()
-	}
-	fd, err := unix.Open("/proc/self/fd/"+strconv.Itoa(pfd), unix.O_RDONLY|unix.O_NONBLOCK|unix.O_CLOEXEC|unix.O_NOCTTY, 0)
-	if err != nil {
-		return nil, fileID{}, &fs.PathError{Op: "open", Path: path, Err: err}
-	}
-	f := os.NewFile(uintptr(fd), path)
 	defer f.Close()
-	var opened unix.Stat_t
-	if err := unix.Fstat(fd, &opened); err != nil {
-		return nil, fileID{}, &fs.PathError{Op: "stat", Path: path, Err: err}
-	}
-	if opened.Dev != st.Dev || opened.Ino != st.Ino {
-		return nil, fileID{}, fmt.Errorf("procfs: %s is not the file that was checked", path)
-	}
-	st = opened
-	if err := regular(path, &st); err != nil {
-		return nil, fileID{}, err
-	}
 	var fsys unix.Statfs_t
-	if err := unix.Fstatfs(fd, &fsys); err != nil {
+	if err := unix.Fstatfs(int(f.Fd()), &fsys); err != nil {
 		return nil, fileID{}, &fs.PathError{Op: "statfs", Path: path, Err: err}
 	}
 	id := fileID{dev: uint64(st.Dev), ino: uint64(st.Ino)}
 	key := hashKey{dev: id.dev, ino: id.ino, size: st.Size, mtime: st.Mtim, ctime: st.Ctim}
 	cacheable := cacheable(&st, int64(fsys.Type), p.uid, p.cacheOwner, p.now())
 	if cacheable {
-		p.mu.Lock()
-		h, hit := p.cache[key]
-		p.mu.Unlock()
-		if hit {
-			return append([]byte(nil), h...), id, nil
+		if h, hit := p.cached(key); hit {
+			return h, id, nil
 		}
 	}
-	sum := sha256.New()
-	n, err := io.Copy(sum, io.LimitReader(f, maxImage+1))
+	h, err := hashFile(f, path)
 	if err != nil {
 		return nil, fileID{}, err
 	}
-	if n > maxImage {
-		return nil, fileID{}, fmt.Errorf("procfs: %s is larger than %d bytes", path, maxImage)
-	}
-	h := sum.Sum(nil)
 	if cacheable {
-		p.mu.Lock()
-		if len(p.cache) >= maxCache {
-			p.cache = map[hashKey][]byte{}
-		}
-		p.cache[key] = h
-		p.mu.Unlock()
+		p.remember(key, h)
 	}
-	return append([]byte(nil), h...), id, nil
+	return h, id, nil
 }
 
-// regular refuses, with the error CodeHash reports, a file that is not a
-// regular file of a size CodeHash reads.
-func regular(path string, st *unix.Stat_t) error {
+// cached is a copy of the hash kept under key.
+func (p *Procs) cached(key hashKey) ([]byte, bool) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	h, hit := p.cache[key]
+	return append([]byte(nil), h...), hit
+}
+
+// remember keeps a copy of h under key; a full cache starts over first.
+func (p *Procs) remember(key hashKey, h []byte) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if len(p.cache) >= maxCache {
+		p.cache = map[hashKey][]byte{}
+	}
+	p.cache[key] = append([]byte(nil), h...)
+}
+
+// hashFile is the SHA-256 of f, the file at path, of at most maxImage
+// bytes.
+func hashFile(f *os.File, path string) ([]byte, error) {
+	sum := sha256.New()
+	n, err := io.Copy(sum, io.LimitReader(f, maxImage+1))
+	if err != nil {
+		return nil, err
+	}
+	if n > maxImage {
+		return nil, fmt.Errorf("procfs: %s is larger than %d bytes", path, maxImage)
+	}
+	return sum.Sum(nil), nil
+}
+
+// ErrNotRegular is OpenRegular's refusal of a path that names something
+// other than a regular file, or a larger file than it was asked to open.
+// The error itself says which.
+var ErrNotRegular = errors.New("procfs: not a regular file of the allowed size")
+
+// notRegular is an ErrNotRegular with its own text.
+type notRegular string
+
+func (e notRegular) Error() string      { return string(e) }
+func (notRegular) Is(target error) bool { return target == ErrNotRegular }
+
+// OpenRegular opens the regular file at path (through links) for reading
+// and returns it with its stat. A path that names anything else, or with
+// maxSize > 0 a larger file, is an ErrNotRegular; an open or stat that
+// fails is an *fs.PathError around the errno (fs.ErrPermission for a file
+// this process may not read). The name is resolved once, to a descriptor
+// that holds the file without opening it (O_PATH: no device is woken, no
+// FIFO rendezvous happens); the file's type and size are checked on that
+// descriptor, and the file is then opened for reading through the
+// descriptor itself (/proc/self/fd), not through the name again, which
+// could have come to mean another file in between. So nothing but a
+// regular file is ever opened or read, and the file read is the file
+// checked. The read descriptor is non-blocking all the same.
+func OpenRegular(path string, maxSize int64) (*os.File, unix.Stat_t, error) {
+	return openRegular(path, maxSize, nil)
+}
+
+// openRegular is OpenRegular; beforeRead, when set, runs between the check
+// and the open for reading (a test's seam).
+func openRegular(path string, maxSize int64, beforeRead func()) (*os.File, unix.Stat_t, error) {
+	pfd, err := unix.Open(path, unix.O_PATH|unix.O_CLOEXEC, 0)
+	if err != nil {
+		return nil, unix.Stat_t{}, &fs.PathError{Op: "open", Path: path, Err: err}
+	}
+	defer unix.Close(pfd)
+	var st unix.Stat_t
+	if err := unix.Fstat(pfd, &st); err != nil {
+		return nil, unix.Stat_t{}, &fs.PathError{Op: "stat", Path: path, Err: err}
+	}
+	if err := regular(path, &st, maxSize); err != nil {
+		return nil, unix.Stat_t{}, err
+	}
+	if beforeRead != nil {
+		beforeRead()
+	}
+	fd, err := unix.Open("/proc/self/fd/"+strconv.Itoa(pfd), unix.O_RDONLY|unix.O_NONBLOCK|unix.O_CLOEXEC|unix.O_NOCTTY, 0)
+	if err != nil {
+		return nil, unix.Stat_t{}, &fs.PathError{Op: "open", Path: path, Err: err}
+	}
+	f := os.NewFile(uintptr(fd), path)
+	var opened unix.Stat_t
+	err = unix.Fstat(fd, &opened)
+	switch {
+	case err != nil:
+		err = &fs.PathError{Op: "stat", Path: path, Err: err}
+	case opened.Dev != st.Dev || opened.Ino != st.Ino:
+		err = fmt.Errorf("procfs: %s is not the file that was checked", path)
+	default:
+		err = regular(path, &opened, maxSize)
+	}
+	if err != nil {
+		f.Close()
+		return nil, unix.Stat_t{}, err
+	}
+	return f, opened, nil
+}
+
+// regular refuses, as an ErrNotRegular, a file that is not a regular file
+// or, with maxSize > 0, is larger.
+func regular(path string, st *unix.Stat_t, maxSize int64) error {
 	switch st.Mode & unix.S_IFMT {
 	case unix.S_IFREG:
 	case unix.S_IFDIR:
-		return fmt.Errorf("procfs: %s is a directory", path)
+		return notRegular(fmt.Sprintf("procfs: %s is a directory", path))
 	default:
-		return fmt.Errorf("procfs: %s is not a regular file", path)
+		return notRegular(fmt.Sprintf("procfs: %s is not a regular file", path))
 	}
-	if st.Size > maxImage {
-		return fmt.Errorf("procfs: %s is larger than %d bytes", path, maxImage)
+	if maxSize > 0 && st.Size > maxSize {
+		return notRegular(fmt.Sprintf("procfs: %s is larger than %d bytes", path, maxSize))
 	}
 	return nil
 }
