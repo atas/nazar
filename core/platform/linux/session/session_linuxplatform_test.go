@@ -653,13 +653,14 @@ func TestOnScreenLockLogindRestarts(t *testing.T) {
 	})
 }
 
-// waitStalled waits until n GetUser calls are held at the fake's stall.
-func waitStalled(t *testing.T, l *fakelogind.Logind, n int) {
+// waitStalled waits until n calls are held at the stall of a fake logind or
+// notification server.
+func waitStalled(t *testing.T, fake interface{ Waiting() int }, n int) {
 	t.Helper()
 	deadline := time.Now().Add(eventWait)
-	for l.Waiting() < n {
+	for fake.Waiting() < n {
 		if time.Now().After(deadline) {
-			t.Fatalf("%d GetUser calls in flight after %v, want %d", l.Waiting(), eventWait, n)
+			t.Fatalf("%d calls held at the stall after %v, want %d", fake.Waiting(), eventWait, n)
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
@@ -1002,7 +1003,7 @@ func TestShowWarningNoBusDoesNotBlock(t *testing.T) {
 		if d := time.Since(start); d > 100*time.Millisecond {
 			t.Fatalf("ShowWarning with a notification server that does not answer took %v, want under 100ms", d)
 		}
-		waitInFlight(t, srv, 1)
+		waitStalled(t, srv, 1)
 		start = time.Now()
 		for i := 2; i <= 4; i++ {
 			s.ShowWarning(platform.Warning{ID: "w", Title: "Blocked", Lines: []string{fmt.Sprint(i)}, Count: i})
@@ -1035,7 +1036,7 @@ func TestShowWarningNoBusDoesNotBlock(t *testing.T) {
 		s := session.New(nil, connect(t, address), uid)
 		defer s.Close()
 		s.ShowWarning(platform.Warning{ID: "stuck", Title: "Blocked", Lines: []string{"stuck"}, Count: 1})
-		waitInFlight(t, srv, 1)
+		waitStalled(t, srv, 1)
 		n := session.MaxPending + 3
 		for i := 1; i <= n; i++ {
 			s.ShowWarning(platform.Warning{ID: fmt.Sprintf("w%d", i), Title: "Blocked", Lines: []string{fmt.Sprint(i)}, Count: 1})
@@ -1052,18 +1053,6 @@ func TestShowWarningNoBusDoesNotBlock(t *testing.T) {
 			}
 		}
 	})
-}
-
-// waitInFlight waits until n Notify calls are held at the fake server's stall.
-func waitInFlight(t *testing.T, srv *fakenotify.Server, n int) {
-	t.Helper()
-	deadline := time.Now().Add(eventWait)
-	for srv.Waiting() < n {
-		if time.Now().After(deadline) {
-			t.Fatalf("%d Notify calls in flight after %v, want %d", srv.Waiting(), eventWait, n)
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
 }
 
 func TestCloseStopsEvents(t *testing.T) {

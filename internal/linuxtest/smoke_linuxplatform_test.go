@@ -70,13 +70,7 @@ func TestPrivateBus(t *testing.T) {
 	}
 	defer conn.Close()
 	for _, name := range []string{"org.freedesktop.login1", "org.freedesktop.Notifications"} {
-		reply, err := conn.RequestName(name, dbus.NameFlagDoNotQueue)
-		if err != nil {
-			t.Fatalf("RequestName %s: %v", name, err)
-		}
-		if reply != dbus.RequestNameReplyPrimaryOwner {
-			t.Fatalf("RequestName %s = %v, want primary owner", name, reply)
-		}
+		dbustest.OwnName(t, conn, name)
 	}
 }
 

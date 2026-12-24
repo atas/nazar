@@ -11,11 +11,12 @@ package fakelogind
 
 import (
 	"fmt"
-	"sync"
 	"testing"
 
 	"github.com/godbus/dbus/v5"
 	"github.com/godbus/dbus/v5/prop"
+
+	"github.com/atas/nazar/internal/linuxtest/dbustest"
 )
 
 // The user's sessions. TTYSession is the console login the graphical
@@ -68,42 +69,10 @@ type Logind struct {
 	props    map[string]*prop.Properties // per session id
 	userPath dbus.ObjectPath
 
-	mu    sync.Mutex
-	stall chan struct{} // while non-nil, GetUser waits for it to close
-	// waiting counts the GetUser calls that arrived and are held at the
-	// stall, until Release lets them through.
-	waiting int
-}
-
-// Stall makes every Manager.GetUser from now on wait, unanswered, until
-// Release: a logind that does not answer. Release also runs at cleanup.
-func (l *Logind) Stall() {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	if l.stall == nil {
-		l.stall = make(chan struct{})
-	}
-}
-
-// Release lets the stalled calls through and answers later ones at once.
-// Without a Stall it does nothing.
-func (l *Logind) Release() {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	if l.stall != nil {
-		close(l.stall)
-		l.stall = nil
-		l.waiting = 0
-	}
-}
-
-// Waiting is how many GetUser calls have arrived and are held at the
-// stall: a test uses it to know a lookup is in flight before it changes
-// what the lookup will find.
-func (l *Logind) Waiting() int {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	return l.waiting
+	// Stall makes every Manager.GetUser from now on wait, unanswered,
+	// until Release: a logind that does not answer. Release also runs at
+	// cleanup.
+	dbustest.Staller
 }
 
 // SessionPath is the object path logind gives session id.
@@ -121,15 +90,7 @@ type manager struct{ l *Logind }
 
 // GetUser is Manager.GetUser(u uid) -> o.
 func (m manager) GetUser(uid uint32) (dbus.ObjectPath, *dbus.Error) {
-	m.l.mu.Lock()
-	stall := m.l.stall
-	if stall != nil {
-		m.l.waiting++
-	}
-	m.l.mu.Unlock()
-	if stall != nil {
-		<-stall
-	}
+	m.l.Hold()
 	if int(uid) != m.l.uid {
 		return "", dbus.NewError("org.freedesktop.login1.NoSuchUser", []any{fmt.Sprintf("No user %d known or logged in", uid)})
 	}
@@ -194,17 +155,8 @@ func Serve(t testing.TB, conn *dbus.Conn, uid int) *Logind {
 	}
 	l.user = user
 
-	reply, err := conn.RequestName(busName, dbus.NameFlagDoNotQueue)
-	if err != nil {
-		t.Fatalf("fakelogind: RequestName %s: %v", busName, err)
-	}
-	if reply != dbus.RequestNameReplyPrimaryOwner {
-		t.Fatalf("fakelogind: RequestName %s = %v, want primary owner", busName, reply)
-	}
-	t.Cleanup(func() {
-		l.Release()
-		conn.ReleaseName(busName)
-	})
+	dbustest.OwnName(t, conn, busName)
+	t.Cleanup(l.Release) // before the name is released
 	return l
 }
 
