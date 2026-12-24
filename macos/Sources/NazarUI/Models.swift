@@ -200,14 +200,11 @@ public struct ConfigEdit: Decodable, Equatable, Sendable {
     public var problems: [ConfigProblem]
 }
 
-public struct AppEntry: Decodable, Equatable, Sendable, Identifiable {
+public struct AppEntry: Decodable, Equatable, Sendable {
     public var name: String
     public var matcher: MatcherInfo
-    public var pinnedTeam: String?
     public var problem: String?
     public var fix: String?
-    public var usedBy: [String]
-    public var id: String { name.isEmpty ? "inline:" + matcher.ref : "name:" + name }
 }
 
 public struct AppList: Decodable, Equatable, Sendable {

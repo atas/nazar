@@ -19,7 +19,7 @@ public final class NazarModels {
         keys = KeysModel(client: client, changes: changes)
         approvals = ApprovalsModel(client: client, changes: changes)
         activity = ActivityModel(client: client)
-        apps = AppsModel(client: client)
+        apps = AppsModel(client: client, changes: changes)
         secrets = SecretsModel(client: client, changes: changes)
         k8s = K8sModel(client: client, changes: changes)
     }
@@ -47,7 +47,7 @@ public final class NazarModels {
     }
 }
 
-/// The Nazar window (spec 6.1): SSH keys, Secrets, Kubernetes, Approvals, Activity, Apps. Every
+/// The Nazar window (spec 6.1): SSH keys, Secrets, Kubernetes, Approvals, Activity. Every
 /// value it shows came from `nazar … --json`; every button runs a CLI
 /// command (UIAction). Loosening changes go through `nazar config apply`
 /// and its login gate, like anyone else's.
@@ -55,23 +55,24 @@ public struct NazarWindowView: View {
     let m: NazarModels
     @ObservedObject var changes: ChangeRunner
     @ObservedObject var approvals: ApprovalsModel
+    @ObservedObject var apps: AppsModel
 
     public init(models: NazarModels) {
         m = models
         changes = models.changes
         approvals = models.approvals
+        apps = models.apps
     }
 
     public var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             banners
             TabView {
-                KeysTab(model: m.keys, apps: m.apps).tabItem { Text("SSH keys") }
-                SecretsTab(model: m.secrets, apps: m.apps).tabItem { Text("Secrets") }
-                K8sTab(model: m.k8s, apps: m.apps).tabItem { Text("Kubernetes") }
+                KeysTab(model: m.keys, namedApps: apps.names).tabItem { Text("SSH keys") }
+                SecretsTab(model: m.secrets, namedApps: apps.names).tabItem { Text("Secrets") }
+                K8sTab(model: m.k8s, namedApps: apps.names).tabItem { Text("Kubernetes") }
                 ApprovalsTab(model: m.approvals).tabItem { Text("Approvals") }
                 ActivityTab(model: m.activity).tabItem { Text("Activity") }
-                AppsTab(model: m.apps).tabItem { Text("Apps") }
             }
             // The tab bar takes the window's first focus; no blue ring on it.
             .focusEffectDisabled()
@@ -80,21 +81,27 @@ public struct NazarWindowView: View {
         .frame(minWidth: 760, minHeight: 480)
         .task {
             // Runs while the view is on screen (SwiftUI cancels it after).
-            await approvals.refreshStatus()
+            await refreshBanners()
             while !Task.isCancelled {
                 try? await Task.sleep(for: .seconds(5))
                 if !Task.isCancelled { await approvals.refreshStaged() }
             }
         }
         .onReceive(NotificationCenter.default.publisher(for: NSWindow.didBecomeKeyNotification)) { _ in
-            Task { await approvals.refreshStatus() }
+            Task { await refreshBanners() }
         }
-        .onChange(of: changes.last) { Task { await approvals.refreshStatus() } }
+        .onChange(of: changes.last) { Task { await refreshBanners() } }
     }
 
-    /// What needs the person: a change waiting for the gate, vault items
-    /// the agent runs without, the client-side findings of `nazar status`,
-    /// the result of the last change.
+    private func refreshBanners() async {
+        await approvals.refreshStatus()
+        await apps.refresh()
+    }
+
+    /// What needs the person, above every tab: a change waiting for the
+    /// gate, vault items the agent runs without, apps whose rules match
+    /// nothing, the client-side findings of `nazar status`, the result of
+    /// the last change.
     @ViewBuilder var banners: some View {
         if changes.waitingForApproval {
             Banner(color: .orange) {
@@ -131,6 +138,24 @@ public struct NazarWindowView: View {
                 }
             }
         }
+        if !apps.problems.isEmpty {
+            Banner(color: .orange) {
+                VStack(alignment: .leading, spacing: 4) {
+                    plain(Presentation.appsTitle).bold()
+                    ForEach(apps.problems, id: \.id) { p in
+                        HStack {
+                            VStack(alignment: .leading) {
+                                plain(p.id + ": " + p.reason)
+                                if let f = p.fix { plain(f).font(.caption).textSelection(.enabled) }
+                            }
+                            Button("Trust…") {
+                                Task { await apps.trust(p.id) }
+                            }.disabled(changes.busy)
+                        }
+                    }
+                }
+            }
+        }
         if let setup = approvals.status?.setup, !setup.isEmpty {
             Banner(color: .yellow) {
                 VStack(alignment: .leading, spacing: 4) {
@@ -161,12 +186,12 @@ struct Banner<Content: View>: View {
 
 struct KeysTab: View {
     @ObservedObject var model: KeysModel
-    @ObservedObject var apps: AppsModel
+    let namedApps: [String]
     @State private var selection: String?
 
-    init(model: KeysModel, apps: AppsModel, selection: String? = nil) {
+    init(model: KeysModel, namedApps: [String], selection: String? = nil) {
         self.model = model
-        self.apps = apps
+        self.namedApps = namedApps
         _selection = State(initialValue: selection)
     }
     @State private var creating = false
@@ -219,9 +244,9 @@ struct KeysTab: View {
             .padding(.leading)
             .frame(minWidth: 480, maxWidth: .infinity, alignment: .topLeading)
         }
-        .task { await model.refresh(); await apps.refresh() }
+        .task { await model.refresh() }
         .sheet(isPresented: $creating) { NewKeySheet(model: model) }
-        .sheet(item: $editing) { e in RuleSheet(edit: e, apps: apps.apps) }
+        .sheet(item: $editing) { e in RuleSheet(edit: e, namedApps: namedApps) }
         .alert("Delete this key?", isPresented: Binding(get: { confirmDelete != nil }, set: { if !$0 { confirmDelete = nil } })) {
             Button("Delete", role: .destructive) {
                 if let k = confirmDelete { Task { await model.delete(k) } }
@@ -410,7 +435,7 @@ struct NewKeySheet: View {
 
 struct RuleSheet: View {
     let edit: RuleEdit
-    let apps: [AppEntry]
+    let namedApps: [String]
     @Environment(\.dismiss) var dismiss
     @State private var appsField = ""
     @State private var toField = ""
@@ -498,9 +523,6 @@ struct RuleSheet: View {
         }
     }
 
-    /// The top-level apps: names (inline matchers have none).
-    var namedApps: [String] { apps.map(\.name).filter { !$0.isEmpty } }
-
     func save() async {
         let (scope, expire) = prompts ? (scope, expire) : ("use", "")
         // The key's own gate has no apps or receivers; a context's rule no
@@ -567,31 +589,5 @@ struct ActivityTab: View {
         }
         .task { await model.start() }
         .onDisappear { model.stop() }
-    }
-}
-
-// MARK: Apps
-
-struct AppsTab: View {
-    @ObservedObject var model: AppsModel
-
-    var body: some View {
-        VStack(alignment: .leading) {
-            HStack {
-                Spacer()
-                Button("Refresh") { Task { await model.refresh() } }
-            }
-            if let e = model.error { plain(e).foregroundStyle(.red) }
-            List(model.apps) { a in
-                VStack(alignment: .leading) {
-                    plain(a.name.isEmpty ? Presentation.matcher(a.matcher) : a.name + " · " + Presentation.matcher(a.matcher)).bold()
-                    if let team = a.pinnedTeam { plain("pinned team " + team).font(.caption) }
-                    if !a.usedBy.isEmpty { plain("used by " + a.usedBy.joined(separator: ", ")).font(.caption) }
-                    if let p = a.problem { plain(p).font(.caption).foregroundStyle(.orange) }
-                    if let f = a.fix { plain("fix: " + f).font(.caption).textSelection(.enabled) }
-                }
-            }
-        }
-        .task { await model.refresh() }
     }
 }

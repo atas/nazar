@@ -362,6 +362,18 @@ func fixtureSet(t *testing.T) map[string]string {
 	fx["k8s-forget-denied"] = w.mustCLI(t, control.ExitRefused, "k8s", "forget", "hydra")
 	w.f.Advance(2 * time.Minute)
 	fx["k8s-forget"] = w.mustCLI(t, 0, "k8s", "forget", "hydra")
+	// An update changed iTerm2's team: its matchers match nothing until
+	// `trust --app` pins the new one (the banner's "Trust…"), denied once,
+	// then approved.
+	updated := fake.ITermCode
+	updated.TeamID = "NEWTEAM000"
+	w.f.InstallApp("/Applications/iTerm.app", "com.googlecode.iterm2", updated)
+	fx["apps-list-team-changed"] = w.mustCLI(t, 0, "apps", "list")
+	w.f.Advance(2 * time.Minute)
+	w.f.ScriptAuth(fake.Answer{Allow: false})
+	fx["trust-app-denied"] = w.mustCLI(t, control.ExitRefused, "trust", "--app", "com.googlecode.iterm2")
+	w.f.Advance(2 * time.Minute)
+	fx["trust-app"] = w.mustCLI(t, 0, "trust", "--app", "com.googlecode.iterm2")
 
 	// The log: lines as the core's formatter writes them, from Nazar's
 	// sender, as /usr/bin/log --style ndjson prints them.

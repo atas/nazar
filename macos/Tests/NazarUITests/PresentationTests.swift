@@ -493,7 +493,7 @@ import Testing
         #expect(m.changes.client === m.client)
         #expect(m.keys.client === m.client && m.keys.changes === m.changes)
         #expect(m.approvals.client === m.client && m.approvals.changes === m.changes)
-        #expect(m.apps.client === m.client)
+        #expect(m.apps.client === m.client && m.apps.changes === m.changes)
         #expect(m.activity.client === m.client)
         #expect(m.secrets.client === m.client && m.secrets.changes === m.changes)
         #expect(m.k8s.client === m.client && m.k8s.changes === m.changes && m.k8s.activityLog.client === m.client)

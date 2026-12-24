@@ -379,7 +379,7 @@ type ConfigEdit struct {
 	Problems []ConfigProblem `json:"problems"`
 }
 
-// AppEntry is one entry of the top-level apps: (spec 6.1, Apps tab): its
+// AppEntry is one entry of the top-level apps: (spec 6.1): its
 // matcher, the team pinned for an app: matcher, what keeps it from
 // matching and the command that fixes it, and the rules that use it
 // ("github rule 1").

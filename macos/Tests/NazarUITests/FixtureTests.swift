@@ -98,9 +98,8 @@ import Testing
     @Test func appsRevokeLog() throws {
         let apps = try #require(try objects("apps-list").first(Kind.appList, as: AppList.self))
         #expect(apps.items.map(\.name) == ["iterm", "kubectl", ""])
-        #expect(apps.items[0].pinnedTeam == "H7V7XYVQ7D" && apps.items[0].usedBy == ["github rule 1"])
         // The inline matcher of prod's rule (`ssh-key create prod --always-ask` in the iTerm2 tab).
-        #expect(apps.items[2].matcher.ref == "app:com.googlecode.iterm2" && apps.items[2].usedBy == ["prod rule 1"])
+        #expect(apps.items[2].matcher.ref == "app:com.googlecode.iterm2")
         #expect(apps.items[1].matcher.kind == "signed" && apps.items[1].problem == nil && apps.items[1].fix == nil)
         let r = try #require(try objects("revoke").first(Kind.revokeResult, as: RevokeResult.self))
         #expect(r.revoked == 1)

@@ -77,24 +77,39 @@ public final class KeysModel: ObservableObject {
     }
 }
 
-/// The Apps tab (spec 6.1): the top-level apps: matchers, pinned teams,
-/// what keeps one from matching and the command that fixes it. Read-only.
+/// The apps: matchers of the config (spec 6.1): the rule sheets offer their
+/// names, and the window's banner shows the ones that match nothing, with
+/// the fix.
 @MainActor
 public final class AppsModel: ObservableObject {
     public let client: CLIClient
+    public let changes: ChangeRunner
     @Published public private(set) var apps: [AppEntry] = []
-    @Published public private(set) var error: String?
+    /// The apps with a problem, one per bundle id (a named and an inline
+    /// matcher of the same app are one problem), in the list's order.
+    @Published public private(set) var problems: [(id: String, reason: String, fix: String?)] = []
 
-    public init(client: CLIClient) {
+    public init(client: CLIClient, changes: ChangeRunner) {
         self.client = client
+        self.changes = changes
     }
 
     public func refresh() async {
         let out = await client.call(.listApps)
-        if let l = out.first(Kind.appList, as: AppList.self) {
-            (apps, error) = (l.items, nil)
-        } else {
-            error = out.problem?.message ?? "could not read the apps"
+        guard let l = out.first(Kind.appList, as: AppList.self) else { return }
+        apps = l.items
+        var seen = Set<String>()
+        problems = apps.compactMap { a in
+            guard let reason = a.problem, let id = a.matcher.id, seen.insert(id).inserted else { return nil }
+            return (id, reason, a.fix)
         }
+    }
+
+    /// The top-level apps: names (inline matchers have none).
+    public var names: [String] { apps.map(\.name).filter { !$0.isEmpty } }
+
+    @discardableResult
+    public func trust(_ bundleID: String) async -> ChangeResult {
+        await changes.perform(.trustApp(bundleID), done: "Trusted \(bundleID)")
     }
 }

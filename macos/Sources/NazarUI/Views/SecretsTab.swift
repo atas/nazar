@@ -8,16 +8,16 @@ import SwiftUI
 /// window is the Add sheet's hidden field, until Add.
 struct SecretsTab: View {
     @ObservedObject var model: SecretsModel
-    @ObservedObject var apps: AppsModel
+    let namedApps: [String]
     @ObservedObject var changes: ChangeRunner
     @State private var selection: String?
     @State private var adding = false
     @State private var editing: RuleEdit?
     @State private var confirmDelete: Secret?
 
-    init(model: SecretsModel, apps: AppsModel) {
+    init(model: SecretsModel, namedApps: [String]) {
         self.model = model
-        self.apps = apps
+        self.namedApps = namedApps
         changes = model.changes
     }
 
@@ -64,10 +64,10 @@ struct SecretsTab: View {
             .padding(.leading)
             .frame(minWidth: 480, maxWidth: .infinity, alignment: .topLeading)
         }
-        .task { await model.refresh(); await apps.refresh() }
+        .task { await model.refresh() }
         .task(id: selection) { if let n = selection { await model.loadActivity(n) } }
         .sheet(isPresented: $adding) { AddSecretSheet(model: model) { added($0) } }
-        .sheet(item: $editing) { e in RuleSheet(edit: e, apps: apps.apps) }
+        .sheet(item: $editing) { e in RuleSheet(edit: e, namedApps: namedApps) }
         .alert("Delete this secret?", isPresented: Binding(get: { confirmDelete != nil }, set: { if !$0 { confirmDelete = nil } })) {
             Button("Delete", role: .destructive) {
                 if let s = confirmDelete { Task { await model.delete(s) } }
