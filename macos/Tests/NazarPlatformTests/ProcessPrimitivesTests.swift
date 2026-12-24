@@ -127,8 +127,7 @@ func procargs(argc: Int32, _ parts: [String], trailingNUL: Bool = true) -> [UInt
 
     @Test func missingUnsignedAndAdHoc() throws {
         #expect(throws: PlatformError.notFound) { try CodeSigning.cdhash(path: "/nonexistent/nazar-\(UUID())") }
-        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("nzcs-\(UUID())")
-        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let dir = try tempDir("nzcs")
         defer { try? FileManager.default.removeItem(at: dir) }
         let text = dir.appendingPathComponent("notes.txt")
         try Data("hello".utf8).write(to: text)
@@ -136,12 +135,7 @@ func procargs(argc: Int32, _ parts: [String], trailingNUL: Bool = true) -> [UInt
         // An ad-hoc signed copy of an Apple tool: signed, but no team and not Apple.
         let tool = dir.appendingPathComponent("true")
         try FileManager.default.copyItem(atPath: "/usr/bin/true", toPath: tool.path)
-        let cs = Process()
-        cs.executableURL = URL(fileURLWithPath: "/usr/bin/codesign")
-        cs.arguments = ["--force", "--sign", "-", "--identifier", "dev.nazar.test.true", tool.path]
-        cs.standardError = FileHandle.nullDevice
-        try cs.run()
-        cs.waitUntilExit()
+        try adHocSign(tool.path, identifier: "dev.nazar.test.true")
         let id = try #require(CodeSigning.staticIdentity(path: tool.path))
         #expect(id.signed && id.adHoc && !id.apple && id.teamId.isEmpty && id.signingId == "dev.nazar.test.true")
         #expect(try CodeSigning.cdhash(path: tool.path) == id.cdhash)
@@ -149,25 +143,6 @@ func procargs(argc: Int32, _ parts: [String], trailingNUL: Bool = true) -> [UInt
 }
 
 // MARK: - Additional edge and attack cases
-
-/// Runs /usr/bin/codesign ad hoc (never a real identity) and requires success.
-func adHocSign(_ path: String, identifier: String) throws {
-    let cs = Process()
-    cs.executableURL = URL(fileURLWithPath: "/usr/bin/codesign")
-    cs.arguments = ["--force", "--sign", "-", "--identifier", identifier, path]
-    cs.standardError = FileHandle.nullDevice
-    cs.standardOutput = FileHandle.nullDevice
-    try cs.run()
-    cs.waitUntilExit()
-    #expect(cs.terminationStatus == 0)
-}
-
-/// A fresh temporary folder, removed by the caller.
-func tempDir(_ prefix: String) throws -> URL {
-    let dir = FileManager.default.temporaryDirectory.appendingPathComponent("\(prefix)-\(UUID())")
-    try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-    return dir
-}
 
 /// `codesign -dvv path`: the values after `Key=` in its (stderr) report,
 /// the independent reading the signature tests compare with.
@@ -389,19 +364,17 @@ extension Array {
 
     @Test func unreapedChildIsAZombie() throws {
         // posix_spawn directly, so nothing reaps the child until this test does.
-        var pid: pid_t = 0
-        let argv: [UnsafeMutablePointer<CChar>?] = [strdup("/usr/bin/true"), nil]
-        defer { for a in argv { free(a) } }
-        #expect(posix_spawn(&pid, "/usr/bin/true", nil, nil, argv, nil) == 0)
+        let child = try RawChild()
+        let pid = child.pid
         try #require(pid > 0)
         let before = KernelProc.info(pid)
+        child.killKeepingZombie()
         var zombie: KProc?
-        for _ in 0..<500 {
-            if let r = KernelProc.info(pid), r.zombie { zombie = r; break }
-            usleep(10_000)
+        waitUntil(interval: 0.01) {
+            zombie = KernelProc.info(pid).flatMap { $0.zombie ? $0 : nil }
+            return zombie != nil
         }
-        var status: Int32 = 0
-        let reaped = waitpid(pid, &status, 0)
+        let reaped = child.reap()
         #expect(reaped == pid)
         let z = try #require(zombie)
         #expect(z.pid == pid && z.ppid == getpid())

@@ -6,13 +6,6 @@ import LocalAuthentication
 import Testing
 @testable import NazarPlatform
 
-/// A context that only records whether it was invalidated.
-final class FakeAuthContext: AuthContext, @unchecked Sendable {
-    var invalidated = false
-    var laContext: LAContext? { nil }
-    func invalidate() { invalidated = true }
-}
-
 @Suite struct KeyHandleTests {
     @Test func roundTrip() {
         let h = KeyHandle(purpose: .keyAgreement, userPresence: true, blob: Data([1, 2, 3]))
@@ -117,7 +110,7 @@ final class FakeAuthContext: AuthContext, @unchecked Sendable {
             #expect(throws: PlatformError.authRequired) { try s.keyAgreement(handle: kh, peer: peer, approval: ref) }
         }
         #expect(b.signCalls == 0 && b.agreeCalls == 0)
-        let ctx = FakeAuthContext()
+        let ctx = ScriptedAuthContext()
         let ref = try #require(a.issue(ctx))
         _ = try s.sign(handle: h, data: Data("x".utf8), approval: ref)
         #expect(b.signCalls == 1 && b.contexts.last! === ctx)
@@ -133,13 +126,13 @@ final class FakeAuthContext: AuthContext, @unchecked Sendable {
         let a = ApprovalStore()
         var seen = Set<UInt64>()
         for _ in 0..<100 {
-            let r = try #require(a.issue(FakeAuthContext()))
+            let r = try #require(a.issue(ScriptedAuthContext()))
             #expect(r != 0 && !seen.contains(r))
             seen.insert(r)
             a.release(r)
             a.release(r)
         }
-        let keep = try #require(a.issue(FakeAuthContext()))
+        let keep = try #require(a.issue(ScriptedAuthContext()))
         for r in [0, keep + 1, keep &- 1, keep ^ 1, .max] as [UInt64] where r != keep { a.release(r) }
         #expect(a.context(keep) != nil && a.liveCount == 1)
     }
@@ -147,7 +140,7 @@ final class FakeAuthContext: AuthContext, @unchecked Sendable {
     @Test func exhaustionFailsClosed() {
         let a = ApprovalStore()
         a.setNextForTesting(.max)
-        #expect(a.issue(FakeAuthContext()) == nil)
+        #expect(a.issue(ScriptedAuthContext()) == nil)
     }
 }
 
@@ -311,7 +304,7 @@ final class BadPublicKeyBackend: EnclaveBackend, @unchecked Sendable {
         let (s, b, a) = store()
         let (h, _) = try s.createKey(purpose: 1, auth: 0, access: 0)
         let (kh, _) = try s.createKey(purpose: 2, auth: 0, access: 0)
-        let ref = try #require(a.issue(FakeAuthContext()))
+        let ref = try #require(a.issue(ScriptedAuthContext()))
         let peer = P256.KeyAgreement.PrivateKey().publicKey.x963Representation
         _ = try s.sign(handle: h, data: Data("x".utf8), approval: ref)
         _ = try s.keyAgreement(handle: kh, peer: peer, approval: ref)
@@ -322,7 +315,7 @@ final class BadPublicKeyBackend: EnclaveBackend, @unchecked Sendable {
     @Test func keyAgreementOnAPresenceKeyPassesTheRefsContext() throws {
         let (s, b, a) = store()
         let (kh, pub) = try s.createKey(purpose: 2, auth: 1, access: 0)
-        let ctx = FakeAuthContext()
+        let ctx = ScriptedAuthContext()
         let ref = try #require(a.issue(ctx))
         let local = P256.KeyAgreement.PrivateKey()
         let got = try s.keyAgreement(handle: kh, peer: local.publicKey.x963Representation, approval: ref)
@@ -339,14 +332,14 @@ final class BadPublicKeyBackend: EnclaveBackend, @unchecked Sendable {
         let (s, b, _) = store()
         let (h, _) = try s.createKey(purpose: 1, auth: 1, access: 0)
         let other = ApprovalStore()
-        let foreign = try #require(other.issue(FakeAuthContext()))
+        let foreign = try #require(other.issue(ScriptedAuthContext()))
         #expect(throws: PlatformError.authRequired) { try s.sign(handle: h, data: Data("x".utf8), approval: foreign) }
         #expect(b.signCalls == 0)
     }
 
     @Test func malformedOrUnknownHandlesNeverReachTheBackend() throws {
         let (s, b, a) = store()
-        let ref = try #require(a.issue(FakeAuthContext()))
+        let ref = try #require(a.issue(ScriptedAuthContext()))
         let peer = P256.KeyAgreement.PrivateKey().publicKey.x963Representation
         let junk = KeyHandle(purpose: .sign, userPresence: true, blob: Data(repeating: 0, count: 33)).encoded
         for h in [Data(), Data("NZK1".utf8), junk] {
@@ -402,7 +395,7 @@ final class BadPublicKeyBackend: EnclaveBackend, @unchecked Sendable {
         try s.deleteKey(handle: h)
         var k = try #require(KeyHandle(decoding: h))
         k.userPresence = true
-        let ref = try #require(a.issue(FakeAuthContext()))
+        let ref = try #require(a.issue(ScriptedAuthContext()))
         #expect(throws: PlatformError.notFound) { try s.sign(handle: k.encoded, data: Data("x".utf8), approval: ref) }
     }
 
@@ -427,13 +420,13 @@ final class BadPublicKeyBackend: EnclaveBackend, @unchecked Sendable {
 
     @Test func firstRefIsOneThenIncrements() throws {
         let a = ApprovalStore()
-        #expect(a.issue(FakeAuthContext()) == 1)
-        #expect(a.issue(FakeAuthContext()) == 2)
+        #expect(a.issue(ScriptedAuthContext()) == 1)
+        #expect(a.issue(ScriptedAuthContext()) == 2)
     }
 
     @Test func releaseInvalidatesOnlyItsOwnContextAndForgetsIt() throws {
         let a = ApprovalStore()
-        let c1 = FakeAuthContext(), c2 = FakeAuthContext()
+        let c1 = ScriptedAuthContext(), c2 = ScriptedAuthContext()
         let r1 = try #require(a.issue(c1)), r2 = try #require(a.issue(c2))
         #expect(a.context(r1) === c1 && a.context(r2) === c2)
         a.release(r1)
@@ -443,7 +436,7 @@ final class BadPublicKeyBackend: EnclaveBackend, @unchecked Sendable {
 
     @Test func theSameContextUnderTwoRefsIsTwoApprovals() throws {
         let a = ApprovalStore()
-        let c = FakeAuthContext()
+        let c = ScriptedAuthContext()
         let r1 = try #require(a.issue(c)), r2 = try #require(a.issue(c))
         #expect(r1 != r2 && a.liveCount == 2)
     }
@@ -453,9 +446,9 @@ final class BadPublicKeyBackend: EnclaveBackend, @unchecked Sendable {
     @Test func exhaustionBoundary() throws {
         let a = ApprovalStore()
         a.setNextForTesting(UInt64.max - 1)
-        #expect(a.issue(FakeAuthContext()) == UInt64.max - 1)
-        #expect(a.issue(FakeAuthContext()) == nil)
-        #expect(a.issue(FakeAuthContext()) == nil)
+        #expect(a.issue(ScriptedAuthContext()) == UInt64.max - 1)
+        #expect(a.issue(ScriptedAuthContext()) == nil)
+        #expect(a.issue(ScriptedAuthContext()) == nil)
         #expect(a.liveCount == 1 && a.context(UInt64.max) == nil)
     }
 
@@ -464,9 +457,9 @@ final class BadPublicKeyBackend: EnclaveBackend, @unchecked Sendable {
         let n = 2000
         let lock = NSLock()
         var refs: [UInt64] = []
-        var ctxs: [FakeAuthContext] = []
+        var ctxs: [ScriptedAuthContext] = []
         DispatchQueue.concurrentPerform(iterations: n) { _ in
-            let c = FakeAuthContext()
+            let c = ScriptedAuthContext()
             guard let r = a.issue(c) else { return }
             lock.lock(); refs.append(r); ctxs.append(c); lock.unlock()
         }
@@ -485,7 +478,7 @@ final class BadPublicKeyBackend: EnclaveBackend, @unchecked Sendable {
         let la = SecureEnclaveBackend.operationContext(nil)
         #expect(la.interactionNotAllowed)
         // A software context (no LAContext) must not yield an interactive one either.
-        let soft = SecureEnclaveBackend.operationContext(FakeAuthContext())
+        let soft = SecureEnclaveBackend.operationContext(ScriptedAuthContext())
         #expect(soft.interactionNotAllowed)
         // Fresh each time: one operation's context is never shared with another.
         #expect(SecureEnclaveBackend.operationContext(nil) !== la)

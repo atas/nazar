@@ -8,15 +8,6 @@ import Testing
 // checked by hand); every behaviour of the gate runs through the
 // LoginEvaluator seam.
 
-/// A context the recording evaluator hands out (no LAContext).
-fileprivate final class RecordedContext: AuthContext, @unchecked Sendable {
-    private let lock = NSLock()
-    private var _invalidated = false
-    var invalidated: Bool { lock.lock(); defer { lock.unlock() }; return _invalidated }
-    var laContext: LAContext? { nil }
-    func invalidate() { lock.lock(); _invalidated = true; lock.unlock() }
-}
-
 /// A LoginEvaluator that records every call's reason and timeout and the
 /// contexts it returned, and answers with `answer` after `delay`.
 fileprivate final class RecordingEvaluator: LoginEvaluator, @unchecked Sendable {
@@ -24,7 +15,7 @@ fileprivate final class RecordingEvaluator: LoginEvaluator, @unchecked Sendable 
     var answer: () throws -> Bool
     var delay: TimeInterval = 0
     private(set) var calls: [(reason: String, timeout: TimeInterval)] = []
-    private(set) var contexts: [RecordedContext] = []
+    private(set) var contexts: [ScriptedAuthContext] = []
 
     init(answer: @escaping () throws -> Bool = { true }) { self.answer = answer }
 
@@ -34,7 +25,7 @@ fileprivate final class RecordingEvaluator: LoginEvaluator, @unchecked Sendable 
         lock.unlock()
         if delay > 0 { Thread.sleep(forTimeInterval: delay) }
         guard try answer() else { throw PlatformError.denied }
-        let c = RecordedContext()
+        let c = ScriptedAuthContext()
         lock.lock()
         contexts.append(c)
         lock.unlock()
@@ -43,12 +34,6 @@ fileprivate final class RecordingEvaluator: LoginEvaluator, @unchecked Sendable 
 
     var timeouts: [TimeInterval] { lock.lock(); defer { lock.unlock() }; return calls.map(\.timeout) }
     var callCount: Int { lock.lock(); defer { lock.unlock() }; return calls.count }
-}
-
-/// Polls cond (up to 5 s) so a test does not depend on thread start-up timing.
-fileprivate func waitUntil(_ cond: () -> Bool) {
-    let end = Date().addingTimeInterval(5)
-    while !cond() && Date() < end { Thread.sleep(forTimeInterval: 0.005) }
 }
 
 @Suite struct LoginGateTests {

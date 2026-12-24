@@ -176,12 +176,7 @@ let escapePress = KeyPress(keyCode: KeyPress.escapeKeyCode)
 
     /// Waits for `cond` (read on the UI queue) for at most `seconds`.
     func eventually(_ seconds: TimeInterval = openWait, _ cond: () -> Bool) -> Bool {
-        let end = Date().addingTimeInterval(seconds)
-        while Date() < end {
-            if q.sync(execute: cond) { return true }
-            Thread.sleep(forTimeInterval: 0.01)
-        }
-        return q.sync(execute: cond)
+        waitUntil(timeout: seconds, interval: 0.01) { q.sync(execute: cond) }
     }
 
     @Test func hardwareClickAfterArmingAllowsAndEverythingIsTornDown() {

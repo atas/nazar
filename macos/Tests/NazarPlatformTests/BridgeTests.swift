@@ -104,15 +104,12 @@ struct SomeOtherError: Error {}
 
         /// The first exec record "Go" got for token, waiting up to 5 s.
         func waitExec(token: UInt64) -> Data? {
-            let end = Date().addingTimeInterval(5)
-            while Date() < end {
-                lock.lock()
-                let d = execRecords.first { $0.0 == token }?.1
-                lock.unlock()
-                if let d { return d }
-                Thread.sleep(forTimeInterval: 0.005)
+            var found: Data?
+            waitUntil {
+                found = lock.withLock { execRecords.first { $0.0 == token }?.1 }
+                return found != nil
             }
-            return nil
+            return found
         }
 
         /// Copies an output buffer and frees it through the table.

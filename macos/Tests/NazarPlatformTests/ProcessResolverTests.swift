@@ -204,17 +204,11 @@ final class AllApps: GUIAppLookup {
     /// A dead child that nobody has reaped yet still has a kernel record:
     /// it is not a process for nazar.
     @Test func zombieIsNoProcess() throws {
-        var pid: pid_t = 0
-        let argv: [UnsafeMutablePointer<CChar>?] = [strdup("/usr/bin/true"), nil]
-        defer { for a in argv { free(a) } }
-        try #require(posix_spawn(&pid, "/usr/bin/true", nil, nil, argv, nil) == 0 && pid > 0)
-        var zombie: KProc?
-        for _ in 0..<500 {
-            if let k = KernelProc.info(pid), k.zombie { zombie = k; break }
-            usleep(10_000)
-        }
-        defer { var st: Int32 = 0; _ = waitpid(pid, &st, 0) }
-        let z = try #require(zombie)
+        let child = try RawChild(zombie: true)
+        defer { child.reap() }
+        let pid = child.pid
+        let z = try #require(KernelProc.info(pid))
+        try #require(z.zombie)
         #expect(throws: PlatformError.noProcess) { try r.process(ProcessRef(pid: pid, generation: 0)) }
         #expect(throws: PlatformError.noProcess) { try r.process(ProcessRef(pid: pid, generation: z.generation)) }
         #expect(r.responsibleFor(ProcessRef(pid: pid, generation: z.generation)) == nil)

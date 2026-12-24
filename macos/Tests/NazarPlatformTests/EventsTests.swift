@@ -26,46 +26,6 @@ final class Counter: @unchecked Sendable {
     }
 }
 
-/// A /bin/sleep started with posix_spawn, so Foundation never reaps it:
-/// after SIGKILL it stays a zombie (exited, still in the process table)
-/// until reap(). Always reaped at the end of the test.
-final class RawChild {
-    let pid: pid_t
-    private var reaped = false
-
-    init(seconds: Int = 60) throws {
-        var pid: pid_t = 0
-        let argv: [UnsafeMutablePointer<CChar>?] = [strdup("/bin/sleep"), strdup(String(seconds)), nil]
-        defer { argv.forEach { free($0) } }
-        let rc = posix_spawn(&pid, "/bin/sleep", nil, nil, argv, environ)
-        guard rc == 0 else { throw POSIXError(POSIXErrorCode(rawValue: rc) ?? .EIO) }
-        self.pid = pid
-    }
-
-    /// Kills the child without reaping it.
-    func killKeepingZombie() { _ = Darwin.kill(pid, SIGKILL) }
-
-    /// Waits until the kernel reports the child as a zombie.
-    func waitUntilZombie(timeout: TimeInterval = 5) -> Bool {
-        let end = Date().addingTimeInterval(timeout)
-        while Date() < end {
-            if KernelProc.info(pid)?.zombie == true { return true }
-            Thread.sleep(forTimeInterval: 0.01)
-        }
-        return false
-    }
-
-    func reap() {
-        guard !reaped else { return }
-        reaped = true
-        _ = Darwin.kill(pid, SIGKILL)
-        var status: Int32 = 0
-        _ = waitpid(pid, &status, 0)
-    }
-
-    deinit { reap() }
-}
-
 @Suite(.serialized) struct ExitWatcherTests {
     let w = ExitWatcher()
 

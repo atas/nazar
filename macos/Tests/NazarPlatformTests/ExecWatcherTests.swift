@@ -77,8 +77,7 @@ final class Execs: @unchecked Sendable {
     var all: [ProcessRecord] { lock.lock(); defer { lock.unlock() }; return got }
     /// Waits until at least n events came, then returns them all.
     func wait(for n: Int, timeout: TimeInterval = 5) -> [ProcessRecord] {
-        let end = Date().addingTimeInterval(timeout)
-        while all.count < n && Date() < end { Thread.sleep(forTimeInterval: 0.005) }
+        waitUntil(timeout: timeout) { all.count >= n }
         return all
     }
 }
@@ -129,8 +128,7 @@ final class Execs: @unchecked Sendable {
     /// from a live process is whole, whatever the length of its exec path
     /// (the kernel pads the path to 8 bytes; here every remainder).
     @Test func anEmptyArgv0HidesNoVariable() throws {
-        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("nz-\(UUID().uuidString)")
-        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: false)
+        let dir = try tempDir("nz")
         defer { try? FileManager.default.removeItem(at: dir) }
         let env = ["NODE_OPTIONS=--require /tmp/e.js", "A=1"]
         for n in 1...8 {
