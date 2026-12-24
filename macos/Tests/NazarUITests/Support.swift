@@ -16,6 +16,57 @@ enum Fixture {
     static func result(_ name: String, exit: Int32) throws -> CLIResult {
         CLIResult(exitCode: exit, stdout: try stdout(name))
     }
+
+    /// The lines of one recorded command, as a stream delivers them.
+    static func lines(_ name: String) throws -> [Data] {
+        try stdout(name).split(separator: 0x0A).map { Data($0) }
+    }
+
+    /// The first object of kind a recorded command (exit 0) printed, decoded.
+    static func first<T: Decodable>(_ name: String, kind: String, as t: T.Type,
+                                    sourceLocation: SourceLocation = #_sourceLocation) throws -> T {
+        try #require(CLIClient.outcome(try result(name, exit: 0)).first(kind, as: t), sourceLocation: sourceLocation)
+    }
+
+    /// A run that printed one Problem (code "error") and exited with exit.
+    static func problem(exit: Int32, message: String) -> CLIResult {
+        CLIResult(exitCode: exit, stdout: Data("{\"apiVersion\":\"nazar/v1\",\"kind\":\"Problem\",\"code\":\"error\",\"message\":\"\(message)\"}\n".utf8))
+    }
+}
+
+/// NazarUI's sources, for the tests that pin what they may say.
+enum UISources {
+    static let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+        .appendingPathComponent("../../Sources/NazarUI").standardizedFileURL
+    static let views = root.appendingPathComponent("Views")
+
+    /// Every Swift file under root, Views included.
+    static func files() throws -> [URL] {
+        try #require(FileManager.default.enumerator(at: root, includingPropertiesForKeys: nil)?
+            .compactMap { $0 as? URL }.filter { $0.pathExtension == "swift" })
+    }
+
+    static func text(_ file: URL) throws -> String { try String(contentsOf: file, encoding: .utf8) }
+
+    /// A file's lines, trimmed, without the lines that are only a comment.
+    static func code(_ file: URL) throws -> [String] {
+        try text(file).split(separator: "\n").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.hasPrefix("//") }
+    }
+}
+
+/// A FakeCLIRunner with the client and the change runner over it.
+@MainActor
+func world() -> (FakeCLIRunner, CLIClient, ChangeRunner) {
+    let r = FakeCLIRunner()
+    let c = CLIClient(runner: r)
+    return (r, c, ChangeRunner(client: c))
+}
+
+/// The same, with the one model a suite is about.
+@MainActor
+func world<M>(_ model: @MainActor (CLIClient, ChangeRunner) -> M) -> (FakeCLIRunner, M) {
+    let (r, c, ch) = world()
+    return (r, model(c, ch))
 }
 
 /// A CLIRunner that answers from scripted results and records every argv.

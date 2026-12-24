@@ -11,17 +11,11 @@ import Testing
 @Suite(.serialized) struct SecretsTests {
     static let value = "m11-02-test-value-7c1d"
 
-    func world() -> (FakeCLIRunner, SecretsModel) {
-        let r = FakeCLIRunner()
-        let c = CLIClient(runner: r)
-        return (r, SecretsModel(client: c, changes: ChangeRunner(client: c)))
-    }
-
     /// No argument of any run carries the value.
     func argsHoldNoValue(_ r: FakeCLIRunner) -> Bool { !r.calls.joined().contains { $0.contains(Self.value) } }
 
     @Test func refreshShowsEachSecretsStateDeliveryAndRules() async throws {
-        let (r, m) = world()
+        let (r, m) = world(SecretsModel.init)
         r.on(["secret", "list"], try Fixture.result("secret-list", exit: 0))
         await m.refresh()
         #expect(m.secrets.map(\.name) == ["GH_TOKEN", "NOTES"] && m.error == nil)
@@ -34,7 +28,7 @@ import Testing
     }
 
     @Test func unavailableIsShown() async throws {
-        let (r, m) = world()
+        let (r, m) = world(SecretsModel.init)
         r.on(["secret", "list"], try Fixture.result("unavailable", exit: 5))
         await m.refresh()
         #expect(m.secrets.isEmpty && (m.error ?? "").contains("isn't running"))
@@ -44,7 +38,7 @@ import Testing
     /// stdin, no other run gets input, no argument holds it, and the input
     /// is wiped when add returns.
     @Test func addSendsTheValueOnStdinOnly() async throws {
-        let (r, m) = world()
+        let (r, m) = world(SecretsModel.init)
         r.on(["secret", "add"], try Fixture.result("secret-add-window", exit: 0))
         r.on(["secret", "list"], try Fixture.result("secret-list", exit: 0))
         let input = CLIInput(Self.value)
@@ -64,7 +58,7 @@ import Testing
 
     /// secret add without its value runs nothing (CLIClient's guard).
     @Test func addNeedsItsValue() async {
-        let (r, m) = world()
+        let (r, m) = world(SecretsModel.init)
         let out = await m.client.call(.addSecret(name: "NOTES"))
         #expect(out.problem == Problem(code: "usage", message: "nazar secret add needs its value") && r.calls.isEmpty)
     }
@@ -79,7 +73,7 @@ import Testing
             ("secret-add-staged", 4, .stillStaged("config.yaml has changes that aren't approved yet; run `nazar config check`")),
         ]
         for (fixture, exit, want) in cases {
-            let (r, m) = world()
+            let (r, m) = world(SecretsModel.init)
             r.on(["secret", "add"], try Fixture.result(fixture, exit: exit))
             r.on(["secret", "list"], try Fixture.result("secret-list", exit: 0))
             let input = CLIInput(Self.value)
@@ -95,7 +89,7 @@ import Testing
     /// is wiped all the same.
     @Test func aFailedAddIsReportedAndWiped() async throws {
         for (fixture, exit) in [("unavailable", Int32(5)), ("secret-add-denied", Int32(1))] {
-            let (r, m) = world()
+            let (r, m) = world(SecretsModel.init)
             r.on(["secret", "add"], try Fixture.result(fixture, exit: exit))
             r.on(["secret", "list"], try Fixture.result("secret-list", exit: 0))
             let input = CLIInput(Self.value)
@@ -114,7 +108,7 @@ import Testing
     /// config the rules were read from and the flag, no edit has input, and
     /// no `config apply` runs.
     @Test func ruleEditsAreTheSecretRuleCommands() async throws {
-        let (r, m) = world()
+        let (r, m) = world(SecretsModel.init)
         r.on(["secret", "list"], try Fixture.result("secret-list", exit: 0))
         r.on(["secret", "rule", "add"], try Fixture.result("secret-rule-approved", exit: 0))
         r.on(["secret", "rule", "set"], try Fixture.result("secret-rule-applied", exit: 0))
@@ -144,13 +138,13 @@ import Testing
     /// Delete runs `nazar secret rm NAME`; the agent asks on its own screen.
     /// A denial is reported, never retried.
     @Test func deleteRunsSecretRm() async throws {
-        let (r, m) = world()
+        let (r, m) = world(SecretsModel.init)
         r.on(["secret", "list"], try Fixture.result("secret-list", exit: 0))
         r.on(["secret", "rm"], try Fixture.result("secret-rm-denied", exit: 3))
         await m.refresh()
         #expect(await m.delete(try #require(m.secrets.first)) == .notApproved("not deleted: user denied"))
         #expect(r.calls.filter { $0.contains("rm") } == [["--json", "secret", "rm", "GH_TOKEN"]])
-        let (r2, m2) = world()
+        let (r2, m2) = world(SecretsModel.init)
         r2.on(["secret", "list"], try Fixture.result("secret-list", exit: 0))
         r2.on(["secret", "rm"], try Fixture.result("secret-rm", exit: 0))
         await m2.refresh()
@@ -163,7 +157,7 @@ import Testing
     /// it was read for; a read that started earlier and ends later never
     /// replaces a later one.
     @Test func activityIsTheSecretsOwnLog() async throws {
-        let (r, m) = world()
+        let (r, m) = world(SecretsModel.init)
         r.on(["log"], try Fixture.result("secret-log", exit: 0))
         #expect(m.activity(for: "GH_TOKEN") == nil)
         await m.loadActivity("GH_TOKEN")
@@ -185,7 +179,7 @@ import Testing
     /// Edge (test author): a log that can't be read shows why and keeps no
     /// lines; nothing else is run for it.
     @Test func unreadableActivityShowsWhy() async throws {
-        let (r, m) = world()
+        let (r, m) = world(SecretsModel.init)
         r.on(["log"], try Fixture.result("unavailable", exit: 5))
         await m.loadActivity("GH_TOKEN")
         #expect(m.activity(for: "GH_TOKEN") == nil && (m.activityLog.error ?? "").contains("isn't running"))
@@ -198,15 +192,8 @@ import Testing
     /// other source makes a CLIInput or a SecureField, the model has no
     /// String value, and the tab has no way to copy, store or show one.
     @Test func aValueLivesOnlyInTheAddSheetsHiddenField() throws {
-        let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
-            .appendingPathComponent("../../Sources/NazarUI").standardized
-        let files = try #require(FileManager.default.enumerator(at: root, includingPropertiesForKeys: nil)?
-            .compactMap { $0 as? URL }.filter { $0.pathExtension == "swift" })
         var code: [String: [String]] = [:]
-        for f in files {
-            code[f.lastPathComponent] = try String(contentsOf: f, encoding: .utf8).split(separator: "\n")
-                .map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.hasPrefix("//") }
-        }
+        for f in try UISources.files() { code[f.lastPathComponent] = try UISources.code(f) }
         let tab = try #require(code["SecretsTab.swift"])
         for (name, lines) in code where name != "SecretsTab.swift" && name != "CLIRunner.swift" {
             #expect(!lines.contains { $0.contains("CLIInput(") || $0.contains("SecureField(") }, "\(name)")

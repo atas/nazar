@@ -97,9 +97,7 @@ import Testing
     // would leave an open window whose streams are stopped for good. No
     // test can open a window, so the source is pinned.
     @Test func appearanceHooksBelongToOneStableView() throws {
-        let url = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
-            .appendingPathComponent("../../Sources/NazarUI/Views/RootView.swift").standardizedFileURL
-        let src = try String(contentsOf: url, encoding: .utf8)
+        let src = try UISources.text(UISources.views.appendingPathComponent("RootView.swift"))
         let rootView = try #require(src.components(separatedBy: "public struct RootView: View {").last?
             .components(separatedBy: "\n}\n").first)
         let body = try #require(rootView.components(separatedBy: "var body: some View {").last)

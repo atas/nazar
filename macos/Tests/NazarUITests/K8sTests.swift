@@ -9,14 +9,8 @@ import Testing
 // forget and log --target k8s:NAME, and nothing else of k8s.
 @MainActor
 @Suite(.serialized) struct K8sTests {
-    func world() -> (FakeCLIRunner, K8sModel) {
-        let r = FakeCLIRunner()
-        let c = CLIClient(runner: r)
-        return (r, K8sModel(client: c, changes: ChangeRunner(client: c)))
-    }
-
     @Test func refreshShowsEachContextsStateAndRules() async throws {
-        let (r, m) = world()
+        let (r, m) = world(K8sModel.init)
         r.on(["k8s", "list"], try Fixture.result("k8s-list", exit: 0))
         await m.refresh()
         #expect(m.contexts.map(\.name) == ["hydra", "hydra.eks", "loose"] && m.error == nil)
@@ -27,7 +21,7 @@ import Testing
     }
 
     @Test func unavailableIsShown() async throws {
-        let (r, m) = world()
+        let (r, m) = world(K8sModel.init)
         r.on(["k8s", "list"], try Fixture.result("unavailable", exit: 5))
         await m.refresh()
         #expect(m.contexts.isEmpty && (m.error ?? "").contains("isn't running"))
@@ -41,7 +35,7 @@ import Testing
     /// from a draft that names a receiver; no edit has input; no `config
     /// apply` runs.
     @Test func ruleEditsAreTheK8sRuleCommands() async throws {
-        let (r, m) = world()
+        let (r, m) = world(K8sModel.init)
         r.on(["k8s", "list"], try Fixture.result("k8s-list", exit: 0))
         r.on(["k8s", "rule", "add"], try Fixture.result("k8s-rule-approved", exit: 0))
         r.on(["k8s", "rule", "set"], try Fixture.result("k8s-rule-applied", exit: 0))
@@ -79,7 +73,7 @@ import Testing
             ("k8s-forget", 0, .done("Forgot hydra")),
         ]
         for (fixture, exit, want) in cases {
-            let (r, m) = world()
+            let (r, m) = world(K8sModel.init)
             r.on(["k8s", "list"], try Fixture.result("k8s-list", exit: 0))
             r.on(["k8s", "forget"], try Fixture.result(fixture, exit: exit))
             await m.refresh()
@@ -94,7 +88,7 @@ import Testing
     /// 24h --target k8s:NAME`), newest first, shown only under the target it
     /// was read for: never under hydra.eks, nor a secret named hydra.
     @Test func activityIsTheContextsOwnLog() async throws {
-        let (r, m) = world()
+        let (r, m) = world(K8sModel.init)
         r.on(["log"], try Fixture.result("k8s-log", exit: 0))
         #expect(m.activity(for: "hydra") == nil)
         await m.loadActivity("hydra")
@@ -129,7 +123,7 @@ import Testing
     /// one: the slow read of hydra.eks can't put its lines (or hydra's) under
     /// the context now selected.
     @Test func theLatestActivityReadWins() async throws {
-        let (r, m) = world()
+        let (r, m) = world(K8sModel.init)
         r.on(["log"], try Fixture.result("k8s-log", exit: 0))
         r.callDelay = .milliseconds(200)
         let slow = Task { await m.loadActivity("hydra.eks") }
@@ -142,7 +136,7 @@ import Testing
 
     /// Edge: a log that can't be read shows why and keeps no lines.
     @Test func unreadableActivityShowsWhy() async throws {
-        let (r, m) = world()
+        let (r, m) = world(K8sModel.init)
         r.on(["log"], try Fixture.result("unavailable", exit: 5))
         await m.loadActivity("hydra")
         #expect(m.activity(for: "hydra") == nil && (m.activityLog.error ?? "").contains("isn't running"))
@@ -154,7 +148,7 @@ import Testing
     /// changed is refused by the CLI (`--if-hash`), never applied to rules
     /// the user did not see.
     @Test func editsCarryTheHashTheirRulesWereReadFrom() async throws {
-        let (r, m) = world()
+        let (r, m) = world(K8sModel.init)
         r.on(["k8s", "list"], try Fixture.result("k8s-list", exit: 0))
         r.on(["k8s", "rule", "remove"], CLIResult(exitCode: 1, stdout: Data("{\"apiVersion\":\"nazar/v1\",\"kind\":\"Problem\",\"code\":\"error\",\"message\":\"config.yaml changed since it was read; read it again (`nazar k8s list`)\"}\n".utf8)))
         await m.refresh()
@@ -173,7 +167,7 @@ import Testing
     /// such fields (k8s list prints certFile, caSHA256, credential and the
     /// rule summaries; they are left out).
     @Test func aContextHoldsNoCredentialMaterial() throws {
-        let l = try #require(CLIClient.outcome(try Fixture.result("k8s-list", exit: 0)).first(Kind.k8sContextList, as: K8sContextList.self))
+        let l = try Fixture.first("k8s-list", kind: Kind.k8sContextList, as: K8sContextList.self)
         let hydra = try #require(l.items.first)
         func labels(_ v: Any) -> [String] { Mirror(reflecting: v).children.compactMap(\.label) }
         let ca = try #require(hydra.ca), cluster = try #require(hydra.cluster), id = try #require(hydra.identity)

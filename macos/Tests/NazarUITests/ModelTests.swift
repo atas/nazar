@@ -6,12 +6,6 @@ import Testing
 // CLI's recorded output. Nothing is run and nothing is put on screen.
 @MainActor
 @Suite(.serialized) struct ModelTests {
-    func world() -> (FakeCLIRunner, CLIClient, ChangeRunner) {
-        let r = FakeCLIRunner()
-        let c = CLIClient(runner: r)
-        return (r, c, ChangeRunner(client: c))
-    }
-
     @Test func keysRefreshShowsKeysAndWhyOneIsUnusable() async throws {
         let (r, c, ch) = world()
         r.on(["ssh-key", "list"], try Fixture.result("ssh-key-list", exit: 0))
@@ -120,7 +114,7 @@ import Testing
 
     @Test func approvalsFollowTheStream() async throws {
         let (r, c, ch) = world()
-        let lines = try Fixture.stdout("status-follow").split(separator: 0x0A).map { Data($0) }
+        let lines = try Fixture.lines("status-follow")
         r.streamLines = ["status --follow": Array(lines.prefix(2))]
         let m = ApprovalsModel(client: c, changes: ch)
         m.start()
@@ -137,7 +131,7 @@ import Testing
     /// window reads `nazar status` again: a banner never outlives its cause.
     @Test func refreshStatusReplacesTheStreamsFirstObject() async throws {
         let (r, c, ch) = world()
-        let lines = try Fixture.stdout("status-follow").split(separator: 0x0A).map { Data($0) }
+        let lines = try Fixture.lines("status-follow")
         r.streamLines = ["status --follow": Array(lines.prefix(1))]
         let m = ApprovalsModel(client: c, changes: ch)
         m.start()
@@ -145,7 +139,7 @@ import Testing
         r.on(["status"], try Fixture.result("status", exit: 0))
         await m.refreshStatus()
         #expect(r.calls.last == ["--json", "status"])
-        let want = try #require(CLIClient.outcome(try Fixture.result("status", exit: 0)).first(Kind.status, as: Status.self))
+        let want = try Fixture.first("status", kind: Kind.status, as: Status.self)
         #expect(m.status == want)
         #expect(m.approvals == want.approvals)
     }
@@ -186,7 +180,7 @@ import Testing
         let (r, c, ch) = world()
         r.on(["revoke"], try Fixture.result("revoke", exit: 0))
         let m = ApprovalsModel(client: c, changes: ch)
-        let s = try #require(CLIClient.outcome(try Fixture.result("status", exit: 0)).first(Kind.status, as: Status.self))
+        let s = try Fixture.first("status", kind: Kind.status, as: Status.self)
         let a = s.approvals[0]
         #expect(m.revokeAction(a) == .revokeSession(String(a.scopeId.dropFirst("session:".count))))
         #expect(await m.revoke(a) == .done("Revoked"))
@@ -202,7 +196,7 @@ import Testing
     /// Two approvals of one tab that differ only in what they cover are two
     /// rows (Milestone 7): what an approval covers is part of its identity.
     @Test func approvalsDifferingInWhatTheyCoverAreDistinct() throws {
-        let s = try #require(CLIClient.outcome(try Fixture.result("status", exit: 0)).first(Kind.status, as: Status.self))
+        let s = try Fixture.first("status", kind: Kind.status, as: Status.self)
         let a = s.approvals[0]
         var b = a
         b.op = "login:SHA256:gh"
@@ -213,7 +207,7 @@ import Testing
     @Test func activityLoadsThenFollowsAndFilters() async throws {
         let (r, c, _) = world()
         r.on(["log", "--since"], try Fixture.result("log", exit: 0))
-        let more = try Fixture.stdout("log").split(separator: 0x0A).map { Data($0) }
+        let more = try Fixture.lines("log")
         r.streamLines = ["log --follow": [more[0]]]
         let m = ActivityModel(client: c)
         await m.start()
@@ -324,17 +318,13 @@ import Testing
 
     // MARK: Edge and attack cases (test author)
 
-    static func problem(_ exit: Int32, _ message: String) -> CLIResult {
-        CLIResult(exitCode: exit, stdout: Data("{\"apiVersion\":\"nazar/v1\",\"kind\":\"Problem\",\"code\":\"error\",\"message\":\"\(message)\"}\n".utf8))
-    }
-
     /// An edit aimed at a rule that moved is refused by the core (stale
     /// --if-hash). The window reports it, runs no config apply and reads the
     /// keys again.
     @Test func staleEditFailsWithoutApply() async throws {
         let (r, c, ch) = world()
         r.on(["ssh-key", "list"], try Fixture.result("ssh-key-list", exit: 0))
-        r.on(["ssh-key", "rule", "set"], Self.problem(1, "config.yaml changed since it was read"))
+        r.on(["ssh-key", "rule", "set"], Fixture.problem(exit: 1, message: "config.yaml changed since it was read"))
         let m = KeysModel(client: c, changes: ch)
         await m.refresh()
         let rule = RuleDraft(try #require(m.keys[0].policy?.rules[1]))
@@ -404,7 +394,7 @@ import Testing
         #expect(await ch2.approve() == .notApproved("the config change was not approved; it stays staged"))
         #expect(r2.calls == [["--json", "config", "apply"]])
         let (r3, c3, ch3) = world()
-        r3.on(["config", "apply"], Self.problem(4, "an approval prompt is already open"))
+        r3.on(["config", "apply"], Fixture.problem(exit: 4, message: "an approval prompt is already open"))
         #expect(await ch3.approve() == .stillStaged("an approval prompt is already open"))
         #expect(r3.calls.count == 1)
         _ = (c2, c3)
@@ -429,10 +419,10 @@ import Testing
     /// nazar/v1 are ignored; a removal of an approval never seen adds nothing.
     @Test func approvalsIgnoreForeignObjectsAndShowProblems() async throws {
         let (r, c, ch) = world()
-        let lines = try Fixture.stdout("status-follow").split(separator: 0x0A).map { Data($0) }
+        let lines = try Fixture.lines("status-follow")
         let foreign = Data(String(decoding: lines[1], as: UTF8.self).replacingOccurrences(of: "nazar/v1", with: "evil/v1").utf8)
         r.streamLines = ["status --follow": [lines[0], foreign, Data("not json".utf8), lines[2],
-                                             try Fixture.stdout("unavailable").split(separator: 0x0A).map { Data($0) }[0]]]
+                                             try Fixture.lines("unavailable")[0]]]
         r.streamExit = 5
         let m = ApprovalsModel(client: c, changes: ch)
         m.start()
@@ -448,8 +438,8 @@ import Testing
     @Test func activityIsBoundedAndSkipsOtherObjects() async throws {
         let (r, c, _) = world()
         r.on(["log", "--since"], CLIResult(exitCode: 0))
-        let log = try Fixture.stdout("log").split(separator: 0x0A).map { Data($0) }
-        let revoke = try Fixture.stdout("revoke").split(separator: 0x0A).map { Data($0) }[0]
+        let log = try Fixture.lines("log")
+        let revoke = try Fixture.lines("revoke")[0]
         r.streamLines = ["log --follow": Array(repeating: log[0], count: ActivityModel.maxEvents + 5)
             + [revoke, Data("not json".utf8), log[1]]]
         let m = ActivityModel(client: c)
@@ -464,7 +454,7 @@ import Testing
     @Test func revokeFallsBackToTheKey() throws {
         let (_, c, ch) = world()
         let m = ApprovalsModel(client: c, changes: ch)
-        let s = try #require(CLIClient.outcome(try Fixture.result("status", exit: 0)).first(Kind.status, as: Status.self))
+        let s = try Fixture.first("status", kind: Kind.status, as: Status.self)
         var a = s.approvals[0]
         a.scopeId = "app:H7V7XYVQ7D:com.googlecode.iterm2"
         a.app = nil

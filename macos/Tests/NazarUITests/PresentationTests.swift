@@ -25,7 +25,7 @@ import Testing
     }
 
     @Test func rulesAndKeys() throws {
-        let l = try #require(CLIClient.outcome(try Fixture.result("ssh-key-list", exit: 0)).first(Kind.sshKeyList, as: SSHKeyList.self))
+        let l = try Fixture.first("ssh-key-list", kind: Kind.sshKeyList, as: SSHKeyList.self)
         let p = try #require(l.items[0].policy)
         #expect(Presentation.rule(p.rules[0]) == "iterm · session · dialog")
         #expect(Presentation.rule(p.rules[1]) == "kubectl · use · login")
@@ -63,7 +63,7 @@ import Testing
     /// "Everyone else" names where the policy comes from: the key's own gate
     /// or defaults.fallback (an unconfigured key: block).
     @Test func othersOfAnUnconfiguredKey() throws {
-        let l = try #require(CLIClient.outcome(try Fixture.result("ssh-key-list", exit: 0)).first(Kind.sshKeyList, as: SSHKeyList.self))
+        let l = try Fixture.first("ssh-key-list", kind: Kind.sshKeyList, as: SSHKeyList.self)
         let p = try #require(l.items[1].policy)
         #expect(Presentation.others(p) == "Everyone else: block (defaults.fallback)")
     }
@@ -71,7 +71,7 @@ import Testing
     /// Every state a key can be in, unusable first (a broken key is never
     /// shown as protected).
     @Test func keyStates() throws {
-        let l = try #require(CLIClient.outcome(try Fixture.result("ssh-key-list", exit: 0)).first(Kind.sshKeyList, as: SSHKeyList.self))
+        let l = try Fixture.first("ssh-key-list", kind: Kind.sshKeyList, as: SSHKeyList.self)
         var k = l.items[0]
         #expect(Presentation.keyState(k) == "")
         k.userPresence = true
@@ -90,7 +90,7 @@ import Testing
     /// CLI's userPresence, the creation-time record); no other key does. The
     /// New key sheet's checkbox says what it does, in one line under it.
     @Test func alwaysAskBadgeAndCheckbox() throws {
-        let l = try #require(CLIClient.outcome(try Fixture.result("ssh-key-list", exit: 0)).first(Kind.sshKeyList, as: SSHKeyList.self))
+        let l = try Fixture.first("ssh-key-list", kind: Kind.sshKeyList, as: SSHKeyList.self)
         #expect(l.items.map { Presentation.keyBadge($0) } == ["", "", "Asks every time (chip)"])
         var k = l.items[2]
         k.userPresence = false
@@ -104,9 +104,9 @@ import Testing
     /// whileLocked, the creation-time record); a broken key, a secret
     /// without a value and one that works while locked carry none.
     @Test func onlyWhenUnlockedBadgeAndCheckbox() throws {
-        let l = try #require(CLIClient.outcome(try Fixture.result("ssh-key-list", exit: 0)).first(Kind.sshKeyList, as: SSHKeyList.self))
+        let l = try Fixture.first("ssh-key-list", kind: Kind.sshKeyList, as: SSHKeyList.self)
         #expect(l.items.map { Presentation.lockBadge($0) } == ["", "", "Only when unlocked"]) // github, old (broken), prod
-        let s = try #require(CLIClient.outcome(try Fixture.result("secret-list", exit: 0)).first(Kind.secretList, as: SecretList.self))
+        let s = try Fixture.first("secret-list", kind: Kind.secretList, as: SecretList.self)
         #expect(s.items.map { Presentation.lockBadge($0) } == ["", "Only when unlocked"]) // GH_TOKEN, NOTES
         var notes = s.items[1]
         notes.stored = false
@@ -207,7 +207,7 @@ import Testing
     /// The fixture's rules (from the real CLI) are editable, and the
     /// window's Edit… is gated by Presentation.editable.
     @Test func editButtonIsGated() throws {
-        let l = try #require(CLIClient.outcome(try Fixture.result("ssh-key-list", exit: 0)).first(Kind.sshKeyList, as: SSHKeyList.self))
+        let l = try Fixture.first("ssh-key-list", kind: Kind.sshKeyList, as: SSHKeyList.self)
         let p = try #require(l.items[0].policy)
         #expect(p.rules.allSatisfy(Presentation.editable))
         let src = try String(contentsOf: Self.views.appendingPathComponent("NazarWindowView.swift"), encoding: .utf8)
@@ -301,7 +301,7 @@ import Testing
     /// A secret's state (only what needs attention, unusable first),
     /// how it is delivered, and who gets the fallback, in plain words.
     @Test func secretLines() throws {
-        let l = try #require(CLIClient.outcome(try Fixture.result("secret-list", exit: 0)).first(Kind.secretList, as: SecretList.self))
+        let l = try Fixture.first("secret-list", kind: Kind.secretList, as: SecretList.self)
         var gh = l.items[0]
         #expect(Presentation.secretState(gh) == "")
         #expect(Presentation.secretState(l.items[1]) == "no rules yet: every app is blocked")
@@ -318,7 +318,7 @@ import Testing
     /// really blocks: a login fallback (defaults.fallback, a hand-written
     /// gate) lets any app have the value after a prompt.
     @Test func noRulesSaysBlockedOnlyWhenTheFallbackBlocks() throws {
-        let l = try #require(CLIClient.outcome(try Fixture.result("secret-list", exit: 0)).first(Kind.secretList, as: SecretList.self))
+        let l = try Fixture.first("secret-list", kind: Kind.secretList, as: SecretList.self)
         var notes = l.items[1]
         #expect(Presentation.blocksEveryApp(try #require(notes.policy)))
         notes.policy?.fallback.gate = "login"
@@ -357,7 +357,7 @@ import Testing
     /// A context's state in the list (only what needs attention,
     /// unusable first), its page's lines, and who gets the fallback.
     @Test func k8sLines() throws {
-        let l = try #require(CLIClient.outcome(try Fixture.result("k8s-list", exit: 0)).first(Kind.k8sContextList, as: K8sContextList.self))
+        let l = try Fixture.first("k8s-list", kind: Kind.k8sContextList, as: K8sContextList.self)
         try #require(l.items.count == 3)
         var hydra = l.items[0]
         let eks = l.items[1], loose = l.items[2]
@@ -445,7 +445,7 @@ import Testing
     /// Edge: a state this window doesn't know, or the reply of a forget, is
     /// shown in the CLI's word, never hidden as "fine".
     @Test func unknownK8sStateIsShownAsTheCLISaysIt() throws {
-        let l = try #require(CLIClient.outcome(try Fixture.result("k8s-list", exit: 0)).first(Kind.k8sContextList, as: K8sContextList.self))
+        let l = try Fixture.first("k8s-list", kind: Kind.k8sContextList, as: K8sContextList.self)
         var c = try #require(l.items.first)
         c.state = "absent"
         #expect(Presentation.k8sState(c) == "absent")
@@ -488,9 +488,8 @@ import Testing
 
     // MARK: the source scan
 
-    static let nazarUI = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
-        .appendingPathComponent("../../Sources/NazarUI").standardized
-    static let views = nazarUI.appendingPathComponent("Views")
+    static let nazarUI = UISources.root
+    static let views = UISources.views
 
     func sources(_ dir: URL) throws -> [(String, String)] {
         try FileManager.default.contentsOfDirectory(atPath: dir.path).filter { $0.hasSuffix(".swift") }.sorted().map {
