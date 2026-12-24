@@ -122,53 +122,33 @@ func TestSystemLayout(t *testing.T) {
 	if SystemLib != "/usr/lib/nazar" {
 		t.Errorf("SystemLib %s", SystemLib)
 	}
+	s := SystemFor(1000)
 	for got, want := range map[string]string{
-		SystemState(1000):         "/var/lib/nazar/1000",
-		SystemVault(1000):         "/var/lib/nazar/1000/vault",
-		SystemConfigFile(1000):    "/var/lib/nazar/1000/config/config.yaml",
-		SystemKeysDir(1000):       "/var/lib/nazar/1000/keys",
-		SystemAuditLog(1000):      "/var/lib/nazar/1000/log/audit.log",
-		SystemRun(1000):           "/run/nazar/1000",
-		SystemAgentSocket(1000):   "/run/nazar/1000/agent.sock",
-		SystemControlSocket(1000): "/run/nazar/1000/control.sock",
-		SystemSessionSocket(1000): "/run/nazar/1000/session.sock",
-		SystemState(0):            "/var/lib/nazar/0",
-		SystemRun(65534):          "/run/nazar/65534",
+		s.State:              "/var/lib/nazar/1000",
+		s.Vault():            "/var/lib/nazar/1000/vault",
+		s.ConfigFile():       "/var/lib/nazar/1000/config/config.yaml",
+		s.KeysDir():          "/var/lib/nazar/1000/keys",
+		s.AuditLog():         "/var/lib/nazar/1000/log/audit.log",
+		s.Migrated():         "/var/lib/nazar/1000/migrated-v1",
+		s.Run:                "/run/nazar/1000",
+		s.AgentSocket():      "/run/nazar/1000/agent.sock",
+		s.ControlSocket():    "/run/nazar/1000/control.sock",
+		s.SessionSocket():    "/run/nazar/1000/session.sock",
+		s.KnownHosts():       "/run/nazar/1000/known_hosts",
+		s.Lib:                SystemLib,
+		s.LoaderDir():        "/usr/lib/nazar/loaders",
+		SystemFor(0).State:   "/var/lib/nazar/0",
+		SystemFor(65534).Run: "/run/nazar/65534",
 	} {
 		if got != want {
 			t.Errorf("%s, want %s", got, want)
 		}
 	}
 	// Two users never share a folder, and a run socket fits sun_path.
-	if SystemState(1) == SystemState(10) || SystemRun(1) == SystemRun(10) {
+	if a, b := SystemFor(1), SystemFor(10); a.State == b.State || a.Run == b.Run {
 		t.Error("two uids share a folder")
 	}
-	if p := filepath.Join(SystemRun(4294967294), strings.Repeat("a", 32)+".sock"); len(p) > unixsock.MaxPathLen {
+	if p := filepath.Join(SystemFor(4294967294).Run, strings.Repeat("a", 32)+".sock"); len(p) > unixsock.MaxPathLen {
 		t.Errorf("%s is longer than a socket path can be", p)
-	}
-}
-
-// The System type gives the same paths as the System functions, and the
-// rest of the layout from its three folders.
-func TestSystemFor(t *testing.T) {
-	s := SystemFor(1000)
-	for got, want := range map[string]string{
-		s.State:           SystemState(1000),
-		s.Run:             SystemRun(1000),
-		s.Lib:             SystemLib,
-		s.Vault():         SystemVault(1000),
-		s.ConfigFile():    SystemConfigFile(1000),
-		s.KeysDir():       SystemKeysDir(1000),
-		s.AuditLog():      SystemAuditLog(1000),
-		s.AgentSocket():   SystemAgentSocket(1000),
-		s.ControlSocket(): SystemControlSocket(1000),
-		s.SessionSocket(): SystemSessionSocket(1000),
-		s.Migrated():      "/var/lib/nazar/1000/migrated-v1",
-		s.KnownHosts():    "/run/nazar/1000/known_hosts",
-		s.LoaderDir():     "/usr/lib/nazar/loaders",
-	} {
-		if got != want {
-			t.Errorf("got %s, want %s", got, want)
-		}
 	}
 }

@@ -21,8 +21,8 @@
 //	/run/nazar/<uid>/          agent.sock, control.sock, session.sock, the run sockets
 //
 // ~/.nazar is then four links (config, keys, log, run) into those folders,
-// so the paths in ssh configs keep working. The System functions give these
-// paths; nothing here makes them (install does).
+// so the paths in ssh configs keep working. SystemFor gives these paths;
+// nothing here makes them (install does).
 //
 // Every default path of the core, the CLI and the agent comes from here.
 package layout
@@ -109,36 +109,6 @@ func Prepare(home string) error {
 // record on Linux. It is root's.
 const SystemLib = "/usr/lib/nazar"
 
-// SystemState is /var/lib/nazar/<uid>, the state of the user with that uid.
-func SystemState(uid int) string { return filepath.Join("/var/lib/nazar", strconv.Itoa(uid)) }
-
-// SystemVault is /var/lib/nazar/<uid>/vault. Only the agent's user enters it.
-func SystemVault(uid int) string { return filepath.Join(SystemState(uid), "vault") }
-
-// SystemConfigFile is /var/lib/nazar/<uid>/config/config.yaml.
-func SystemConfigFile(uid int) string {
-	return filepath.Join(SystemState(uid), "config", "config.yaml")
-}
-
-// SystemKeysDir is /var/lib/nazar/<uid>/keys.
-func SystemKeysDir(uid int) string { return filepath.Join(SystemState(uid), "keys") }
-
-// SystemAuditLog is /var/lib/nazar/<uid>/log/audit.log.
-func SystemAuditLog(uid int) string { return filepath.Join(SystemState(uid), "log", "audit.log") }
-
-// SystemRun is /run/nazar/<uid>, the folder of that user's sockets.
-func SystemRun(uid int) string { return filepath.Join("/run/nazar", strconv.Itoa(uid)) }
-
-// SystemAgentSocket is /run/nazar/<uid>/agent.sock.
-func SystemAgentSocket(uid int) string { return filepath.Join(SystemRun(uid), "agent.sock") }
-
-// SystemControlSocket is /run/nazar/<uid>/control.sock.
-func SystemControlSocket(uid int) string { return filepath.Join(SystemRun(uid), "control.sock") }
-
-// SystemSessionSocket is /run/nazar/<uid>/session.sock, where the session
-// helper connects.
-func SystemSessionSocket(uid int) string { return filepath.Join(SystemRun(uid), "session.sock") }
-
 // System is the three folders of the Linux system layout for one user, and
 // the paths in them. SystemFor gives the real ones. The nazartest builds
 // name others, so a test never needs root's folders.
@@ -150,7 +120,12 @@ type System struct {
 
 // SystemFor is the system layout of the user with that uid.
 func SystemFor(uid int) System {
-	return System{State: SystemState(uid), Run: SystemRun(uid), Lib: SystemLib}
+	id := strconv.Itoa(uid)
+	return System{
+		State: filepath.Join("/var/lib/nazar", id),
+		Run:   filepath.Join("/run/nazar", id),
+		Lib:   SystemLib,
+	}
 }
 
 // Vault is the file vault's folder. Only the agent's user enters it.
