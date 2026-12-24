@@ -143,7 +143,7 @@ func startWith(t *testing.T, mod func(f *fake.Fake, o *Options)) *env {
 
 func waitFor(t *testing.T, cond func() bool) {
 	t.Helper()
-	testutil.WaitFor(t, "the condition", cond)
+	testutil.WaitFor(t, 10*time.Second, "the condition", cond)
 }
 
 func (e *env) call(t *testing.T, cmd string, args map[string]string, kind string, out any) error {

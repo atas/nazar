@@ -49,6 +49,7 @@ import (
 	"github.com/atas/nazar/core/secrets"
 	"github.com/atas/nazar/core/secrets/envpolicy"
 	"github.com/atas/nazar/internal/rune2e"
+	"github.com/atas/nazar/internal/testutil"
 )
 
 const (
@@ -194,7 +195,7 @@ func (w *e2eWorld) npmrc(t *testing.T, reg *rune2e.Registry) {
 type e2eRun struct {
 	cmd     *exec.Cmd
 	stdin   io.WriteCloser
-	out     *rune2e.SyncBuf
+	out     *testutil.SyncBuf
 	waitErr chan error
 	report  string
 }
@@ -202,7 +203,7 @@ type e2eRun struct {
 func (w *e2eWorld) run(t *testing.T, argv ...string) *e2eRun {
 	t.Helper()
 	w.runs++
-	r := &e2eRun{out: &rune2e.SyncBuf{}, waitErr: make(chan error, 1), report: filepath.Join(w.tmp, fmt.Sprintf("report-%d.json", w.runs))}
+	r := &e2eRun{out: &testutil.SyncBuf{}, waitErr: make(chan error, 1), report: filepath.Join(w.tmp, fmt.Sprintf("report-%d.json", w.runs))}
 	r.cmd = exec.Command(w.cli, append([]string{"run", "--secret", e2eSecret, "--"}, argv...)...)
 	// The caller's environment, hostile where it can be: none of it may
 	// reach the receiver but E2E_REPORT (envAllow).

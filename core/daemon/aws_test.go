@@ -17,6 +17,7 @@ import (
 	"github.com/atas/nazar/core/platform"
 	"github.com/atas/nazar/core/platform/fake"
 	"github.com/atas/nazar/internal/testkit"
+	"github.com/atas/nazar/internal/testutil"
 )
 
 // aws design 3.3, 6: aws.credential is a value command, answered only to
@@ -72,7 +73,7 @@ aws:
 type awsEnv struct {
 	*env
 	fake   *awstest.Server
-	logs   *logBuf
+	logs   *testutil.SyncBuf
 	shown0 int
 }
 
@@ -81,7 +82,7 @@ func startAWS(t *testing.T) *awsEnv { t.Helper(); return startAWSWith(t, nil) }
 // startAWSWith is startAWS with more set on the fake platform first.
 func startAWSWith(t *testing.T, more func(f *fake.Fake)) *awsEnv {
 	t.Helper()
-	logs := &logBuf{}
+	logs := &testutil.SyncBuf{}
 	client := &aws.Client{}
 	e := startWith(t, func(f *fake.Fake, o *Options) {
 		o.VerifyCLI = genuineCLI(f)

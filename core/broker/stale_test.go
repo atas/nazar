@@ -379,7 +379,7 @@ func TestReaskTimesOutAfterStaleDrop(t *testing.T) {
 	if n := e.f.CountShown(fake.KindAuthenticate); n != 2 {
 		t.Fatalf("login prompts %d, want 2", n)
 	}
-	testutil.WaitFor(t, "the late fresh approval must be released, never remembered", func() bool {
+	testutil.WaitFor(t, 10*time.Second, "the late fresh approval must be released, never remembered", func() bool {
 		return e.f.LiveApprovals() == 0 && len(e.cache.List()) == 0
 	})
 	if s.ok.Load() != 1 {

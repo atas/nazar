@@ -24,7 +24,7 @@ import (
 	"github.com/atas/nazar/core/daemon"
 	"github.com/atas/nazar/core/layout"
 	"github.com/atas/nazar/core/platform/fake"
-	"github.com/atas/nazar/internal/rune2e"
+	"github.com/atas/nazar/internal/testutil"
 )
 
 // daemonWorld is one end-to-end test's daemon on realProcs, in this
@@ -34,7 +34,7 @@ import (
 type daemonWorld struct {
 	rp        *realProcs
 	sink      *audit.MemorySink
-	log       rune2e.SyncBuf
+	log       testutil.SyncBuf
 	tmp, home string
 	cli       string
 	env       []string // the environment nazar runs the CLI with

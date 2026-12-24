@@ -775,7 +775,7 @@ func TestSharedPromptTimeout(t *testing.T) {
 		t.Fatalf("timeouts %d calls %d cache %d", timeouts, e.calls.Load(), len(e.cache.List()))
 	}
 	close(release)
-	testutil.WaitFor(t, "late approval was not released", func() bool { return e.f.LiveApprovals() == 0 })
+	testutil.WaitFor(t, 10*time.Second, "late approval was not released", func() bool { return e.f.LiveApprovals() == 0 })
 	if len(e.cache.List()) != 0 {
 		t.Fatal("a late answer must never be remembered")
 	}
@@ -892,7 +892,7 @@ func TestSessionEndsDuringPrompt(t *testing.T) {
 		return fake.Answer{Allow: true}
 	}, nil)
 	e.b.Handle(e.req("github", tab.Peer()))
-	testutil.WaitFor(t, "an approval for a session that already ended was kept", func() bool {
+	testutil.WaitFor(t, 10*time.Second, "an approval for a session that already ended was kept", func() bool {
 		return len(e.cache.List()) == 0 && e.f.LiveApprovals() == 0
 	})
 }
@@ -1263,7 +1263,7 @@ func TestLoginTimeoutAndErrors(t *testing.T) {
 		t.Fatalf("got %v, want timeout", d)
 	}
 	close(release)
-	testutil.WaitFor(t, "late control approval not released", func() bool { return e.f.LiveApprovals() == 0 && len(e.f.Released()) == 1 })
+	testutil.WaitFor(t, 10*time.Second, "late control approval not released", func() bool { return e.f.LiveApprovals() == 0 && len(e.f.Released()) == 1 })
 	if d, r := e.b.Login(platform.Prompt{Title: "x", Timeout: 150 * time.Millisecond}); d != audit.Error || !strings.Contains(r, "biometry lockout") {
 		t.Fatalf("got %v %q", d, r)
 	}

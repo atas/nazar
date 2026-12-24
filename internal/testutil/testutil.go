@@ -1,8 +1,13 @@
-// Package testutil holds the two helpers nearly every test package needs.
+// Package testutil holds the small helpers nearly every test package needs.
+// It imports nothing of nazar, so any package's tests can use it.
 package testutil
 
 import (
+	"bytes"
+	"fmt"
 	"os"
+	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -21,14 +26,40 @@ func ShortDir(t testing.TB) string {
 }
 
 // WaitFor polls cond until it holds, and fails the test when it does not
-// within ten seconds.
-func WaitFor(t testing.TB, what string, cond func() bool) {
+// within timeout.
+func WaitFor(t testing.TB, timeout time.Duration, what string, cond func() bool) {
 	t.Helper()
-	deadline := time.Now().Add(10 * time.Second)
+	deadline := time.Now().Add(timeout)
 	for !cond() {
 		if time.Now().After(deadline) {
 			t.Fatalf("timed out waiting for %s", what)
 		}
 		time.Sleep(5 * time.Millisecond)
 	}
+}
+
+// SyncBuf is a bytes.Buffer that a writer on another goroutine (a command's
+// copy goroutine, a logger) and the test share.
+type SyncBuf struct {
+	mu sync.Mutex
+	b  bytes.Buffer
+}
+
+func (s *SyncBuf) Write(p []byte) (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.b.Write(p)
+}
+
+// Printf adds one line, as a logger does.
+func (s *SyncBuf) Printf(format string, args ...any) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.b.WriteString(strings.TrimSpace(fmt.Sprintf(format, args...)) + "\n")
+}
+
+func (s *SyncBuf) String() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.b.String()
 }

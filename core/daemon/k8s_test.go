@@ -11,7 +11,6 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
@@ -21,6 +20,7 @@ import (
 	"github.com/atas/nazar/core/platform"
 	"github.com/atas/nazar/core/platform/fake"
 	"github.com/atas/nazar/internal/testkit"
+	"github.com/atas/nazar/internal/testutil"
 )
 
 // k8s design 1.2, 2, 6.1: k8s.credential is a value command,
@@ -62,25 +62,8 @@ type k8sEnv struct {
 	server string
 	ca     []byte // the cluster's CA (its serving side)
 	body   string // the approved config.yaml
-	logs   *logBuf
+	logs   *testutil.SyncBuf
 	shown0 int // prompts shown while setting up (the config approval)
-}
-
-type logBuf struct {
-	mu sync.Mutex
-	b  strings.Builder
-}
-
-func (l *logBuf) Printf(format string, args ...any) {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	l.b.WriteString(strings.TrimSpace(fmt.Sprintf(format, args...)) + "\n")
-}
-
-func (l *logBuf) String() string {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	return l.b.String()
 }
 
 func k8sConfig(server, hash string) string {
@@ -111,7 +94,7 @@ func startK8s(t *testing.T) *k8sEnv { return startK8sWith(t, nil) }
 // startK8sWith is startK8s with mod applied to the options last.
 func startK8sWith(t *testing.T, mod func(f *fake.Fake, o *Options)) *k8sEnv {
 	t.Helper()
-	logs := &logBuf{}
+	logs := &testutil.SyncBuf{}
 	e := startWith(t, func(f *fake.Fake, o *Options) {
 		o.VerifyCLI = genuineCLI(f)
 		o.Logf = logs.Printf

@@ -12,6 +12,7 @@ import (
 	"github.com/atas/nazar/core/layout"
 	"github.com/atas/nazar/core/platform"
 	"github.com/atas/nazar/core/platform/fake"
+	"github.com/atas/nazar/internal/testutil"
 )
 
 // The daemon on a platform that describes itself as Linux: the same fake,
@@ -141,7 +142,7 @@ func TestLinuxTrustAppSaysWhy(t *testing.T) {
 // iTerm2 whose identity changed, and returns the match: lines it logged.
 func pinMismatch(t *testing.T, mod func(f *fake.Fake, o *Options)) []string {
 	t.Helper()
-	logs := &logBuf{}
+	logs := &testutil.SyncBuf{}
 	e := startWith(t, func(f *fake.Fake, o *Options) {
 		o.Logf = logs.Printf
 		if mod != nil {

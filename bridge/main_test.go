@@ -46,7 +46,7 @@ func TestStartRunsTheCoreAndStopEndsIt(t *testing.T) {
 
 func waitFor(t *testing.T, cond func() bool) {
 	t.Helper()
-	testutil.WaitFor(t, "the condition", cond)
+	testutil.WaitFor(t, 10*time.Second, "the condition", cond)
 }
 
 // Milestone 6: the agent has no window. Nothing about one crosses the C

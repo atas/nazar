@@ -182,21 +182,3 @@ with open(os.environ["E2E_REPORT"] + ".tmp", "w") as f:
 os.rename(os.environ["E2E_REPORT"] + ".tmp", os.environ["E2E_REPORT"])
 sys.stdin.read()
 `
-
-// SyncBuf is a bytes.Buffer a command's copy goroutine and the test share.
-type SyncBuf struct {
-	mu sync.Mutex
-	b  bytes.Buffer
-}
-
-func (s *SyncBuf) Write(p []byte) (int, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.b.Write(p)
-}
-
-func (s *SyncBuf) String() string {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.b.String()
-}

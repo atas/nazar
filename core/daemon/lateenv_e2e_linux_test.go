@@ -125,14 +125,14 @@ func newE2EWorld(t *testing.T, cfg func(w *e2eWorld) string) *e2eWorld {
 type e2eRun struct {
 	cmd     *exec.Cmd
 	stdin   io.WriteCloser
-	out     *rune2e.SyncBuf
+	out     *testutil.SyncBuf
 	waitErr chan error
 	report  string
 }
 
 func (w *e2eWorld) run(t *testing.T, argv ...string) *e2eRun {
 	t.Helper()
-	r := &e2eRun{out: &rune2e.SyncBuf{}, waitErr: make(chan error, 1), report: filepath.Join(w.tmp, "report.json")}
+	r := &e2eRun{out: &testutil.SyncBuf{}, waitErr: make(chan error, 1), report: filepath.Join(w.tmp, "report.json")}
 	r.cmd = exec.Command(w.cli, append([]string{"run", "--secret", "BRAVE_API_KEY", "--"}, argv...)...)
 	// The caller's environment, hostile where it can be: none of it may
 	// reach the receiver but E2E_REPORT (envAllow).

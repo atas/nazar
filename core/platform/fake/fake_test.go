@@ -512,7 +512,7 @@ func TestExitWatcherRunsExactlyOnceUnderRaces(t *testing.T) {
 		go func() { defer wg.Done(); f.Exit(p) }()
 	}
 	wg.Wait()
-	testutil.WaitFor(t, "every watcher to run", func() bool {
+	testutil.WaitFor(t, 10*time.Second, "every watcher to run", func() bool {
 		for i := range n {
 			if fired[i].Load() == 0 {
 				return false
@@ -1025,7 +1025,7 @@ func TestBlockedPromptIsVisibleAndDoesNotStallTheFake(t *testing.T) {
 		r, err := f.Authenticate(platform.AuthUserPresence, platform.Prompt{Title: "slow"})
 		got <- result{r, err}
 	}()
-	testutil.WaitFor(t, "the blocked prompt to be recorded", func() bool { return f.CountShown(KindAuthenticate) == 1 })
+	testutil.WaitFor(t, 10*time.Second, "the blocked prompt to be recorded", func() bool { return f.CountShown(KindAuthenticate) == 1 })
 	within(t, "other fake calls while a prompt is blocked", func() {
 		f.ScriptConfirm(Answer{Allow: true})
 		if ok, _ := f.Confirm(platform.Prompt{}); !ok {

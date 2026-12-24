@@ -3,6 +3,7 @@ package broker
 import (
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/atas/nazar/core/approval"
 	"github.com/atas/nazar/core/audit"
@@ -154,7 +155,7 @@ func TestRunEndsDuringPrompt(t *testing.T) {
 		return fake.Answer{Allow: true}
 	})
 	e.b.Handle(e.req("github", tab.Peer()))
-	testutil.WaitFor(t, "an approval for a run that already ended was kept", func() bool {
+	testutil.WaitFor(t, 10*time.Second, "an approval for a run that already ended was kept", func() bool {
 		return len(e.cache.List()) == 0 && e.f.LiveApprovals() == 0
 	})
 }
