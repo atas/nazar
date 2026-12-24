@@ -14,9 +14,10 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
-	"syscall"
 	"testing"
 	"time"
+
+	"github.com/atas/nazar/internal/linuxtest/daemon"
 )
 
 // startTimeout bounds how long dbus-daemon may take to listen.
@@ -50,15 +51,7 @@ func Start(t testing.TB) (address string) {
 // user connect.
 func StartShared(t testing.TB) (address string) {
 	t.Helper()
-	dir, err := os.MkdirTemp("/tmp", "nzbus")
-	if err != nil {
-		t.Fatalf("dbustest: %v", err)
-	}
-	t.Cleanup(func() { os.RemoveAll(dir) })
-	if err := os.Chmod(dir, 0o711); err != nil {
-		t.Fatalf("dbustest: %v", err)
-	}
-	return start(t, dir)
+	return start(t, daemon.SharedDir(t, "nzbus"))
 }
 
 func start(t testing.TB, dir string) (address string) {
@@ -80,30 +73,8 @@ func start(t testing.TB, dir string) (address string) {
 	var stderr bytes.Buffer
 	cmd.Stdout = w
 	cmd.Stderr = &stderr
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	err = cmd.Start()
+	p := daemon.Start(t, cmd)
 	w.Close()
-	if err != nil {
-		t.Fatalf("dbustest: dbus-daemon: %v", err)
-	}
-	exited := make(chan struct{})
-	var waitErr error
-	go func() { waitErr = cmd.Wait(); close(exited) }()
-	stop := func() {
-		select {
-		case <-exited:
-			return
-		default:
-		}
-		cmd.Process.Signal(syscall.SIGTERM)
-		select {
-		case <-exited:
-		case <-time.After(5 * time.Second):
-			cmd.Process.Kill()
-			<-exited
-		}
-	}
-	t.Cleanup(stop)
 
 	// dbus-daemon prints the address once it listens.
 	line := make(chan string, 1)
@@ -116,10 +87,10 @@ func start(t testing.TB, dir string) (address string) {
 		if address != "" {
 			return address
 		}
-		stop()
-		t.Fatalf("dbustest: dbus-daemon printed no address (%v): %s", waitErr, stderr.String())
+		p.Stop()
+		t.Fatalf("dbustest: dbus-daemon printed no address (%v): %s", p.Err(), stderr.String())
 	case <-time.After(startTimeout):
-		stop()
+		p.Stop()
 		t.Fatalf("dbustest: dbus-daemon did not listen within %v: %s", startTimeout, stderr.String())
 	}
 	return ""

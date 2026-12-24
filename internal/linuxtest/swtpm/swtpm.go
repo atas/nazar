@@ -8,12 +8,12 @@ package swtpm
 import (
 	"bytes"
 	"net"
-	"os"
 	"os/exec"
 	"path/filepath"
-	"syscall"
 	"testing"
 	"time"
+
+	"github.com/atas/nazar/internal/linuxtest/daemon"
 )
 
 // startTimeout bounds how long swtpm may take to listen.
@@ -34,15 +34,7 @@ func Start(t testing.TB) (socket string) {
 // the test image only: there the TPM holds test keys and nothing else.
 func StartShared(t testing.TB) (socket string) {
 	t.Helper()
-	dir, err := os.MkdirTemp("/tmp", "nztpm")
-	if err != nil {
-		t.Fatalf("swtpm: %v", err)
-	}
-	t.Cleanup(func() { os.RemoveAll(dir) })
-	if err := os.Chmod(dir, 0o711); err != nil {
-		t.Fatalf("swtpm: %v", err)
-	}
-	return start(t, dir, ",mode=0666")
+	return start(t, daemon.SharedDir(t, "nztpm"), ",mode=0666")
 }
 
 func start(t testing.TB, sockDir, sockOpts string) (socket string) {
@@ -59,35 +51,13 @@ func start(t testing.TB, sockDir, sockOpts string) (socket string) {
 	var out bytes.Buffer
 	cmd.Stdout = &out
 	cmd.Stderr = &out
-	// Its own process group, so a terminal's signals reach the test, not it.
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	if err := cmd.Start(); err != nil {
-		t.Fatalf("swtpm: %v", err)
-	}
-	exited := make(chan struct{})
-	var waitErr error
-	go func() { waitErr = cmd.Wait(); close(exited) }()
-	stop := func() {
-		select {
-		case <-exited:
-			return
-		default:
-		}
-		cmd.Process.Signal(syscall.SIGTERM)
-		select {
-		case <-exited:
-		case <-time.After(5 * time.Second):
-			cmd.Process.Kill()
-			<-exited
-		}
-	}
-	t.Cleanup(stop)
+	p := daemon.Start(t, cmd)
 
 	deadline := time.Now().Add(startTimeout)
 	for {
 		select {
-		case <-exited:
-			t.Fatalf("swtpm exited before it listened (%v): %s", waitErr, out.String())
+		case <-p.Exited:
+			t.Fatalf("swtpm exited before it listened (%v): %s", p.Err(), out.String())
 		default:
 		}
 		if c, err := net.Dial("unix", socket); err == nil {
@@ -95,7 +65,7 @@ func start(t testing.TB, sockDir, sockOpts string) (socket string) {
 			return socket
 		}
 		if time.Now().After(deadline) {
-			stop()
+			p.Stop()
 			t.Fatalf("swtpm did not listen on %s within %v: %s", socket, startTimeout, out.String())
 		}
 		time.Sleep(20 * time.Millisecond)
