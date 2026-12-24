@@ -214,20 +214,24 @@ public final class ProcessCLIRunner: CLIRunner, @unchecked Sendable {
         }
         if let requirement {
             if let why = checkRunning(child.pid, requirement) ?? checkStarted(child, args) {
-                child.kill()
-                _ = child.waitExit()
-                child.closeInput()
+                Self.discard(child)
                 return .failed(CLIResult(exitCode: Self.refusedSignature,
                                           stderr: "not running \(cli.path): it is not the nazar CLI this app trusts (\(why))"))
             }
             guard resumed(child) else {
-                child.kill()
-                _ = child.waitExit()
-                child.closeInput()
+                Self.discard(child)
                 return nil
             }
         }
         return .child(child)
+    }
+
+    /// Ends a child that must not run: killed, reaped, and its stdin closed
+    /// unwritten.
+    private static func discard(_ child: SpawnedChild) {
+        child.kill()
+        _ = child.waitExit()
+        child.closeInput()
     }
 
     /// Resumes the checked child and waits until it has run
@@ -283,51 +287,63 @@ public final class ProcessCLIRunner: CLIRunner, @unchecked Sendable {
     /// limits.drain after the CLI exited.
     public func run(_ args: [String], input: CLIInput?) async -> CLIResult {
         await withCheckedContinuation { (k: CheckedContinuation<CLIResult, Never>) in
+            DispatchQueue.global().async { k.resume(returning: self.runAndWait(args, input: input)) }
+        }
+    }
+
+    /// run, on the calling thread.
+    private func runAndWait(_ args: [String], input: CLIInput?) -> CLIResult {
+        let child: SpawnedChild
+        switch start(args, input: input != nil) {
+        case .failed(let r):
+            input?.wipe()
+            return r
+        case .child(let c): child = c
+        }
+        let group = DispatchGroup()
+        if let input {
+            group.enter()
             DispatchQueue.global().async {
-                let child: SpawnedChild
-                switch self.start(args, input: input != nil) {
-                case .failed(let r):
-                    input?.wipe()
-                    k.resume(returning: r)
-                    return
-                case .child(let c): child = c
-                }
-                let group = DispatchGroup()
-                if let input {
-                    group.enter()
-                    DispatchQueue.global().async {
-                        child.writeInput(input)
-                        group.leave()
-                    }
-                }
-                let killAt = DispatchTime.now() + self.limits.run
-                let readUntil = Deadline(killAt + self.limits.drain)
-                // Weak: a finished run's child (and its pipes) is not kept
-                // until the deadline.
-                DispatchQueue.global().asyncAfter(deadline: killAt) { [weak child] in child?.kill() }
-                let stdout = Collected(), stderr = Collected()
-                group.enter()
-                DispatchQueue.global().async {
-                    stdout.data = Self.readAll(child.stdout, limit: Self.maxOutput, until: readUntil)
-                    group.leave()
-                }
-                group.enter()
-                DispatchQueue.global().async {
-                    stderr.data = Self.readAll(child.stderr, limit: 1 << 20, until: readUntil)
-                    group.leave()
-                }
-                let code = child.waitExit()
-                readUntil.tighten(.now() + self.limits.drain)
-                group.wait()
-                if child.wasKilled {
-                    k.resume(returning: CLIResult(exitCode: Self.timedOut,
-                                                  stderr: "nazar did not finish within \(Int(self.limits.run)) s; it was stopped"))
-                    return
-                }
-                k.resume(returning: CLIResult(exitCode: code, stdout: stdout.data,
-                                              stderr: String(decoding: stderr.data, as: UTF8.self)))
+                child.writeInput(input)
+                group.leave()
             }
         }
+        let killAt = DispatchTime.now() + limits.run
+        let readUntil = Deadline(killAt + limits.drain)
+        // Weak: a finished run's child (and its pipes) is not kept
+        // until the deadline.
+        DispatchQueue.global().asyncAfter(deadline: killAt) { [weak child] in child?.kill() }
+        let (stdout, stderr) = Self.startReaders(child, until: readUntil, group)
+        let code = child.waitExit()
+        readUntil.tighten(.now() + limits.drain)
+        group.wait()
+        return result(child, code, stdout: stdout.data, stderr: stderr.data)
+    }
+
+    /// Starts reading the child's stdout and stderr, each on its own queue
+    /// and in group; what was read is there once the group is done.
+    private static func startReaders(_ child: SpawnedChild, until: Deadline, _ group: DispatchGroup) -> (stdout: Collected, stderr: Collected) {
+        let stdout = Collected(), stderr = Collected()
+        group.enter()
+        DispatchQueue.global().async {
+            stdout.data = readAll(child.stdout, limit: maxOutput, until: until)
+            group.leave()
+        }
+        group.enter()
+        DispatchQueue.global().async {
+            stderr.data = readAll(child.stderr, limit: 1 << 20, until: until)
+            group.leave()
+        }
+        return (stdout, stderr)
+    }
+
+    /// What a run that exited with code reports: timedOut, without its
+    /// output, when the CLI was killed.
+    private func result(_ child: SpawnedChild, _ code: Int32, stdout: Data, stderr: Data) -> CLIResult {
+        if child.wasKilled {
+            return CLIResult(exitCode: Self.timedOut, stderr: "nazar did not finish within \(Int(limits.run)) s; it was stopped")
+        }
+        return CLIResult(exitCode: code, stdout: stdout, stderr: String(decoding: stderr, as: UTF8.self))
     }
 
     /// Reads until EOF, keeping at most limit bytes (the rest is drained so
@@ -475,40 +491,98 @@ final class SpawnedChild: @unchecked Sendable {
     /// (a CLI that exits unread gives EPIPE), and the read end is closed here
     /// after the spawn, so the CLI's exit ends any write.
     static func spawn(_ path: String, args: [String], environment: [String: String], suspended: Bool, input: Bool = false) throws -> SpawnedChild {
-        var outFDs: [Int32] = [-1, -1], errFDs: [Int32] = [-1, -1], inFDs: [Int32] = [-1, -1]
-        guard pipe(&outFDs) == 0 else { throw SpawnError(errno: errno) }
-        guard pipe(&errFDs) == 0 else {
-            let e = errno
-            close(outFDs[0]); close(outFDs[1])
-            throw SpawnError(errno: e)
+        let pipes = try makePipes(input: input)
+        var fa = fileActions(pipes)
+        defer { posix_spawn_file_actions_destroy(&fa) }
+        var attr = attributes(suspended: suspended)
+        defer { posix_spawnattr_destroy(&attr) }
+        let argv = ([path] + args).map { strdup($0) } + [nil]
+        let envp = environment.map { strdup("\($0.key)=\($0.value)") } + [nil]
+        defer {
+            argv.forEach { free($0) }
+            envp.forEach { free($0) }
         }
-        if input {
-            guard pipe(&inFDs) == 0 else {
-                let e = errno
-                close(outFDs[0]); close(outFDs[1]); close(errFDs[0]); close(errFDs[1])
-                throw SpawnError(errno: e)
-            }
-            _ = fcntl(inFDs[0], F_SETFD, FD_CLOEXEC)
-            _ = fcntl(inFDs[1], F_SETFD, FD_CLOEXEC)
-            guard fcntl(inFDs[1], F_SETNOSIGPIPE, 1) == 0 else {
-                let e = errno
-                [outFDs[0], outFDs[1], errFDs[0], errFDs[1], inFDs[0], inFDs[1]].forEach { close($0) }
-                throw SpawnError(errno: e)
-            }
+        var pid: pid_t = 0
+        let rc = posix_spawn(&pid, path, &fa, &attr, argv, envp)
+        // The child's ends are the child's alone now.
+        close(pipes.out.write)
+        close(pipes.err.write)
+        if let i = pipes.input { close(i.read) }
+        guard rc == 0 else {
+            close(pipes.out.read); close(pipes.err.read)
+            if let i = pipes.input { close(i.write) }
+            throw SpawnError(errno: rc)
         }
+        return SpawnedChild(pid: pid, stdout: FileHandle(fileDescriptor: pipes.out.read, closeOnDealloc: true),
+                            stderr: FileHandle(fileDescriptor: pipes.err.read, closeOnDealloc: true),
+                            inputFD: pipes.input?.write ?? -1)
+    }
+
+    /// One pipe; a failure to open it leaves no descriptor behind.
+    private struct PipePair {
+        let read: Int32
+        let write: Int32
+
+        init() throws {
+            var fds: [Int32] = [-1, -1]
+            guard pipe(&fds) == 0 else { throw SpawnError(errno: errno) }
+            (read, write) = (fds[0], fds[1])
+        }
+
+        func closeBoth() {
+            close(read)
+            close(write)
+        }
+    }
+
+    /// The pipes of one spawn: stdout, stderr and, with input, stdin.
+    private struct Pipes {
+        let out: PipePair
+        let err: PipePair
+        let input: PipePair?
+    }
+
+    /// Opens the pipes; when one can't be made ready, every end opened so
+    /// far is closed.
+    private static func makePipes(input: Bool) throws -> Pipes {
+        var opened: [PipePair] = []
+        do {
+            let out = try PipePair()
+            opened.append(out)
+            let err = try PipePair()
+            opened.append(err)
+            guard input else { return Pipes(out: out, err: err, input: nil) }
+            let inp = try PipePair()
+            opened.append(inp)
+            _ = fcntl(inp.read, F_SETFD, FD_CLOEXEC)
+            _ = fcntl(inp.write, F_SETFD, FD_CLOEXEC)
+            guard fcntl(inp.write, F_SETNOSIGPIPE, 1) == 0 else { throw SpawnError(errno: errno) }
+            return Pipes(out: out, err: err, input: inp)
+        } catch {
+            opened.forEach { $0.closeBoth() }
+            throw error
+        }
+    }
+
+    /// The child's descriptors 0, 1 and 2: stdin is the input pipe or
+    /// /dev/null. The caller destroys the actions.
+    private static func fileActions(_ pipes: Pipes) -> posix_spawn_file_actions_t? {
         var fa: posix_spawn_file_actions_t?
         posix_spawn_file_actions_init(&fa)
-        defer { posix_spawn_file_actions_destroy(&fa) }
-        if input {
-            posix_spawn_file_actions_adddup2(&fa, inFDs[0], 0)
+        if let i = pipes.input {
+            posix_spawn_file_actions_adddup2(&fa, i.read, 0)
         } else {
             posix_spawn_file_actions_addopen(&fa, 0, "/dev/null", O_RDONLY, 0)
         }
-        posix_spawn_file_actions_adddup2(&fa, outFDs[1], 1)
-        posix_spawn_file_actions_adddup2(&fa, errFDs[1], 2)
+        posix_spawn_file_actions_adddup2(&fa, pipes.out.write, 1)
+        posix_spawn_file_actions_adddup2(&fa, pipes.err.write, 2)
+        return fa
+    }
+
+    /// The spawn's attributes; the caller destroys them.
+    private static func attributes(suspended: Bool) -> posix_spawnattr_t? {
         var attr: posix_spawnattr_t?
         posix_spawnattr_init(&attr)
-        defer { posix_spawnattr_destroy(&attr) }
         // Every signal at its default and none blocked: the child must not
         // inherit an ignored SIGTERM (stop() relies on it) or a mask.
         var none = sigset_t(), all = sigset_t()
@@ -519,24 +593,7 @@ final class SpawnedChild: @unchecked Sendable {
         var flags = Int32(POSIX_SPAWN_CLOEXEC_DEFAULT | POSIX_SPAWN_SETSIGMASK | POSIX_SPAWN_SETSIGDEF)
         if suspended { flags |= Int32(POSIX_SPAWN_START_SUSPENDED) }
         posix_spawnattr_setflags(&attr, Int16(flags))
-        let argv = ([path] + args).map { strdup($0) } + [nil]
-        let envp = environment.map { strdup("\($0.key)=\($0.value)") } + [nil]
-        defer {
-            argv.forEach { free($0) }
-            envp.forEach { free($0) }
-        }
-        var pid: pid_t = 0
-        let rc = posix_spawn(&pid, path, &fa, &attr, argv, envp)
-        close(outFDs[1])
-        close(errFDs[1])
-        if input { close(inFDs[0]) }
-        guard rc == 0 else {
-            close(outFDs[0]); close(errFDs[0])
-            if input { close(inFDs[1]) }
-            throw SpawnError(errno: rc)
-        }
-        return SpawnedChild(pid: pid, stdout: FileHandle(fileDescriptor: outFDs[0], closeOnDealloc: true),
-                            stderr: FileHandle(fileDescriptor: errFDs[0], closeOnDealloc: true), inputFD: inFDs[1])
+        return attr
     }
 
     /// Writes input to the child's stdin straight from its buffer, then
