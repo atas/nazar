@@ -212,8 +212,11 @@ func (s *Set) Add(e Entries) (*Change, error) {
 			return nil, errors.New("the kubeconfig can't be read again")
 		}
 	}
-	add := e.items()
-	data, err := edit(base, top, func(list string) ([]string, []*yaml.Node) { return add[list], nil })
+	edits := map[string]listEdit{}
+	for list, lines := range e.items() {
+		edits[list] = listEdit{add: lines}
+	}
+	data, err := edit(base, top, edits)
 	if err != nil {
 		return nil, fmt.Errorf("%s: %v", display.Quote(ch.Path), err)
 	}
@@ -235,7 +238,7 @@ func (s *Set) IsNazarContext(name string) bool {
 // files. Nothing else is read or changed.
 func (s *Set) Remove(context string) (*Change, []string, error) {
 	var file *File
-	byList := map[string]*yaml.Node{}
+	edits := map[string]listEdit{}
 	var left []string
 	byHand := func(list, n string) {
 		left = append(left, "kubectl config "+map[string]string{"clusters": "delete-cluster", "users": "delete-user", "contexts": "delete-context"}[list]+" "+n)
@@ -246,7 +249,7 @@ func (s *Set) Remove(context string) (*Change, []string, error) {
 		switch {
 		case len(found) == 0:
 		case len(found) == 1 && isNazars(l.list, found[0].item, context, nil) && (file == nil || file == found[0].file):
-			file, byList[l.list] = found[0].file, found[0].item
+			file, edits[l.list] = found[0].file, listEdit{remove: found[0].item}
 		default:
 			byHand(l.list, n)
 		}
@@ -255,15 +258,10 @@ func (s *Set) Remove(context string) (*Change, []string, error) {
 		return nil, left, nil
 	}
 	ch := &Change{Path: file.Path, Original: file.Raw}
-	data, err := edit(file.Raw, file.doc, func(list string) ([]string, []*yaml.Node) {
-		if it := byList[list]; it != nil {
-			return nil, []*yaml.Node{it}
-		}
-		return nil, nil
-	})
+	data, err := edit(file.Raw, file.doc, edits)
 	if err != nil {
 		for _, l := range lists {
-			if byList[l.list] != nil {
+			if edits[l.list].remove != nil {
 				byHand(l.list, names(l.list, context))
 			}
 		}
@@ -271,7 +269,7 @@ func (s *Set) Remove(context string) (*Change, []string, error) {
 		return nil, left, fmt.Errorf("%s: %v", display.Quote(file.Path), err)
 	}
 	for _, l := range lists {
-		if byList[l.list] != nil {
+		if edits[l.list].remove != nil {
 			ch.Removed = append(ch.Removed, l.field+" "+names(l.list, context))
 		}
 	}
@@ -286,13 +284,20 @@ type splice struct {
 	text    string
 }
 
+// listEdit is the edit of one list: the lines of an item to add at its
+// end, or the item to remove.
+type listEdit struct {
+	add    []string
+	remove *yaml.Node
+}
+
 // edit adds the item (lines, its dash put where the list's items have
-// theirs) to, or removes the given items from, each of the three lists of
-// the document raw (whose top mapping is top), as lines of text: every
-// other line stays byte for byte. The result is parsed again and must be
-// the document with exactly those items added or removed, or nothing is
-// returned.
-func edit(raw []byte, top *yaml.Node, what func(list string) ([]string, []*yaml.Node)) ([]byte, error) {
+// theirs) to, or removes the given item from, each of the three lists of
+// the document raw (whose top mapping is top) that edits names, as lines of
+// text: every other line stays byte for byte. The result is parsed again
+// and must be the document with exactly those items added or removed, or
+// nothing is returned.
+func edit(raw []byte, top *yaml.Node, edits map[string]listEdit) ([]byte, error) {
 	if top.Style&yaml.FlowStyle != 0 {
 		return nil, errors.New("the kubeconfig is written in flow style ({…}); nazar edits block style only")
 	}
@@ -304,42 +309,73 @@ func edit(raw []byte, top *yaml.Node, what func(list string) ([]string, []*yaml.
 	var splices []splice
 	var tail strings.Builder // lists the file has no key for, added at its end
 	for _, l := range lists {
-		add, remove := what(l.list)
-		if add == nil && remove == nil {
+		ed, ok := edits[l.list]
+		if !ok {
 			continue
 		}
 		key, v := keyOf(top, l.list)
+		var sp splice
+		var err error
 		switch {
-		case remove != nil:
-			if v == nil || v.Kind != yaml.SequenceNode || v.Style&yaml.FlowStyle != 0 {
-				return nil, fmt.Errorf("its %s: list is not one nazar can edit", l.list)
-			}
-			dash := v.Column - 1
-			for _, it := range remove {
-				start := it.Line - 1
-				if start < 0 || start >= len(lines) || !isDashLine(lines[start], dash) {
-					return nil, fmt.Errorf("its %s: list is laid out in a way nazar can't edit", l.list)
-				}
-				splices = append(splices, splice{at: start, del: blockEnd(lines, maxLine(it)-1, dash) - start})
-			}
+		case ed.remove != nil:
+			sp, err = removeSplice(lines, l.list, v, ed.remove)
 		case v == nil:
-			tail.WriteString(l.list + ":\n" + itemText(0, add...))
-		case isNull(v) || (v.Kind == yaml.SequenceNode && v.Style&yaml.FlowStyle != 0 && len(v.Content) == 0):
-			// `clusters: null`, `clusters:` or `clusters: []` on the key's own line.
-			if key.Column != 1 || v.Line != key.Line {
-				return nil, fmt.Errorf("its %s: list is laid out in a way nazar can't edit", l.list)
-			}
-			splices = append(splices, splice{at: key.Line - 1, del: 1, text: l.list + ":\n" + itemText(0, add...)})
-		case v.Kind == yaml.SequenceNode && v.Style&yaml.FlowStyle == 0 && len(v.Content) > 0:
-			dash := v.Column - 1
-			last := v.Content[len(v.Content)-1]
-			splices = append(splices, splice{at: blockEnd(lines, maxLine(last)-1, dash), text: itemText(dash, add...)})
+			tail.WriteString(l.list + ":\n" + itemText(0, ed.add...))
+			continue
 		default:
-			return nil, fmt.Errorf("its %s: is not a block list nazar can add to", l.list)
+			sp, err = addSplice(lines, l.list, key, v, ed.add)
 		}
+		if err != nil {
+			return nil, err
+		}
+		splices = append(splices, sp)
 	}
-	// Bottom up, so each splice's line numbers still hold; at one line the
-	// replacement first, then what goes before it.
+	lines = applySplices(lines, splices)
+	if t := tail.String(); t != "" {
+		lines = append(lines, splitLines([]byte(t))...)
+	}
+	out := bytes.Join(lines, nil)
+	if err := verify(raw, out, edits); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// removeSplice is the splice that takes item it out of list, whose value
+// is v.
+func removeSplice(lines [][]byte, list string, v, it *yaml.Node) (splice, error) {
+	if v == nil || v.Kind != yaml.SequenceNode || v.Style&yaml.FlowStyle != 0 {
+		return splice{}, fmt.Errorf("its %s: list is not one nazar can edit", list)
+	}
+	dash := v.Column - 1
+	start := it.Line - 1
+	if start < 0 || start >= len(lines) || !isDashLine(lines[start], dash) {
+		return splice{}, fmt.Errorf("its %s: list is laid out in a way nazar can't edit", list)
+	}
+	return splice{at: start, del: blockEnd(lines, maxLine(it)-1, dash) - start}, nil
+}
+
+// addSplice is the splice that puts the item add at the end of list, whose
+// key and value are key and v.
+func addSplice(lines [][]byte, list string, key, v *yaml.Node, add []string) (splice, error) {
+	switch {
+	case isNull(v) || (v.Kind == yaml.SequenceNode && v.Style&yaml.FlowStyle != 0 && len(v.Content) == 0):
+		// `clusters: null`, `clusters:` or `clusters: []` on the key's own line.
+		if key.Column != 1 || v.Line != key.Line {
+			return splice{}, fmt.Errorf("its %s: list is laid out in a way nazar can't edit", list)
+		}
+		return splice{at: key.Line - 1, del: 1, text: list + ":\n" + itemText(0, add...)}, nil
+	case v.Kind == yaml.SequenceNode && v.Style&yaml.FlowStyle == 0 && len(v.Content) > 0:
+		dash := v.Column - 1
+		last := v.Content[len(v.Content)-1]
+		return splice{at: blockEnd(lines, maxLine(last)-1, dash), text: itemText(dash, add...)}, nil
+	}
+	return splice{}, fmt.Errorf("its %s: is not a block list nazar can add to", list)
+}
+
+// applySplices makes the splices bottom up, so each one's line numbers
+// still hold; at one line the replacement first, then what goes before it.
+func applySplices(lines [][]byte, splices []splice) [][]byte {
 	sort.SliceStable(splices, func(i, j int) bool {
 		if splices[i].at != splices[j].at {
 			return splices[i].at > splices[j].at
@@ -350,20 +386,13 @@ func edit(raw []byte, top *yaml.Node, what func(list string) ([]string, []*yaml.
 		repl := splitLines([]byte(sp.text))
 		lines = slices.Concat(lines[:sp.at], repl, lines[sp.at+sp.del:])
 	}
-	if t := tail.String(); t != "" {
-		lines = append(lines, splitLines([]byte(t))...)
-	}
-	out := bytes.Join(lines, nil)
-	if err := verify(raw, out, what); err != nil {
-		return nil, err
-	}
-	return out, nil
+	return lines
 }
 
 // verify checks that out, parsed, is raw with exactly the edit: each list
-// gains its added item at its end, or loses exactly its removed items, and
+// gains its added item at its end, or loses exactly its removed item, and
 // nothing else differs.
-func verify(raw, out []byte, what func(list string) ([]string, []*yaml.Node)) error {
+func verify(raw, out []byte, edits map[string]listEdit) error {
 	failed := errors.New("the edited kubeconfig does not read back as expected; nothing was written")
 	if _, err := parse(out); err != nil {
 		return failed
@@ -379,48 +408,53 @@ func verify(raw, out []byte, what func(list string) ([]string, []*yaml.Node)) er
 		before = map[string]any{}
 	}
 	for _, l := range lists {
-		add, remove := what(l.list)
+		ed := edits[l.list]
 		old, _ := before[l.list].([]any)
+		var want []any
+		var ok bool
 		switch {
-		case add != nil:
-			var item []any
-			if err := yaml.Unmarshal([]byte(itemText(0, add...)), &item); err != nil || len(item) != 1 {
-				return failed
+		case ed.add != nil:
+			want, ok = withItem(old, ed.add)
+		case ed.remove != nil:
+			want, ok = withoutItem(old, scalar(ed.remove, "name"))
+			// A list emptied reads back as null or as [].
+			if s, isList := after[l.list].([]any); isList && len(s) == 0 {
+				after[l.list] = nil
 			}
-			before[l.list] = append(slices.Clone(old), item[0])
-		case remove != nil:
-			keep := []any{}
-			for _, it := range old {
-				m, _ := it.(map[string]any)
-				gone := false
-				for _, r := range remove {
-					if m != nil && m["name"] == scalar(r, "name") {
-						gone = true
-					}
-				}
-				if !gone {
-					keep = append(keep, it)
-				}
-			}
-			if len(keep) != len(old)-len(remove) {
-				return failed
-			}
-			if len(keep) == 0 {
-				before[l.list] = nil
-			} else {
-				before[l.list] = keep
-			}
-			if v, ok := after[l.list]; ok && v != nil {
-				if s, ok := v.([]any); ok && len(s) == 0 {
-					after[l.list] = nil
-				}
-			}
+		default:
+			continue
 		}
+		if !ok {
+			return failed
+		}
+		before[l.list] = want
 	}
 	if !reflect.DeepEqual(before, after) {
 		return failed
 	}
 	return nil
+}
+
+// withItem is the list old with the item of the lines add at its end, as
+// a parsed document has it.
+func withItem(old []any, add []string) ([]any, bool) {
+	var item []any
+	if err := yaml.Unmarshal([]byte(itemText(0, add...)), &item); err != nil || len(item) != 1 {
+		return nil, false
+	}
+	return append(slices.Clone(old), item[0]), true
+}
+
+// withoutItem is the list old without its one item called name, nil when
+// that leaves nothing; false when old has not exactly one.
+func withoutItem(old []any, name string) ([]any, bool) {
+	var keep []any
+	for _, it := range old {
+		if m, _ := it.(map[string]any); m == nil || m["name"] != name {
+			keep = append(keep, it)
+		}
+	}
+	return keep, len(keep) == len(old)-1
 }
 
 func keyOf(top *yaml.Node, key string) (*yaml.Node, *yaml.Node) {
