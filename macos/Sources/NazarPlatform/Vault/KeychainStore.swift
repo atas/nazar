@@ -93,13 +93,8 @@ final class SecKeychainStore: KeychainStore, @unchecked Sendable {
         var access: SecAccess?
         let st = SecKeychainItemCopyAccess(item as! SecKeychainItem, &access)
         guard st == errSecSuccess, let access else { throw KeychainCallFailed(call: "SecKeychainItemCopyAccess", status: st) }
-        var acls: CFArray?
-        let lst = SecAccessCopyACLList(access, &acls)
-        guard lst == errSecSuccess, let list = acls as? [SecACL] else {
-            throw KeychainCallFailed(call: "SecAccessCopyACLList", status: lst)
-        }
         var entries: [KeychainVault.Entry] = []
-        for acl in list {
+        for acl in try Self.acls(of: access) {
             let auths = SecACLCopyAuthorizations(acl) as? [String] ?? []
             if KeychainVault.isManaged(auths) {
                 // securityd's own Integrity / PartitionID entry: it grants no
@@ -108,27 +103,39 @@ final class SecKeychainStore: KeychainStore, @unchecked Sendable {
                 entries.append(KeychainVault.Entry(auths: auths, apps: nil))
                 continue
             }
-            var apps: CFArray?
-            var desc: CFString?
-            var prompt = SecKeychainPromptSelector()
-            let cst = SecACLCopyContents(acl, &apps, &desc, &prompt)
-            guard cst == errSecSuccess else { throw KeychainCallFailed(call: "SecACLCopyContents (\(auths))", status: cst) }
-            var ids: [AppIdentity]?
-            if let apps = apps as? [SecTrustedApplication] {
-                ids = []
-                for app in apps {
-                    do {
-                        ids!.append(try AppIdentity(app))
-                    } catch let f as KeychainCallFailed {
-                        // An entry whose application cannot be identified is
-                        // reported, never guessed at: the vault fails closed.
-                        throw KeychainCallFailed(call: "\(f.call) (\(auths))", status: f.status)
-                    }
-                }
+            do {
+                let apps = try Self.contents(of: acl).apps
+                entries.append(KeychainVault.Entry(auths: auths, apps: try apps?.map { try AppIdentity($0) }))
+            } catch let f as KeychainCallFailed {
+                // An entry that cannot be read, or whose application cannot
+                // be identified, is reported with its authorizations, never
+                // guessed at: the vault fails closed.
+                throw KeychainCallFailed(call: "\(f.call) (\(auths))", status: f.status)
             }
-            entries.append(KeychainVault.Entry(auths: auths, apps: ids))
         }
         return entries
+    }
+
+    /// The ACL entries of an access (`SecAccessCopyACLList`).
+    private static func acls(of access: SecAccess) throws -> [SecACL] {
+        var acls: CFArray?
+        let st = SecAccessCopyACLList(access, &acls)
+        guard st == errSecSuccess, let list = acls as? [SecACL] else {
+            throw KeychainCallFailed(call: "SecAccessCopyACLList", status: st)
+        }
+        return list
+    }
+
+    /// What one ACL entry holds (`SecACLCopyContents`): the applications it
+    /// trusts (nil = ANY application), its description and its prompt.
+    private static func contents(of acl: SecACL) throws
+        -> (apps: [SecTrustedApplication]?, description: CFString?, prompt: SecKeychainPromptSelector) {
+        var apps: CFArray?
+        var desc: CFString?
+        var prompt = SecKeychainPromptSelector()
+        let st = SecACLCopyContents(acl, &apps, &desc, &prompt)
+        guard st == errSecSuccess else { throw KeychainCallFailed(call: "SecACLCopyContents", status: st) }
+        return (apps as? [SecTrustedApplication], desc, prompt)
     }
 
     func content(of item: AnyObject) throws -> Data {
@@ -186,19 +193,10 @@ final class SecKeychainStore: KeychainStore, @unchecked Sendable {
         var access: SecAccess?
         let st = SecAccessCreate(label as CFString, trusted as CFArray, &access)
         guard st == errSecSuccess, let access else { throw KeychainCallFailed(call: "SecAccessCreate", status: st) }
-        var acls: CFArray?
-        let lst = SecAccessCopyACLList(access, &acls)
-        guard lst == errSecSuccess, let list = acls as? [SecACL] else {
-            throw KeychainCallFailed(call: "SecAccessCopyACLList", status: lst)
-        }
-        for acl in list {
+        for acl in try Self.acls(of: access) {
             let auths = SecACLCopyAuthorizations(acl) as? [String] ?? []
             if auths.contains(kSecACLAuthorizationChangeACL as String) { continue }
-            var apps: CFArray?
-            var desc: CFString?
-            var prompt = SecKeychainPromptSelector()
-            let cst = SecACLCopyContents(acl, &apps, &desc, &prompt)
-            guard cst == errSecSuccess else { throw KeychainCallFailed(call: "SecACLCopyContents", status: cst) }
+            let (_, desc, prompt) = try Self.contents(of: acl)
             let set = SecACLSetContents(acl, trusted as CFArray, desc ?? ("nazar" as CFString), prompt)
             guard set == errSecSuccess else { throw KeychainCallFailed(call: "SecACLSetContents", status: set) }
         }

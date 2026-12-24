@@ -275,13 +275,19 @@ public final class KeychainVault: @unchecked Sendable {
 
     // MARK: Vault
 
+    /// Runs one Keychain call of `op` on `name`; a call that failed is
+    /// reported as `accessError` says.
+    private func mapped<T>(_ op: String, _ name: String, _ body: () throws -> T) throws -> T {
+        do {
+            return try body()
+        } catch let f as KeychainCallFailed {
+            throw Self.accessError(op, name, f)
+        }
+    }
+
     /// The item for `name`, or nil when there is none.
     private func item(_ name: String) throws -> AnyObject? {
-        do {
-            return try store.find(service: service, account: name)
-        } catch let f as KeychainCallFailed {
-            throw Self.accessError("find", name, f)
-        }
+        try mapped("find", name) { try store.find(service: service, account: name) }
     }
 
     public func get(_ name: String) throws -> Data {
@@ -290,11 +296,12 @@ public final class KeychainVault: @unchecked Sendable {
         try checkAccess(of: item, name)
         // Read the very item whose access list was checked (a fresh query
         // could match an item swapped in since).
-        do {
-            return try store.content(of: item)
-        } catch let f as KeychainCallFailed {
-            if f.status == errSecItemNotFound { throw PlatformError.notFound }
-            throw Self.accessError("get", name, f)
+        return try mapped("get", name) {
+            do {
+                return try store.content(of: item)
+            } catch let f as KeychainCallFailed where f.status == errSecItemNotFound {
+                throw PlatformError.notFound
+            }
         }
     }
 
@@ -307,18 +314,10 @@ public final class KeychainVault: @unchecked Sendable {
             // foreign-shaped item is refused and left where it is, never
             // deleted and re-added behind the user's back.
             try checkAccess(of: item, name)
-            do {
-                try store.replaceContent(of: item, with: value)
-            } catch let f as KeychainCallFailed {
-                throw Self.accessError("update", name, f)
-            }
+            try mapped("update", name) { try store.replaceContent(of: item, with: value) }
             return
         }
-        do {
-            try store.add(service: service, account: name, label: "nazar: \(name)", value: value)
-        } catch let f as KeychainCallFailed {
-            throw Self.accessError("add", name, f)
-        }
+        try mapped("add", name) { try store.add(service: service, account: name, label: "nazar: \(name)", value: value) }
     }
 
     public func delete(_ name: String) throws {
@@ -465,13 +464,8 @@ public final class KeychainVault: @unchecked Sendable {
     /// Internal so tests can check hostile shapes without ever reading an item.
     /// Reads only the access list (no authorization needed); never changes it.
     func checkAccess(of item: AnyObject, _ name: String) throws {
-        let entries: [Entry]
-        do {
-            entries = try store.accessList(of: item)
-        } catch let f as KeychainCallFailed {
-            // On a locked keychain this is the first call to fail (-25293, seen on macOS 27).
-            throw Self.accessError("access list", name, f)
-        }
+        // On a locked keychain this is the first call to fail (-25293, seen on macOS 27).
+        let entries = try mapped("access list", name) { try store.accessList(of: item) }
         if let why = Self.refusal(of: entries, trusted: trustedIDs) {
             throw PlatformError.failed("vault \(name): \(why)")
         }
