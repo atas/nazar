@@ -11,19 +11,11 @@ import Testing
 // random dev.nazar.test.* names, never the system's com.apple.screenIsLocked.
 
 /// Counts calls and lets a test wait for them.
-final class Counter: @unchecked Sendable {
-    private let lock = NSLock()
-    private var n = 0
-    func hit() { lock.lock(); n += 1; lock.unlock() }
-    var count: Int { lock.lock(); defer { lock.unlock() }; return n }
-    func wait(for want: Int, timeout: TimeInterval = 5) -> Bool {
-        let end = Date().addingTimeInterval(timeout)
-        while Date() < end {
-            if count >= want { return true }
-            RunLoop.current.run(until: Date().addingTimeInterval(0.01))
-        }
-        return count >= want
-    }
+final class Counter: Sendable {
+    private let n = Box(0)
+    func hit() { n.mutate { $0 += 1 } }
+    var count: Int { n.value }
+    func wait(for want: Int, timeout: TimeInterval = 5) -> Bool { n.wait(for: want, timeout: timeout) }
 }
 
 @Suite(.serialized) struct ExitWatcherTests {

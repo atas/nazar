@@ -921,10 +921,9 @@ final class PanelRecorder {
         let c = ScriptedConfirmer()
         for i in 0..<100 { c.push(i % 2 == 0) }
         let yes = Box(0)
-        let lock = NSLock()
         DispatchQueue.concurrentPerform(iterations: 200) { i in
             let a = (try? c.confirm(PromptSpec(title: "p\(i)"))) ?? false
-            if a { lock.lock(); yes.value += 1; lock.unlock() }
+            if a { yes.mutate { $0 += 1 } }
         }
         #expect(yes.value == 50)
         #expect(c.prompts.count == 200)
@@ -952,9 +951,4 @@ enum AXWalk {
         }
         return out
     }
-}
-
-final class Box<T>: @unchecked Sendable {
-    var value: T
-    init(_ v: T) { value = v }
 }

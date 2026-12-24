@@ -77,10 +77,9 @@ func call(_ d: Data, _ body: (UnsafePointer<UInt8>?, Int) -> Int32) -> Int32 {
         let audit = MemoryAudit()
         let exits = Counter()
         let locks = Counter()
-        var exitTokens: [UInt64] = []
-        var lockTokens: [UInt64] = []
-        var execRecords: [(UInt64, Data)] = []
-        let lock = NSLock()
+        let exitTokens = Box<[UInt64]>([])
+        let lockTokens = Box<[UInt64]>([])
+        let execRecords = Box<[(UInt64, Data)]>([])
         /// Never the system's com.apple.screenIsLocked.
         let lockName = "dev.nazar.test.bridge.screenlock.\(UUID().uuidString)"
         let cb: NazarCallbacks
@@ -93,12 +92,12 @@ func call(_ d: Data, _ body: (UnsafePointer<UInt8>?, Int) -> Int32) -> Int32 {
             var me: Env?
             var execFired: (@Sendable (UInt64, Data) -> Void)?
             if parts.execs != nil {
-                execFired = { (t: UInt64, d: Data) in me?.lock.lock(); me?.execRecords.append((t, d)); me?.lock.unlock() }
+                execFired = { (t: UInt64, d: Data) in me?.execRecords.mutate { $0.append((t, d)) } }
             }
             let p = NazarBridge.install(NazarBridge.Runtime(platform: platform, vault: parts.vault ?? vault,
                                                            audit: parts.audit ?? audit, ledger: ledger,
-                                                           exitFired: { t in me?.lock.lock(); me?.exitTokens.append(t); me?.lock.unlock(); me?.exits.hit() },
-                                                           screenLocked: { t in me?.lock.lock(); me?.lockTokens.append(t); me?.lock.unlock(); me?.locks.hit() },
+                                                           exitFired: { t in me?.exitTokens.mutate { $0.append(t) }; me?.exits.hit() },
+                                                           screenLocked: { t in me?.lockTokens.mutate { $0.append(t) }; me?.locks.hit() },
                                                            execFired: execFired))
             cb = p.pointee
             me = self
@@ -108,7 +107,7 @@ func call(_ d: Data, _ body: (UnsafePointer<UInt8>?, Int) -> Int32) -> Int32 {
         func waitExec(token: UInt64) -> Data? {
             var found: Data?
             waitUntil {
-                found = lock.withLock { execRecords.first { $0.0 == token }?.1 }
+                found = execRecords.value.first { $0.0 == token }?.1
                 return found != nil
             }
             return found
@@ -278,9 +277,7 @@ func call(_ d: Data, _ body: (UnsafePointer<UInt8>?, Int) -> Int32) -> Int32 {
         e.cb.watch_exit(-5, 1, 78) // not a process: fires promptly
         s.kill()
         #expect(e.exits.wait(for: 2))
-        e.lock.lock()
-        #expect(Set(e.exitTokens) == [77, 78])
-        e.lock.unlock()
+        #expect(Set(e.exitTokens.value) == [77, 78])
         #expect(e.ledger.liveCount == 0)
     }
 
@@ -870,15 +867,11 @@ func call(_ d: Data, _ body: (UnsafePointer<UInt8>?, Int) -> Int32) -> Int32 {
         e.cb.watch_exit(.max, 1, 4)
         e.cb.watch_exit(.min, 1, 5)
         #expect(e.exits.wait(for: 4))
-        e.lock.lock()
-        #expect(Set(e.exitTokens) == [2, 3, 4, 5]) // the live one has not fired
-        e.lock.unlock()
+        #expect(Set(e.exitTokens.value) == [2, 3, 4, 5]) // the live one has not fired
         s.kill()
         #expect(e.exits.wait(for: 5))
         RunLoop.current.run(until: Date().addingTimeInterval(0.3))
-        e.lock.lock()
-        #expect(e.exitTokens.sorted() == [1, 2, 3, 4, 5])
-        e.lock.unlock()
+        #expect(e.exitTokens.value.sorted() == [1, 2, 3, 4, 5])
     }
 
     @Test func screenLocksFireEveryRegisteredToken() {
@@ -891,9 +884,7 @@ func call(_ d: Data, _ body: (UnsafePointer<UInt8>?, Int) -> Int32) -> Int32 {
                                                                         userInfo: nil, deliverImmediately: true)
         }
         #expect(e.locks.wait(for: 4))
-        e.lock.lock()
-        #expect(e.lockTokens.sorted() == [11, 11, 12, 12])
-        e.lock.unlock()
+        #expect(e.lockTokens.value.sorted() == [11, 11, 12, 12])
     }
 
     @Test func warningsDecodeEveryFieldAndIgnoreBadInput() {

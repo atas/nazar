@@ -70,16 +70,12 @@ final class ExecChild {
 }
 
 /// What fired reported.
-final class Execs: @unchecked Sendable {
-    private let lock = NSLock()
-    private var got: [ProcessRecord] = []
-    var fired: ExecWatcher.Fired { { rec in self.lock.lock(); self.got.append(rec); self.lock.unlock() } }
-    var all: [ProcessRecord] { lock.lock(); defer { lock.unlock() }; return got }
+final class Execs: Sendable {
+    private let got = Box<[ProcessRecord]>([])
+    var fired: ExecWatcher.Fired { { rec in self.got.mutate { $0.append(rec) } } }
+    var all: [ProcessRecord] { got.value }
     /// Waits until at least n events came, then returns them all.
-    func wait(for n: Int, timeout: TimeInterval = 5) -> [ProcessRecord] {
-        waitUntil(timeout: timeout) { all.count >= n }
-        return all
-    }
+    func wait(for n: Int, timeout: TimeInterval = 5) -> [ProcessRecord] { got.wait(for: n, timeout: timeout) }
 }
 
 @Suite struct ProcArgsEnvironmentTests {

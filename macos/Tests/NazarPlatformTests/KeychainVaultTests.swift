@@ -434,15 +434,6 @@ struct EmptyHome {
     func destroy() { try? FileManager.default.removeItem(at: base) }
 }
 
-/// Values collected from concurrent work (the shared `Box` is in DialogGateTests).
-final class VaultTestErrors: @unchecked Sendable {
-    private let lock = NSLock()
-    private var v: [String]
-    init(_ v: [String]) { self.v = v }
-    var value: [String] { lock.lock(); defer { lock.unlock() }; return v }
-    func mutate(_ f: (inout [String]) -> Void) { lock.lock(); defer { lock.unlock() }; f(&v) }
-}
-
 // MARK: - Real keychain: the vault's own items only
 
 @Suite(.serialized, .timeLimit(.minutes(1))) struct KeychainVaultTests {
@@ -716,7 +707,7 @@ final class VaultTestErrors: @unchecked Sendable {
     // parallel could prompt).
     @Test func vaultTurnsKeychainDialogsOff() throws {
         try requireKeychainDialogsOff()
-        let calls = VaultTestErrors([])
+        let calls = Box<[String]>([])
         let real = KeychainVault.setUserInteractionAllowed
         try withDialogSwitch({ allowed in calls.mutate { $0.append("\(allowed)") }; return real(false) }) {
             let tk = try TemporaryKeychain()
@@ -740,7 +731,7 @@ final class VaultTestErrors: @unchecked Sendable {
             calls.mutate { $0.removeAll() }
             let eh = try EmptyHome()
             defer { eh.destroy() }
-            let opened = VaultTestErrors([])
+            let opened = Box<[String]>([])
             let lv = try KeychainVault.login(service: "dev.nazar.test.login.\(UUID().uuidString)", home: eh.home.path,
                                              defaultKeychainPath: eh.loginPath) { path in
                 #expect(calls.value == ["false"], "login() opened the keychain before turning dialogs off")
@@ -770,7 +761,7 @@ final class VaultTestErrors: @unchecked Sendable {
             #expect(throws: expected) { try fakeVault() }
             let eh = try EmptyHome()
             defer { eh.destroy() }
-            let opened = VaultTestErrors([])
+            let opened = Box<[String]>([])
             #expect(throws: expected) {
                 try KeychainVault.login(service: "dev.nazar.test.off", home: eh.home.path, defaultKeychainPath: eh.loginPath) { path in
                     opened.mutate { $0.append(path) }
@@ -802,7 +793,7 @@ final class VaultTestErrors: @unchecked Sendable {
 
         let store = try TemporaryKeychain()
         defer { store.destroy() }
-        let opened = VaultTestErrors([])
+        let opened = Box<[String]>([])
         func open(_ path: String) -> SecKeychain {
             opened.mutate { $0.append(path) }
             return store.keychain
@@ -867,7 +858,7 @@ final class VaultTestErrors: @unchecked Sendable {
     @Test func concurrentPutsLeaveOneItem() throws {
         let (v, tk) = try vault()
         defer { tk.destroy() }
-        let errors = VaultTestErrors([])
+        let errors = Box<[String]>([])
         let values = (0..<16).map { Data("v\($0)".utf8) }
         DispatchQueue.concurrentPerform(iterations: values.count) { i in
             do { try v.put("config/prompts", values[i]) } catch { errors.mutate { $0.append("\(error)") } }

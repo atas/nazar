@@ -258,11 +258,11 @@ func pinned(_ url: URL) throws -> CLIRequirement {
                 guard (try? FileManager.default.copyItem(at: src, to: staged)) != nil else { return false }
                 return rename(staged.path, cli.path) == 0
             }
-            let seen = CheckBox()
+            let seen = Box<[RunningCheck]>([])
             let runner = ProcessCLIRunner(cli: cli, requirement: req, checkRunning: { pid, r in
                 let back = swap(in: genuine)
                 let fileNow = CodeSignature.checkFile(cli, r)
-                seen.record(pid: pid, requirement: r, ranBeforeAnswer: !back || fileNow != nil)
+                seen.mutate { $0.append(RunningCheck(pid: pid, requirement: r, ranBeforeAnswer: !back || fileNow != nil)) }
                 return CodeSignature.checkRunning(pid: pid, r)
             })
             #expect(swap(in: genuine) && CLILocator.check(cli.path, req).why == nil, "checked and offered")
@@ -275,7 +275,7 @@ func pinned(_ url: URL) throws -> CLIRequirement {
             #expect(got.lines.isEmpty && got.exit == ProcessCLIRunner.refusedSignature, "exit \(got.exit)")
             #expect(!FileManager.default.fileExists(atPath: marker.path), "the swapped-in program ran (stream)")
             // Each check really saw the genuine file back at the path.
-            let calls = seen.calls
+            let calls = seen.value
             #expect(calls.count == 2 && calls.allSatisfy { !$0.ranBeforeAnswer }, "\(calls)")
         }
     }
@@ -290,10 +290,10 @@ func pinned(_ url: URL) throws -> CLIRequirement {
         try await withSignedCLI(of: "/usr/bin/touch") { dir, cli in
             let req = try pinned(cli)
             let marker = dir.appendingPathComponent("ran")
-            let seen = CheckBox()
+            let seen = Box<[RunningCheck]>([])
             let runner = ProcessCLIRunner(cli: cli, requirement: req, checkRunning: { pid, r in
                 usleep(300_000)
-                seen.record(pid: pid, requirement: r, ranBeforeAnswer: FileManager.default.fileExists(atPath: marker.path))
+                seen.mutate { $0.append(RunningCheck(pid: pid, requirement: r, ranBeforeAnswer: FileManager.default.fileExists(atPath: marker.path))) }
                 return "held for the test, then refused"
             })
             let r = await runner.run([marker.path])
@@ -302,7 +302,7 @@ func pinned(_ url: URL) throws -> CLIRequirement {
             let got = await runner.collect([marker.path])
             #expect(got.lines.isEmpty && got.exit == ProcessCLIRunner.refusedSignature)
             #expect(!FileManager.default.fileExists(atPath: marker.path), "the CLI ran while it was being checked (stream)")
-            let calls = seen.calls
+            let calls = seen.value
             #expect(calls.count == 2 && calls.allSatisfy { $0.pid > 0 && $0.requirement == req && !$0.ranBeforeAnswer }, "\(calls)")
             #expect(Set(calls.map(\.pid)).count == 2, "each run checks its own child")
         }
@@ -651,17 +651,9 @@ func pinned(_ url: URL) throws -> CLIRequirement {
 }
 
 /// What the replaced running-process check saw, from the runner's threads.
-final class CheckBox: @unchecked Sendable {
-    struct Call: CustomStringConvertible {
-        let pid: pid_t
-        let requirement: CLIRequirement
-        let ranBeforeAnswer: Bool
-        var description: String { "pid \(pid), ran before the answer: \(ranBeforeAnswer)" }
-    }
-    private let lock = NSLock()
-    private var all: [Call] = []
-    func record(pid: pid_t, requirement: CLIRequirement, ranBeforeAnswer: Bool) {
-        lock.withLock { all.append(Call(pid: pid, requirement: requirement, ranBeforeAnswer: ranBeforeAnswer)) }
-    }
-    var calls: [Call] { lock.withLock { all } }
+struct RunningCheck: CustomStringConvertible {
+    let pid: pid_t
+    let requirement: CLIRequirement
+    let ranBeforeAnswer: Bool
+    var description: String { "pid \(pid), ran before the answer: \(ranBeforeAnswer)" }
 }

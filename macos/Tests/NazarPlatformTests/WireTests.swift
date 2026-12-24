@@ -385,13 +385,8 @@ import Testing
         #expect(l.allocations == 2_000 && l.frees == 2_000 && l.badFrees == 0 && l.liveCount == 0)
 
         // Concurrent double frees: exactly one free per buffer wins.
-        let held = LedgerBox((0..<300).map { _ in l.allocate(Data([7])).0 })
+        let held = Box((0..<300).map { _ in l.allocate(Data([7])).0 })
         DispatchQueue.concurrentPerform(iterations: 600) { i in l.free(held.value[i % 300]) }
         #expect(l.allocations == 2_300 && l.frees == 2_300 && l.badFrees == 300 && l.liveCount == 0)
     }
-}
-
-private final class LedgerBox<T>: @unchecked Sendable {
-    let value: T
-    init(_ v: T) { value = v }
 }

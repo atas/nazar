@@ -59,3 +59,41 @@ public func tool(_ path: String, _ args: [String]) throws -> String {
 public func adHocSign(_ path: String, identifier: String) throws {
     try tool("/usr/bin/codesign", ["--force", "--sign", "-", "--identifier", identifier, path])
 }
+
+/// A value shared with other threads, read and changed under one lock:
+/// what a test's callbacks collect.
+public final class Box<T>: @unchecked Sendable {
+    private let lock = NSLock()
+    private var v: T
+    public init(_ v: T) { self.v = v }
+
+    public var value: T {
+        get { lock.withLock { v } }
+        set { lock.withLock { v = newValue } }
+    }
+
+    /// Changes the value in one step (a read and a write of `value` are two).
+    @discardableResult
+    public func mutate<R>(_ f: (inout T) -> R) -> R { lock.withLock { f(&v) } }
+}
+
+extension Box where T == Int {
+    /// Waits until the count is at least want, running this thread's run
+    /// loop meanwhile (what is counted may be delivered on it); whether it is.
+    public func wait(for want: Int, timeout: TimeInterval = 5) -> Bool {
+        let end = Date().addingTimeInterval(timeout)
+        while Date() < end {
+            if value >= want { return true }
+            RunLoop.current.run(until: Date().addingTimeInterval(0.01))
+        }
+        return value >= want
+    }
+}
+
+extension Box where T: Collection {
+    /// Waits until at least n elements came, then returns them all.
+    public func wait(for n: Int, timeout: TimeInterval = 5) -> T {
+        waitUntil(timeout: timeout) { value.count >= n }
+        return value
+    }
+}

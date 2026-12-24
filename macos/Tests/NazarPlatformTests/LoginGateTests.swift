@@ -163,13 +163,11 @@ fileprivate final class RecordingEvaluator: LoginEvaluator, @unchecked Sendable 
         ev.delay = 0.02
         let store = ApprovalStore()
         let g = LoginGate(evaluator: ev, approvals: store)
-        let lock = NSLock()
-        var refs: [UInt64] = []
+        let issued = Box<[UInt64]>([])
         DispatchQueue.concurrentPerform(iterations: 8) { _ in
-            if let r = try? g.authenticate(policy: 1, prompt: prompt) {
-                lock.lock(); refs.append(r); lock.unlock()
-            }
+            if let r = try? g.authenticate(policy: 1, prompt: prompt) { issued.mutate { $0.append(r) } }
         }
+        let refs = issued.value
         #expect(refs.count == 8 && Set(refs).count == 8 && !refs.contains(0))
         #expect(ev.maxConcurrent == 1)
         #expect(store.liveCount == 8)
@@ -180,14 +178,13 @@ fileprivate final class RecordingEvaluator: LoginEvaluator, @unchecked Sendable 
         ev.delay = 0.01
         let store = ApprovalStore()
         let g = LoginGate(evaluator: ev, approvals: store)
-        let lock = NSLock()
-        var denied = 0
+        let denied = Box(0)
         DispatchQueue.concurrentPerform(iterations: 6) { _ in
             do { _ = try g.authenticate(policy: 1, prompt: prompt) } catch PlatformError.denied {
-                lock.lock(); denied += 1; lock.unlock()
+                denied.mutate { $0 += 1 }
             } catch {}
         }
-        #expect(denied == 6)
+        #expect(denied.value == 6)
         #expect(ev.maxConcurrent == 1)
         #expect(store.liveCount == 0)
     }

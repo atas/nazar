@@ -455,14 +455,13 @@ final class BadPublicKeyBackend: EnclaveBackend, @unchecked Sendable {
     @Test func concurrentIssueAndReleaseHandOutUniqueRefs() {
         let a = ApprovalStore()
         let n = 2000
-        let lock = NSLock()
-        var refs: [UInt64] = []
-        var ctxs: [ScriptedAuthContext] = []
+        let issued = Box<[(ref: UInt64, ctx: ScriptedAuthContext)]>([])
         DispatchQueue.concurrentPerform(iterations: n) { _ in
             let c = ScriptedAuthContext()
             guard let r = a.issue(c) else { return }
-            lock.lock(); refs.append(r); ctxs.append(c); lock.unlock()
+            issued.mutate { $0.append((r, c)) }
         }
+        let refs = issued.value.map(\.ref), ctxs = issued.value.map(\.ctx)
         #expect(refs.count == n && Set(refs).count == n && !refs.contains(0))
         #expect(a.liveCount == n)
         DispatchQueue.concurrentPerform(iterations: n) { i in a.release(refs[i]) }

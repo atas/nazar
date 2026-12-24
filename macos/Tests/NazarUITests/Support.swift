@@ -256,12 +256,11 @@ func withSignedCLI(of system: String, _ body: (_ dir: URL, _ cli: URL) async thr
 
 /// What a stream printed and how it ended.
 final class LinesBox: @unchecked Sendable {
-    private let lock = NSLock()
-    private var _lines: [String] = []
+    private let all = Box<[String]>([])
     var exit: Int32 = -1
     var stream: CLIStream?
-    func add(_ s: String) { lock.withLock { _lines.append(s) } }
-    var lines: [String] { lock.withLock { _lines } }
+    func add(_ s: String) { all.mutate { $0.append(s) } }
+    var lines: [String] { all.value }
 }
 
 extension CLIRunner {
