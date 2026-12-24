@@ -60,18 +60,19 @@ type gateSource struct {
 	pol  config.Policy
 }
 
+// gateSources lists the policies that can apply to key name under c
+// (config.EntryPolicy): its rules, then its own gate or, without one,
+// defaults.fallback.
 func gateSources(c *config.Config, name string) []gateSource {
+	p := c.EntryPolicy(config.KeyEntry(name))
 	var srcs []gateSource
-	key := c.SSHAgent.Keys[name]
-	if key != nil {
-		for _, r := range key.Rules {
-			srcs = append(srcs, gateSource{fmt.Sprintf("rule %d (gate %s)", r.Index, r.Policy.Gate), r.Policy})
-		}
-		if key.Own != nil {
-			return append(srcs, gateSource{fmt.Sprintf("its own gate (%s)", key.Own.Gate), *key.Own})
-		}
+	for _, r := range p.Rules {
+		srcs = append(srcs, gateSource{fmt.Sprintf("rule %d (gate %s)", r.Index, r.Policy.Gate), r.Policy})
 	}
-	return append(srcs, gateSource{fmt.Sprintf("defaults.fallback (gate %s)", c.Defaults.Fallback.Gate), c.Defaults.Fallback})
+	if p.Own != nil {
+		return append(srcs, gateSource{fmt.Sprintf("its own gate (%s)", p.Own.Gate), *p.Own})
+	}
+	return append(srcs, gateSource{fmt.Sprintf("defaults.fallback (gate %s)", p.Fallback.Gate), p.Fallback})
 }
 
 // presenceAdvice is the advice for key name created with auth under c, or
