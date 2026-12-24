@@ -234,16 +234,9 @@ func (d *Daemon) secretAdd(args map[string]string, peer *caller.Chain, out contr
 	defer cl.close() // any return before cl.end(true) is an approval that applied nothing
 	d.reloadMu.Lock()
 	defer d.reloadMu.Unlock()
-	switch same, err := d.unchangedSince(data); {
-	case err != nil:
-		d.logOp(target, audit.Error, "add secret: approved, but config.yaml could not be re-read after the prompt; nothing added: "+err.Error(), peer)
+	if err := d.recheckApproved(cl, data, "add secret", "added", target, "run `nazar secret add` again", reason, peer); err != nil {
 		return err
-	case !same:
-		cl.end(false)
-		d.logOp(target, audit.Error, "add secret: approved, but config.yaml changed while the prompt was open; nothing added", peer)
-		return control.NewProblem(control.CodeStaged, "config.yaml changed while the prompt was open; run `nazar secret add` again")
 	}
-	d.logOp(target, audit.Approved, "add secret: "+reason, peer)
 	// Approvals remembered for this name (a secret removed before, or a
 	// request for a name nothing was stored under) never cover the new
 	// value: they go before it exists.
@@ -254,12 +247,7 @@ func (d *Daemon) secretAdd(args map[string]string, peer *caller.Chain, out contr
 		return err
 	}
 	if p != nil {
-		switch written, err := d.commitConfig(p.data, p.pending); {
-		case err != nil && !written:
-			d.logOp(target, audit.Error, "add secret: approved and stored, but config.yaml could not be updated: "+err.Error(), peer)
-			return fmt.Errorf("secret stored, but config.yaml could not be updated (the secret stays blocked until configured): %w", err)
-		case err != nil:
-			d.logOp(target, audit.Error, "add secret: approved and stored, but the new config.yaml could not be applied: "+err.Error(), peer)
+		if err := d.commitCreated(*p, "add secret", "stored", "secret", "stored", target, peer); err != nil {
 			return err
 		}
 	}

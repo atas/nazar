@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"bytes"
+	"fmt"
 
 	"github.com/atas/nazar/core/audit"
 	"github.com/atas/nazar/core/caller"
@@ -107,6 +108,44 @@ func (d *Daemon) unchangedSince(data []byte) (bool, error) {
 		return false, err
 	}
 	return bytes.Equal(again, data), nil
+}
+
+// recheckApproved is what follows the approved prompt of a command that
+// creates something (ssh-key create, secret add, ca create), called with
+// reloadMu held: config.yaml must still be data, the bytes the approved
+// edit was made from, and only then is the approval audited. A file that
+// can't be read again, or that changed, is audited as an error saying
+// nothing was verb ("created"); the changed one is exit 4, ending in again,
+// the command to run again. The approval of an edit to a file that is gone
+// applied nothing, so for the throttle it is not an approval.
+func (d *Daemon) recheckApproved(cl *loginClaim, data []byte, op, verb, target, again, reason string, peer *caller.Chain) error {
+	switch same, err := d.unchangedSince(data); {
+	case err != nil:
+		d.logOp(target, audit.Error, op+": approved, but config.yaml could not be re-read after the prompt; nothing "+verb+": "+err.Error(), peer)
+		return err
+	case !same:
+		cl.end(false)
+		d.logOp(target, audit.Error, op+": approved, but config.yaml changed while the prompt was open; nothing "+verb, peer)
+		return control.NewProblem(control.CodeStaged, "config.yaml changed while the prompt was open; %s", again)
+	}
+	d.logOp(target, audit.Approved, op+": "+reason, peer)
+	return nil
+}
+
+// commitCreated is commitConfig for the entry of a noun ("key") that was
+// just made (past: "created"), with both failures audited: did is what the
+// audit line says was done ("key created"). The item stays, blocked, when
+// the file could not be written.
+func (d *Daemon) commitCreated(p configPreview, op, did, noun, past, target string, peer *caller.Chain) error {
+	switch written, err := d.commitConfig(p.data, p.pending); {
+	case err != nil && !written:
+		d.logOp(target, audit.Error, op+": approved and "+did+", but config.yaml could not be updated: "+err.Error(), peer)
+		return fmt.Errorf("%s %s, but config.yaml could not be updated (the %s stays blocked until configured): %w", noun, past, noun, err)
+	case err != nil:
+		d.logOp(target, audit.Error, op+": approved and "+did+", but the new config.yaml could not be applied: "+err.Error(), peer)
+		return err
+	}
+	return nil
 }
 
 // commitConfig writes newData to config.yaml and puts it in force as the

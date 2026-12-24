@@ -326,29 +326,15 @@ func (d *Daemon) sshKeyCreate(args map[string]string, peer *caller.Chain, out co
 	// again. The file must also still be what the user approved an edit of.
 	d.reloadMu.Lock()
 	defer d.reloadMu.Unlock()
-	switch same, err := d.unchangedSince(data); {
-	case err != nil:
-		d.logOp(target, audit.Error, "create key: approved, but config.yaml could not be re-read after the prompt; nothing created: "+err.Error(), peer)
+	if err := d.recheckApproved(cl, data, "create key", "created", target, "run `nazar ssh-key create` again", reason, peer); err != nil {
 		return err
-	case !same:
-		// The approval was of an edit to a file that is gone: it applied
-		// nothing, so for the throttle it is not an approval.
-		cl.end(false)
-		d.logOp(target, audit.Error, "create key: approved, but config.yaml changed while the prompt was open; nothing created", peer)
-		return control.NewProblem(control.CodeStaged, "config.yaml changed while the prompt was open; run `nazar ssh-key create` again")
 	}
-	d.logOp(target, audit.Approved, "create key: "+reason, peer)
 	info, err := d.keys.Create(name, n.auth, n.access)
 	if err != nil {
 		d.logOp(target, audit.Error, "create key: approved, but the key could not be created: "+err.Error(), peer)
 		return err
 	}
-	switch written, err := d.commitConfig(n.data, n.pending); {
-	case err != nil && !written:
-		d.logOp(target, audit.Error, "create key: approved and key created, but config.yaml could not be updated: "+err.Error(), peer)
-		return fmt.Errorf("key created, but config.yaml could not be updated (the key stays blocked until configured): %w", err)
-	case err != nil:
-		d.logOp(target, audit.Error, "create key: approved and key created, but the new config.yaml could not be applied: "+err.Error(), peer)
+	if err := d.commitCreated(n.configPreview, "create key", "key created", "key", "created", target, peer); err != nil {
 		return err
 	}
 	cl.end(true)

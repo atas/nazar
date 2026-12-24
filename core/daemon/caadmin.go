@@ -220,16 +220,9 @@ func (d *Daemon) createCA(k *caKind, s caSetup, peer *caller.Chain, out control.
 	defer cl.close() // any return before cl.end(true) is an approval that applied nothing
 	d.reloadMu.Lock()
 	defer d.reloadMu.Unlock()
-	switch same, err := d.unchangedSince(data); {
-	case err != nil:
-		d.logOp(target, audit.Error, op+": approved, but config.yaml could not be re-read after the prompt; nothing made: "+err.Error(), peer)
+	if err := d.recheckApproved(cl, data, op, "made", target, "nothing was made; run `nazar "+k.cli+" ca create` again", reason, peer); err != nil {
 		return err
-	case !same:
-		cl.end(false)
-		d.logOp(target, audit.Error, op+": approved, but config.yaml changed while the prompt was open; nothing made", peer)
-		return control.NewProblem(control.CodeStaged, "config.yaml changed while the prompt was open; nothing was made; run `nazar %s ca create` again", k.cli)
 	}
-	d.logOp(target, audit.Approved, op+": "+reason, peer)
 	d.cache.RevokeTarget(target, k.called+" set up")
 	if err := d.makeCA(k, s, configPreview{data: newData, pending: pv}, data, peer); err != nil {
 		return err
