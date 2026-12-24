@@ -111,7 +111,7 @@ func (d *Daemon) k8sCACreate(args map[string]string, peer *caller.Chain, out con
 			}
 			return lines
 		},
-		reply: func() any { return d.k8sSetupObj(name) },
+		reply: func() any { return d.k8sObj(name, d.stager.Active(), true) },
 	}, peer, out)
 }
 
@@ -129,22 +129,13 @@ func colonHex(h string) string {
 	return b.String()
 }
 
-// k8sSetupObj is ca create's reply: the context, its CA with the
-// certificate (the CLI prints the cluster steps with it).
-func (d *Daemon) k8sSetupObj(name string) control.K8sContext {
-	o := d.k8sObj(name, d.stager.Active())
-	if pem := d.certPEM(k8sKind, name); pem != "" && o.CA != nil {
-		o.CA.CertPEM = pem
-	}
-	return o
-}
-
 // k8sObj describes context name as c configures it and its CA as stored,
 // with its state and the remedy for it. Its policy and warnings are the
 // config the window shows and edits (the staged change when there is one),
 // as for a key or a secret; a context with no entry there has no
-// policy: it is refused to every caller.
-func (d *Daemon) k8sObj(name string, c *config.Config) control.K8sContext {
+// policy: it is refused to every caller. setup is ca create's reply, whose
+// CA carries the certificate (caStatus.reply).
+func (d *Daemon) k8sObj(name string, c *config.Config, setup bool) control.K8sContext {
 	o := control.K8sContext{TypeMeta: control.Meta(control.KindK8sContext), Name: name, Rules: []string{}, Warnings: []string{}}
 	if shown, staged := d.shownConfig(); shown.K8s[name] != nil {
 		pol := entryRules(config.K8sEntry(name), shown, staged)
@@ -157,7 +148,7 @@ func (d *Daemon) k8sObj(name string, c *config.Config) control.K8sContext {
 		o.Rules = ruleLines(c, config.K8sEntry(name))
 	}
 	st := d.caStatus(k8sKind, name, o.Configured)
-	o.CA, o.State, o.CABroken, o.UnusableReason, o.Remedy = st.ca, st.state, st.broken, st.reason, st.remedy
+	o.CA, o.State, o.CABroken, o.UnusableReason, o.Remedy = st.reply(setup), st.state, st.broken, st.reason, st.remedy
 	return o
 }
 
@@ -170,7 +161,7 @@ func (d *Daemon) k8sList(out control.Emitter) error {
 	}
 	res := control.K8sContextList{TypeMeta: control.Meta(control.KindK8sContextList), Items: []control.K8sContext{}}
 	for _, n := range names {
-		res.Items = append(res.Items, d.k8sObj(n, c))
+		res.Items = append(res.Items, d.k8sObj(n, c, false))
 	}
 	return out.Emit(res)
 }
@@ -189,5 +180,5 @@ func (d *Daemon) k8sForget(args map[string]string, peer *caller.Chain, out contr
 	if kc != "" {
 		last = "Then the CLI removes nazar's entries for " + name + " from " + display.Quote(kc) + "; nothing else there is changed."
 	}
-	return d.forgetCA(k8sKind, name, last, func() any { return d.k8sObj(name, d.stager.Active()) }, peer, out)
+	return d.forgetCA(k8sKind, name, last, func() any { return d.k8sObj(name, d.stager.Active(), false) }, peer, out)
 }

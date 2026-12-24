@@ -55,17 +55,8 @@ func (d *Daemon) awsCACreate(args map[string]string, peer *caller.Chain, out con
 			lines = append(lines, "not connected yet: you add the trust anchor, profile and role ARNs once AWS trusts the CA")
 			return append(lines, diff...)
 		},
-		reply: func() any { return d.awsSetupObj(name) },
+		reply: func() any { return d.awsObj(name, d.stager.Active(), true) },
 	}, peer, out)
-}
-
-// awsSetupObj is ca create's reply: the entry, its CA with the certificate.
-func (d *Daemon) awsSetupObj(name string) control.AWSEntry {
-	o := d.awsObj(name, d.stager.Active())
-	if pem := d.certPEM(awsKind, name); pem != "" && o.CA != nil {
-		o.CA.CertPEM = pem
-	}
-	return o
 }
 
 // awsCAShow returns a CA with its certificate, read from the Vault record.
@@ -78,7 +69,7 @@ func (d *Daemon) awsCAShow(name string, out control.Emitter) error {
 
 // awsObj describes entry name as c configures it and its CA as stored,
 // with its state and the remedy for it (as k8sObj).
-func (d *Daemon) awsObj(name string, c *config.Config) control.AWSEntry {
+func (d *Daemon) awsObj(name string, c *config.Config, setup bool) control.AWSEntry {
 	o := control.AWSEntry{TypeMeta: control.Meta(control.KindAWSEntry), Name: name, Rules: []string{}, Warnings: []string{}}
 	if shown, staged := d.shownConfig(); shown.AWS[name] != nil {
 		pol := entryRules(config.AWSRef(name), shown, staged)
@@ -96,7 +87,7 @@ func (d *Daemon) awsObj(name string, c *config.Config) control.AWSEntry {
 		// Configured and a CA, no ARNs yet.
 		st.state, st.remedy = control.AWSStateNotConnected, config.NotConnected(name)
 	}
-	o.CA, o.State, o.CABroken, o.UnusableReason, o.Remedy = st.ca, st.state, st.broken, st.reason, st.remedy
+	o.CA, o.State, o.CABroken, o.UnusableReason, o.Remedy = st.reply(setup), st.state, st.broken, st.reason, st.remedy
 	return o
 }
 
@@ -109,7 +100,7 @@ func (d *Daemon) awsList(out control.Emitter) error {
 	}
 	res := control.AWSEntryList{TypeMeta: control.Meta(control.KindAWSEntryList), Items: []control.AWSEntry{}}
 	for _, n := range names {
-		res.Items = append(res.Items, d.awsObj(n, c))
+		res.Items = append(res.Items, d.awsObj(n, c, false))
 	}
 	return out.Emit(res)
 }
@@ -123,5 +114,5 @@ func (d *Daemon) awsForget(args map[string]string, peer *caller.Chain, out contr
 		return control.NewProblem(control.CodeUsage, "invalid aws entry name %s", display.Quote(name))
 	}
 	return d.forgetCA(awsKind, name, "~/.aws/config is not touched; AWS keeps the trust anchor until you disable or delete it.",
-		func() any { return d.awsObj(name, d.stager.Active()) }, peer, out)
+		func() any { return d.awsObj(name, d.stager.Active(), false) }, peer, out)
 }

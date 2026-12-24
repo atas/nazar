@@ -326,9 +326,11 @@ func (d *Daemon) showCA(k *caKind, name string, out control.Emitter) error {
 }
 
 // caStatus is an entry's CA as stored, for a listing: the CA when it
-// reads, the state of the entry, and what fixes a state that is not ok.
+// reads (and its certificate), the state of the entry, and what fixes a
+// state that is not ok.
 type caStatus struct {
 	ca     *control.K8sCA
+	pem    string
 	state  string
 	broken bool
 	reason string
@@ -342,10 +344,10 @@ func (d *Daemon) caStatus(k *caKind, name string, configured bool) caStatus {
 	switch {
 	case err == nil && configured:
 		co := d.caObj(k, ca)
-		return caStatus{ca: &co, state: control.CAStateOK}
+		return caStatus{ca: &co, pem: string(ca.CertPEM()), state: control.CAStateOK}
 	case err == nil:
 		co := d.caObj(k, ca)
-		return caStatus{ca: &co, state: control.CAStateNoEntry, remedy: again}
+		return caStatus{ca: &co, pem: string(ca.CertPEM()), state: control.CAStateNoEntry, remedy: again}
 	case errors.Is(err, k.errNotFound) && configured:
 		return caStatus{state: control.CAStateNoCA, remedy: again}
 	case errors.Is(err, k.errNotFound):
@@ -354,14 +356,13 @@ func (d *Daemon) caStatus(k *caKind, name string, configured bool) caStatus {
 	return caStatus{state: control.CAStateCAUnusable, broken: true, reason: err.Error(), remedy: d.vault.fix(&k.item, name, errors.Is(err, k.errBroken))}
 }
 
-// certPEM is the certificate of the CA of name, or "" when it can't be
-// read.
-func (d *Daemon) certPEM(k *caKind, name string) string {
-	ca, err := k.store(d).Get(name)
-	if err != nil {
-		return ""
+// reply is the CA for a reply; ca create's (setup) carries the certificate,
+// which the CLI prints the steps on the other side with.
+func (st caStatus) reply(setup bool) *control.K8sCA {
+	if setup && st.ca != nil {
+		st.ca.CertPEM = st.pem
 	}
-	return string(ca.CertPEM())
+	return st.ca
 }
 
 // caNames lists every entry c configures and every CA record, sorted.
