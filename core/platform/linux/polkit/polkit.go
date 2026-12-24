@@ -35,6 +35,7 @@ import (
 	"github.com/godbus/dbus/v5"
 
 	"github.com/atas/nazar/core/platform"
+	"github.com/atas/nazar/core/platform/linux/logind"
 )
 
 const (
@@ -75,10 +76,6 @@ const (
 	// polkit to end it; the answer is ErrDenied either way.
 	cancelGrace = 5 * time.Second
 
-	logindName    = "org.freedesktop.login1"
-	logindPath    = dbus.ObjectPath("/org/freedesktop/login1")
-	logindManager = "org.freedesktop.login1.Manager"
-	logindSession = "org.freedesktop.login1.Session"
 	// logindTimeout bounds asking logind whose session the subject is.
 	logindTimeout = 2 * time.Second
 )
@@ -276,18 +273,14 @@ func (a *Authority) sessionUID(id string) (int, error) {
 	ctx, done := context.WithTimeout(context.Background(), logindTimeout)
 	defer done()
 	var path dbus.ObjectPath
-	if err := a.conn.Object(logindName, logindPath).CallWithContext(ctx, logindManager+".GetSession", 0, id).Store(&path); err != nil {
-		return 0, fmt.Errorf("session %s: %w", id, err)
-	}
-	var user dbus.Variant
-	if err := a.conn.Object(logindName, path).CallWithContext(ctx, "org.freedesktop.DBus.Properties.Get", 0, logindSession, "User").Store(&user); err != nil {
+	if err := a.conn.Object(logind.Name, logind.ManagerPath).CallWithContext(ctx, logind.ManagerIface+".GetSession", 0, id).Store(&path); err != nil {
 		return 0, fmt.Errorf("session %s: %w", id, err)
 	}
 	var owner struct {
 		UID  uint32
 		Path dbus.ObjectPath
 	}
-	if err := user.Store(&owner); err != nil {
+	if err := logind.Property(ctx, a.conn.Object(logind.Name, path), logind.SessionIface, "User", &owner); err != nil {
 		return 0, fmt.Errorf("session %s: its user: %w", id, err)
 	}
 	return int(owner.UID), nil

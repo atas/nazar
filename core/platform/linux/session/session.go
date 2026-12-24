@@ -42,17 +42,13 @@ import (
 	"time"
 
 	"github.com/godbus/dbus/v5"
+
+	"github.com/atas/nazar/core/platform/linux/logind"
 )
 
 const (
-	login1       = "org.freedesktop.login1"
-	managerPath  = dbus.ObjectPath("/org/freedesktop/login1")
-	managerIface = "org.freedesktop.login1.Manager"
-	userIface    = "org.freedesktop.login1.User"
-	sessionIface = "org.freedesktop.login1.Session"
-	propsIface   = "org.freedesktop.DBus.Properties"
-	busName      = "org.freedesktop.DBus"
-	busIface     = "org.freedesktop.DBus"
+	busName  = "org.freedesktop.DBus"
+	busIface = "org.freedesktop.DBus"
 )
 
 // callTimeout bounds every bus call: a stuck logind or notification server
@@ -109,16 +105,10 @@ type sessionRef struct {
 	Path dbus.ObjectPath
 }
 
-// getProperty reads one property of obj with a deadline.
-func getProperty(ctx context.Context, obj dbus.BusObject, iface, name string, out any) error {
-	var v dbus.Variant
-	if err := obj.CallWithContext(ctx, propsIface+".Get", 0, iface, name).Store(&v); err != nil {
-		return fmt.Errorf("%s.%s: %w", iface, name, err)
-	}
-	if err := dbus.Store([]any{v.Value()}, out); err != nil {
-		return fmt.Errorf("%s.%s: %w", iface, name, err)
-	}
-	return nil
+// callContext is the context of one bus call or one lookup: callTimeout
+// from now.
+func callContext() (context.Context, context.CancelFunc) {
+	return context.WithTimeout(context.Background(), callTimeout)
 }
 
 // graphical reports whether a logind session type has a screen to lock.
@@ -142,51 +132,65 @@ func (s *Session) displaySession(ctx context.Context) (dbus.ObjectPath, sessionR
 		return "", sessionRef{}, errNoConn
 	}
 	var userPath dbus.ObjectPath
-	if err := s.logind.Object(login1, managerPath).CallWithContext(ctx, managerIface+".GetUser", 0, uint32(s.uid)).Store(&userPath); err != nil {
+	if err := s.logind.Object(logind.Name, logind.ManagerPath).CallWithContext(ctx, logind.ManagerIface+".GetUser", 0, uint32(s.uid)).Store(&userPath); err != nil {
 		return "", sessionRef{}, fmt.Errorf("logind: user %d: %w", s.uid, err)
 	}
-	user := s.logind.Object(login1, userPath)
+	user := s.logind.Object(logind.Name, userPath)
 
 	var display sessionRef
-	if err := getProperty(ctx, user, userIface, "Display", &display); err == nil && display.ID != "" {
-		var typ string
-		if err := getProperty(ctx, s.logind.Object(login1, display.Path), sessionIface, "Type", &typ); err != nil {
-			return userPath, sessionRef{}, fmt.Errorf("logind: session %s: %w", display.ID, err)
+	if err := logind.Property(ctx, user, logind.UserIface, "Display", &display); err == nil && display.ID != "" {
+		typ, err := s.sessionType(ctx, display)
+		if err != nil {
+			return userPath, sessionRef{}, err
 		}
 		if graphical(typ) {
 			return userPath, display, nil
 		}
 	}
+	ref, err := s.activeGraphical(ctx, user)
+	return userPath, ref, err
+}
 
+// sessionType reads the Type of the session ref names.
+func (s *Session) sessionType(ctx context.Context, ref sessionRef) (string, error) {
+	var typ string
+	if err := logind.Property(ctx, s.logind.Object(logind.Name, ref.Path), logind.SessionIface, "Type", &typ); err != nil {
+		return "", fmt.Errorf("logind: session %s: %w", ref.ID, err)
+	}
+	return typ, nil
+}
+
+// activeGraphical is the first of the user's sessions that is of type x11
+// or wayland and active.
+func (s *Session) activeGraphical(ctx context.Context, user dbus.BusObject) (sessionRef, error) {
 	var refs []sessionRef
-	if err := getProperty(ctx, user, userIface, "Sessions", &refs); err != nil {
-		return userPath, sessionRef{}, fmt.Errorf("logind: sessions of user %d: %w", s.uid, err)
+	if err := logind.Property(ctx, user, logind.UserIface, "Sessions", &refs); err != nil {
+		return sessionRef{}, fmt.Errorf("logind: sessions of user %d: %w", s.uid, err)
 	}
 	for _, ref := range refs {
-		obj := s.logind.Object(login1, ref.Path)
-		var typ string
-		if err := getProperty(ctx, obj, sessionIface, "Type", &typ); err != nil {
-			return userPath, sessionRef{}, fmt.Errorf("logind: session %s: %w", ref.ID, err)
+		typ, err := s.sessionType(ctx, ref)
+		if err != nil {
+			return sessionRef{}, err
 		}
 		if !graphical(typ) {
 			continue
 		}
 		var active bool
-		if err := getProperty(ctx, obj, sessionIface, "Active", &active); err != nil {
-			return userPath, sessionRef{}, fmt.Errorf("logind: session %s: %w", ref.ID, err)
+		if err := logind.Property(ctx, s.logind.Object(logind.Name, ref.Path), logind.SessionIface, "Active", &active); err != nil {
+			return sessionRef{}, fmt.Errorf("logind: session %s: %w", ref.ID, err)
 		}
 		if active {
-			return userPath, ref, nil
+			return ref, nil
 		}
 	}
-	return userPath, sessionRef{}, fmt.Errorf("logind: user %d has no graphical session", s.uid)
+	return sessionRef{}, fmt.Errorf("logind: user %d has no graphical session", s.uid)
 }
 
 // DisplaySession returns the id of the user's display session: logind's
 // User.Display when it is graphical, else the user's active session of type
 // x11 or wayland. It is the polkit subject for the login gate.
 func (s *Session) DisplaySession() (string, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), callTimeout)
+	ctx, cancel := callContext()
 	defer cancel()
 	_, ref, err := s.displaySession(ctx)
 	if err != nil {
@@ -198,7 +202,7 @@ func (s *Session) DisplaySession() (string, error) {
 // lockedHint reads the LockedHint of the session at path.
 func (s *Session) lockedHint(ctx context.Context, path dbus.ObjectPath) (bool, error) {
 	var locked bool
-	if err := getProperty(ctx, s.logind.Object(login1, path), sessionIface, "LockedHint", &locked); err != nil {
+	if err := logind.Property(ctx, s.logind.Object(logind.Name, path), logind.SessionIface, "LockedHint", &locked); err != nil {
 		return false, fmt.Errorf("logind: %w", err)
 	}
 	return locked, nil
@@ -215,7 +219,7 @@ func (s *Session) Locked() (bool, error) {
 	if closed {
 		return false, errors.New("session closed")
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), callTimeout)
+	ctx, cancel := callContext()
 	defer cancel()
 	_, ref, err := s.displaySession(ctx)
 	if err != nil {
@@ -267,12 +271,12 @@ func (s *Session) OnScreenLock(fn func()) {
 // SessionRemoved to find the display session again; and the bus's own
 // NameOwnerChanged for logind, to notice it come or go.
 var lockMatches = [][]dbus.MatchOption{
-	{dbus.WithMatchSender(login1), dbus.WithMatchInterface(sessionIface), dbus.WithMatchMember("Lock")},
-	{dbus.WithMatchSender(login1), dbus.WithMatchInterface(propsIface), dbus.WithMatchMember("PropertiesChanged"), dbus.WithMatchArg(0, sessionIface)},
-	{dbus.WithMatchSender(login1), dbus.WithMatchInterface(propsIface), dbus.WithMatchMember("PropertiesChanged"), dbus.WithMatchArg(0, userIface)},
-	{dbus.WithMatchSender(login1), dbus.WithMatchInterface(managerIface), dbus.WithMatchMember("SessionNew")},
-	{dbus.WithMatchSender(login1), dbus.WithMatchInterface(managerIface), dbus.WithMatchMember("SessionRemoved")},
-	{dbus.WithMatchSender(busName), dbus.WithMatchInterface(busIface), dbus.WithMatchMember("NameOwnerChanged"), dbus.WithMatchArg(0, login1)},
+	{dbus.WithMatchSender(logind.Name), dbus.WithMatchInterface(logind.SessionIface), dbus.WithMatchMember("Lock")},
+	{dbus.WithMatchSender(logind.Name), dbus.WithMatchInterface(logind.PropsIface), dbus.WithMatchMember("PropertiesChanged"), dbus.WithMatchArg(0, logind.SessionIface)},
+	{dbus.WithMatchSender(logind.Name), dbus.WithMatchInterface(logind.PropsIface), dbus.WithMatchMember("PropertiesChanged"), dbus.WithMatchArg(0, logind.UserIface)},
+	{dbus.WithMatchSender(logind.Name), dbus.WithMatchInterface(logind.ManagerIface), dbus.WithMatchMember("SessionNew")},
+	{dbus.WithMatchSender(logind.Name), dbus.WithMatchInterface(logind.ManagerIface), dbus.WithMatchMember("SessionRemoved")},
+	{dbus.WithMatchSender(busName), dbus.WithMatchInterface(busIface), dbus.WithMatchMember("NameOwnerChanged"), dbus.WithMatchArg(0, logind.Name)},
 }
 
 // lockWatch is the state of the watch goroutine. Only that goroutine
@@ -356,7 +360,7 @@ func (w *lockWatch) lost() bool {
 // addMatches asks the bus for the signals in lockMatches. A match that
 // fails is tried again at the next retry.
 func (w *lockWatch) addMatches() {
-	ctx, cancel := context.WithTimeout(context.Background(), callTimeout)
+	ctx, cancel := callContext()
 	defer cancel()
 	for _, opts := range lockMatches {
 		if err := w.s.logind.AddMatchSignalContext(ctx, opts...); err != nil {
@@ -368,7 +372,7 @@ func (w *lockWatch) addMatches() {
 
 // removeMatches tells the bus the session no longer wants the signals.
 func (s *Session) removeMatches() {
-	ctx, cancel := context.WithTimeout(context.Background(), callTimeout)
+	ctx, cancel := callContext()
 	defer cancel()
 	for _, opts := range lockMatches {
 		s.logind.RemoveMatchSignalContext(ctx, opts...)
@@ -394,7 +398,7 @@ func (s *Session) removeMatches() {
 // session's state is only the starting point, unless the screen went from
 // unlocked to locked with the change.
 func (w *lockWatch) resolve() {
-	ctx, cancel := context.WithTimeout(context.Background(), callTimeout)
+	ctx, cancel := callContext()
 	defer cancel()
 	wasLocked := w.locked()
 	id := ""
@@ -408,7 +412,7 @@ func (w *lockWatch) resolve() {
 	}()
 	w.known = false
 	var owner string
-	if err := w.s.logind.BusObject().CallWithContext(ctx, busIface+".GetNameOwner", 0, login1).Store(&owner); err != nil {
+	if err := w.s.logind.BusObject().CallWithContext(ctx, busIface+".GetNameOwner", 0, logind.Name).Store(&owner); err != nil {
 		w.owner = ""
 		return
 	}
@@ -490,11 +494,11 @@ func (w *lockWatch) handle(sig *dbus.Signal) {
 	}
 	fire := false
 	switch sig.Name {
-	case managerIface + ".SessionNew", managerIface + ".SessionRemoved":
+	case logind.ManagerIface + ".SessionNew", logind.ManagerIface + ".SessionRemoved":
 		w.resolve()
-	case propsIface + ".PropertiesChanged":
+	case logind.PropsIface + ".PropertiesChanged":
 		fire = w.propertiesChanged(sig)
-	case sessionIface + ".Lock":
+	case logind.SessionIface + ".Lock":
 		fire = w.lockSignal(sig)
 	}
 	if fire {
@@ -509,13 +513,13 @@ func (w *lockWatch) propertiesChanged(sig *dbus.Signal) bool {
 		return false
 	}
 	switch iface, _ := sig.Body[0].(string); {
-	case iface == userIface && sig.Path == w.userPath:
+	case iface == logind.UserIface && sig.Path == w.userPath:
 		// Only the user's sessions matter here; its idle hints change
 		// often and say nothing about which session is the display.
 		if changes(sig, "Display", "Sessions") {
 			w.resolve()
 		}
-	case iface == sessionIface && sig.Path == w.session:
+	case iface == logind.SessionIface && sig.Path == w.session:
 		if !w.known {
 			// logind is answering again after a lookup failed: find
 			// out where things stand rather than wait for the retry.
@@ -576,7 +580,7 @@ func (w *lockWatch) changedHint(sig *dbus.Signal) (bool, bool) {
 	if !slices.Contains(invalidated, "LockedHint") {
 		return false, false
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), callTimeout)
+	ctx, cancel := callContext()
 	defer cancel()
 	hint, err := w.s.lockedHint(ctx, w.session)
 	return hint, err == nil

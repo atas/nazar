@@ -3,7 +3,6 @@
 package session
 
 import (
-	"context"
 	"fmt"
 	"slices"
 	"strings"
@@ -188,7 +187,7 @@ func (n *Notifier) sendWarnings() {
 // that does not answer counts as reading markup: the body is then escaped,
 // the safe side.
 func (n *Notifier) bodyMarkup() bool {
-	ctx, cancel := context.WithTimeout(context.Background(), callTimeout)
+	ctx, cancel := callContext()
 	defer cancel()
 	var caps []string
 	if err := n.conn.Object(notifyName, notifyPath).CallWithContext(ctx, notifyIface+".GetCapabilities", 0).Store(&caps); err != nil {
@@ -199,7 +198,7 @@ func (n *Notifier) bodyMarkup() bool {
 
 // sendNotify is one Notify call, bounded by callTimeout.
 func (n *Notifier) sendNotify(w warning, replaces uint32) (uint32, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), callTimeout)
+	ctx, cancel := callContext()
 	defer cancel()
 	hints := map[string]dbus.Variant{"urgency": dbus.MakeVariant(urgencyNormal)}
 	var id uint32

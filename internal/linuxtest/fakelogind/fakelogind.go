@@ -16,6 +16,7 @@ import (
 	"github.com/godbus/dbus/v5"
 	"github.com/godbus/dbus/v5/prop"
 
+	"github.com/atas/nazar/core/platform/linux/logind"
 	"github.com/atas/nazar/internal/linuxtest/dbustest"
 )
 
@@ -30,15 +31,6 @@ const (
 	TTYSession       = "c1"
 	GraphicalSession = "c2"
 	X11Session       = "c3"
-)
-
-const (
-	busName      = "org.freedesktop.login1"
-	managerPath  = dbus.ObjectPath("/org/freedesktop/login1")
-	managerIface = "org.freedesktop.login1.Manager"
-	userIface    = "org.freedesktop.login1.User"
-	sessionIface = "org.freedesktop.login1.Session"
-	propsIface   = "org.freedesktop.DBus.Properties"
 )
 
 // sessionRef is logind's (so): a session id and its object path.
@@ -112,7 +104,7 @@ func Serve(t testing.TB, conn *dbus.Conn, uid int) *Logind {
 	t.Helper()
 	l := &Logind{t: t, conn: conn, uid: uid, props: map[string]*prop.Properties{}, userPath: UserPath(uid)}
 
-	if err := conn.Export(manager{l}, managerPath, managerIface); err != nil {
+	if err := conn.Export(manager{l}, logind.ManagerPath, logind.ManagerIface); err != nil {
 		t.Fatalf("fakelogind: export Manager: %v", err)
 	}
 
@@ -123,7 +115,7 @@ func Serve(t testing.TB, conn *dbus.Conn, uid int) *Logind {
 	for _, s := range sessions {
 		refs = append(refs, sessionRef{s.id, SessionPath(s.id)})
 		p, err := prop.Export(conn, SessionPath(s.id), prop.Map{
-			sessionIface: {
+			logind.SessionIface: {
 				"Id":   {Value: s.id, Emit: prop.EmitConst},
 				"Type": {Value: s.typ, Emit: prop.EmitConst},
 				"User": {Value: struct {
@@ -145,7 +137,7 @@ func Serve(t testing.TB, conn *dbus.Conn, uid int) *Logind {
 	// SessionRemoved say so instead, see EmitSessionNew). A test that wants
 	// a logind that does emit for Sessions uses EmitUserInvalidated.
 	user, err := prop.Export(conn, l.userPath, prop.Map{
-		userIface: {
+		logind.UserIface: {
 			"Display":  {Value: sessionRef{GraphicalSession, SessionPath(GraphicalSession)}, Emit: prop.EmitTrue},
 			"Sessions": {Value: refs, Emit: prop.EmitFalse},
 		},
@@ -155,7 +147,7 @@ func Serve(t testing.TB, conn *dbus.Conn, uid int) *Logind {
 	}
 	l.user = user
 
-	dbustest.OwnName(t, conn, busName)
+	dbustest.OwnName(t, conn, logind.Name)
 	t.Cleanup(l.Release) // before the name is released
 	return l
 }
@@ -166,8 +158,8 @@ func Serve(t testing.TB, conn *dbus.Conn, uid int) *Logind {
 // same sessions and, like logind, starts with every LockedHint false.
 func (l *Logind) Stop() {
 	l.Release()
-	if _, err := l.conn.ReleaseName(busName); err != nil {
-		l.t.Fatalf("fakelogind: ReleaseName %s: %v", busName, err)
+	if _, err := l.conn.ReleaseName(logind.Name); err != nil {
+		l.t.Fatalf("fakelogind: ReleaseName %s: %v", logind.Name, err)
 	}
 }
 
@@ -184,7 +176,7 @@ func (l *Logind) EmitSessionRemoved(id string) { l.emitManager("SessionRemoved",
 // emitManager emits one of the Manager's session signals, (so): the id
 // and the session's object path.
 func (l *Logind) emitManager(member, id string) {
-	if err := l.conn.Emit(managerPath, managerIface+"."+member, id, SessionPath(id)); err != nil {
+	if err := l.conn.Emit(logind.ManagerPath, logind.ManagerIface+"."+member, id, SessionPath(id)); err != nil {
 		l.t.Fatalf("fakelogind: emit %s: %v", member, err)
 	}
 }
@@ -193,7 +185,7 @@ func (l *Logind) emitManager(member, id string) {
 // as logind does: the new values in the signal, or only the names of the
 // properties that changed when the signal invalidates them.
 func (l *Logind) emitChanged(id string, changed map[string]dbus.Variant, invalidated []string) {
-	if err := l.conn.Emit(SessionPath(id), propsIface+".PropertiesChanged", sessionIface, changed, invalidated); err != nil {
+	if err := l.conn.Emit(SessionPath(id), logind.PropsIface+".PropertiesChanged", logind.SessionIface, changed, invalidated); err != nil {
 		l.t.Fatalf("fakelogind: emit PropertiesChanged on %s: %v", id, err)
 	}
 }
@@ -206,7 +198,7 @@ func (l *Logind) SetLocked(locked bool) { l.SetLockedOn(GraphicalSession, locked
 // SetLockedOn sets the LockedHint of session id (one of the constants
 // above) and emits PropertiesChanged with the new value.
 func (l *Logind) SetLockedOn(id string, locked bool) {
-	l.props[id].SetMust(sessionIface, "LockedHint", locked)
+	l.props[id].SetMust(logind.SessionIface, "LockedHint", locked)
 	l.emitChanged(id, map[string]dbus.Variant{"LockedHint": dbus.MakeVariant(locked)}, []string{})
 }
 
@@ -214,7 +206,7 @@ func (l *Logind) SetLockedOn(id string, locked bool) {
 // PropertiesChanged it emits only invalidates the property: the reader
 // has to ask logind for the value.
 func (l *Logind) SetLockedInvalidating(locked bool) {
-	l.props[GraphicalSession].SetMust(sessionIface, "LockedHint", locked)
+	l.props[GraphicalSession].SetMust(logind.SessionIface, "LockedHint", locked)
 	l.emitChanged(GraphicalSession, map[string]dbus.Variant{}, []string{"LockedHint"})
 }
 
@@ -224,7 +216,7 @@ func (l *Logind) EmitLock() { l.EmitLockOn(GraphicalSession) }
 
 // EmitUnlock emits the display session's Unlock signal.
 func (l *Logind) EmitUnlock() {
-	if err := l.conn.Emit(SessionPath(GraphicalSession), sessionIface+".Unlock"); err != nil {
+	if err := l.conn.Emit(SessionPath(GraphicalSession), logind.SessionIface+".Unlock"); err != nil {
 		l.t.Fatalf("fakelogind: emit Unlock: %v", err)
 	}
 }
@@ -232,7 +224,7 @@ func (l *Logind) EmitUnlock() {
 // EmitLockOn emits the Lock signal of session id (one of the constants
 // above): a lock of a session that is not the user's display.
 func (l *Logind) EmitLockOn(id string) {
-	if err := l.conn.Emit(SessionPath(id), sessionIface+".Lock"); err != nil {
+	if err := l.conn.Emit(SessionPath(id), logind.SessionIface+".Lock"); err != nil {
 		l.t.Fatalf("fakelogind: emit Lock on %s: %v", id, err)
 	}
 }
@@ -242,14 +234,14 @@ func (l *Logind) EmitLockOn(id string) {
 // elects another display session: the tty login when no graphical session
 // is left, or a new graphical session after the user logged out and in.
 func (l *Logind) SetDisplay(id string) {
-	l.user.SetMust(userIface, "Display", sessionRef{id, SessionPath(id)})
+	l.user.SetMust(logind.UserIface, "Display", sessionRef{id, SessionPath(id)})
 }
 
 // EmitUserInvalidated emits PropertiesChanged on the user that only
 // invalidates the named User properties ("IdleHint", "Sessions"), as
 // logind does for a property whose value it does not send along.
 func (l *Logind) EmitUserInvalidated(names ...string) {
-	if err := l.conn.Emit(l.userPath, propsIface+".PropertiesChanged", userIface, map[string]dbus.Variant{}, names); err != nil {
+	if err := l.conn.Emit(l.userPath, logind.PropsIface+".PropertiesChanged", logind.UserIface, map[string]dbus.Variant{}, names); err != nil {
 		l.t.Fatalf("fakelogind: emit PropertiesChanged on the user: %v", err)
 	}
 }
@@ -257,7 +249,7 @@ func (l *Logind) EmitUserInvalidated(names ...string) {
 // SetNoDisplay clears the user's Display, as logind reports for a user
 // whose display session it has not marked (the sessions list stays).
 func (l *Logind) SetNoDisplay() {
-	l.user.SetMust(userIface, "Display", sessionRef{"", dbus.ObjectPath("/")})
+	l.user.SetMust(logind.UserIface, "Display", sessionRef{"", dbus.ObjectPath("/")})
 }
 
 // SetNoGraphicalSession makes every graphical session inactive, so the
@@ -274,6 +266,6 @@ func (l *Logind) SetNoGraphicalSession() {
 // active one on its seat and emits PropertiesChanged with the new value,
 // as logind does when the user switches to it or away from it.
 func (l *Logind) SetActive(id string, active bool) {
-	l.props[id].SetMust(sessionIface, "Active", active)
+	l.props[id].SetMust(logind.SessionIface, "Active", active)
 	l.emitChanged(id, map[string]dbus.Variant{"Active": dbus.MakeVariant(active)}, []string{})
 }
