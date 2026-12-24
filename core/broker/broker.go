@@ -226,7 +226,41 @@ func (b *Broker) timeout(eng *policy.Engine) time.Duration {
 func (b *Broker) Handle(req Request) (res Result) {
 	req.Chain = caller.OrUnknown(req.Chain)
 	eng := b.o.Engine()
-	out := evaluate(eng, &req)
+	out := narrow(req, evaluate(eng, &req))
+	h := &handling{b: b, req: req, out: out, ev: b.event(req, out)}
+	defer func() {
+		if p := recover(); p != nil {
+			if !h.logged {
+				res = h.finish(audit.Error, fmt.Sprintf("internal error: %v", p))
+				return
+			}
+			// A panic after the line was written (in a deferred release)
+			// keeps the decision already made and returned.
+			res = h.res
+		}
+	}()
+
+	switch out.Policy.Gate {
+	case config.GateBlock:
+		b.warn(req, out)
+		return h.finish(audit.Blocked, out.Reason)
+	case config.GateNone:
+		return h.do(0, audit.Allowed, "gate none")
+	case config.GateLogin, config.GateDialog:
+	default:
+		return h.finish(audit.Error, fmt.Sprintf("unknown gate %q", string(out.Policy.Gate)))
+	}
+
+	prompt := b.prompt(req, out, b.timeout(eng))
+	if out.OneShot {
+		return h.oneShot(prompt)
+	}
+	return h.gated(prompt)
+}
+
+// narrow is out as req may use it: what the request itself takes away from
+// the policy's answer.
+func narrow(req Request, out policy.Outcome) policy.Outcome {
 	if req.Forwarded {
 		// Spec 5: a forwarded connection never uses a remembered approval,
 		// and under gate none it gets a one-time dialog instead of being
@@ -243,123 +277,145 @@ func (b *Broker) Handle(req Request) (res Result) {
 		// and none is used (spec 4.3): a module that forgets fails closed.
 		out.OneShot, out.ScopeID = true, ""
 	}
-	ev := b.event(req, out)
-	logged := false
-	finish := func(d audit.Decision, reason string) Result {
-		if d == "" {
-			d, reason = audit.Error, "no decision was reached: "+reason
-		}
-		ev.Decision, ev.Reason, ev.Time = d, reason, b.o.Now()
-		logged = true
-		b.o.Audit.Log(ev)
-		return Result{Decision: d, Reason: reason, Outcome: out}
-	}
-	defer func() {
-		if p := recover(); p != nil && !logged {
-			res = finish(audit.Error, fmt.Sprintf("internal error: %v", p))
-		}
-		// A panic after the line was written (in a deferred release) keeps
-		// the decision already made and returned.
-	}()
-	run := func(ref platform.ApprovalRef) error {
-		if req.Do == nil {
-			return nil
-		}
-		return req.Do(ref)
-	}
-	fail := func(err error) Result {
-		var denied *DeniedError
-		if errors.As(err, &denied) {
-			// The receiver the approval was for is not what ran: the
-			// approval goes, so a caller racing a file swap gets no silent
-			// retries in the scope.
-			key := approvalKey(req, out)
-			b.o.Cache.RevokeWhere("refused after approval", func(e approval.Entry) bool { return e.Key == key })
-			reason := "denied after approval"
-			if denied != nil && denied.Reason != "" {
-				reason = denied.Reason
-			}
-			return finish(audit.Denied, reason)
-		}
-		if errors.Is(err, platform.ErrAuthRequired) {
-			return finish(audit.Error, "key requires the login gate (it was created with "+platform.TraitsOf(b.o.Platform).Presence()+"): "+err.Error())
-		}
-		return finish(audit.Error, err.Error())
-	}
-	do := func(ref platform.ApprovalRef, d audit.Decision, reason string) Result {
-		if err := run(ref); err != nil {
-			return fail(err)
-		}
-		return finish(d, reason)
-	}
+	return out
+}
 
-	switch out.Policy.Gate {
-	case config.GateBlock:
-		b.warn(req, out)
-		return finish(audit.Blocked, out.Reason)
-	case config.GateNone:
-		return do(0, audit.Allowed, "gate none")
-	case config.GateLogin, config.GateDialog:
-	default:
-		return finish(audit.Error, fmt.Sprintf("unknown gate %q", string(out.Policy.Gate)))
-	}
+// handling is one request on its way through Handle: the request, the
+// policy's answer for it, and its audit line, which finish writes once.
+type handling struct {
+	b      *Broker
+	req    Request
+	out    policy.Outcome
+	ev     audit.Event
+	logged bool   // finish got as far as writing the line
+	res    Result // what finish returned
+}
 
-	prompt := b.prompt(req, out, b.timeout(eng))
-	if out.OneShot {
-		// Never shared, never remembered: the approval covers this request
-		// and is released as soon as the operation is done.
-		g := b.runGate(out.Policy.Gate, prompt)
-		if !g.ok {
-			return finish(g.decision, g.reason)
-		}
-		defer b.release(g.ref)
-		return do(g.ref, audit.Approved, "approved for this request")
+// finish writes the request's audit line and returns its result.
+func (h *handling) finish(d audit.Decision, reason string) Result {
+	if d == "" {
+		d, reason = audit.Error, "no decision was reached: "+reason
 	}
+	h.ev.Decision, h.ev.Reason, h.ev.Time = d, reason, h.b.o.Now()
+	h.logged = true
+	h.b.o.Audit.Log(h.ev)
+	h.res = Result{Decision: d, Reason: reason, Outcome: h.out}
+	return h.res
+}
 
-	key := approvalKey(req, out)
-	// use runs the operation with a remembered login approval. When the
-	// platform no longer honours it (ErrAuthRequired; on macOS
-	// LocalAuthentication stops accepting a reused LAContext after a few
-	// minutes), the entry is dropped so that no later request in the scope
-	// fails on it, and dropped reports that. The entry goes only while it
-	// still holds the rejected ref: a request that fails late, after another
-	// request replaced the entry with a fresh approval, must not drop that
-	// one. Removing the entry releases the ref, once, whoever gets there
-	// first. A dialog carries no approval (ref 0) and a second dialog could
-	// not produce one, so only the login gate's approvals are dropped.
-	use := func(ref platform.ApprovalRef) (dropped bool, err error) {
-		err = run(ref)
-		if err != nil && errors.Is(err, platform.ErrAuthRequired) && out.Policy.Gate == config.GateLogin {
-			dropped = b.o.Cache.RevokeWhere(reasonStale, func(e approval.Entry) bool {
-				return e.Key == key && e.Ref == ref
-			}) > 0
-		}
-		return dropped, err
+// key is the request's approval cache key.
+func (h *handling) key() approval.Key { return approvalKey(h.req, h.out) }
+
+// run runs the operation, when the request has one.
+func (h *handling) run(ref platform.ApprovalRef) error {
+	if h.req.Do == nil {
+		return nil
 	}
-	if e, ok := b.o.Cache.Lookup(key); ok {
-		dropped, err := use(e.Ref)
-		if err == nil {
-			return finish(audit.Allowed, "cached approval")
+	return h.req.Do(ref)
+}
+
+// fail finishes a request whose operation failed with err.
+func (h *handling) fail(err error) Result {
+	var denied *DeniedError
+	if errors.As(err, &denied) {
+		// The receiver the approval was for is not what ran: the
+		// approval goes, so a caller racing a file swap gets no silent
+		// retries in the scope.
+		key := h.key()
+		h.b.o.Cache.RevokeWhere("refused after approval", func(e approval.Entry) bool { return e.Key == key })
+		reason := "denied after approval"
+		if denied != nil && denied.Reason != "" {
+			reason = denied.Reason
 		}
-		if !errors.Is(err, platform.ErrAuthRequired) || out.Policy.Gate != config.GateLogin {
-			return fail(err)
-		}
-		// A remembered approval went stale. Audit the drop (one line per
-		// dropped entry, by the request that dropped it) and ask again,
-		// once, below. An approval out of that prompt is at most one
-		// timeout old, so one the platform rejects is not stale but broken:
-		// it fails the request rather than prompting again.
-		if dropped {
-			b.log(ev, audit.Error, reasonStale)
-		}
+		return h.finish(audit.Denied, reason)
 	}
+	if errors.Is(err, platform.ErrAuthRequired) {
+		return h.finish(audit.Error, "key requires the login gate (it was created with "+platform.TraitsOf(h.b.o.Platform).Presence()+"): "+err.Error())
+	}
+	return h.finish(audit.Error, err.Error())
+}
+
+// do runs the operation and finishes the request: as d for reason when it
+// ran, else as fail says.
+func (h *handling) do(ref platform.ApprovalRef, d audit.Decision, reason string) Result {
+	if err := h.run(ref); err != nil {
+		return h.fail(err)
+	}
+	return h.finish(d, reason)
+}
+
+// use runs the operation with a remembered login approval. When the
+// platform no longer honours it (ErrAuthRequired; on macOS
+// LocalAuthentication stops accepting a reused LAContext after a few
+// minutes), the entry is dropped so that no later request in the scope
+// fails on it, and dropped reports that. The entry goes only while it
+// still holds the rejected ref: a request that fails late, after another
+// request replaced the entry with a fresh approval, must not drop that
+// one. Removing the entry releases the ref, once, whoever gets there
+// first. A dialog carries no approval (ref 0) and a second dialog could
+// not produce one, so only the login gate's approvals are dropped.
+func (h *handling) use(ref platform.ApprovalRef) (dropped bool, err error) {
+	err = h.run(ref)
+	if err != nil && errors.Is(err, platform.ErrAuthRequired) && h.out.Policy.Gate == config.GateLogin {
+		key := h.key()
+		dropped = h.b.o.Cache.RevokeWhere(reasonStale, func(e approval.Entry) bool {
+			return e.Key == key && e.Ref == ref
+		}) > 0
+	}
+	return dropped, err
+}
+
+// oneShot asks for a request whose approval is never shared and never
+// remembered: it covers this request and is released as soon as the
+// operation is done.
+func (h *handling) oneShot(prompt platform.Prompt) Result {
+	g := h.b.runGate(h.out.Policy.Gate, prompt)
+	if !g.ok {
+		return h.finish(g.decision, g.reason)
+	}
+	defer h.b.release(g.ref)
+	return h.do(g.ref, audit.Approved, "approved for this request")
+}
+
+// cached answers the request from a remembered approval. done is false
+// when there is none, or when it went stale: then the gate asks.
+func (h *handling) cached() (res Result, done bool) {
+	e, ok := h.b.o.Cache.Lookup(h.key())
+	if !ok {
+		return Result{}, false
+	}
+	dropped, err := h.use(e.Ref)
+	if err == nil {
+		return h.finish(audit.Allowed, "cached approval"), true
+	}
+	if !errors.Is(err, platform.ErrAuthRequired) || h.out.Policy.Gate != config.GateLogin {
+		return h.fail(err), true
+	}
+	// A remembered approval went stale. Audit the drop (one line per
+	// dropped entry, by the request that dropped it) and ask again,
+	// once. An approval out of that prompt is at most one timeout old,
+	// so one the platform rejects is not stale but broken: it fails
+	// the request rather than prompting again.
+	if dropped {
+		h.b.log(h.ev, audit.Error, reasonStale)
+	}
+	return Result{}, false
+}
+
+// gated answers a request whose approval is remembered: from the cache,
+// else from one prompt that every request for the same approval shares.
+func (h *handling) gated(prompt platform.Prompt) Result {
+	if res, done := h.cached(); done {
+		return res
+	}
+	b, key := h.b, h.key()
 	g, shared := b.flight.Do(key, func() gateResult {
 		if e, ok := b.o.Cache.Lookup(key); ok { // approved while we waited in line
 			return gateResult{ok: true, ref: e.Ref, cached: true}
 		}
-		g := b.runGate(out.Policy.Gate, prompt)
+		g := b.runGate(h.out.Policy.Gate, prompt)
 		if g.ok {
-			if err := b.remember(key, out, req.Chain, req.Op.Text, g.ref); err != nil {
+			if err := b.remember(key, h.out, h.req.Chain, h.req.Op.Text, g.ref); err != nil {
 				// An approval that cannot be made to end with its scope is
 				// neither used nor kept.
 				b.release(g.ref)
@@ -375,17 +431,17 @@ func (b *Broker) Handle(req Request) (res Result) {
 	}
 	switch {
 	case !g.ok && shared:
-		return finish(g.decision, "shared prompt: "+g.reason)
+		return h.finish(g.decision, "shared prompt: "+g.reason)
 	case !g.ok:
-		return finish(g.decision, g.reason)
+		return h.finish(g.decision, g.reason)
 	}
-	if _, err := use(g.ref); err != nil {
-		return fail(err)
+	if _, err := h.use(g.ref); err != nil {
+		return h.fail(err)
 	}
 	if shared || g.cached {
-		return finish(audit.Allowed, "shared approval")
+		return h.finish(audit.Allowed, "shared approval")
 	}
-	return finish(audit.Approved, "approved")
+	return h.finish(audit.Approved, "approved")
 }
 
 // log writes ev to the audit log as decided now: d, for reason.
