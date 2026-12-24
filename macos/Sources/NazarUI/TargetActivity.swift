@@ -30,7 +30,7 @@ public final class TargetActivity: ObservableObject {
         let out = await client.call(.log(since: Self.since, target: target))
         guard mine == generation else { return } // a later read replaced this one
         if case .ok(let objs) = out {
-            let events = objs.compactMap { $0.kind == Kind.auditEvent ? $0.decode(AuditEvent.self) : nil }.reversed()
+            let events = objs.compactMap(\.auditEvent).reversed()
             read = (target, Array(events.prefix(Self.maxEvents)))
         } else {
             read = nil

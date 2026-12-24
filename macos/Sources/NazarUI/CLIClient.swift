@@ -7,6 +7,9 @@ public struct CLIObject: Equatable, Sendable {
 
     public func decode<T: Decodable>(_ t: T.Type) -> T? { try? CLIJSON.decoder().decode(t, from: data) }
 
+    /// The audit event this object is; nil for any other kind.
+    var auditEvent: AuditEvent? { kind == Kind.auditEvent ? decode(AuditEvent.self) : nil }
+
     /// Parses one stdout line: a JSON object with apiVersion nazar/v1 and a
     /// kind, or nil.
     public static func parse(_ line: Data) -> CLIObject? {
