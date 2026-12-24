@@ -3,7 +3,6 @@
 package procfs
 
 import (
-	"bytes"
 	"errors"
 	"os"
 	"sync"
@@ -96,7 +95,7 @@ func (p *Procs) OnProcessExec(ref platform.ProcessRef, fn func(platform.ProcessI
 	if w == nil {
 		// Armed first, checked second: the latch is on whatever holds the
 		// PID now, and the check finds that to be the instance ref names.
-		latch, err := os.Open(procPath(ref.PID, "maps"))
+		latch, err := os.Open(Path(ref.PID, "maps"))
 		if err != nil {
 			return nil, noProcess(err)
 		}
@@ -214,7 +213,7 @@ func (w *execWatch) step() {
 		var next *os.File
 		var err error
 		for end := time.Now().Add(execSettle); ; time.Sleep(50 * time.Microsecond) {
-			next, err = os.Open(procPath(w.ref.PID, "maps"))
+			next, err = os.Open(Path(w.ref.PID, "maps"))
 			if _, cerr := check(w.ref); cerr != nil {
 				if err == nil {
 					next.Close()
@@ -342,13 +341,7 @@ func readEnviron(pid int, start, end uint64) []string {
 		}
 		n += got
 	}
-	data = bytes.TrimSuffix(data, []byte{0})
-	parts := bytes.Split(data, []byte{0})
-	env := make([]string, len(parts))
-	for i, part := range parts {
-		env[i] = string(part)
-	}
-	return env
+	return splitNUL(data)
 }
 
 // sameView reports whether pid sees the files this process sees: the same
@@ -361,7 +354,7 @@ func sameView(pid int) bool {
 // view names the mount namespace and root folder of pid; "" when either
 // can't be read.
 func view(pid int) string {
-	ns, root := readLink(procPath(pid, "ns/mnt")), readLink(procPath(pid, "root"))
+	ns, root := readLink(Path(pid, "ns/mnt")), readLink(Path(pid, "root"))
 	if ns == "" || root == "" {
 		return ""
 	}

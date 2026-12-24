@@ -130,7 +130,7 @@ func (p *Procs) Process(ref platform.ProcessRef) (platform.ProcessInfo, error) {
 		UID:  st.EUID,
 		Path: exePath(pid),
 		Args: cmdline(pid),
-		Cwd:  readLink(procPath(pid, "cwd")),
+		Cwd:  readLink(Path(pid, "cwd")),
 		Comm: comm(pid),
 	}
 	boot, err := btime()
@@ -142,7 +142,7 @@ func (p *Procs) Process(ref platform.ProcessRef) (platform.ProcessInfo, error) {
 	// The hash of the file the process was started from; nil when it can't
 	// be read (another user's process): there is no identity to match then,
 	// and no Path either.
-	h, id, err := p.hashPath(procPath(pid, "exe"))
+	h, id, err := p.hashPath(Path(pid, "exe"))
 	if err != nil {
 		info.Path = ""
 	} else {
@@ -188,6 +188,14 @@ func check(ref platform.ProcessRef) (Stat, error) {
 		return Stat{}, platform.ErrNoProcess
 	}
 	return st, nil
+}
+
+// Live is check for a full ref: a PID-only or zero ref names no instance.
+func Live(ref platform.ProcessRef) (Stat, error) {
+	if ref.Generation == 0 {
+		return Stat{}, platform.ErrNoProcess
+	}
+	return check(ref)
 }
 
 // parent names the parent of the process behind st: PID-only, as the
@@ -327,7 +335,7 @@ func (p *Procs) ResponsibleFor(platform.ProcessRef) (platform.ProcessRef, bool) 
 // (another user's process) or the file is gone (deleted by an upgrade
 // while the process runs: the link ends in " (deleted)").
 func exePath(pid int) string {
-	path := readLink(procPath(pid, "exe"))
+	path := readLink(Path(pid, "exe"))
 	if strings.HasSuffix(path, " (deleted)") {
 		return ""
 	}
@@ -344,22 +352,27 @@ func readLink(path string) string {
 
 // cmdline is the process's arguments: NUL-separated in /proc/<pid>/cmdline.
 func cmdline(pid int) []string {
-	data, err := os.ReadFile(procPath(pid, "cmdline"))
+	data, err := os.ReadFile(Path(pid, "cmdline"))
 	if err != nil || len(data) == 0 {
 		return nil
 	}
-	data = bytes.TrimSuffix(data, []byte{0})
-	parts := bytes.Split(data, []byte{0})
-	args := make([]string, len(parts))
+	return splitNUL(data)
+}
+
+// splitNUL is the strings of a NUL-separated list, as /proc gives a
+// command line and an environment; one NUL at the end closes the last.
+func splitNUL(data []byte) []string {
+	parts := bytes.Split(bytes.TrimSuffix(data, []byte{0}), []byte{0})
+	out := make([]string, len(parts))
 	for i, part := range parts {
-		args[i] = string(part)
+		out[i] = string(part)
 	}
-	return args
+	return out
 }
 
 // comm is the kernel's short name for the process (at most 15 bytes).
 func comm(pid int) string {
-	data, err := os.ReadFile(procPath(pid, "comm"))
+	data, err := os.ReadFile(Path(pid, "comm"))
 	if err != nil {
 		return ""
 	}

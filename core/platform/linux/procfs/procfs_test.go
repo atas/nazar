@@ -159,7 +159,7 @@ func startSleep(t *testing.T, exe string) *exec.Cmd {
 		t.Fatal(err)
 	}
 	for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(5 * time.Millisecond) {
-		if got := readLink(procPath(cmd.Process.Pid, "exe")); got == want {
+		if got := readLink(Path(cmd.Process.Pid, "exe")); got == want {
 			return cmd
 		} else if time.Now().After(deadline) {
 			t.Fatalf("child %d runs %q, want %q", cmd.Process.Pid, got, want)
@@ -473,7 +473,7 @@ func TestUserManagerIsTheFileNotTheName(t *testing.T) {
 	}
 	t.Cleanup(func() { unix.Kill(sleepPID, unix.SIGKILL) })
 	ref := fullRef(t, sleepPID)
-	if got := readLink(procPath(cmd.Process.Pid, "exe")); got != manager {
+	if got := readLink(Path(cmd.Process.Pid, "exe")); got != manager {
 		t.Fatalf("the manager's exe reads %q, want %q", got, manager)
 	}
 
@@ -930,7 +930,7 @@ func TestThreadIsNoProcess(t *testing.T) {
 		if info, err := p.Process(platform.ProcessRef{PID: tid}); !errors.Is(err, platform.ErrNoProcess) {
 			t.Errorf("Process(PID-only thread %d) = %v, %v; want ErrNoProcess", tid, info.Ref, err)
 		}
-		data, err := os.ReadFile(procPath(tid, "stat"))
+		data, err := os.ReadFile(Path(tid, "stat"))
 		if err != nil {
 			t.Error(err)
 			return
@@ -1279,7 +1279,7 @@ func TestExecBetweenReadlinkAndHash(t *testing.T) {
 		if _, err := stdin.Write([]byte{'\n'}); err != nil {
 			t.Error(err)
 		}
-		for deadline := time.Now().Add(5 * time.Second); readLink(procPath(ref.PID, "exe")) != b; time.Sleep(5 * time.Millisecond) {
+		for deadline := time.Now().Add(5 * time.Second); readLink(Path(ref.PID, "exe")) != b; time.Sleep(5 * time.Millisecond) {
 			if time.Now().After(deadline) {
 				t.Fatalf("child %d did not exec %q", ref.PID, b)
 			}
@@ -1353,9 +1353,9 @@ func TestBindMountedPathIsNotReported(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { cmd.Process.Kill(); cmd.Wait() })
-	for deadline := time.Now().Add(5 * time.Second); readLink(procPath(cmd.Process.Pid, "exe")) != sleep; time.Sleep(5 * time.Millisecond) {
+	for deadline := time.Now().Add(5 * time.Second); readLink(Path(cmd.Process.Pid, "exe")) != sleep; time.Sleep(5 * time.Millisecond) {
 		if time.Now().After(deadline) {
-			t.Fatalf("child %d runs %q, want %q", cmd.Process.Pid, readLink(procPath(cmd.Process.Pid, "exe")), sleep)
+			t.Fatalf("child %d runs %q, want %q", cmd.Process.Pid, readLink(Path(cmd.Process.Pid, "exe")), sleep)
 		}
 	}
 	p := New()
@@ -1418,7 +1418,7 @@ func TestBindMountedManagerIsNotTheTop(t *testing.T) {
 		t.Fatalf("manager printed %q", line)
 	}
 	t.Cleanup(func() { unix.Kill(sleepPID, unix.SIGKILL) })
-	if got := readLink(procPath(cmd.Process.Pid, "exe")); got != tail {
+	if got := readLink(Path(cmd.Process.Pid, "exe")); got != tail {
 		t.Fatalf("the manager's exe reads %q, want %q", got, tail)
 	}
 	p := New()

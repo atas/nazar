@@ -61,7 +61,7 @@ func waitExe(t *testing.T, pid int, exe string) {
 		t.Fatal(err)
 	}
 	for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(time.Millisecond) {
-		if got := readLink(procPath(pid, "exe")); got == want {
+		if got := readLink(Path(pid, "exe")); got == want {
 			return
 		} else if time.Now().After(deadline) {
 			t.Fatalf("process %d runs %q, want %q", pid, got, want)
@@ -78,7 +78,7 @@ func TestEnvironIsReadExactly(t *testing.T) {
 	if got := settled(t, pid); !slices.Equal(got, env) {
 		t.Fatalf("environ = %q, want %q", got, env)
 	}
-	file, err := os.ReadFile(procPath(pid, "environ"))
+	file, err := os.ReadFile(Path(pid, "environ"))
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -97,7 +97,7 @@ func (p *Procs) ExeHash(ref platform.ProcessRef) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	h, _, err := p.hashPath(procPath(ref.PID, "exe"))
+	h, _, err := p.hashPath(Path(ref.PID, "exe"))
 	if err != nil {
 		if again, err2 := ReadStat(ref.PID); err2 != nil || !st.same(again) {
 			return nil, platform.ErrNoProcess
@@ -259,7 +259,7 @@ func sameFile(path string, id fileID) bool {
 // won't say (another user's process, or gone).
 func imageID(pid int) (fileID, bool) {
 	var st unix.Stat_t
-	if err := unix.Stat(procPath(pid, "exe"), &st); err != nil {
+	if err := unix.Stat(Path(pid, "exe"), &st); err != nil {
 		return fileID{}, false
 	}
 	return fileID{dev: uint64(st.Dev), ino: uint64(st.Ino)}, true

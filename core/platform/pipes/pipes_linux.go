@@ -68,7 +68,7 @@ var readInfoFile = os.ReadFile
 
 // readStatFile reads /proc/<pid>/stat. A variable so the tests can show the
 // check a kernel thread's record, which a container does not list.
-var readStatFile = func(pid int) ([]byte, error) { return os.ReadFile(procPath(pid, "stat")) }
+var readStatFile = func(pid int) ([]byte, error) { return os.ReadFile(procfs.Path(pid, "stat")) }
 
 // StdoutReadBy: both refs are checked live before and after the reads, so
 // the answer is about the instances they name, never a recycled PID's.
@@ -219,7 +219,7 @@ func readBy(writer, via, reader int, cutoff uint64) (bool, error) {
 // pipeAt reads fd of pid: the pipe it is an end of ("" when it is no pipe)
 // and its open flags. A closed fd is fs.ErrNotExist.
 func pipeAt(pid, fd int, mnt int64) (string, uint64, error) {
-	info, err := readFDInfo(procPath(pid, "fdinfo/"+strconv.Itoa(fd)))
+	info, err := readFDInfo(procfs.Path(pid, "fdinfo/"+strconv.Itoa(fd)))
 	if err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
 			return "", 0, err
@@ -384,7 +384,7 @@ func unreadable(pid, tid int, err error, cutoff uint64) error {
 
 // tasks lists the thread ids of pid from /proc/<pid>/task.
 func tasks(pid int) ([]int, error) {
-	ents, err := os.ReadDir(procPath(pid, "task"))
+	ents, err := os.ReadDir(procfs.Path(pid, "task"))
 	if err != nil {
 		return nil, err
 	}
@@ -511,17 +511,11 @@ func kernelThread(pid int) (bool, error) {
 	return kernelThreadStat(data)
 }
 
-// statFields are the fields of a stat record after the comm: state(3)
-// ppid(4) pgrp(5) session(6) tty_nr(7) tpgid(8) flags(9) and on. The comm
-// (field 2) is in parentheses and may hold spaces and parentheses itself,
-// so they are counted from the last ')'.
+// statFields are procfs.StatFields of a record that has its state and its
+// flags: state(3) is at index 0, flags(9) at 6.
 func statFields(data []byte) ([][]byte, error) {
-	end := bytes.LastIndexByte(data, ')')
-	if end < 0 {
-		return nil, errors.New("pipes: malformed stat")
-	}
-	fields := bytes.Fields(data[end+1:])
-	if len(fields) < 7 || len(fields[0]) != 1 {
+	fields, err := procfs.StatFields(data)
+	if err != nil || len(fields) < 7 || len(fields[0]) != 1 {
 		return nil, errors.New("pipes: malformed stat")
 	}
 	return fields, nil
@@ -541,29 +535,17 @@ func kernelThreadStat(data []byte) (bool, error) {
 	return flags&pfKernelThread != 0, nil
 }
 
-// live checks that ref names a live process: a full ref (never PID-only
-// or zero) whose PID holds the instance with that start, not a zombie.
+// live checks that ref names a live process (procfs.Live): a full ref
+// (never PID-only or zero) whose PID holds the instance with that start,
+// not a zombie.
 func live(ref platform.ProcessRef) (procfs.Stat, error) {
-	if ref.PID <= 0 || ref.Generation == 0 {
-		return procfs.Stat{}, platform.ErrNoProcess
-	}
-	st, err := procfs.ReadStat(ref.PID)
-	if err != nil {
-		if errors.Is(err, platform.ErrNoProcess) {
-			return st, err
-		}
+	st, err := procfs.Live(ref)
+	if err != nil && !errors.Is(err, platform.ErrNoProcess) {
 		return st, fmt.Errorf("pipes: %w", err)
 	}
-	if procfs.Generation(st.StartTicks) != ref.Generation || st.State == 'Z' || st.State == 'X' {
-		return st, platform.ErrNoProcess
-	}
-	return st, nil
-}
-
-func procPath(pid int, file string) string {
-	return "/proc/" + strconv.Itoa(pid) + "/" + file
+	return st, err
 }
 
 func taskPath(pid, tid int, file string) string {
-	return procPath(pid, "task/"+strconv.Itoa(tid)+"/"+file)
+	return procfs.Path(pid, "task/"+strconv.Itoa(tid)+"/"+file)
 }

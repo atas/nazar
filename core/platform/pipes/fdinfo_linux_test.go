@@ -17,6 +17,7 @@ import (
 
 	"github.com/atas/nazar/core/platform"
 	"github.com/atas/nazar/core/platform/conformance"
+	"github.com/atas/nazar/core/platform/linux/procfs"
 	"github.com/atas/nazar/internal/linuxtest/stdoutcase"
 	"golang.org/x/sys/unix"
 )
@@ -24,7 +25,7 @@ import (
 // fdPath is the fd link of fd in pid. Only the tests read it, of their own
 // children.
 func fdPath(pid, fd int) string {
-	return procPath(pid, "fd/"+strconv.Itoa(fd))
+	return procfs.Path(pid, "fd/"+strconv.Itoa(fd))
 }
 
 func TestParseFDInfo(t *testing.T) {
