@@ -21,17 +21,9 @@ func uptime() -> TimeInterval { ProcessInfo.processInfo.systemUptime }
 /// as it does, so this only costs time when the test is failing.
 let openWait: TimeInterval = 30
 
-/// How busy the machine is now: 1 plus twice the load per core, at most 30.
-/// A dialog test whose steps must fit inside a short timeout gets that much
-/// longer on a loaded machine; otherwise a stall ends the dialog first and
-/// the test fails with nothing wrong.
-func loadFactor() -> Double {
-    var load = [0.0]
-    guard getloadavg(&load, 1) == 1 else { return 30 }
-    return min(30, 1 + 2 * load[0] / Double(ProcessInfo.processInfo.activeProcessorCount))
-}
-
-/// A timeout in milliseconds, scaled by loadFactor.
+/// A timeout in milliseconds, scaled by loadFactor: a dialog test whose
+/// steps must fit inside a short timeout gets that much longer on a loaded
+/// machine; otherwise a stall ends the dialog first.
 func scaled(_ millis: Int64) -> Int64 { Int64(Double(millis) * loadFactor()) }
 
 final class FakeView: ConfirmView, @unchecked Sendable {

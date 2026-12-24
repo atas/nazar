@@ -2,6 +2,7 @@ import Foundation
 import Security
 import Testing
 @testable import NazarUI
+@_exported import NazarTestSupport
 
 /// The fixtures: the real CLI's --json output (cmd/nazar TestUIFixtures).
 enum Fixture {
@@ -191,15 +192,6 @@ final class FakeStream: CLIStream, @unchecked Sendable {
     }
 }
 
-/// How busy the machine is now: 1 plus twice the load per core, at most 30
-/// (as in NazarPlatformTests). A test whose steps must fit inside a short
-/// interval stretches the interval by it, so a stall doesn't fail it.
-func loadFactor() -> Double {
-    var load = [0.0]
-    guard getloadavg(&load, 1) == 1 else { return 30 }
-    return min(30, 1 + 2 * load[0] / Double(ProcessInfo.processInfo.activeProcessorCount))
-}
-
 /// Waits (letting the main queue run) until cond holds, at most 30 s: it
 /// stops as soon as it does, so the limit only costs time on a failure.
 @MainActor
@@ -212,23 +204,16 @@ func eventually(_ cond: @MainActor () -> Bool) async -> Bool {
     return cond()
 }
 
-/// A temporary folder, removed by the caller.
-func tempDir() throws -> URL {
-    let u = FileManager.default.temporaryDirectory.appendingPathComponent("nzui-sig-\(UUID().uuidString)")
-    try FileManager.default.createDirectory(at: u, withIntermediateDirectories: true)
-    return u
-}
-
 /// Runs body with a temporary folder, removed afterwards.
 func withTempDir(_ body: (_ dir: URL) throws -> Void) throws {
-    let dir = try tempDir()
+    let dir = try tempDir("nzui-sig")
     defer { try? FileManager.default.removeItem(at: dir) }
     try body(dir)
 }
 
 /// The same for a body that waits.
 func withTempDir(_ body: (_ dir: URL) async throws -> Void) async throws {
-    let dir = try tempDir()
+    let dir = try tempDir("nzui-sig")
     defer { try? FileManager.default.removeItem(at: dir) }
     try await body(dir)
 }
@@ -240,23 +225,6 @@ func writeAgentPlist(_ home: URL, _ data: Data) throws {
     try data.write(to: agents.appendingPathComponent("dev.nazar.agent.plist"))
 }
 
-/// Runs a tool and requires exit 0; its stdout and stderr.
-@discardableResult
-func tool(_ path: String, _ args: [String]) throws -> String {
-    let p = Process()
-    p.executableURL = URL(fileURLWithPath: path)
-    p.arguments = args
-    let out = Pipe()
-    p.standardOutput = out
-    p.standardError = out
-    try p.run()
-    let data = out.fileHandleForReading.readDataToEndOfFile()
-    p.waitUntilExit()
-    let text = String(decoding: data, as: UTF8.self)
-    try #require(p.terminationStatus == 0, "\(path) \(args): \(text)")
-    return text
-}
-
 /// `system` (a path under /bin or /usr/bin) copied to `to`, thinned to its
 /// arm64e slice (a cdhash names one architecture; the real CLI is arm64
 /// only) and signed ad hoc as `identifier` (the CLI's, unless given).
@@ -265,7 +233,7 @@ func signedCopy(of system: String, to: URL, identifier: String = "dev.nazar.cli"
     try FileManager.default.createDirectory(at: to.deletingLastPathComponent(), withIntermediateDirectories: true)
     try? FileManager.default.removeItem(at: to)
     try tool("/usr/bin/lipo", [system, "-thin", "arm64e", "-output", to.path])
-    try tool("/usr/bin/codesign", ["--force", "--sign", "-", "--identifier", identifier, to.path])
+    try adHocSign(to.path, identifier: identifier)
     return to
 }
 

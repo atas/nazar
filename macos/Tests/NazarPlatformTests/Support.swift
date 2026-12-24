@@ -3,40 +3,10 @@ import Darwin
 import Foundation
 import Testing
 @testable import NazarPlatform
+@_exported import NazarTestSupport
 
-// Helpers more than one suite of NazarPlatformTests uses.
-
-/// Signs the file at path ad hoc with /usr/bin/codesign (never a real
-/// identity) and requires success.
-func adHocSign(_ path: String, identifier: String) throws {
-    let cs = Process()
-    cs.executableURL = URL(fileURLWithPath: "/usr/bin/codesign")
-    cs.arguments = ["--force", "--sign", "-", "--identifier", identifier, path]
-    cs.standardError = FileHandle.nullDevice
-    cs.standardOutput = FileHandle.nullDevice
-    try cs.run()
-    cs.waitUntilExit()
-    try #require(cs.terminationStatus == 0, "codesign --sign - \(path)")
-}
-
-/// A fresh temporary folder, removed by the caller.
-func tempDir(_ prefix: String) throws -> URL {
-    let dir = FileManager.default.temporaryDirectory.appendingPathComponent("\(prefix)-\(UUID())")
-    try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-    return dir
-}
-
-/// Polls cond until it holds, at most timeout, so a test does not depend
-/// on thread start-up timing; whether it held in the end.
-@discardableResult
-func waitUntil(timeout: TimeInterval = 5, interval: TimeInterval = 0.005, _ cond: () -> Bool) -> Bool {
-    let end = Date().addingTimeInterval(timeout)
-    while Date() < end {
-        if cond() { return true }
-        Thread.sleep(forTimeInterval: interval)
-    }
-    return cond()
-}
+// Helpers more than one suite of NazarPlatformTests uses; loadFactor,
+// tempDir, waitUntil, tool and adHocSign are NazarTestSupport's.
 
 /// A /bin/sleep started with posix_spawn, so Foundation never reaps it:
 /// after SIGKILL it stays a zombie (exited, still in the process table)

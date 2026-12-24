@@ -110,15 +110,7 @@ func procargs(argc: Int32, _ parts: [String], trailingNUL: Bool = true) -> [UInt
         let s = try Sleeper()
         defer { s.kill() }
         let h = try CodeSigning.cdhash(path: "/bin/sleep")
-        let p = Process()
-        p.executableURL = URL(fileURLWithPath: "/usr/bin/codesign")
-        p.arguments = ["-d", "-vvv", String(s.pid)]
-        let pipe = Pipe()
-        p.standardError = pipe
-        p.standardOutput = FileHandle.nullDevice
-        try p.run()
-        p.waitUntilExit()
-        let out = String(decoding: pipe.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+        let out = try tool("/usr/bin/codesign", ["-d", "-vvv", String(s.pid)])
         let line = try #require(out.split(separator: "\n").first { $0.hasPrefix("CDHash=") })
         #expect(h.map { String(format: "%02x", $0) }.joined() == line.dropFirst("CDHash=".count).lowercased())
         let running = try #require(CodeSigning.guest(pid: s.pid))
@@ -144,18 +136,10 @@ func procargs(argc: Int32, _ parts: [String], trailingNUL: Bool = true) -> [UInt
 
 // MARK: - Additional edge and attack cases
 
-/// `codesign -dvv path`: the values after `Key=` in its (stderr) report,
-/// the independent reading the signature tests compare with.
+/// `codesign -dvv path`: the values after `Key=` in its report, the
+/// independent reading the signature tests compare with.
 func codesignReport(_ path: String) throws -> [String: String] {
-    let cs = Process()
-    cs.executableURL = URL(fileURLWithPath: "/usr/bin/codesign")
-    cs.arguments = ["-dvv", path]
-    let err = Pipe()
-    cs.standardError = err
-    cs.standardOutput = FileHandle.nullDevice
-    try cs.run()
-    let text = String(decoding: err.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
-    cs.waitUntilExit()
+    let text = try tool("/usr/bin/codesign", ["-dvv", path])
     var out: [String: String] = [:]
     for line in text.split(separator: "\n") {
         guard let eq = line.firstIndex(of: "=") else { continue }
@@ -172,18 +156,7 @@ func codesignReport(_ path: String) throws -> [String: String] {
 func goToolchainGofmt() throws -> String {
     var root = ProcessInfo.processInfo.environment["GOROOT"] ?? ""
     if root.isEmpty {
-        let p = Process()
-        p.executableURL = URL(fileURLWithPath: "/usr/bin/env")
-        p.arguments = ["go", "env", "GOROOT"]
-        let out = Pipe()
-        p.standardOutput = out
-        p.standardError = FileHandle.nullDevice
-        do {
-            try p.run()
-            root = String(decoding: out.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
-                .trimmingCharacters(in: .whitespacesAndNewlines)
-            p.waitUntilExit()
-        } catch {}
+        root = ((try? tool("/usr/bin/env", ["go", "env", "GOROOT"])) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
     }
     let gofmt = root + "/bin/gofmt"
     try #require(!root.isEmpty && FileManager.default.isExecutableFile(atPath: gofmt),
