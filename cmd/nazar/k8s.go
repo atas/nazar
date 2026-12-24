@@ -1,7 +1,6 @@
 package main
 
 import (
-	"bufio"
 	"bytes"
 	"crypto/sha256"
 	"crypto/x509"
@@ -23,7 +22,6 @@ import (
 	"github.com/atas/nazar/core/display"
 	"github.com/atas/nazar/core/k8s/cluster"
 	"github.com/atas/nazar/core/k8s/kubeconfig"
-	"github.com/atas/nazar/core/layout"
 )
 
 // k8s is `nazar k8s …` (k8s design 7, Milestone 12).
@@ -171,30 +169,7 @@ type setupAnswer struct {
 // nazar-agent's one login prompt (the CA and the config entry), and
 // writes it only after the prompt said yes.
 func (a *app) k8sCACreate(args []string) int {
-	fs := a.flags("k8s ca create")
-	onlyWhenUnlocked := onlyWhenUnlockedFlag(fs)
-	pos, err := a.parseArgs(fs, args)
-	if err != nil {
-		return a.fail(err)
-	}
-	if len(pos) > 2 {
-		return a.usageError("k8s ca create: expected at most a context and a server, got %d arguments", len(pos))
-	}
-	set, err := kubeconfig.Load(kubeconfig.Paths(a.getenv, a.home()))
-	if err != nil {
-		return a.errorf("%v", err)
-	}
-	cur, _ := set.CurrentContext()
-	if !config.ValidK8sContextName(cur) {
-		cur = "" // never put a name that could be more than a name in a command to copy
-	}
-	var ans setupAnswer
-	if a.stdinTerminal != nil && a.stdinTerminal() {
-		given := append(pos[:len(pos):len(pos)], "", "") // what was not given is asked for
-		ans, err = a.askSetup(set, cur, given[0], given[1])
-	} else {
-		ans, err = setupFromArgs(set, pos)
-	}
+	ans, onlyWhenUnlocked, set, cur, err := a.readSetup(args)
 	if err != nil {
 		return a.fail(err)
 	}
@@ -203,48 +178,108 @@ func (a *app) k8sCACreate(args []string) int {
 	if err != nil {
 		return a.fail(err)
 	}
-	ch, err := set.Add(e)
-	setUp := errors.Is(err, kubeconfig.ErrSetUp)
-	if err != nil && !setUp {
+	add, err := prepareAddition(set, e)
+	if err != nil {
 		return a.errorf("%v", err)
 	}
 	callArgs := map[string]string{"name": name, "server": e.Server, "caSHA256": caHash, "tlsServerName": e.TLSServerName,
 		"proxyURL": e.ProxyURL}
-	withOnlyWhenUnlocked(callArgs, *onlyWhenUnlocked)
-	var pend *kubeconfig.Pending
-	if !setUp {
-		// Rendered and written to a temp file before the prompt: a
-		// kubeconfig nazar can't write fails before anything is made.
-		if pend, err = kubeconfig.PrepareChange(ch); err != nil {
-			return a.errorf("%v", err)
-		}
-		defer guardTemp(pend)()
-		callArgs["kubeconfig"] = ch.Path
+	withOnlyWhenUnlocked(callArgs, onlyWhenUnlocked)
+	if add.pending != nil {
+		defer guardTemp(add.pending)()
+		callArgs["kubeconfig"] = add.change.Path
 	}
 	var ctx control.K8sContext
 	if err := a.call(control.CmdK8sCACreate, callArgs, control.KindK8sContext, &ctx); err != nil {
-		if pend != nil {
-			pend.Abort()
-		}
+		add.abort()
 		return a.fail(err)
 	}
-	res := control.K8sSetup{TypeMeta: control.Meta(control.KindK8sSetup), Context: ctx, Kubeconfig: ch.Path}
-	if pend != nil {
-		backup, err := pend.Commit(ch.Original, time.Now())
-		if err != nil {
-			return a.errorf("%s is set up in nazar, but the kubeconfig could not be written: %v; run nazar k8s ca create %s %s again to add its entries",
-				name, err, name, e.Server)
-		}
-		res.Added, res.Backup = true, backup
+	res := control.K8sSetup{TypeMeta: control.Meta(control.KindK8sSetup), Context: ctx, Kubeconfig: add.change.Path}
+	if res.Backup, res.Added, err = add.commit(); err != nil {
+		return a.errorf("%s is set up in nazar, but the kubeconfig could not be written: %v; run nazar k8s ca create %s %s again to add its entries",
+			name, err, name, e.Server)
 	}
 	var ca control.K8sCA
 	if ctx.CA != nil {
 		ca = *ctx.CA
 	}
-	if err := a.checkCAReply(k8sTarget, name, ca.CertPEM, ctx.Identity != nil && config.ValidK8sSubject(ctx.Identity.User), ca.WhileLocked, *onlyWhenUnlocked); err != nil {
+	if err := a.checkCAReply(k8sTarget, name, ca.CertPEM, ctx.Identity != nil && config.ValidK8sSubject(ctx.Identity.User), ca.WhileLocked, onlyWhenUnlocked); err != nil {
 		return a.fail(err)
 	}
 	return a.emit(res, func() { a.printK8sSetup(res, name, cur) })
+}
+
+// readSetup is what `k8s ca create` reads before it makes anything: its
+// flags, the kubeconfig set with its current context cur ("" when that is
+// no plain name), and the answer, from the terminal or from the arguments.
+func (a *app) readSetup(args []string) (ans setupAnswer, onlyWhenUnlocked bool, set *kubeconfig.Set, cur string, err error) {
+	fs := a.flags("k8s ca create")
+	only := onlyWhenUnlockedFlag(fs)
+	pos, err := a.parseArgs(fs, args)
+	if err != nil {
+		return ans, false, nil, "", err
+	}
+	if len(pos) > 2 {
+		return ans, false, nil, "", control.NewProblem(control.CodeUsage, "k8s ca create: expected at most a context and a server, got %d arguments", len(pos))
+	}
+	if set, err = kubeconfig.Load(kubeconfig.Paths(a.getenv, a.home())); err != nil {
+		return ans, false, nil, "", control.NewProblem(control.CodeError, "%v", err)
+	}
+	cur, _ = set.CurrentContext()
+	if !config.ValidK8sContextName(cur) {
+		cur = "" // never put a name that could be more than a name in a command to copy
+	}
+	if a.stdinTerminal != nil && a.stdinTerminal() {
+		given := append(pos[:len(pos):len(pos)], "", "") // what was not given is asked for
+		ans, err = a.askSetup(set, cur, given[0], given[1])
+	} else {
+		ans, err = setupFromArgs(set, pos)
+	}
+	return ans, *only, set, cur, err
+}
+
+// kubeAddition is the kubeconfig side of `k8s ca create`: the change that
+// adds nazar's three entries, written to a temporary file (pending) until
+// the agent's prompt said yes. pending is nil when the kubeconfig has the
+// entries already.
+type kubeAddition struct {
+	change  *kubeconfig.Change
+	pending *kubeconfig.Pending
+}
+
+// prepareAddition renders the kubeconfig with e added and writes it to a
+// temporary file, before the prompt: a kubeconfig nazar can't write fails
+// before anything is made. It changes nothing yet.
+func prepareAddition(set *kubeconfig.Set, e kubeconfig.Entries) (*kubeAddition, error) {
+	ch, err := set.Add(e)
+	if errors.Is(err, kubeconfig.ErrSetUp) {
+		return &kubeAddition{change: ch}, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	pend, err := kubeconfig.PrepareChange(ch)
+	if err != nil {
+		return nil, err
+	}
+	return &kubeAddition{change: ch, pending: pend}, nil
+}
+
+// abort gives the prepared kubeconfig up.
+func (k *kubeAddition) abort() {
+	if k.pending != nil {
+		k.pending.Abort()
+	}
+}
+
+// commit puts the prepared kubeconfig in place: where the file as it was
+// is kept, and whether anything was added.
+func (k *kubeAddition) commit() (backup string, added bool, err error) {
+	if k.pending == nil {
+		return "", false, nil
+	}
+	backup, err = k.pending.Commit(k.change.Original, time.Now())
+	return backup, err == nil, err
 }
 
 // setupFromArgs is the setup without a terminal: both arguments, and the
@@ -320,157 +355,6 @@ func (a *app) printK8sSetup(res control.K8sSetup, name, cur string) {
 	}
 	fmt.Fprintf(a.stdout, "\nThen give %s a role, with your current admin access:\n  %s create clusterrolebinding %s --clusterrole=cluster-admin --user=%s\n", user, admin, user, user)
 	fmt.Fprintf(a.stdout, "\nThen use it (%s once per tab):\n  kubectl --context %s get pods\n", a.traits().LoginGate, name)
-}
-
-// askSetup asks for the context name, the server and the server's CA at
-// the terminal, each with its default from the kubeconfig's current
-// context cur (Enter takes it). Questions go to stderr, so --json output
-// stays one object. The CA is shown as its fingerprints; another can be
-// given as the path of a PEM file.
-func (a *app) askSetup(set *kubeconfig.Set, cur, name, server string) (ans setupAnswer, err error) {
-	in := bufio.NewReaderSize(a.stdin, 4096)
-	w := a.stderr
-	_, curCl := set.CurrentContext()
-	viewCtx := cur
-	if viewCtx == "" {
-		viewCtx = "<context>"
-	}
-	fmt.Fprintf(w, "The defaults in [brackets] come from your kubeconfig; Enter takes one. These show the same:\n  kubectl config get-contexts\n  kubectl config view --minify --context %s -o jsonpath='{.clusters[0].cluster.server}'\n", viewCtx)
-	if ans.name, err = askContextName(in, w, set, cur, name); err != nil {
-		return ans, err
-	}
-	if ans.server, err = askServer(in, w, curCl, server); err != nil {
-		return ans, err
-	}
-	// A bad answer stops here, before the CA is asked for.
-	if !config.ValidK8sContextName(ans.name) {
-		return ans, control.NewProblem(control.CodeUsage, "k8s ca create: invalid context name %s (letters, digits, . _ @ -)", display.Quote(ans.name))
-	}
-	if _, err := cluster.NormalizeServer(ans.server); err != nil {
-		return ans, control.NewProblem(control.CodeUsage, "k8s ca create: %v", err)
-	}
-	ans.src, ans.caPEM, err = a.askServerCA(in, w, set, curCl, ans.server)
-	return ans, err
-}
-
-// askContextName asks for the context's name, or says the one given.
-func askContextName(in *bufio.Reader, w io.Writer, set *kubeconfig.Set, cur, name string) (string, error) {
-	if name != "" {
-		fmt.Fprintf(w, "Context name: %s\n", term(name))
-		return name, nil
-	}
-	def := ""
-	if cur != "" {
-		// The current context is the admin one the cluster steps need:
-		// nazar's gets its own name, unless it is nazar's already.
-		def = cur + "-nazar"
-		if set.IsNazarContext(cur) {
-			def = cur
-		}
-		if !config.ValidK8sContextName(def) {
-			def = ""
-		}
-	}
-	return ask(in, w, "Context name", def)
-}
-
-// askServer asks for the server, or says the one given. The default is the
-// current context's cluster curCl's.
-func askServer(in *bufio.Reader, w io.Writer, curCl *kubeconfig.Cluster, server string) (string, error) {
-	if server != "" {
-		fmt.Fprintf(w, "Server: %s\n", term(server))
-		return server, nil
-	}
-	def := ""
-	if curCl != nil {
-		if _, err := cluster.NormalizeServer(curCl.Server); err == nil {
-			def = curCl.Server
-		}
-	}
-	return ask(in, w, "Server", def)
-}
-
-// askServerCA asks for the server's CA: the one the kubeconfig has for the
-// server, shown as its fingerprints, or the path of a PEM file. src is the
-// kubeconfig cluster with that server, when there is one.
-func (a *app) askServerCA(in *bufio.Reader, w io.Writer, set *kubeconfig.Set, curCl *kubeconfig.Cluster, server string) (src *kubeconfig.Cluster, caPEM []byte, err error) {
-	if curCl != nil && curCl.Server == server {
-		src = curCl
-	} else if src, err = set.ClusterByServer(server); err != nil {
-		src = nil
-		fmt.Fprintf(w, "(%s: no default CA)\n", term(err.Error()))
-	}
-	var def []byte
-	var shown []string
-	if src != nil && src.CAErr == nil {
-		if shown = fingerprints(src.CAPEM); len(shown) > 0 {
-			def = src.CAPEM
-		}
-	}
-	if def != nil {
-		fmt.Fprintf(w, "Server CA [%s]\n  on a microk8s node this prints the same: %s\n  Enter takes it; or the path of the CA's PEM file: ", strings.Join(shown, ", "), fingerprintCommand)
-	} else {
-		fmt.Fprintf(w, "Server CA: the kubeconfig has none for this server.\n  on a microk8s node it is %s (its fingerprint: %s)\n  the path of a copy of it here: ", microk8sCA, fingerprintCommand)
-	}
-	ans, err := readAnswer(in)
-	if err != nil {
-		return nil, nil, err
-	}
-	if ans == "" {
-		if def == nil {
-			return nil, nil, control.NewProblem(control.CodeUsage, "k8s ca create: no server CA; copy %s from the node (for example: scp <node>:%s ./ca.crt) and give its path", microk8sCA, microk8sCA)
-		}
-		return src, def, nil
-	}
-	p := layout.Untilde(a.home(), ans)
-	data, err := readBounded(p, maxCAFile)
-	if err != nil {
-		return nil, nil, control.NewProblem(control.CodeError, "the CA file %s: %v", display.Quote(p), err)
-	}
-	fps := fingerprints(data)
-	if _, err := cluster.CAHash(data); err != nil || len(fps) == 0 {
-		return nil, nil, control.NewProblem(control.CodeError, "the CA file %s holds no plain PEM certificate", display.Quote(p))
-	}
-	fmt.Fprintf(w, "  %s: %s\n", term(p), strings.Join(fps, ", "))
-	return src, data, nil
-}
-
-// ask prints question with its default and reads the answer: the default
-// for an empty one.
-func ask(in *bufio.Reader, w io.Writer, question, def string) (string, error) {
-	if def != "" {
-		fmt.Fprintf(w, "%s [%s]: ", question, term(def))
-	} else {
-		fmt.Fprintf(w, "%s: ", question)
-	}
-	ans, err := readAnswer(in)
-	if err != nil {
-		return "", err
-	}
-	if ans == "" {
-		return def, nil
-	}
-	return ans, nil
-}
-
-// readAnswer reads one line typed at the terminal, spaces trimmed: at most
-// 4 KiB, no control or escape character (a terminal's paste markers, a
-// cursor key).
-func readAnswer(in *bufio.Reader) (string, error) {
-	line, err := in.ReadSlice('\n')
-	switch {
-	case errors.Is(err, bufio.ErrBufferFull):
-		return "", control.NewProblem(control.CodeUsage, "k8s ca create: the answer is too long")
-	case errors.Is(err, io.EOF) && len(line) == 0:
-		return "", control.NewProblem(control.CodeUsage, "k8s ca create: no answer (end of input); nothing was made")
-	case err != nil && !errors.Is(err, io.EOF):
-		return "", control.NewProblem(control.CodeError, "k8s ca create: reading the answer: %v", err)
-	}
-	s := strings.TrimSpace(string(line))
-	if strings.ContainsFunc(s, func(r rune) bool { return r < ' ' || r == 0x7f || (r >= 0x80 && r <= 0x9f) }) {
-		return "", control.NewProblem(control.CodeUsage, "k8s ca create: the answer has a control character; nothing was made")
-	}
-	return s, nil
 }
 
 // certsOnly re-encodes the certificates of pemData, nothing else: text

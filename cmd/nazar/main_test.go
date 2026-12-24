@@ -1438,10 +1438,10 @@ func TestNeverReadsStdin(t *testing.T) {
 		for _, use := range seamUses(t, f) {
 			// readCredential reads git's request (git-credential-nazar):
 			// key=value lines from git, never the terminal.
-			// k8sCACreate asks whether stdin is a terminal, and askSetup
-			// asks there for the context, the server and its CA.
+			// k8s ca create's readSetup asks whether stdin is a terminal,
+			// and askSetup asks there for the context, the server and its CA.
 			// configEditor asks whether stdin is a terminal, for the editor.
-			if use != "readValue" && !(use == "readCredential" && f == "gitcred.go") && !((use == "k8sCACreate" || use == "askSetup") && f == "k8s.go") && !(use == "configEditor" && f == "configcmd.go") {
+			if use != "readValue" && !(use == "readCredential" && f == "gitcred.go") && !(use == "readSetup" && f == "k8s.go") && !(use == "askSetup" && f == "k8sask.go") && !(use == "configEditor" && f == "configcmd.go") {
 				t.Errorf("%s: %s uses app.stdin or app.readHidden: only secret add's readValue, the git helper's readCredential and k8s ca create's askSetup read stdin", f, use)
 			}
 		}
