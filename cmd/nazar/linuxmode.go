@@ -113,19 +113,16 @@ func (a *app) say(s string) string { return a.linuxWords([]string{s})[0] }
 // words.
 func (a *app) gateCompletions() []string { return a.linuxWords(gateValues) }
 
-// usageText is `nazar help`: the usage, as this build can keep its word and
-// in this platform's words. The prompt's words come first: promptWords looks
-// for the macOS text.
+// usageText is `nazar help`: the usage, in this platform's words.
 func (a *app) usageText() string {
-	text := a.promptWords(usage)
 	if !a.linux {
-		return text
+		return usage
 	}
 	return strings.NewReplacer(
 		"(open Nazar UI.app, if installed)", "("+uiOnLinux+")",
 		"install [--bin-dir DIR] | uninstall [--bin-dir DIR]", "install [--bin-dir DIR | --no-links | --system] | uninstall [--bin-dir DIR | --system]",
 		"  config check\n", "  config check\n  config edit                      (opens config.yaml in $VISUAL, $EDITOR or vi; the file is nazar-agent's to write)\n",
-	).Replace(wordsFor(a.traits()).Replace(text))
+	).Replace(wordsFor(a.traits()).Replace(usage))
 }
 
 // linuxHelp puts the command tree's help in Linux words, and says that

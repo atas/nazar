@@ -325,7 +325,6 @@ rule then matches), it is made only with --allow-loosen-access, as a rule add.`,
 }
 
 func (t *tree) secretCmd() *cobra.Command {
-	a := t.a
 	add := newCmd("add <name> [--only-when-unlocked]", "Store a secret, read from stdin or a hidden prompt (Touch ID once)", `
 Store a secret (an API token, say), sealed to its own Secure Enclave key. Touch ID once.
 
@@ -337,7 +336,6 @@ chip refuse the secret while the Mac is locked. To change a value, rm the secret
   printf '%s' "$TOKEN" | nazar secret add GITHUB_PERSONAL_ACCESS_TOKEN
   nazar secret add NOTES < notes.txt
   nazar secret add NOTES                  # typed at a hidden prompt`)
-	add.Short, add.Long, add.Example = a.promptWords(add.Short), a.promptWords(add.Long), a.promptWords(add.Example)
 	add.Flags().Bool("only-when-unlocked", false, "the chip refuses the secret while the Mac is locked")
 
 	list := newCmd("list", "List secrets (names, never values)", `

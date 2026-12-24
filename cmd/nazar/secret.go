@@ -85,8 +85,8 @@ func (a *app) secretAdd(args []string) int {
 	})
 }
 
-// readValue reads a secret's value: one hidden line from a terminal (a
-// build with no hidden prompt refuses there and reads nothing), or
+// readValue reads a secret's value: one hidden line from a terminal (with
+// no hidden prompt it refuses there and reads nothing), or
 // everything on stdin up to EOF with exactly one trailing newline stripped
 // (`echo "$X" | nazar secret add X`). Empty or over 32 KiB is a usage
 // error, before anything is sent.

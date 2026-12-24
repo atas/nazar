@@ -187,6 +187,49 @@ func TestLinuxHelpWording(t *testing.T) {
 	}
 }
 
+// Linux has the hidden prompt too (tty_unix.go): its help offers it, in
+// Linux's words, in the usage as in the command tree.
+func TestLinuxHelpHasTheHiddenPrompt(t *testing.T) {
+	h := linuxHarness(t)
+	h.mustRun(t, "secret", "add", "--help")
+	for _, want := range []string{
+		"The value is read from stdin, or typed at a hidden prompt; it is never an argument",
+		"The prompt takes one line of at most about 1000 bytes",
+		"nazar secret add NOTES                  # typed at a hidden prompt",
+	} {
+		if !strings.Contains(h.out.String(), want) {
+			t.Errorf("secret add --help lacks %q:\n%s", want, h.out.String())
+		}
+	}
+	for _, bad := range []string{"no hidden prompt", "refuses and reads nothing", "Touch ID"} {
+		if strings.Contains(h.out.String(), bad) {
+			t.Errorf("secret add --help has %q:\n%s", bad, h.out.String())
+		}
+	}
+
+	h = linuxHarness(t)
+	if code := h.run(); code != control.ExitUsage {
+		t.Fatalf("no command: exit %d", code)
+	}
+	if !strings.Contains(h.errb.String(), "(the value on stdin, or typed at a hidden prompt; never an argument)") {
+		t.Errorf("the usage on stderr lost the hidden prompt:\n%s", h.errb.String())
+	}
+	if !strings.Contains(h.errb.String(), "("+uiOnLinux+")") {
+		t.Errorf("the usage on stderr lost its Linux words:\n%s", h.errb.String())
+	}
+	if strings.Contains(h.errb.String(), "not available on Linux") {
+		t.Errorf("the usage on stderr says a command is not available on Linux:\n%s", h.errb.String())
+	}
+	if strings.Contains(h.errb.String(), "Touch ID") {
+		t.Errorf("the usage on stderr says Touch ID:\n%s", h.errb.String())
+	}
+
+	h = linuxHarness(t)
+	if c, _ := find(h.a.commands(false), []string{"secret", "add"}); c.Short != "Store a secret, read from stdin or a hidden prompt (your password once)" {
+		t.Errorf("secret add's summary: %q", c.Short)
+	}
+}
+
 // The human outputs nazar prints itself (not the agent's messages) say
 // what Linux has.
 func TestLinuxCLIMessages(t *testing.T) {

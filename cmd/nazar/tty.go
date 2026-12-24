@@ -5,8 +5,8 @@ import (
 	"errors"
 )
 
-// errNoHiddenPrompt is why `secret add` refuses at a terminal in a build
-// with no hidden prompt (neither macOS nor Linux): the value would show as it is typed.
+// errNoHiddenPrompt is why `secret add` refuses at a terminal when it has
+// no hidden prompt (a nil readHidden): the value would show as it is typed.
 // It names the piped form, so that no one is sent to write the value to a
 // file.
 var errNoHiddenPrompt = errors.New(`no hidden prompt on this system, so a value typed here would show; nothing was read: pipe it from a shell that has it: printf '%s' "$NAME" | nazar secret add NAME`)

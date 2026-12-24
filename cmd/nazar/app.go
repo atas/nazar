@@ -45,13 +45,9 @@ type app struct {
 	// reads one line from it with echo off (nil = no hidden prompt).
 	stdinTerminal func() bool
 	readHidden    func() ([]byte, error)
-	// noHiddenPrompt: this build has no hidden prompt, so its help offers
-	// none (noprompt.go). main sets it; false in every existing test
-	// harness, which keep the macOS text.
-	noHiddenPrompt bool
-	getenv         func(string) string
-	environ        func() []string
-	exec           func(argv0 string, argv []string, envv []string) error
+	getenv        func(string) string
+	environ       func() []string
+	exec          func(argv0 string, argv []string, envv []string) error
 	// resetForExec readies the process for nazar run's exec: the folder
 	// dirFD names becomes the working directory, and the process state the
 	// caller left (fds, umask, core limit, signals, and on macOS the Mach

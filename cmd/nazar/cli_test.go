@@ -83,6 +83,25 @@ func TestRootHelpIsTheUsageText(t *testing.T) {
 	}
 }
 
+// macOS has the prompt, and its help stays as it was, byte for byte
+// (clicontract_test.go pins the whole text).
+func TestHelpWithHiddenPromptIsUnchanged(t *testing.T) {
+	h := newHarness(t)
+	if code := h.run("help"); code != 0 || h.out.String() != usage {
+		t.Fatalf("exit %d, the usage changed:\n%s", code, h.out.String())
+	}
+	c, _ := find(newHarness(t).a.commands(false), []string{"secret", "add"})
+	if want := "Store a secret, read from stdin or a hidden prompt (Touch ID once)"; c.Short != want {
+		t.Errorf("summary %q, want %q", c.Short, want)
+	}
+	if want := "The value is read from stdin, or typed at a hidden prompt; it is never an argument (an argument\nis visible in ps). The prompt takes one line of at most about 1000 bytes; pipe anything longer\nor with several lines."; !strings.Contains(c.Long, want) {
+		t.Errorf("help lost %q:\n%s", want, c.Long)
+	}
+	if want := "nazar secret add NOTES                  # typed at a hidden prompt"; !strings.Contains(c.Example, want) {
+		t.Errorf("examples lost %q:\n%s", want, c.Example)
+	}
+}
+
 // A group's help lists its subcommands with their one-line descriptions;
 // a command's shows its usage, flags (with their values) and examples.
 func TestHelpContents(t *testing.T) {

@@ -21,8 +21,6 @@ func main() {
 		stdinTerminal: stdinIsTerminal,
 		readHidden:    readHiddenLine,
 
-		noHiddenPrompt: noHiddenPromptOn(runtime.GOOS),
-
 		getenv:       os.Getenv,
 		environ:      os.Environ,
 		exec:         syscall.Exec,

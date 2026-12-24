@@ -105,7 +105,7 @@ func TestSecretAddPromptsHiddenOnATerminal(t *testing.T) {
 	}
 }
 
-// A build with no hidden prompt (neither macOS nor Linux) refuses at a
+// With no hidden prompt (a nil readHidden) `secret add` refuses at a
 // terminal: it never says typing is hidden, reads nothing and sends
 // nothing, and names the piped form, never a file holding the value.
 func TestSecretAddAtATerminalWithNoHiddenPrompt(t *testing.T) {
