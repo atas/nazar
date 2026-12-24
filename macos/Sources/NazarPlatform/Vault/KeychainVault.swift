@@ -264,14 +264,9 @@ public final class KeychainVault: @unchecked Sendable {
     /// let "ssh-key/github\n" through as a second item for the same key.
     static func validName(_ name: String) -> Bool {
         let bytes = Array(name.utf8)
-        guard (1...128).contains(bytes.count), isAlnum(bytes[0]) else { return false }
-        return bytes.dropFirst().allSatisfy { isAlnum($0) || $0 == UInt8(ascii: ".") || $0 == UInt8(ascii: "_")
+        guard (1...128).contains(bytes.count), bytes[0].isASCIIAlnum else { return false }
+        return bytes.dropFirst().allSatisfy { $0.isASCIIAlnum || $0 == UInt8(ascii: ".") || $0 == UInt8(ascii: "_")
             || $0 == UInt8(ascii: "/") || $0 == UInt8(ascii: "-") }
-    }
-
-    private static func isAlnum(_ b: UInt8) -> Bool {
-        (UInt8(ascii: "A")...UInt8(ascii: "Z")).contains(b) || (UInt8(ascii: "a")...UInt8(ascii: "z")).contains(b)
-            || (UInt8(ascii: "0")...UInt8(ascii: "9")).contains(b)
     }
 
     private static func checkName(_ name: String) throws {

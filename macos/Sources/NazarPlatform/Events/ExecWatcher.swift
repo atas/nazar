@@ -77,11 +77,11 @@ public final class ExecWatcher: @unchecked Sendable {
                 }
                 // Another instance's watch: if that one still lives, ref is
                 // not the occupant; else its exit was missed.
-                if Self.alive(w.ref) { throw PlatformError.noProcess }
+                if KernelProc.live(w.ref) != nil { throw PlatformError.noProcess }
                 forget(ref.pid)
             }
             guard change(ref.pid, EV_ADD | EV_CLEAR) else { throw PlatformError.noProcess }
-            guard Self.alive(ref) else { // armed first, checked second
+            guard KernelProc.live(ref) != nil else { // armed first, checked second
                 forget(ref.pid)
                 throw PlatformError.noProcess
             }
@@ -107,7 +107,7 @@ public final class ExecWatcher: @unchecked Sendable {
     public func environment(_ ref: ProcessRef) throws -> [String] {
         try queue.sync {
             guard drain() else { throw PlatformError.unreadable } // an exec may be pending unread
-            guard ref.pid > 0, ref.generation != 0, Self.alive(ref) else { throw PlatformError.noProcess }
+            guard ref.pid > 0, ref.generation != 0, KernelProc.live(ref) != nil else { throw PlatformError.noProcess }
             guard let w = watches[ref.pid], w.ref == ref, let env = w.environment else { throw PlatformError.unreadable }
             return env
         }
@@ -115,11 +115,6 @@ public final class ExecWatcher: @unchecked Sendable {
 
     /// Watched processes (tests).
     var watching: Int { queue.sync { watches.count } }
-
-    private static func alive(_ ref: ProcessRef) -> Bool {
-        guard let k = KernelProc.info(ref.pid) else { return false }
-        return !k.zombie && k.generation == ref.generation
-    }
 
     /// Errnos the next kevent polls fail with instead of polling (tests;
     /// on the queue only).

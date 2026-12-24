@@ -113,9 +113,7 @@ public final class ProcessResolver: @unchecked Sendable {
         } else {
             code = CodeIdentity()
         }
-        guard let again = KernelProc.info(ref.pid), again.generation == k.generation, !again.zombie else {
-            throw PlatformError.noProcess
-        }
+        guard KernelProc.live(full) != nil else { throw PlatformError.noProcess }
         let record = ProcessRecord(pid: ref.pid, generation: k.generation, parentPid: k.ppid > 0 ? k.ppid : 0,
                                    parentGeneration: 0, uid: Int64(k.uid), startMicros: k.startMicros, path: path,
                                    args: args, cwd: cwd, code: code, comm: k.comm)
@@ -129,8 +127,7 @@ public final class ProcessResolver: @unchecked Sendable {
     public func appFor(_ chain: [ProcessRecord]) -> AppRecord? {
         for rec in chain where rec.pid > 0 && rec.generation != 0 {
             guard let fresh = try? process(rec.ref), fresh.ref == rec.ref,
-                  let app = gui.app(pid: rec.pid),
-                  let again = KernelProc.info(rec.pid), again.generation == rec.generation, !again.zombie
+                  let app = gui.app(pid: rec.pid), KernelProc.live(rec.ref) != nil
             else { continue }
             return AppRecord(pid: rec.pid, generation: rec.generation, bundleId: app.bundleId, name: app.name, code: fresh.code)
         }

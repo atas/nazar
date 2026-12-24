@@ -51,13 +51,7 @@ public final class ExitWatcher: @unchecked Sendable {
         sources[id] = src
         lock.unlock()
         src.resume()
-        let alive: Bool
-        if let k = KernelProc.info(ref.pid), !k.zombie, k.generation == ref.generation {
-            alive = true
-        } else {
-            alive = false
-        }
-        if !alive {
+        if KernelProc.live(ref) == nil {
             queue.async { [weak self] in self?.finish(id, once) }
         }
     }

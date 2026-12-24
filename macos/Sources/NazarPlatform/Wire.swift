@@ -15,7 +15,6 @@ public struct ProcessRef: Hashable, Sendable {
         self.pid = pid
         self.generation = generation
     }
-    public var isPIDOnly: Bool { pid != 0 && generation == 0 }
 }
 
 /// platform.CodeIdentity.

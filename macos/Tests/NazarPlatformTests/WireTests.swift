@@ -98,13 +98,9 @@ import Testing
         let back = try Wire.decode(ProcessRecord.self, try Wire.encode(r))
         #expect(back == r)
         #expect(back.ref == ProcessRef(pid: Int32.max, generation: UInt64.max))
-        #expect(!back.ref.isPIDOnly)
     }
 
     @Test func pidOnlyRefs() {
-        #expect(ProcessRef(pid: 5, generation: 0).isPIDOnly)
-        #expect(!ProcessRef(pid: 5, generation: 1).isPIDOnly)
-        #expect(!ProcessRef(pid: 0, generation: 0).isPIDOnly) // the zero ref is not a PID-only ref
         #expect(ProcessRef(pid: 5, generation: 1) != ProcessRef(pid: 5, generation: 2)) // a recycled PID is another process
     }
 
