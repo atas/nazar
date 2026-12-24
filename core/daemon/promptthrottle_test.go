@@ -35,11 +35,7 @@ import (
 var fullCooldown = regexp.MustCompile(`\b60 seconds\b`)
 
 // isOpen reports whether the throttle thinks a login prompt is on screen.
-func (e *env) isOpen() bool {
-	e.d.prompts.mu.Lock()
-	defer e.d.prompts.mu.Unlock()
-	return e.d.prompts.open
-}
+func (e *env) isOpen() bool { return e.d.prompts.isOpen() }
 
 // seenHash reports whether the throttle remembers hash as prompted for or
 // reported blocked.

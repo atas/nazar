@@ -339,10 +339,7 @@ func (d *Daemon) editable(e config.Entry, data []byte, args map[string]string) e
 	// shown during the hold, for a change that is not this edit's, at the
 	// moment the user expects their own (approveStagedShown reads it again;
 	// this makes that read authoritative). Lock order reloadMu → prompts.mu.
-	d.prompts.mu.Lock()
-	open := d.prompts.open
-	d.prompts.mu.Unlock()
-	if open {
+	if d.prompts.isOpen() {
 		return control.NewProblem(control.CodeError, "an approval prompt is open; answer it first, then edit again; nothing was changed")
 	}
 	if want, ok := args["ifHash"]; ok && want != contentHash(data) {
