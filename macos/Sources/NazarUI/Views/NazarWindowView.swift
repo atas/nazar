@@ -106,64 +106,72 @@ public struct NazarWindowView: View {
                 Text("Needs approval: confirm with Touch ID, Apple Watch or your Mac password in the nazar prompt.")
             }
         }
-        if let st = approvals.status, let staged = st.staged {
-            Banner(color: .orange) {
-                VStack(alignment: .leading, spacing: 4) {
-                    plain(Presentation.stagedTitle(staged)).bold()
-                    plain(Presentation.stagedAdvice)
-                    HStack {
-                        Button("Approve…") { Task { await changes.approve() } }.disabled(changes.busy)
-                        DisclosureGroup {
-                            ForEach(Array(Presentation.stagedDetails(staged).enumerated()), id: \.offset) { _, c in
-                                plain(c).font(.caption).textSelection(.enabled)
-                            }
-                        } label: { Text("Details") }
-                    }
-                }
-            }
-        }
-        if let vault = approvals.status?.vault, !vault.isEmpty {
-            Banner(color: .red) {
-                VStack(alignment: .leading, spacing: 4) {
-                    plain(Presentation.vaultTitle).bold()
-                    ForEach(Array(vault.enumerated()), id: \.offset) { _, v in plain(Presentation.vaultLine(v)) }
+        stagedBanner
+        vaultBanner
+        appsBanner
+        setupBanner
+        lastBanner
+    }
+
+    @ViewBuilder var stagedBanner: some View {
+        if let staged = approvals.status?.staged {
+            TitledBanner(color: .orange, title: Presentation.stagedTitle(staged)) {
+                plain(Presentation.stagedAdvice)
+                HStack {
+                    Button("Approve…") { Task { await changes.approve() } }.disabled(changes.busy)
                     DisclosureGroup {
-                        ForEach(Array(vault.enumerated()), id: \.offset) { _, v in
-                            plain(v.item + ": " + v.reason).font(.caption)
-                            FixLine(v.remedy)
+                        ForEach(Array(Presentation.stagedDetails(staged).enumerated()), id: \.offset) { _, c in
+                            plain(c).font(.caption).textSelection(.enabled)
                         }
-                    } label: { Text("How to fix") }
+                    } label: { Text("Details") }
                 }
             }
         }
+    }
+
+    @ViewBuilder var vaultBanner: some View {
+        if let vault = approvals.status?.vault, !vault.isEmpty {
+            TitledBanner(color: .red, title: Presentation.vaultTitle) {
+                ForEach(Array(vault.enumerated()), id: \.offset) { _, v in plain(Presentation.vaultLine(v)) }
+                DisclosureGroup {
+                    ForEach(Array(vault.enumerated()), id: \.offset) { _, v in
+                        plain(v.item + ": " + v.reason).font(.caption)
+                        FixLine(v.remedy)
+                    }
+                } label: { Text("How to fix") }
+            }
+        }
+    }
+
+    @ViewBuilder var appsBanner: some View {
         if !apps.problems.isEmpty {
-            Banner(color: .orange) {
-                VStack(alignment: .leading, spacing: 4) {
-                    plain(Presentation.appsTitle).bold()
-                    ForEach(apps.problems, id: \.id) { p in
-                        HStack {
-                            VStack(alignment: .leading) {
-                                plain(p.id + ": " + p.reason)
-                                if let f = p.fix { plain(f).font(.caption).textSelection(.enabled) }
-                            }
-                            Button("Trust…") {
-                                Task { await apps.trust(p.id) }
-                            }.disabled(changes.busy)
+            TitledBanner(color: .orange, title: Presentation.appsTitle) {
+                ForEach(apps.problems, id: \.id) { p in
+                    HStack {
+                        VStack(alignment: .leading) {
+                            plain(p.id + ": " + p.reason)
+                            if let f = p.fix { plain(f).font(.caption).textSelection(.enabled) }
                         }
+                        Button("Trust…") {
+                            Task { await apps.trust(p.id) }
+                        }.disabled(changes.busy)
                     }
                 }
             }
         }
+    }
+
+    @ViewBuilder var setupBanner: some View {
         if let setup = approvals.status?.setup, !setup.isEmpty {
-            Banner(color: .yellow) {
-                VStack(alignment: .leading, spacing: 4) {
-                    plain(Presentation.setupTitle).bold()
-                    ForEach(Array(setup.enumerated()), id: \.offset) { _, p in
-                        plain(p.message).font(.caption).textSelection(.enabled)
-                    }
+            TitledBanner(color: .yellow, title: Presentation.setupTitle) {
+                ForEach(Array(setup.enumerated()), id: \.offset) { _, p in
+                    plain(p.message).font(.caption).textSelection(.enabled)
                 }
             }
         }
+    }
+
+    @ViewBuilder var lastBanner: some View {
         if let last = changes.last {
             Banner(color: { if case .done = last { return .green }; return .yellow }()) { plain(last.text) }
         }
@@ -177,6 +185,22 @@ struct Banner<Content: View>: View {
         HStack { content(); Spacer() }
             .padding(8)
             .background(color.opacity(0.15))
+    }
+}
+
+/// A banner with a bold title over its rows.
+struct TitledBanner<Rows: View>: View {
+    let color: Color
+    let title: String
+    @ViewBuilder let rows: () -> Rows
+
+    var body: some View {
+        Banner(color: color) {
+            VStack(alignment: .leading, spacing: 4) {
+                plain(title).bold()
+                rows()
+            }
+        }
     }
 }
 
