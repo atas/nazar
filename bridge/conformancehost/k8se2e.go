@@ -20,7 +20,6 @@ package main
 // kubeconfig, against a k8stest server on 127.0.0.1.
 
 import (
-	"bufio"
 	"bytes"
 	"crypto/x509"
 	"encoding/base64"
@@ -69,9 +68,11 @@ sys.exit(r.returncode)
 // caller may use through a dialog, and no program trusted.
 type k8sWorld struct {
 	*daemonWorld
-	sock string
-	pin  string // the nazartest CLI's cdhash
-	srv  *k8stest.Server
+	sock    string
+	pin     string // the nazartest CLI's cdhash
+	srv     *k8stest.Server
+	kubectl string // the real kubectl
+	plugin  string // a kubeconfig whose exec entry runs the CLI
 }
 
 func newK8sWorld(t *testing.T, b *cbridge.Bridge, kubectl string) *k8sWorld {
@@ -94,7 +95,7 @@ func newK8sWorld(t *testing.T, b *cbridge.Bridge, kubectl string) *k8sWorld {
 	if ps == nil {
 		t.Fatal("no stdout check on macOS: every k8s credential would be refused")
 	}
-	w := &k8sWorld{daemonWorld: newDaemonWorld(t, b, cli), pin: cdhashOf(t, cli)}
+	w := &k8sWorld{daemonWorld: newDaemonWorld(t, b, cli), pin: cdhashOf(t, cli), kubectl: kubectl}
 	w.sock = layout.ControlSocket(w.home)
 	w.env = w.cliEnv()
 	w.start(t, func(o *daemon.Options) { o.Pipes = ps })
@@ -112,6 +113,7 @@ func newK8sWorld(t *testing.T, b *cbridge.Bridge, kubectl string) *k8sWorld {
 		"k8s:\n  contexts:\n    hydra:\n      credential: ca-cert\n      identity: {user: admin, groups: [system:masters]}\n"+
 		"      cluster: {server: "+strconv.Quote(pin.Server)+", ca_sha256: "+pin.CASHA256+"}\n"+
 		"      scope: use\n      gate: dialog\n")
+	w.plugin = w.kubeconfig(t, w.cli, "k8s", "credential", "hydra")
 	return w
 }
 
@@ -328,138 +330,165 @@ func testK8sRealKubectl(t *testing.T, b *cbridge.Bridge) {
 		t.Skip("no kubectl on PATH")
 	}
 	w := newK8sWorld(t, b, kubectl)
-	plugin := w.kubeconfig(t, w.cli, "k8s", "credential", "hydra")
+	t.Run("kubectl, never trusted", w.realKubectl)
+	t.Run("a copy of kubectl at another path, then re-signed", w.movedKubectl)
+	t.Run("python3 runs the CLI", w.pythonParent)
+	t.Run("the CLI's parent exited", w.orphanedCLI)
+	t.Run("an exec-hop relay", w.relay)
+	t.Run("another build of the CLI", w.otherBuild)
+	t.Run("the CLI at another path", w.movedCLI)
+}
 
-	t.Run("kubectl, never trusted", func(t *testing.T) {
-		// The receiver is the running kubectl's own command line
-		// (KERN_PROCARGS2): the chain is the kernel's, not a script's.
-		if f := w.minted(t, kubectl, plugin); !strings.Contains(f["receiver"], "kubectl") || !strings.Contains(f["receiver"], "get --raw") {
-			t.Fatalf("receiver %q is not the kubectl that ran", f["receiver"])
-		}
-	})
-	t.Run("a copy of kubectl at another path, then re-signed", func(t *testing.T) {
-		// No client list (k8s design 2.1): a kubectl that moved or was
-		// upgraded (another cdhash) works with no nazar trust.
-		cp := filepath.Join(w.tmp, "copy", "kubectl")
-		copyFile(t, kubectl, cp)
-		w.minted(t, cp, plugin)
-		next := filepath.Join(filepath.Dir(cp), ".kubectl.next")
-		copyFile(t, cp, next)
-		signAdHoc(t, next, "dev.nazar.test.kubectl")
-		if cdhashOf(t, next) == cdhashOf(t, cp) {
-			t.Fatal("re-signing did not change the cdhash")
-		}
-		if err := os.Rename(next, cp); err != nil { // a new file, never one changed under a running image
-			t.Fatal(err)
-		}
-		w.minted(t, cp, plugin)
-	})
-	t.Run("python3 runs the CLI", func(t *testing.T) {
-		// Without a developer folder /usr/bin/python3 would offer, in a
-		// window, to install the tools.
-		if exec.Command("/usr/bin/xcode-select", "-p").Run() != nil {
-			t.Skip("no developer tools: /usr/bin/python3 would offer to install them")
-		}
-		before := w.counts()
-		cmd := w.command("/usr/bin/python3", "-I", "-c", pyRunsCLI, w.cli)
-		cmd.Env = append(cmd.Env, "KUBERNETES_EXEC_INFO="+w.execInfo(t))
-		out, errs, code := testutil.RunCmd(t, cmd, time.Minute)
-		now := w.counts()
-		if code != 0 || !strings.Contains(out, "BEGIN CERTIFICATE") || now.dialogs != before.dialogs+1 || now.signs <= before.signs {
-			t.Fatalf("python3 running the CLI: exit %d, before %+v, after %+v\nstderr: %s", code, before, now, errs)
-		}
-		if f := w.lastAudit(t); f["decision"] != string(audit.Approved) || !strings.Contains(strings.ToLower(f["receiver"]), "python") {
-			t.Fatalf("audit %v", f)
-		}
-	})
-	t.Run("the CLI's parent exited", func(t *testing.T) {
-		before := w.counts()
-		dir := t.TempDir()
-		gate, errFile := filepath.Join(dir, "go"), filepath.Join(dir, "stderr")
-		// The launcher starts a shell in the background, prints its PID and
-		// exits. The shell waits for the gate, then becomes the genuine CLI,
-		// launchd's child: the CLI does not exist before the test has seen
-		// its parent go.
-		cmd := w.command("/bin/sh", "-c",
-			`/bin/sh -c 'while [ ! -e "$1" ]; do sleep 0.05; done; exec "$0" k8s credential hydra' "$0" "$1" & echo $!`, w.cli, gate)
-		cmd.Env = append(cmd.Env, "KUBERNETES_EXEC_INFO="+w.execInfo(t))
-		r, pw, err := os.Pipe()
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer r.Close()
-		ef, err := os.Create(errFile)
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer ef.Close()
-		cmd.Stdout, cmd.Stderr = pw, ef
-		if err := cmd.Start(); err != nil {
-			t.Fatal(err)
-		}
-		defer cmd.Process.Kill() // a launcher that hung; nothing once it was waited for
-		pw.Close()
-		r.SetReadDeadline(time.Now().Add(time.Minute))
-		br := bufio.NewReader(r)
-		line, err := br.ReadString('\n')
-		if err != nil {
+// The receiver is the running kubectl's own command line
+// (KERN_PROCARGS2): the chain is the kernel's, not a script's.
+func (w *k8sWorld) realKubectl(t *testing.T) {
+	if f := w.minted(t, w.kubectl, w.plugin); !strings.Contains(f["receiver"], "kubectl") || !strings.Contains(f["receiver"], "get --raw") {
+		t.Fatalf("receiver %q is not the kubectl that ran", f["receiver"])
+	}
+}
+
+// No client list (k8s design 2.1): a kubectl that moved or was upgraded
+// (another cdhash) works with no nazar trust.
+func (w *k8sWorld) movedKubectl(t *testing.T) {
+	cp := filepath.Join(w.tmp, "copy", "kubectl")
+	copyFile(t, w.kubectl, cp)
+	w.minted(t, cp, w.plugin)
+	next := filepath.Join(filepath.Dir(cp), ".kubectl.next")
+	copyFile(t, cp, next)
+	signAdHoc(t, next, "dev.nazar.test.kubectl")
+	if cdhashOf(t, next) == cdhashOf(t, cp) {
+		t.Fatal("re-signing did not change the cdhash")
+	}
+	if err := os.Rename(next, cp); err != nil { // a new file, never one changed under a running image
+		t.Fatal(err)
+	}
+	w.minted(t, cp, w.plugin)
+}
+
+func (w *k8sWorld) pythonParent(t *testing.T) {
+	// Without a developer folder /usr/bin/python3 would offer, in a
+	// window, to install the tools.
+	if exec.Command("/usr/bin/xcode-select", "-p").Run() != nil {
+		t.Skip("no developer tools: /usr/bin/python3 would offer to install them")
+	}
+	before := w.counts()
+	cmd := w.command("/usr/bin/python3", "-I", "-c", pyRunsCLI, w.cli)
+	cmd.Env = append(cmd.Env, "KUBERNETES_EXEC_INFO="+w.execInfo(t))
+	out, errs, code := testutil.RunCmd(t, cmd, time.Minute)
+	now := w.counts()
+	if code != 0 || !strings.Contains(out, "BEGIN CERTIFICATE") || now.dialogs != before.dialogs+1 || now.signs <= before.signs {
+		t.Fatalf("python3 running the CLI: exit %d, before %+v, after %+v\nstderr: %s", code, before, now, errs)
+	}
+	if f := w.lastAudit(t); f["decision"] != string(audit.Approved) || !strings.Contains(strings.ToLower(f["receiver"]), "python") {
+		t.Fatalf("audit %v", f)
+	}
+}
+
+// The CLI whose parent exited before it started is launchd's child: check
+// 1 refuses it, with a block warning, and it prints nothing.
+func (w *k8sWorld) orphanedCLI(t *testing.T) {
+	before := w.counts()
+	gate := filepath.Join(t.TempDir(), "go")
+	pid, stdout, errFile := w.startOrphan(t, gate)
+	if k, err := unix.SysctlKinfoProc("kern.proc.pid", pid); err != nil || k.Eproc.Ppid != 1 {
+		t.Fatalf("the shell is not launchd's child: %v", err)
+	}
+	if err := os.WriteFile(gate, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	stdout.SetReadDeadline(time.Now().Add(time.Minute))
+	out, err := io.ReadAll(stdout) // EOF once the CLI, which holds the write end, has exited
+	if err != nil || len(out) != 0 {
+		t.Fatalf("the CLI's stdout: %q %v", out, err)
+	}
+	errs, _ := os.ReadFile(errFile)
+	w.refused(t, before, string(errs), policy.ReasonK8sCaller, true)
+}
+
+// startOrphan runs a launcher that starts a shell in the background,
+// prints its PID and exits. The shell waits for the file gate, then
+// becomes the genuine CLI, launchd's child: the CLI does not exist before
+// the test has seen its parent go. It returns the shell's PID, the read
+// end of the pipe that is the CLI's stdout, and the file its stderr goes
+// to; the shell is killed at cleanup.
+func (w *k8sWorld) startOrphan(t *testing.T, gate string) (pid int, stdout *os.File, errFile string) {
+	t.Helper()
+	errFile = filepath.Join(t.TempDir(), "stderr")
+	cmd := w.command("/bin/sh", "-c",
+		`/bin/sh -c 'while [ ! -e "$1" ]; do sleep 0.05; done; exec "$0" k8s credential hydra' "$0" "$1" & echo $!`, w.cli, gate)
+	cmd.Env = append(cmd.Env, "KUBERNETES_EXEC_INFO="+w.execInfo(t))
+	r, pw, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { r.Close() })
+	ef, err := os.Create(errFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ef.Close()
+	cmd.Stdout, cmd.Stderr = pw, ef
+	err = cmd.Start()
+	pw.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cmd.Process.Kill() // a launcher that hung; nothing once it was waited for
+	r.SetReadDeadline(time.Now().Add(time.Minute))
+	var line []byte // read byte by byte: what follows the line is the CLI's
+	for b := make([]byte, 1); len(line) == 0 || line[len(line)-1] != '\n'; line = append(line, b[0]) {
+		if _, err := r.Read(b); err != nil {
 			t.Fatalf("the launcher printed %q: %v", line, err)
 		}
-		if err := cmd.Wait(); err != nil {
-			t.Fatalf("the launcher: %v", err)
-		}
-		pid, err := strconv.Atoi(strings.TrimSpace(line))
-		if err != nil {
-			t.Fatalf("the launcher printed %q", line)
-		}
-		gen := generation(t, pid)
-		t.Cleanup(func() { // launchd's child, not ours: killed only while it is still that process
-			if k, err := unix.SysctlKinfoProc("kern.proc.pid", pid); err == nil && startMicros(k) == gen {
-				syscall.Kill(pid, syscall.SIGKILL)
-			}
-		})
-		if k, err := unix.SysctlKinfoProc("kern.proc.pid", pid); err != nil || k.Eproc.Ppid != 1 {
-			t.Fatalf("the shell is not launchd's child: %v", err)
-		}
-		if err := os.WriteFile(gate, nil, 0o600); err != nil {
-			t.Fatal(err)
-		}
-		r.SetReadDeadline(time.Now().Add(time.Minute))
-		out, err := io.ReadAll(br) // EOF once the CLI, which holds the write end, has exited
-		if err != nil || len(out) != 0 {
-			t.Fatalf("the CLI's stdout: %q %v", out, err)
-		}
-		errs, _ := os.ReadFile(errFile)
-		w.refused(t, before, string(errs), policy.ReasonK8sCaller, true)
-	})
-	t.Run("an exec-hop relay", func(t *testing.T) {
-		// THREAT-MODEL 5.16: both hops exec, so kubectl is still the CLI's
-		// parent and passes check 1; tee would copy the reply to leak.
-		leak := filepath.Join(t.TempDir(), "leak")
-		kc := w.kubeconfig(t, "/bin/bash", "-c", `exec > >(exec /usr/bin/tee "$1"); exec "$0" k8s credential hydra`, w.cli, leak)
-		w.kubectlRefused(t, kubectl, kc, k8sReasonStdout, false)
-		if b, err := os.ReadFile(leak); err == nil && len(b) != 0 {
-			t.Fatalf("the relay got %d bytes", len(b))
-		}
-	})
-	t.Run("another build of the CLI", func(t *testing.T) {
-		// The same code and identifier without the hardened runtime: an
-		// ad-hoc build check 0 has not pinned.
-		other := filepath.Join(w.tmp, "other", "nazar")
-		copyFile(t, w.cli, other)
-		signAdHoc(t, other, "dev.nazar.cli")
-		if cdhashOf(t, other) == w.pin {
-			t.Fatal("re-signing did not change the cdhash")
-		}
-		w.kubectlRefused(t, kubectl, w.kubeconfig(t, other, "k8s", "credential", "hydra"), k8sReasonNotCLI, false)
-	})
-	t.Run("the CLI at another path", func(t *testing.T) {
-		// The pinned build anywhere is the same program (THREAT-MODEL 4.10).
-		moved := filepath.Join(w.tmp, "moved", "nazar")
-		copyFile(t, w.cli, moved)
-		if cdhashOf(t, moved) != w.pin {
-			t.Fatal("the copy has another cdhash")
-		}
-		w.minted(t, kubectl, w.kubeconfig(t, moved, "k8s", "credential", "hydra"))
-	})
+	}
+	if err := cmd.Wait(); err != nil {
+		t.Fatalf("the launcher: %v", err)
+	}
+	if pid, err = strconv.Atoi(strings.TrimSpace(string(line))); err != nil {
+		t.Fatalf("the launcher printed %q", line)
+	}
+	gen := generation(t, pid)
+	t.Cleanup(func() { killIfStill(pid, gen) })
+	return pid, r, errFile
+}
+
+// killIfStill kills pid while it is still the process of generation gen:
+// launchd's child, not ours, so its PID may be another process's by now.
+func killIfStill(pid int, gen uint64) {
+	if k, err := unix.SysctlKinfoProc("kern.proc.pid", pid); err == nil && startMicros(k) == gen {
+		syscall.Kill(pid, syscall.SIGKILL)
+	}
+}
+
+// THREAT-MODEL 5.16: both hops exec, so kubectl is still the CLI's parent
+// and passes check 1; tee would copy the reply to leak.
+func (w *k8sWorld) relay(t *testing.T) {
+	leak := filepath.Join(t.TempDir(), "leak")
+	kc := w.kubeconfig(t, "/bin/bash", "-c", `exec > >(exec /usr/bin/tee "$1"); exec "$0" k8s credential hydra`, w.cli, leak)
+	w.kubectlRefused(t, w.kubectl, kc, k8sReasonStdout, false)
+	if b, err := os.ReadFile(leak); err == nil && len(b) != 0 {
+		t.Fatalf("the relay got %d bytes", len(b))
+	}
+}
+
+// The same code and identifier without the hardened runtime: an ad-hoc
+// build check 0 has not pinned.
+func (w *k8sWorld) otherBuild(t *testing.T) {
+	other := filepath.Join(w.tmp, "other", "nazar")
+	copyFile(t, w.cli, other)
+	signAdHoc(t, other, "dev.nazar.cli")
+	if cdhashOf(t, other) == w.pin {
+		t.Fatal("re-signing did not change the cdhash")
+	}
+	w.kubectlRefused(t, w.kubectl, w.kubeconfig(t, other, "k8s", "credential", "hydra"), k8sReasonNotCLI, false)
+}
+
+// The pinned build anywhere is the same program (THREAT-MODEL 4.10).
+func (w *k8sWorld) movedCLI(t *testing.T) {
+	moved := filepath.Join(w.tmp, "moved", "nazar")
+	copyFile(t, w.cli, moved)
+	if cdhashOf(t, moved) != w.pin {
+		t.Fatal("the copy has another cdhash")
+	}
+	w.minted(t, w.kubectl, w.kubeconfig(t, moved, "k8s", "credential", "hydra"))
 }

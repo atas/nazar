@@ -407,7 +407,19 @@ func testRunRefusesChangedPinnedFiles(t *testing.T, b *cbridge.Bridge) {
 		return rune2e.Config("[node, "+strconv.Quote(server)+"]", nodeDir, "/usr/bin", "/bin")
 	})
 
-	// (a) The script, between the agent's pin and the CLI's fstat.
+	w.refusesChangedScript(t, server)
+	// A volume mounted and unmounted while the dialog is open (D12), then
+	// nazar's loader changed between the agent's pin and the exec.
+	w.deniedAtExec(t, server, "a volume was mounted or unmounted", func() { mountScratch(t) })
+	w.deniedAtExec(t, server, "nazar's loader changed", func() { appendTo(t, filepath.Join(w.loaders, "node", "env.cjs"), "\n// changed\n") })
+	w.refusesChangedLoader(t, server)
+	w.clean(t)
+}
+
+// The script changed between the agent's pin and the CLI's fstat: the CLI
+// refuses, and the script never runs.
+func (w *e2eWorld) refusesChangedScript(t *testing.T, server string) {
+	t.Helper()
 	r := w.changeWhileAsking(t, func() { appendTo(t, server, "\n// changed\n") }, "node", server)
 	if code := r.Wait(t); code == 0 || !strings.Contains(r.Out.String(), "server.js changed since nazar-agent checked it") {
 		t.Errorf("a changed script: exit %d\n%s", code, r.Out.String())
@@ -416,35 +428,31 @@ func testRunRefusesChangedPinnedFiles(t *testing.T, b *cbridge.Bridge) {
 		t.Error("the changed script ran")
 	}
 	w.waitUntil(t, "the run's error line", func() bool { return w.auditHas("target never exec'd") })
+}
 
-	// (a2) A volume mounted and unmounted while the dialog is open (D12):
-	// the check at the real NOTE_EXEC record denies; the program runs
-	// without the value.
-	r = w.changeWhileAsking(t, func() { mountScratch(t) }, "node", server)
+// deniedAtExec makes change while the dialog of a run of server is open:
+// the check at the real NOTE_EXEC record denies it for reason, and the
+// program runs without the value.
+func (w *e2eWorld) deniedAtExec(t *testing.T, server, reason string, change func()) {
+	t.Helper()
+	r := w.changeWhileAsking(t, change, "node", server)
 	if rep := r.Report(t); rep.Got() {
-		t.Fatal("served although a volume was mounted during the run")
+		t.Fatalf("served although %s", reason)
 	}
-	w.waitUntil(t, "the denied line", func() bool { return w.auditHas("receiver changed at exec: a volume was mounted or unmounted") })
+	w.waitUntil(t, "the denied line", func() bool { return w.auditHas("receiver changed at exec: " + reason) })
 	if code := r.Wait(t); code != 0 || !strings.Contains(r.Out.String(), "not delivered") {
-		t.Errorf("a run denied for a mount: exit %d\n%s", code, r.Out.String())
+		t.Errorf("a run denied at the exec (%s): exit %d\n%s", reason, code, r.Out.String())
 	}
+}
 
-	// (b) nazar's loader, between the agent's pin and the exec: the check
-	// at the NOTE_EXEC record denies; the program runs without the value.
-	r = w.changeWhileAsking(t, func() { appendTo(t, filepath.Join(w.loaders, "node", "env.cjs"), "\n// changed\n") }, "node", server)
-	if rep := r.Report(t); rep.Got() {
-		t.Fatal("served although nazar's loader changed")
-	}
-	w.waitUntil(t, "the denied line", func() bool { return w.auditHas("receiver changed at exec: nazar's loader changed") })
-	if code := r.Wait(t); code != 0 || !strings.Contains(r.Out.String(), "not delivered") {
-		t.Errorf("a run denied at the exec: exit %d\n%s", code, r.Out.String())
-	}
-
-	// (c) The loader as it is now, at rest: refused before any prompt.
+// The loader as deniedAtExec left it, changed, at rest: refused before
+// any prompt, and the program does not run.
+func (w *e2eWorld) refusesChangedLoader(t *testing.T, server string) {
+	t.Helper()
 	var asked atomic.Bool
 	ask := func(platform.Prompt) fake.Answer { asked.Store(true); return fake.Answer{} }
 	w.rp.SetGateFuncs(ask, ask)
-	r = w.run(t, "node", server)
+	r := w.run(t, "node", server)
 	if code := r.Wait(t); code != control.ExitRefused || !strings.Contains(r.Out.String(), "its loaders are missing or were changed") {
 		t.Errorf("a changed loader at rest: exit %d\n%s", code, r.Out.String())
 	}
@@ -454,5 +462,4 @@ func testRunRefusesChangedPinnedFiles(t *testing.T, b *cbridge.Bridge) {
 	if _, err := os.Stat(r.ReportPath); err == nil {
 		t.Error("the program ran")
 	}
-	w.clean(t)
 }
