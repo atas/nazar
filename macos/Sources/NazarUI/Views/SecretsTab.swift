@@ -58,14 +58,8 @@ struct SecretsTab: View {
     /// it changes nothing; saving a rule is a loosening with its own prompt.
     func added(_ name: String) {
         selection = name
-        if let s = model.ruleless(name) { editing = addRule(to: s, model) }
+        if let s = model.ruleless(name) { editing = model.addEdit(to: s) }
     }
-}
-
-/// The rule sheet's edit that adds a rule to s.
-@MainActor
-private func addRule(to s: Secret, _ model: SecretsModel) -> RuleEdit {
-    RuleEdit(kind: .add, draft: RuleDraft(apps: [])) { _ = await model.addRule(to: s, $0) }
 }
 
 /// One secret's page: why it can't be used, when it was added, how it is
@@ -93,12 +87,10 @@ struct SecretDetail: View {
             WarningLines(secret.warnings)
             if let p = secret.policy {
                 BlockedNote(p)
-                RuleRows(policy: p, setCommand: "nazar secret rule set", editing: $editing,
-                         edit: { r in RuleEdit(kind: .change(r.index), draft: RuleDraft(r)) { _ = await model.updateRule(of: secret, index: r.index, $0) } },
-                         remove: { i in Task { await model.removeRule(of: secret, index: i) } })
+                RuleRows(holder: secret, model: model, editing: $editing)
             }
             HStack {
-                Button("Add rule…") { editing = addRule(to: secret, model) }
+                Button("Add rule…") { editing = model.addEdit(to: secret) }
                 Button("Delete…", role: .destructive) { confirmDelete = secret }.disabled(!secret.stored)
             }
             RecentActivity(log: model.activityLog, target: SecretsModel.target(secret.name))

@@ -214,12 +214,19 @@ import Testing
         #expect(src.contains("let canEdit = Presentation.editable(r)"))
         #expect(src.contains("guard canEdit else { return }"))
         #expect(src.contains(".disabled(!canEdit)"))
-        #expect(src.components(separatedBy: "kind: .change(").count == 2)
+        // The one edit of an existing rule is the model's changeEdit, made
+        // only behind that gate: no view makes one of its own.
+        #expect(src.components(separatedBy: "model.changeEdit(of: holder, r)").count == 2)
+        let editing = try UISources.text(UISources.root.appendingPathComponent("RuleEditing.swift"))
+        #expect(editing.components(separatedBy: "kind: .change(").count == 2)
         // The Secrets tab shows a secret's rules with the same
         // RuleRows (its gated Edit…), never with rule buttons of its own.
         let secrets = try String(contentsOf: Self.views.appendingPathComponent("SecretsTab.swift"), encoding: .utf8)
-        #expect(src.contains("struct RuleRows: View") && secrets.contains("RuleRows(") && !secrets.contains("Button(\"Edit…\")"))
-        #expect(secrets.components(separatedBy: "kind: .change(").count == 2)
+        #expect(src.contains("struct RuleRows<Model: RuleEditing>: View") && secrets.contains("RuleRows(") && !secrets.contains("Button(\"Edit…\")"))
+        for (name, view) in try sources(Self.views) {
+            #expect(!view.contains("kind: .change("), "\(name)")
+            #expect(!view.contains("changeEdit(") || name == "NazarWindowView.swift", "\(name)")
+        }
     }
 
     /// Exactly the gates each picker may offer: a key's own gate applies to
@@ -405,19 +412,35 @@ import Testing
 
     /// The three pages share one rule list (its gated Edit…), one
     /// rule sheet and one log view; a context's rule sheet has no receiver
-    /// field: every RuleEdit the Kubernetes tab makes says so, and the
-    /// sheet hides the row and saves no receiver for it.
-    @Test func pagesShareTheRuleEditorAndTheLogView() throws {
+    /// field: the Kubernetes tab makes no RuleEdit of its own, the two the
+    /// models make take it from the holder's owner (a context names no
+    /// receiver), and the sheet hides the row and saves no receiver for it.
+    @MainActor @Test func pagesShareTheRuleEditorAndTheLogView() throws {
         func read(_ f: String) throws -> String { try String(contentsOf: Self.views.appendingPathComponent(f), encoding: .utf8) }
         let window = try read("NazarWindowView.swift"), secrets = try read("SecretsTab.swift"), k8s = try read("K8sTab.swift")
-        #expect(window.contains("struct RecentActivity: View") && window.contains("struct RuleRows: View"))
+        #expect(window.contains("struct RecentActivity: View") && window.contains("struct RuleRows<Model: RuleEditing>: View"))
         for (name, src) in [("SecretsTab.swift", secrets), ("K8sTab.swift", k8s)] {
             #expect(src.contains("RecentActivity(log: model.activityLog"), "\(name)")
             #expect(!src.contains("Text(\"Last 24 hours\")") && !src.contains("Button(\"Edit…\")") && !src.contains("struct RuleSheet"), "\(name)")
         }
-        #expect(k8s.contains("RuleRows(") && k8s.components(separatedBy: "kind: .change(").count == 2)
-        #expect(k8s.components(separatedBy: "RuleEdit(").count == 3
-            && k8s.components(separatedBy: "receivers: false)").count == 3)
+        #expect(k8s.contains("RuleRows(") && !k8s.contains("RuleEdit(") && !secrets.contains("RuleEdit("))
+        // The only other RuleEdit a view makes is the key's own gate, which
+        // has no apps or receivers at all.
+        #expect(window.components(separatedBy: "RuleEdit(").count == 2 && window.contains("RuleEdit(kind: .keyGate"))
+        let editing = try UISources.text(UISources.root.appendingPathComponent("RuleEditing.swift"))
+        #expect(editing.components(separatedBy: "RuleEdit(").count == 3
+            && editing.components(separatedBy: "receivers: h.ruleOwner.receivers)").count == 3)
+        let ctx = try #require(try Fixture.first("k8s-list", kind: Kind.k8sContextList, as: K8sContextList.self).items.first)
+        let rule = try #require(ctx.policy?.rules.first)
+        let (_, m) = world { K8sModel(client: $0, changes: $1) }
+        #expect(!m.addEdit(to: ctx).receivers && !m.changeEdit(of: ctx, rule).receivers)
+        let secret = try #require(try Fixture.first("secret-list", kind: Kind.secretList, as: SecretList.self).items.first)
+        let (_, s) = world { SecretsModel(client: $0, changes: $1) }
+        #expect(s.addEdit(to: secret).receivers)
+        let key = try #require(try Fixture.first("ssh-key-list", kind: Kind.sshKeyList, as: SSHKeyList.self).items.first)
+        let keyRule = try #require(key.policy?.rules.first)
+        let (_, k) = world { KeysModel(client: $0, changes: $1) }
+        #expect(k.addEdit(to: key).receivers && k.changeEdit(of: key, keyRule).receivers)
         #expect(window.contains("if !isKeyGate && edit.receivers {") && window.contains("to: edit.receivers ? Presentation.refs(toField) : []"))
     }
 

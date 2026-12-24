@@ -74,15 +74,13 @@ struct K8sDetail: View {
             WarningLines(context.warnings)
             if let p = context.policy {
                 BlockedNote(p)
-                RuleRows(policy: p, setCommand: "nazar k8s rule set", editing: $editing,
-                         edit: { r in RuleEdit(kind: .change(r.index), draft: RuleDraft(r), receivers: false) { _ = await model.updateRule(of: context, index: r.index, $0) } },
-                         remove: { i in Task { await model.removeRule(of: context, index: i) } })
+                RuleRows(holder: context, model: model, editing: $editing)
             }
             HStack {
                 // A context config.yaml doesn't have takes no rule (the agent
                 // refuses one): the fix line says how to set it up.
                 if context.policy != nil {
-                    Button("Add rule…") { editing = RuleEdit(kind: .add, draft: RuleDraft(apps: []), receivers: false) { _ = await model.addRule(to: context, $0) } }
+                    Button("Add rule…") { editing = model.addEdit(to: context) }
                 }
                 Button("Forget…", role: .destructive) { confirmForget = context }
             }

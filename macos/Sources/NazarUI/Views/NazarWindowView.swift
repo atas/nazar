@@ -270,15 +270,16 @@ struct RuleEdit: Identifiable {
 /// A key's, a secret's or a context's rules: each with Edit… (only when the
 /// sheet writes it back unchanged) and Remove, then what everyone
 /// else gets. One view for the three tabs.
-struct RuleRows: View {
-    let policy: SSHKeyRules
-    /// The command for a rule the sheet can't edit ("nazar ssh-key rule set").
-    let setCommand: String
+struct RuleRows<Model: RuleEditing>: View {
+    let holder: Model.Holder
+    let model: Model
     @Binding var editing: RuleEdit?
-    let edit: (RuleInfo) -> RuleEdit
-    let remove: (Int) -> Void
 
     var body: some View {
+        if let policy = holder.policy { rows(policy) }
+    }
+
+    @ViewBuilder func rows(_ policy: SSHKeyRules) -> some View {
         if policy.staged { Text("These rules are a staged change, not in force until approved.").foregroundStyle(.orange) }
         ForEach(policy.rules, id: \.index) { r in
             let canEdit = Presentation.editable(r)
@@ -287,15 +288,15 @@ struct RuleRows: View {
                 Spacer()
                 Button("Edit…") {
                     guard canEdit else { return }
-                    editing = edit(r)
+                    editing = model.changeEdit(of: holder, r)
                 }
                 .disabled(!canEdit)
                 .fixedSize()
-                Button("Remove") { remove(r.index) }
+                Button("Remove") { Task { await model.removeRule(of: holder, index: r.index) } }
                     .fixedSize()
             }
             if !canEdit {
-                plain("edit this rule in config.yaml or with " + setCommand).font(.caption).foregroundStyle(.secondary)
+                plain("edit this rule in config.yaml or with nazar \(holder.ruleOwner.command) rule set").font(.caption).foregroundStyle(.secondary)
             }
         }
         plain(Presentation.others(policy)).foregroundStyle(.secondary)
@@ -348,13 +349,9 @@ struct KeyDetail: View {
                 FixLine(key.remedy ?? "")
             }
             WarningLines(key.warnings)
-            if let p = key.policy {
-                RuleRows(policy: p, setCommand: "nazar ssh-key rule set", editing: $editing,
-                         edit: { r in RuleEdit(kind: .change(r.index), draft: RuleDraft(r)) { _ = await model.updateRule(of: key, index: r.index, $0) } },
-                         remove: { i in Task { await model.removeRule(of: key, index: i) } })
-            }
+            RuleRows(holder: key, model: model, editing: $editing)
             HStack {
-                Button("Add rule…") { editing = RuleEdit(kind: .add, draft: RuleDraft(apps: [])) { _ = await model.addRule(to: key, $0) } }
+                Button("Add rule…") { editing = model.addEdit(to: key) }
                 Button("Key's own gate…") {
                     let own = key.policy?.own
                     editing = RuleEdit(kind: .keyGate, draft: RuleDraft(apps: [], scope: own?.scope ?? "use",

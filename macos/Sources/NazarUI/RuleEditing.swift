@@ -42,6 +42,19 @@ extension RuleEditing {
         await change(.removeRule(h.ruleOwner, index: index, ifHash: hash(h)), done: "Rule \(index) of \(h.name) removed")
     }
 
+    /// The rule sheet's edit that adds a rule to h. A holder whose rules
+    /// name no receiver (a context) gets a sheet without that field.
+    func addEdit(to h: Holder) -> RuleEdit {
+        RuleEdit(kind: .add, draft: RuleDraft(apps: []), receivers: h.ruleOwner.receivers) { _ = await self.addRule(to: h, $0) }
+    }
+
+    /// The rule sheet's edit that changes rule r of h.
+    func changeEdit(of h: Holder, _ r: RuleInfo) -> RuleEdit {
+        RuleEdit(kind: .change(r.index), draft: RuleDraft(r), receivers: h.ruleOwner.receivers) {
+            _ = await self.updateRule(of: h, index: r.index, $0)
+        }
+    }
+
     /// Runs one change (input is secret add's value) and reads the list again.
     func change(_ action: UIAction, input: CLIInput? = nil, done: String) async -> ChangeResult {
         let r = await changes.perform(action, input: input, done: done)
