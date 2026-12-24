@@ -1,3 +1,4 @@
+import AppKit
 import Darwin
 import Foundation
 import Testing
@@ -84,4 +85,25 @@ final class RawChild {
 extension Confirmer {
     /// Whether the dialog allowed: the tests' short form of answer.
     func confirm(_ prompt: PromptSpec) throws -> Bool { try answer(prompt) == .allowed }
+}
+
+extension KernelProc {
+    /// The arguments (KERN_PROCARGS2 through ProcArgs), or [] when
+    /// unreadable (another user's process) or absent.
+    static func args(_ pid: Int32) -> [String] {
+        procArgs(pid).flatMap { ProcArgs.parse($0)?.args } ?? []
+    }
+}
+
+/// Collects every NSTextField's text and every NSButton's title under a
+/// view. This reads the view objects directly, not the Accessibility tree.
+enum ViewText {
+    /// Every view of one type at or under v, in the order they are laid out.
+    static func all<V: NSView>(_ type: V.Type, under v: NSView) -> [V] {
+        ((v as? V).map { [$0] } ?? []) + v.subviews.flatMap { all(type, under: $0) }
+    }
+
+    static func labels(_ v: NSView) -> [String] { all(NSTextField.self, under: v).map(\.stringValue) }
+
+    static func buttons(_ v: NSView) -> [String] { all(NSButton.self, under: v).map(\.title) }
 }

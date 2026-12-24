@@ -73,7 +73,6 @@ public enum RuleOwner: Equatable, Sendable {
 /// real CLI and core.
 public enum UIAction: Equatable, Sendable {
     case listKeys
-    case keyRules(key: String)
     /// A new key: nazar-agent writes its entry (blocked, plus a login rule
     /// for the terminal the CLI was typed in, so none from the window) and
     /// decides its protection from the entry; for a name with an entry
@@ -141,9 +140,6 @@ public enum UIAction: Equatable, Sendable {
         return false
     }
 
-    /// Whether the command keeps printing until stopped (--follow).
-    public var follows: Bool { self == .followStatus || self == .followLog }
-
     /// One word of a command line: the placeholder in a template, the value in argv.
     typealias Fill = (_ placeholder: String, _ value: String) -> String
 
@@ -177,7 +173,6 @@ public enum UIAction: Equatable, Sendable {
         func v(_ placeholder: String, _ value: String) -> String { p ? placeholder : value }
         switch self {
         case .listKeys: return ["ssh-key", "list"]
-        case .keyRules(let k): return ["ssh-key", "rules", v("<key>", k)]
         case let .createKey(n, always, unlocked):
             return ["ssh-key", "create", v("<key>", n)] + (always ? ["--always-ask"] : unlocked ? ["--only-when-unlocked"] : [])
         case .deleteKey(let n): return ["ssh-key", "delete", v("<key>", n)]
@@ -210,7 +205,7 @@ public enum UIAction: Equatable, Sendable {
         let full = RuleDraft(apps: ["claude", "iterm"], to: ["signed:apple"], scope: "session", gate: "dialog", expire: "8h")
         let bare = RuleDraft(apps: ["iterm"], scope: "use", gate: "login")
         return [
-            .listKeys, .keyRules(key: "github"), .createKey(name: "github"), .createKey(name: "prod", alwaysAsk: true),
+            .listKeys, .createKey(name: "github"), .createKey(name: "prod", alwaysAsk: true),
             .createKey(name: "laptop", onlyWhenUnlocked: true),
             .deleteKey(name: "github"), .publicKey(name: "github"),
             .addRule(.key("github"), rule: full, ifHash: "h"), .addRule(.key("github"), rule: bare, ifHash: "h"),

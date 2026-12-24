@@ -1,4 +1,5 @@
 import Foundation
+import Security
 import Testing
 @testable import NazarUI
 
@@ -243,5 +244,17 @@ extension CLIRunner {
             }, onExit: { code in got.exit = code; k.resume() })
         }
         return got
+    }
+}
+
+extension CodeSignature {
+    /// The cdhash (lowercase hex) of the code at url, or nil when it has no
+    /// valid signature. What `make ui` pins, computed the same way.
+    static func cdhash(of url: URL) -> String? {
+        var sc: SecStaticCode?
+        guard SecStaticCodeCreateWithPath(url as CFURL, [], &sc) == errSecSuccess, let sc,
+              SecStaticCodeCheckValidity(sc, [], nil) == errSecSuccess,
+              case .success(let i) = info(sc), let h = i[kSecCodeInfoUnique as String] as? Data else { return nil }
+        return h.map { String(format: "%02x", $0) }.joined()
     }
 }

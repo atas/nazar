@@ -21,20 +21,6 @@ public final class AppKitPresenter: WindowPresenter {
     }
 }
 
-/// Collects every NSTextField's text and every NSButton's title under a
-/// view (tests, and checking by hand what is on screen). This
-/// reads the view objects directly, not the Accessibility tree.
-public enum ViewText {
-    /// Every view of one type at or under v, in the order they are laid out.
-    public static func all<V: NSView>(_ type: V.Type, under v: NSView) -> [V] {
-        ((v as? V).map { [$0] } ?? []) + v.subviews.flatMap { all(type, under: $0) }
-    }
-
-    public static func labels(_ v: NSView) -> [String] { all(NSTextField.self, under: v).map(\.stringValue) }
-
-    public static func buttons(_ v: NSView) -> [String] { all(NSButton.self, under: v).map(\.title) }
-}
-
 /// What nazar's two panels (the dialog and the block warning) share: a
 /// panel that shows on every space and stays when the app is not active,
 /// and its rows in one padded column. Level, style and what the rows are

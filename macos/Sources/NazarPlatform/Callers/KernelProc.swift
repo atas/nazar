@@ -88,10 +88,4 @@ public enum KernelProc {
         guard sysctl(&mib, 3, &buf, &size, nil, 0) == 0 else { return nil }
         return Array(buf.prefix(size))
     }
-
-    /// The arguments (KERN_PROCARGS2 through ProcArgs), or [] when
-    /// unreadable (another user's process) or absent.
-    public static func args(_ pid: Int32) -> [String] {
-        procArgs(pid).flatMap { ProcArgs.parse($0)?.args } ?? []
-    }
 }

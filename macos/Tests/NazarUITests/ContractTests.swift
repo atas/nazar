@@ -64,7 +64,7 @@ import Testing
     @Test func samplesCoverEveryCase() {
         func name(_ a: UIAction) -> String { String(describing: a).split(separator: "(").first.map(String.init) ?? "" }
         let names = Set(UIAction.samples.map(name))
-        #expect(names.count == 26, "\(names.sorted())")
+        #expect(names.count == 25, "\(names.sorted())")
     }
 
     // MARK: Edge and attack cases (test author)
@@ -139,9 +139,9 @@ import Testing
     /// templates with --follow.
     @Test func followsMatchesTheTemplate() {
         for a in UIAction.samples {
-            #expect(a.follows == a.template.contains("--follow"), "\(a)")
+            #expect(a.template.contains("--follow") == (a == .followStatus || a == .followLog), "\(a)")
         }
-        #expect(UIAction.samples.filter(\.follows) == [.followStatus, .followLog])
+        #expect(UIAction.samples.filter { $0.template.contains("--follow") } == [.followStatus, .followLog])
     }
 
     /// Values from the CLI's own output or from config.yaml (paths, session
@@ -152,7 +152,7 @@ import Testing
         #expect(UIAction.revokeSession("--all").argv == ["--json", "revoke", "--session", "--all"])
         #expect(UIAction.revokeApp("x --all").argv == ["--json", "revoke", "--app", "x --all"])
         #expect(UIAction.log(since: "1h --follow").argv == ["--json", "log", "--since", "1h --follow"])
-        #expect(!UIAction.log(since: "1h --follow").follows)
+        #expect(!UIAction.log(since: "1h --follow").argv.contains("--follow"))
         let r = RuleDraft(apps: ["a,b"], to: ["path:/x y"], scope: "use", gate: "none", expire: "1h")
         let argv = UIAction.setRule(.key("github"), index: 3, rule: r, ifHash: "--x").argv
         #expect(argv == ["--json", "ssh-key", "rule", "set", "github", "3", "--apps", "a,b", "--to", "path:/x y",
