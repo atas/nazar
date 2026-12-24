@@ -10,6 +10,8 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/atas/nazar/internal/testutil"
 )
 
 // The resolver of secrets design 6.3.6, as built in M10 (6.3 D2, D4, D6,
@@ -46,10 +48,7 @@ func link(t *testing.T, target, path string) {
 
 func newTree(t *testing.T) tree {
 	t.Helper()
-	root, err := filepath.EvalSymlinks(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
+	root := testutil.RealDir(t)
 	tr := tree{root: root, bin: filepath.Join(root, "node/bin"), other: filepath.Join(root, "other")}
 	tr.node = write(t, filepath.Join(tr.bin, "node"), elf+" node", 0o755)
 	tr.npxCLI = write(t, filepath.Join(root, "node/lib/node_modules/npm/bin/npx-cli.js"), "#!/usr/bin/env node\nrequire('../lib/cli.js')\n", 0o755)

@@ -54,10 +54,7 @@ func newCorpus(t *testing.T) *corpus {
 	t.Helper()
 	// Resolved: on macOS t.TempDir() is under /var, a link to /private/var,
 	// and Prepare works in the resolved directory.
-	dir, err := filepath.EvalSymlinks(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
+	dir := testutil.RealDir(t)
 	c := &corpus{dir: dir}
 	c.clusterCA = testutil.CertPEM(t, "microk8s CA", nil, true)
 	c.hydraCert = testutil.CertPEM(t, "admin", []string{"system:masters"}, false)

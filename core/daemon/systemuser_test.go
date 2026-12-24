@@ -19,6 +19,7 @@ import (
 	"github.com/atas/nazar/core/layout"
 	"github.com/atas/nazar/core/platform"
 	"github.com/atas/nazar/core/platform/fake"
+	"github.com/atas/nazar/internal/testutil"
 )
 
 // Design 15: the agent as its own system user, serving another uid. These
@@ -629,10 +630,7 @@ func TestCanChangeForAnotherUser(t *testing.T) {
 	if os.Getuid() == 0 {
 		t.Skip("running as root")
 	}
-	dir, err := filepath.EvalSymlinks(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
+	dir := testutil.RealDir(t)
 	if err := os.Chmod(dir, 0o755); err != nil {
 		t.Fatal(err)
 	}

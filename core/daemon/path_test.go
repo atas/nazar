@@ -12,6 +12,7 @@ import (
 	"github.com/atas/nazar/core/platform"
 	"github.com/atas/nazar/core/platform/fake"
 	"github.com/atas/nazar/internal/testkit"
+	"github.com/atas/nazar/internal/testutil"
 )
 
 // brewTool lays out a Homebrew-style install under a fresh directory:
@@ -20,10 +21,7 @@ import (
 // reports for the running program.
 func brewTool(t *testing.T) (opt, cellar string) {
 	t.Helper()
-	d, err := filepath.EvalSymlinks(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
+	d := testutil.RealDir(t)
 	cellar = filepath.Join(d, "Cellar/mytool/1.0/bin/mytool")
 	if err := os.MkdirAll(filepath.Dir(cellar), 0o755); err != nil {
 		t.Fatal(err)

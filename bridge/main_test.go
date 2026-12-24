@@ -139,10 +139,7 @@ func TestCoreOptionsWireExecAndLoaders(t *testing.T) {
 }
 
 func TestLoaderDir(t *testing.T) {
-	root, err := filepath.EvalSymlinks(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
+	root := testutil.RealDir(t)
 	mk := func(p string) string {
 		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
 			t.Fatal(err)

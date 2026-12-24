@@ -8,6 +8,7 @@ import (
 	"github.com/atas/nazar/core/config"
 	"github.com/atas/nazar/core/platform"
 	"github.com/atas/nazar/core/platform/fake"
+	"github.com/atas/nazar/internal/testutil"
 )
 
 func fakeProc(path string, args ...string) fake.Proc {
@@ -16,17 +17,8 @@ func fakeProc(path string, args ...string) fake.Proc {
 
 func fakeSSH() fake.Proc { return fake.SSHProc("h") }
 
-// realDir is a fresh temporary directory with its symlinks resolved (on
-// macOS the temp dir is under /var, a symlink to /private/var): the kernel
-// reports an executable's resolved path.
-func realDir(t *testing.T) string {
-	t.Helper()
-	d, err := filepath.EvalSymlinks(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
-	return d
-}
+// The tests work in testutil.RealDir: the kernel reports an executable's
+// resolved path.
 
 func touch(t *testing.T, p string) {
 	t.Helper()
@@ -54,7 +46,7 @@ func (en *env) launchd(path string, args ...string) platform.ProcessRef {
 // upgrade repoints the link, the new target and no longer the old one.
 func TestPathResolvesSymlinkAtMatchTime(t *testing.T) {
 	en := newEnv(t)
-	d := realDir(t)
+	d := testutil.RealDir(t)
 	v1 := filepath.Join(d, "Cellar/mytool/1.0/bin/mytool")
 	v2 := filepath.Join(d, "Cellar/mytool/1.1/bin/mytool")
 	touch(t, v1)
@@ -113,7 +105,7 @@ func TestPathLiteralAndMissing(t *testing.T) {
 // Exact file only: no directory, prefix or sibling matches.
 func TestPathIsExactFile(t *testing.T) {
 	en := newEnv(t)
-	d := realDir(t)
+	d := testutil.RealDir(t)
 	tool := filepath.Join(d, "bin/tool")
 	touch(t, tool)
 	touch(t, tool+"2")
@@ -134,7 +126,7 @@ func TestPathIsExactFile(t *testing.T) {
 // counts.
 func TestPathIgnoresArgv0(t *testing.T) {
 	en := newEnv(t)
-	d := realDir(t)
+	d := testutil.RealDir(t)
 	tool := filepath.Join(d, "bin/tool")
 	other := filepath.Join(d, "bin/other")
 	touch(t, tool)
@@ -148,7 +140,7 @@ func TestPathIgnoresArgv0(t *testing.T) {
 // unknown chain, but not in a truncated one; as a receiver, only the peer.
 func TestPathChainAndReceiver(t *testing.T) {
 	en := newEnv(t)
-	d := realDir(t)
+	d := testutil.RealDir(t)
 	tool := filepath.Join(d, "bin/tool")
 	touch(t, tool)
 	m := []config.Matcher{pathM(tool)}

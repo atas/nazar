@@ -18,6 +18,7 @@ import (
 	"github.com/atas/nazar/core/control"
 	"github.com/atas/nazar/core/layout"
 	"github.com/atas/nazar/core/peertrust"
+	"github.com/atas/nazar/internal/testutil"
 	"github.com/atas/nazar/loaders"
 	linuxfiles "github.com/atas/nazar/packaging/linux"
 )
@@ -97,10 +98,7 @@ func newLinuxInstall(t *testing.T) *linuxInstall {
 	l.cli, l.agent = l.programs(filepath.Join(home, "opt", "nazar-1.0"))
 	// Not under /tmp: on macOS a folder there has a group this user is not
 	// in, and the setgid bit would not stick.
-	tmp, err := filepath.EvalSymlinks(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
+	tmp := testutil.RealDir(t)
 	l.sysRoot = filepath.Join(tmp, "root")
 	h.a.sysRoot = l.sysRoot
 	// The CLI's own view of the system layout is what install --system

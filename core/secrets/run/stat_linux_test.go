@@ -10,6 +10,8 @@ import (
 	"testing"
 
 	"golang.org/x/sys/unix"
+
+	"github.com/atas/nazar/internal/testutil"
 )
 
 // On Linux a FUSE volume counts as one the user mounted, whoever mounted
@@ -24,7 +26,7 @@ func TestFUSEVolumesAreTheUsers(t *testing.T) {
 			t.Errorf("%s counts as a volume the user mounted", name)
 		}
 	}
-	file := filepath.Join(realTemp(t), "f")
+	file := filepath.Join(testutil.RealDir(t), "f")
 	if err := os.WriteFile(file, []byte("x"), 0o644); err != nil {
 		t.Fatal(err)
 	}

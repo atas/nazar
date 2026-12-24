@@ -1422,10 +1422,7 @@ func TestSuggestRuleInjection(t *testing.T) {
 // Apple programs keep the apps: unknown suggestion.
 func TestSuggestRulePath(t *testing.T) {
 	e := newEnv(t)
-	d, err := filepath.EvalSymlinks(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
+	d := testutil.RealDir(t)
 	cellar := filepath.Join(d, "Cellar/mytool/1.2/bin/mytool")
 	if err := os.MkdirAll(filepath.Dir(cellar), 0o755); err != nil {
 		t.Fatal(err)

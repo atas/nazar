@@ -8,25 +8,18 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/atas/nazar/internal/testutil"
 )
 
 // The pins of nazar run's loader and of its folder.
-
-func realTemp(t *testing.T) string {
-	t.Helper()
-	d, err := filepath.EvalSymlinks(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
-	return d
-}
 
 // tick lets the file clock move on after a fixture was written (Linux's is
 // coarse), as an installed bundle's files are long written.
 func tick() { time.Sleep(20 * time.Millisecond) }
 
 func TestPinHashesARegularFile(t *testing.T) {
-	d := realTemp(t)
+	d := testutil.RealDir(t)
 	p := write(t, filepath.Join(d, "env.cjs"), "loader", 0o644)
 	sum := sha256.Sum256([]byte("loader"))
 	f, err := Pin(p)
@@ -39,7 +32,7 @@ func TestPinHashesARegularFile(t *testing.T) {
 }
 
 func TestPinRefusesALink(t *testing.T) {
-	d := realTemp(t)
+	d := testutil.RealDir(t)
 	write(t, filepath.Join(d, "copy.cjs"), "loader", 0o644)
 	link(t, "copy.cjs", filepath.Join(d, "env.cjs"))
 	if _, err := Pin(filepath.Join(d, "env.cjs")); err == nil {
@@ -49,7 +42,7 @@ func TestPinRefusesALink(t *testing.T) {
 
 func TestPinDirHoldsExactlyItsEntries(t *testing.T) {
 	t.Run("exactly its entry", func(t *testing.T) {
-		dir := filepath.Join(realTemp(t), "python")
+		dir := filepath.Join(testutil.RealDir(t), "python")
 		write(t, filepath.Join(dir, "sitecustomize.py"), "loader", 0o644)
 		f, err := PinDir(dir, "sitecustomize.py")
 		if err != nil || !f.Dir || f.Path != dir || f.Ino == 0 || f.SHA256 != "" {
@@ -74,7 +67,7 @@ func TestPinDirHoldsExactlyItsEntries(t *testing.T) {
 		{"the entry missing", func(t *testing.T, dir string) { os.Remove(filepath.Join(dir, "sitecustomize.py")) }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			dir := filepath.Join(realTemp(t), "python")
+			dir := filepath.Join(testutil.RealDir(t), "python")
 			write(t, filepath.Join(dir, "sitecustomize.py"), "loader", 0o644)
 			tc.prep(t, dir)
 			if _, err := PinDir(dir, "sitecustomize.py"); err == nil || !strings.Contains(err.Error(), "must hold only") {
@@ -83,7 +76,7 @@ func TestPinDirHoldsExactlyItsEntries(t *testing.T) {
 		})
 	}
 	t.Run("a link to a folder", func(t *testing.T) {
-		d := realTemp(t)
+		d := testutil.RealDir(t)
 		write(t, filepath.Join(d, "real", "sitecustomize.py"), "loader", 0o644)
 		link(t, "real", filepath.Join(d, "python"))
 		if _, err := PinDir(filepath.Join(d, "python"), "sitecustomize.py"); err == nil {
@@ -91,7 +84,7 @@ func TestPinDirHoldsExactlyItsEntries(t *testing.T) {
 		}
 	})
 	t.Run("a file", func(t *testing.T) {
-		p := write(t, filepath.Join(realTemp(t), "python"), "x", 0o644)
+		p := write(t, filepath.Join(testutil.RealDir(t), "python"), "x", 0o644)
 		if _, err := PinDir(p); err == nil {
 			t.Fatal("a file is not a folder")
 		}
@@ -126,7 +119,7 @@ func TestRepinSeesAFolderChangedAndPutBack(t *testing.T) {
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			parent := realTemp(t)
+			parent := testutil.RealDir(t)
 			dir := filepath.Join(parent, "python")
 			write(t, filepath.Join(dir, "sitecustomize.py"), "loader", 0o644)
 			os.Chmod(dir, 0o755)

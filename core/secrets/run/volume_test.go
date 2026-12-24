@@ -7,6 +7,8 @@ import (
 	"strings"
 	"sync"
 	"testing"
+
+	"github.com/atas/nazar/internal/testutil"
 )
 
 // A file or folder on a volume a process of the user mounted (a
@@ -16,7 +18,7 @@ import (
 // different bytes. The volumes macOS mounts itself are root's (measured on
 // macOS 27). mountedBy is the seam: no test mounts anything.
 func TestPinRefusesAVolumeYouMounted(t *testing.T) {
-	dir := realTemp(t)
+	dir := testutil.RealDir(t)
 	vol := filepath.Join(dir, "vol")
 	if err := os.MkdirAll(filepath.Join(vol, "sub"), 0o755); err != nil {
 		t.Fatal(err)
