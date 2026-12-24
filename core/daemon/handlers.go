@@ -199,16 +199,17 @@ func createAuth(c *config.Config, name string, alwaysAsk bool) (auth platform.Au
 	return platform.AuthNone, true
 }
 
-// onlyWhenUnlockedArg reads the request argument onlyWhenUnlocked of what
-// (ssh-key create, secret add, k8s ca create, aws ca create): "true" (the CLI's
-// --only-when-unlocked) or absent; anything else is a usage error.
-func onlyWhenUnlockedArg(what string, args map[string]string) (bool, error) {
-	v, ok := args["onlyWhenUnlocked"]
+// boolArg reads the request argument name of what (ssh-key create, secret
+// add, k8s ca create, aws ca create), which is checked, not trusted: "true"
+// (the CLI's --only-when-unlocked or --always-ask) or absent; anything else
+// is a usage error.
+func boolArg(what, name string, args map[string]string) (bool, error) {
+	v, ok := args[name]
 	if !ok {
 		return false, nil
 	}
 	if v != "true" {
-		return false, control.NewProblem(control.CodeUsage, "%s: onlyWhenUnlocked must be true or absent, not %q", what, v)
+		return false, control.NewProblem(control.CodeUsage, "%s: %s must be true or absent, not %q", what, name, v)
 	}
 	return true, nil
 }
@@ -296,27 +297,11 @@ func presenceLine(auth platform.AuthPolicy, tr platform.Traits) string {
 // signature made: its item removed by hand, then `ssh-key create`), gets
 // its key under that entry, which is kept as it is.
 func (d *Daemon) sshKeyCreate(args map[string]string, peer *caller.Chain, out control.Emitter) error {
-	name := args["name"]
-	if !config.ValidKeyName(name) {
-		return control.NewProblem(control.CodeUsage, "invalid key name %q", name)
-	}
-	if args["scope"] != "" || args["gate"] != "" {
-		if d.traits.Enforcer != platform.MacTraits.Enforcer {
-			return control.NewProblem(control.CodeUsage, "ssh-key create takes no --scope or --gate: the key's rules decide its protection (for a key that asks on every use: `nazar ssh-key create %s --always-ask`)", name)
-		}
-		return control.NewProblem(control.CodeUsage, "ssh-key create takes no --scope or --gate: the key's rules decide its protection (for a key the chip itself guards: `nazar ssh-key create %s --always-ask`)", name)
-	}
-	alwaysAsk := false
-	if v, ok := args["alwaysAsk"]; ok {
-		if v != "true" {
-			return control.NewProblem(control.CodeUsage, "ssh-key create: alwaysAsk must be true or absent, not %q", v)
-		}
-		alwaysAsk = true
-	}
-	onlyWhenUnlocked, err := onlyWhenUnlockedArg("ssh-key create", args)
+	a, err := d.keyCreateArgs(args)
 	if err != nil {
 		return err
 	}
+	name := a.name
 	data, active, err := d.approvedFile(func(staged *config.Config) error {
 		if _, ok := staged.SSHAgent.Keys[name]; ok {
 			return control.NewProblem(control.CodeStaged, "config.yaml has an entry for %q that isn't approved yet; run `nazar config apply`, then `nazar ssh-key create %s` again", name, name)
@@ -327,49 +312,19 @@ func (d *Daemon) sshKeyCreate(args map[string]string, peer *caller.Chain, out co
 		return err
 	}
 	if _, ok := active.SSHAgent.Keys[name]; ok {
-		return d.sshKeyRecreate(name, alwaysAsk, onlyWhenUnlocked, peer, out)
+		return d.sshKeyRecreate(name, a.alwaysAsk, a.onlyWhenUnlocked, peer, out)
 	}
 	if _, err := d.keys.Get(name); err == nil {
 		return control.NewProblem(control.CodeError, "an SSH key named %q already exists", name)
 	}
-	newData, err := config.AddSSHKey(data, name, config.Policy{Gate: config.GateBlock})
+	n, err := d.newKeyEntry(a, data, peer)
 	if err != nil {
 		return err
 	}
-	var lines []string
-	base := defaultRule
-	if alwaysAsk {
-		base = alwaysAskRule
-	}
-	if r := ruleForPeer(peer, base); r != nil {
-		if newData, err = config.AddRule(newData, config.KeyEntry(name), *r, 0); err != nil {
-			return err
-		}
-	} else if alwaysAsk {
-		lines = append(lines, "no rule yet: every caller is blocked until one is added, and only a rule that asks on every use can be (nazar ssh-key rule add "+name+" --apps … --gate login --scope use)")
-	} else {
-		lines = append(lines, noRuleLine("ssh-key", name))
-	}
-	p, err := d.stager.Preview(newData)
-	if err != nil {
-		return err
-	}
-	lines = append(lines, p.Diff.PromptLines()...)
-	// Spec 4.5: chip-level user presence only when the entry's policies say
-	// so, or --always-ask asks for it (the same test as under an existing
-	// entry).
-	auth, ok := createAuth(p.Config, name, alwaysAsk)
-	if !ok {
-		// The entry above always fits; never create a key that was asked
-		// to be always-ask without it.
-		return control.NewProblem(control.CodeError, "ssh-key create --always-ask: the new entry for %q would not fit a key %s asks for on every use; nothing was changed", name, d.traits.Enforcer)
-	}
-	access := createAccess(auth, onlyWhenUnlocked)
-	lines = append(lines, accessLine(access, d.traits), presenceLine(auth, d.traits))
 	target := config.KeyEntry(name).Target()
 	cl, reason, err := d.askLogin("create key", "not created", target, platform.Prompt{
 		Title:  fmt.Sprintf("Create SSH key %q?", name),
-		Lines:  lines,
+		Lines:  n.lines,
 		Reason: fmt.Sprintf("create SSH key %q", name),
 	}, peer)
 	if err != nil {
@@ -394,12 +349,12 @@ func (d *Daemon) sshKeyCreate(args map[string]string, peer *caller.Chain, out co
 		return control.NewProblem(control.CodeStaged, "config.yaml changed while the prompt was open; run `nazar ssh-key create` again")
 	}
 	d.logOp(target, audit.Approved, "create key: "+reason, peer)
-	info, err := d.keys.Create(name, auth, access)
+	info, err := d.keys.Create(name, n.auth, n.access)
 	if err != nil {
 		d.logOp(target, audit.Error, "create key: approved, but the key could not be created: "+err.Error(), peer)
 		return err
 	}
-	switch written, err := d.commitConfig(newData, p); {
+	switch written, err := d.commitConfig(n.data, n.pending); {
 	case err != nil && !written:
 		d.logOp(target, audit.Error, "create key: approved and key created, but config.yaml could not be updated: "+err.Error(), peer)
 		return fmt.Errorf("key created, but config.yaml could not be updated (the key stays blocked until configured): %w", err)
@@ -409,6 +364,80 @@ func (d *Daemon) sshKeyCreate(args map[string]string, peer *caller.Chain, out co
 	}
 	cl.end(true)
 	return out.Emit(d.sshKey(info))
+}
+
+// keyCreateReq is ssh-key create's request.
+type keyCreateReq struct {
+	name                        string
+	alwaysAsk, onlyWhenUnlocked bool
+}
+
+// keyCreateArgs reads ssh-key create's arguments; scope and gate, which it
+// no longer takes, are a usage error.
+func (d *Daemon) keyCreateArgs(args map[string]string) (a keyCreateReq, err error) {
+	a.name = args["name"]
+	if !config.ValidKeyName(a.name) {
+		return a, control.NewProblem(control.CodeUsage, "invalid key name %q", a.name)
+	}
+	if args["scope"] != "" || args["gate"] != "" {
+		if d.traits.Enforcer != platform.MacTraits.Enforcer {
+			return a, control.NewProblem(control.CodeUsage, "ssh-key create takes no --scope or --gate: the key's rules decide its protection (for a key that asks on every use: `nazar ssh-key create %s --always-ask`)", a.name)
+		}
+		return a, control.NewProblem(control.CodeUsage, "ssh-key create takes no --scope or --gate: the key's rules decide its protection (for a key the chip itself guards: `nazar ssh-key create %s --always-ask`)", a.name)
+	}
+	if a.alwaysAsk, err = boolArg("ssh-key create", "alwaysAsk", args); err != nil {
+		return a, err
+	}
+	a.onlyWhenUnlocked, err = boolArg("ssh-key create", "onlyWhenUnlocked", args)
+	return a, err
+}
+
+// newKey is the entry ssh-key create writes for a new key, and the key's
+// protection under it.
+type newKey struct {
+	configPreview          // config.yaml with the entry, and how it classifies
+	lines         []string // the prompt's
+	auth          platform.AuthPolicy
+	access        platform.Access
+}
+
+// newKeyEntry adds a's entry to data (the approved config.yaml): the key's
+// own gate block, plus the rule for the terminal app of peer when there is
+// one.
+func (d *Daemon) newKeyEntry(a keyCreateReq, data []byte, peer *caller.Chain) (n newKey, err error) {
+	name := a.name
+	if n.data, err = config.AddSSHKey(data, name, config.Policy{Gate: config.GateBlock}); err != nil {
+		return n, err
+	}
+	base := defaultRule
+	if a.alwaysAsk {
+		base = alwaysAskRule
+	}
+	if r := ruleForPeer(peer, base); r != nil {
+		if n.data, err = config.AddRule(n.data, config.KeyEntry(name), *r, 0); err != nil {
+			return n, err
+		}
+	} else if a.alwaysAsk {
+		n.lines = append(n.lines, "no rule yet: every caller is blocked until one is added, and only a rule that asks on every use can be (nazar ssh-key rule add "+name+" --apps … --gate login --scope use)")
+	} else {
+		n.lines = append(n.lines, noRuleLine("ssh-key", name))
+	}
+	if n.pending, err = d.stager.Preview(n.data); err != nil {
+		return n, err
+	}
+	n.lines = append(n.lines, n.pending.Diff.PromptLines()...)
+	// Spec 4.5: chip-level user presence only when the entry's policies say
+	// so, or --always-ask asks for it (the same test as under an existing
+	// entry).
+	auth, ok := createAuth(n.pending.Config, name, a.alwaysAsk)
+	if !ok {
+		// The entry above always fits; never create a key that was asked
+		// to be always-ask without it.
+		return n, control.NewProblem(control.CodeError, "ssh-key create --always-ask: the new entry for %q would not fit a key %s asks for on every use; nothing was changed", name, d.traits.Enforcer)
+	}
+	n.auth, n.access = auth, createAccess(auth, a.onlyWhenUnlocked)
+	n.lines = append(n.lines, accessLine(n.access, d.traits), presenceLine(auth, d.traits))
+	return n, nil
 }
 
 // sshKeyRecreate creates the key for an existing config entry, behind the

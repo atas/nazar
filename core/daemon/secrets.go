@@ -195,20 +195,12 @@ func (d *Daemon) storedLike(name string) (string, error) {
 // locked unless onlyWhenUnlocked is "true" (createAccess). Every refusal
 // but the prompt's own comes before any prompt.
 func (d *Daemon) secretAdd(args map[string]string, peer *caller.Chain, out control.Emitter) error {
-	name := args["name"]
-	if !config.ValidSecretName(name) {
-		return control.NewProblem(control.CodeUsage, "invalid secret name %q (letters, digits, _ . - and /, at most 64 bytes)", name)
-	}
-	onlyWhenUnlocked, err := onlyWhenUnlockedArg("secret add", args)
+	a, err := secretAddArgs(args)
 	if err != nil {
 		return err
 	}
-	access := createAccess(platform.AuthNone, onlyWhenUnlocked)
-	value, err := secretValue(args["valueBase64"])
-	if err != nil {
-		return err
-	}
-	defer clear(value)
+	defer clear(a.value)
+	name, access, value := a.name, a.access, a.value
 	data, active, err := d.approvedFile(func(staged *config.Config) error {
 		if _, ok := staged.Secrets[name]; ok {
 			return control.NewProblem(control.CodeStaged, "config.yaml has an entry for %q that isn't approved yet; run `nazar config apply`, then `nazar secret add %s` again", name, name)
@@ -226,26 +218,9 @@ func (d *Daemon) secretAdd(args map[string]string, peer *caller.Chain, out contr
 	case taken != "":
 		return control.NewProblem(control.CodeError, "a secret named %q already exists, and names must differ in more than letter case", taken)
 	}
-	_, hasEntry := active.Secrets[name]
-	var p *configPreview
-	lines := []string{deliverLine(active, name), accessLine(access, d.traits)}
-	if hasEntry {
-		lines = append(lines, "for its entry in config.yaml (secrets."+name+"; its rules are kept)")
-	} else {
-		rule := ruleForPeer(peer, defaultRule)
-		if rule == nil {
-			lines = append(lines, noRuleLine("secret", name))
-		}
-		newData, err := config.AddSecret(data, name, rule)
-		if err != nil {
-			return err
-		}
-		pv, err := d.stager.Preview(newData)
-		if err != nil {
-			return err
-		}
-		p = &configPreview{data: newData, pending: pv}
-		lines = append(lines, pv.Diff.PromptLines()...)
+	p, lines, err := d.newSecretEntry(a, data, active, peer)
+	if err != nil {
+		return err
 	}
 	target := config.SecretEntry(name).Target()
 	cl, reason, err := d.askLogin("add secret", "not added", target, platform.Prompt{
@@ -290,6 +265,53 @@ func (d *Daemon) secretAdd(args map[string]string, peer *caller.Chain, out contr
 	}
 	cl.end(true)
 	return out.Emit(d.secretObj(name, &info, d.stager.Active()))
+}
+
+// secretAddReq is secret add's request. The holder clears value.
+type secretAddReq struct {
+	name   string
+	access platform.Access
+	value  []byte
+}
+
+// secretAddArgs reads secret add's arguments.
+func secretAddArgs(args map[string]string) (a secretAddReq, err error) {
+	a.name = args["name"]
+	if !config.ValidSecretName(a.name) {
+		return a, control.NewProblem(control.CodeUsage, "invalid secret name %q (letters, digits, _ . - and /, at most 64 bytes)", a.name)
+	}
+	onlyWhenUnlocked, err := boolArg("secret add", "onlyWhenUnlocked", args)
+	if err != nil {
+		return a, err
+	}
+	a.access = createAccess(platform.AuthNone, onlyWhenUnlocked)
+	a.value, err = secretValue(args["valueBase64"])
+	return a, err
+}
+
+// newSecretEntry is the prompt's lines for a, and, when active has no entry
+// for it, data (the approved config.yaml) with one: the secret's own gate
+// block, plus the rule for the terminal app of peer when there is one. An
+// entry there already is kept, and p is nil.
+func (d *Daemon) newSecretEntry(a secretAddReq, data []byte, active *config.Config, peer *caller.Chain) (p *configPreview, lines []string, err error) {
+	name := a.name
+	lines = []string{deliverLine(active, name), accessLine(a.access, d.traits)}
+	if _, hasEntry := active.Secrets[name]; hasEntry {
+		return nil, append(lines, "for its entry in config.yaml (secrets."+name+"; its rules are kept)"), nil
+	}
+	rule := ruleForPeer(peer, defaultRule)
+	if rule == nil {
+		lines = append(lines, noRuleLine("secret", name))
+	}
+	newData, err := config.AddSecret(data, name, rule)
+	if err != nil {
+		return nil, nil, err
+	}
+	pv, err := d.stager.Preview(newData)
+	if err != nil {
+		return nil, nil, err
+	}
+	return &configPreview{data: newData, pending: pv}, append(lines, pv.Diff.PromptLines()...), nil
 }
 
 // configPreview is a config edit and how it classifies.

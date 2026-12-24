@@ -188,40 +188,17 @@ type caSetup struct {
 // prompt config.yaml is re-read and nothing is made if it changed; a step
 // that fails undoes the ones before it.
 func (d *Daemon) createCA(k *caKind, s caSetup, peer *caller.Chain, out control.Emitter) error {
-	name, target, store := s.name, k.entry(s.name).Target(), k.store(d)
+	name, target := s.name, k.entry(s.name).Target()
 	op := "set up " + k.called
 	data, active, err := d.currentFile()
 	if err != nil {
 		return err
 	}
-	hasCA, caAccess, err := d.findCA(k, name)
-	if err != nil {
+	switch done, err := d.caSetUp(k, s, data, active); {
+	case err != nil:
 		return err
-	}
-	configured := slices.Contains(k.names(active), name)
-	switch {
-	case hasCA && configured && s.same(active) && caAccess == s.access:
-		// Set up already, as asked (a run whose later step failed): nothing
-		// is loosened, nothing asked.
+	case done:
 		return out.Emit(s.reply())
-	case hasCA && configured && s.same(active):
-		// Set up already, but its CA has the other access, which is fixed
-		// for the CA's life: refused, never answered with a CA that is
-		// not what was asked for.
-		if caAccess == platform.AccessWhenUnlocked {
-			return control.NewProblem(control.CodeError, "%s is set up already, and its CA signs only while %s is unlocked, for the CA's life: run this again with --only-when-unlocked%s, or nazar %s forget %s, then nazar %s ca create %s, for a new CA", name, d.traits.Machine, k.finish, k.cli, name, k.cli, name)
-		}
-		return control.NewProblem(control.CodeError, "%s is set up already, and its CA signs while %s is locked too, for the CA's life: run this again without --only-when-unlocked%s, or nazar %s forget %s, then nazar %s ca create %s --only-when-unlocked, for a new CA", name, d.traits.Machine, k.finish, k.cli, name, k.cli, name)
-	case hasCA || configured:
-		return control.NewProblem(control.CodeError, "%s is set up already (a CA or %s in config.yaml); nazar %s list shows it, nazar %s forget %s removes it", name, k.entry(name), k.cli, k.cli, name)
-	}
-	for _, n := range k.names(active) {
-		if strings.EqualFold(n, name) {
-			return control.NewProblem(control.CodeError, "config.yaml has %s %s, and names must differ in more than letter case", k.aCalled, n)
-		}
-	}
-	if err := d.unapproved(data, active, nil); err != nil {
-		return err
 	}
 	rule := ruleForPeer(peer, defaultRule)
 	newData, err := s.add(data, rule)
@@ -254,7 +231,54 @@ func (d *Daemon) createCA(k *caKind, s caSetup, peer *caller.Chain, out control.
 	}
 	d.logOp(target, audit.Approved, op+": "+reason, peer)
 	d.cache.RevokeTarget(target, k.called+" set up")
-	// Each step that fails undoes the ones before it: nothing half made.
+	if err := d.makeCA(k, s, configPreview{data: newData, pending: pv}, data, peer); err != nil {
+		return err
+	}
+	cl.end(true)
+	return out.Emit(s.reply())
+}
+
+// caSetUp is createCA's refusals before any prompt, for the approved
+// config.yaml data that parses to active: a CA or a config entry of that
+// name already, a name that differs from an entry's only in letter case,
+// unapproved changes. done says the entry is set up already as asked (a
+// run whose later step failed): nothing is loosened, nothing asked.
+func (d *Daemon) caSetUp(k *caKind, s caSetup, data []byte, active *config.Config) (done bool, err error) {
+	name := s.name
+	hasCA, caAccess, err := d.findCA(k, name)
+	if err != nil {
+		return false, err
+	}
+	configured := slices.Contains(k.names(active), name)
+	switch {
+	case hasCA && configured && s.same(active) && caAccess == s.access:
+		return true, nil
+	case hasCA && configured && s.same(active):
+		// Set up already, but its CA has the other access, which is fixed
+		// for the CA's life: refused, never answered with a CA that is
+		// not what was asked for.
+		if caAccess == platform.AccessWhenUnlocked {
+			return false, control.NewProblem(control.CodeError, "%s is set up already, and its CA signs only while %s is unlocked, for the CA's life: run this again with --only-when-unlocked%s, or nazar %s forget %s, then nazar %s ca create %s, for a new CA", name, d.traits.Machine, k.finish, k.cli, name, k.cli, name)
+		}
+		return false, control.NewProblem(control.CodeError, "%s is set up already, and its CA signs while %s is locked too, for the CA's life: run this again without --only-when-unlocked%s, or nazar %s forget %s, then nazar %s ca create %s --only-when-unlocked, for a new CA", name, d.traits.Machine, k.finish, k.cli, name, k.cli, name)
+	case hasCA || configured:
+		return false, control.NewProblem(control.CodeError, "%s is set up already (a CA or %s in config.yaml); nazar %s list shows it, nazar %s forget %s removes it", name, k.entry(name), k.cli, k.cli, name)
+	}
+	for _, n := range k.names(active) {
+		if strings.EqualFold(n, name) {
+			return false, control.NewProblem(control.CodeError, "config.yaml has %s %s, and names must differ in more than letter case", k.aCalled, n)
+		}
+	}
+	return false, d.unapproved(data, active, nil)
+}
+
+// makeCA makes the approved entry: its CA in the vault, its certificate
+// file and its config entry p (config.yaml held data before). Each step
+// that fails undoes the ones before it, and is logged. The caller holds
+// reloadMu.
+func (d *Daemon) makeCA(k *caKind, s caSetup, p configPreview, data []byte, peer *caller.Chain) error {
+	name, target, store := s.name, k.entry(s.name).Target(), k.store(d)
+	op := "set up " + k.called
 	var undo []func()
 	failed := func(what string, err error) error {
 		for i := len(undo) - 1; i >= 0; i-- {
@@ -277,7 +301,7 @@ func (d *Daemon) createCA(k *caKind, s caSetup, peer *caller.Chain, out control.
 	if err := writePublic(d.caFile(k, name), ca.CertPEM()); err != nil {
 		return failed("the certificate file could not be written", err)
 	}
-	switch written, err := d.commitConfig(newData, pv); {
+	switch written, err := d.commitConfig(p.data, p.pending); {
 	case err != nil && !written:
 		return failed("config.yaml could not be updated", err)
 	case err != nil:
@@ -286,8 +310,7 @@ func (d *Daemon) createCA(k *caKind, s caSetup, peer *caller.Chain, out control.
 		}
 		return failed("the new config.yaml could not be applied", err)
 	}
-	cl.end(true)
-	return out.Emit(s.reply())
+	return nil
 }
 
 // showCA returns a CA with its certificate, read from the Vault record,

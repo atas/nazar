@@ -67,7 +67,7 @@ func samePin(k *config.K8sContext, s config.K8sContextSpec) bool {
 // CA signs while the Mac is locked unless onlyWhenUnlocked is "true"
 // (createAccess).
 func (d *Daemon) k8sCACreate(args map[string]string, peer *caller.Chain, out control.Emitter) error {
-	onlyWhenUnlocked, err := onlyWhenUnlockedArg("k8s ca create", args)
+	onlyWhenUnlocked, err := boolArg("k8s ca create", "onlyWhenUnlocked", args)
 	if err != nil {
 		return err
 	}

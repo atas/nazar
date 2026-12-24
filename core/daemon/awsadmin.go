@@ -17,7 +17,7 @@ import (
 // runs credential_process receives the credential when the rules allow
 // whoever ran it (aws design 6.1).
 func (d *Daemon) awsCACreate(args map[string]string, peer *caller.Chain, out control.Emitter) error {
-	onlyWhenUnlocked, err := onlyWhenUnlockedArg("aws ca create", args)
+	onlyWhenUnlocked, err := boolArg("aws ca create", "onlyWhenUnlocked", args)
 	if err != nil {
 		return err
 	}
