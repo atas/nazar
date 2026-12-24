@@ -123,6 +123,26 @@ let changeACLAuth = kSecACLAuthorizationChangeACL as String
 let integrityAuth = kSecACLAuthorizationIntegrity as String
 let partitionAuth = kSecACLAuthorizationPartitionID as String
 
+/// The message of the vault's refusal when securityd refuses call on the
+/// item name (KeychainVault.accessError).
+func partitionRefusal(_ name: String, _ call: String) -> String {
+    "vault \(name): item was not created by this program (securityd partition check) or the keychain is locked (\(call))"
+}
+
+/// Expects body to throw PlatformError.failed with a message that starts
+/// with prefix and contains part.
+func expectFailed<T>(prefix: String = "", containing part: String, _ what: String,
+                     sourceLocation: SourceLocation = #_sourceLocation, _ body: () throws -> T) {
+    do {
+        _ = try body()
+        Issue.record("\(what): no error", sourceLocation: sourceLocation)
+    } catch PlatformError.failed(let msg) {
+        #expect(msg.hasPrefix(prefix) && msg.contains(part), "\(what): \(msg)", sourceLocation: sourceLocation)
+    } catch {
+        Issue.record("\(what): \(error)", sourceLocation: sourceLocation)
+    }
+}
+
 /// The vault's guarantee for one item: every entry except the bare ChangeACL
 /// entry trusts exactly `trusted` (never "any application", never an extra
 /// app), the ChangeACL entry trusts no application outside `trusted`, and a
@@ -798,13 +818,9 @@ final class VaultTestErrors: @unchecked Sendable {
             #expect(throws: PlatformError.self, "\(swapped)") {
                 try KeychainVault.checkedLoginKeychainPath(home: home.path, defaultKeychainPath: swapped)
             }
-            do {
-                _ = try KeychainVault.login(service: "dev.nazar.test.login", home: home.path, defaultKeychainPath: swapped,
-                                            open: open)
-                Issue.record("login accepted a default keychain that is not the login keychain: \(swapped)")
-            } catch let e as PlatformError {
-                guard case .failed(let msg) = e else { Issue.record("\(swapped): \(e)"); continue }
-                #expect(msg.contains("not the login keychain"), "\(msg)")
+            expectFailed(containing: "not the login keychain", "login with the default keychain \(swapped)") {
+                try KeychainVault.login(service: "dev.nazar.test.login", home: home.path, defaultKeychainPath: swapped,
+                                        open: open)
             }
         }
         #expect(opened.value == [], "a swapped default was opened")
@@ -923,12 +939,8 @@ final class VaultTestErrors: @unchecked Sendable {
             #expect(KeychainVault.refusal(of: entries, trusted: [nazarID]) != nil, "\(shape) is Nazar's shape")
 
             s.clearLog()
-            do {
-                let d = try v.get(name)
-                Issue.record("\(shape): get returned \(d == forged ? "the forged value" : "a value") from a planted item")
-            } catch let e as PlatformError {
-                guard case .failed(let msg) = e else { Issue.record("\(shape): \(e)"); continue }
-                #expect(msg.hasPrefix("vault \(name): ") && msg.contains(shape.reason), "\(shape): \(msg)")
+            expectFailed(prefix: "vault \(name): ", containing: shape.reason, "\(shape): get of a planted item") {
+                try v.get(name)
             }
             #expect(s.calls == ["find", "accessList"], "\(shape): get touched more than the access list: \(s.calls)")
 
@@ -962,13 +974,10 @@ final class VaultTestErrors: @unchecked Sendable {
         for shape in HostileShape.all {
             let item = s.plant(service: v.service, account: "x/\(shape.name)", value: Data(), entries: shape.entries)
             let reason = try #require(KeychainVault.refusal(of: shape.entries, trusted: [nazarID]), "\(shape)")
-            do {
+            #expect(throws: PlatformError.failed("vault x/\(shape.name): \(reason)"), "\(shape)") {
                 try v.checkAccess(of: item, "x/\(shape.name)")
-                Issue.record("\(shape): accepted")
-            } catch let e as PlatformError {
-                #expect(e == .failed("vault x/\(shape.name): \(reason)"), "\(shape): \(e)")
-                #expect(reason.contains(shape.reason), "\(shape): \(reason)")
             }
+            #expect(reason.contains(shape.reason), "\(shape): \(reason)")
         }
         let own = s.plant(service: v.service, account: "own", value: Data(), entries: FakeKeychainStore.ownShape(trusted: [nazarID]))
         try v.checkAccess(of: own, "own")
@@ -1030,20 +1039,13 @@ final class VaultTestErrors: @unchecked Sendable {
         let planted = s2.plant(service: v2.service, account: name, value: forged,
                                entries: own + FakeKeychainStore.managedEntries, creator: "evil")
         s2.clearLog()
-        do {
-            _ = try v2.get(name)
-            Issue.record("get read an item securityd refuses")
-        } catch let e as PlatformError {
-            #expect(e == .failed("vault \(name): item was not created by this program (securityd partition check) "
-                                 + "or the keychain is locked (get: SecKeychainItemCopyContent \(errSecAuthFailed))"), "\(e)")
+        #expect(throws: PlatformError.failed(partitionRefusal(name, "get: SecKeychainItemCopyContent \(errSecAuthFailed)"))) {
+            try v2.get(name)
         }
         #expect(s2.calls == ["find", "accessList", "content"])
-        do {
+        #expect(throws: PlatformError.failed(
+            partitionRefusal(name, "update: SecKeychainItemModifyAttributesAndData \(errSecAuthFailed)"))) {
             try v2.put(name, Data("mine".utf8))
-            Issue.record("put rewrote an item securityd refuses")
-        } catch let e as PlatformError {
-            #expect(e == .failed("vault \(name): item was not created by this program (securityd partition check) "
-                                 + "or the keychain is locked (update: SecKeychainItemModifyAttributesAndData \(errSecAuthFailed))"), "\(e)")
         }
         #expect(planted.value == forged && s2.allItems.count == 1)
         // Nazar's own items on the same keychain are fine.
@@ -1086,24 +1088,17 @@ final class VaultTestErrors: @unchecked Sendable {
         try v.put("ssh-key/a", Data("h".utf8))
         s.locked = true
         s.clearLog()
-        do {
-            _ = try v.get("ssh-key/a")
-            Issue.record("get read a locked keychain")
-        } catch let e as PlatformError {
-            #expect(e == .failed("vault ssh-key/a: item was not created by this program (securityd partition check) "
-                                 + "or the keychain is locked (access list: SecKeychainItemCopyAccess \(errSecAuthFailed))"), "\(e)")
+        #expect(throws: PlatformError.failed(
+            partitionRefusal("ssh-key/a", "access list: SecKeychainItemCopyAccess \(errSecAuthFailed)"))) {
+            try v.get("ssh-key/a")
         }
         #expect(s.calls == ["find", "accessList"])
         s.clearLog()
         #expect(throws: PlatformError.self) { try v.put("ssh-key/a", Data("x".utf8)) }
         #expect(s.calls == ["find", "accessList"])
         #expect(try #require(s.item(v.service, "ssh-key/a")).value == Data("h".utf8))
-        do {
+        #expect(throws: PlatformError.failed(partitionRefusal("ssh-key/new", "add: SecItemAdd \(errSecInteractionNotAllowed)"))) {
             try v.put("ssh-key/new", Data("x".utf8))
-            Issue.record("put added to a locked keychain")
-        } catch let e as PlatformError {
-            #expect(e == .failed("vault ssh-key/new: item was not created by this program (securityd partition check) "
-                                 + "or the keychain is locked (add: SecItemAdd \(errSecInteractionNotAllowed))"), "\(e)")
         }
         #expect(s.allItems.count == 1)
         #expect(try v.list(prefix: "") == ["ssh-key/a"]) // attributes are readable on a locked keychain
