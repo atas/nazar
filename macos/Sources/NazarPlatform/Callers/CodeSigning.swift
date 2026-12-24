@@ -40,22 +40,19 @@ public enum CodeSigning {
     public static func guest(auditToken: audit_token_t) -> SecCode? {
         guard Int32(bitPattern: auditToken.val.5) > 0 else { return nil } // pid 0 is the kernel
         var t = auditToken
-        let data = Data(bytes: &t, count: MemoryLayout<audit_token_t>.size)
-        var code: SecCode?
-        guard SecCodeCopyGuestWithAttributes(nil, [kSecGuestAttributeAudit: data] as CFDictionary, [], &code)
-                == errSecSuccess
-        else { return nil }
-        return code
+        return guest(attributes: [kSecGuestAttributeAudit: Data(bytes: &t, count: MemoryLayout<audit_token_t>.size)])
     }
 
     /// The running code of pid. Callers must re-check the generation after
     /// using it (the PID may be recycled meanwhile).
     public static func guest(pid: Int32) -> SecCode? {
         guard pid > 0 else { return nil }
+        return guest(attributes: [kSecGuestAttributePid: NSNumber(value: pid)])
+    }
+
+    private static func guest(attributes: [CFString: Any]) -> SecCode? {
         var code: SecCode?
-        guard SecCodeCopyGuestWithAttributes(nil, [kSecGuestAttributePid: NSNumber(value: pid)] as CFDictionary,
-                                             [], &code) == errSecSuccess
-        else { return nil }
+        guard SecCodeCopyGuestWithAttributes(nil, attributes as CFDictionary, [], &code) == errSecSuccess else { return nil }
         return code
     }
 
