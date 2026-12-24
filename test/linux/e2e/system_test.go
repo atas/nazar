@@ -28,6 +28,7 @@ import (
 	"github.com/atas/nazar/core/platform"
 	"github.com/atas/nazar/core/platform/linux/polkit"
 	"github.com/atas/nazar/internal/linuxtest/container"
+	"github.com/atas/nazar/internal/rune2e"
 	"github.com/atas/nazar/internal/testutil"
 )
 
@@ -473,8 +474,7 @@ func TestLoginGateWithNazarAsTheOnlyOwner(t *testing.T) {
 // run starts as the nazar user. A script in a folder that user can't enter
 // is refused, the message names the path, and nothing runs (design 15.5).
 func TestRunRefusesAProgramTheAgentCannotReach(t *testing.T) {
-	const value = "nazar-e2e-run-value-0d4e"
-	w, probeFile, report := runWorld(t, value)
+	w, probeFile, report := runWorld(t)
 	// 0700, as a home is: the nazar user can't enter it.
 	private := testutil.RealShortDir(t)
 	script := filepath.Join(private, "probe.py")
@@ -494,7 +494,7 @@ func TestRunRefusesAProgramTheAgentCannotReach(t *testing.T) {
 	if _, ran := readRunReport(t, report); ran {
 		t.Fatal("the program ran")
 	}
-	if strings.Contains(out, value) {
+	if strings.Contains(out, rune2e.Value) {
 		t.Fatal("nazar run printed the value")
 	}
 	said := out + w.log("--target", "secret:API_KEY")

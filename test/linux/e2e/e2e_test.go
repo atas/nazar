@@ -23,10 +23,8 @@ package e2e
 
 import (
 	"bufio"
-	"bytes"
 	"context"
 	"crypto/rand"
-	"crypto/sha256"
 	"crypto/x509"
 	"encoding/base64"
 	"encoding/hex"
@@ -65,6 +63,7 @@ import (
 	"github.com/atas/nazar/internal/linuxtest/polkitagent"
 	"github.com/atas/nazar/internal/linuxtest/pty"
 	"github.com/atas/nazar/internal/linuxtest/swtpm"
+	"github.com/atas/nazar/internal/rune2e"
 	"github.com/atas/nazar/internal/testutil"
 	"github.com/atas/nazar/loaders"
 )
@@ -1321,21 +1320,20 @@ with open(os.environ["E2E_REPORT"], "w") as f:
     json.dump(rep, f)
 `
 
+// runReport is what probeScript writes.
 type runReport struct {
-	PID      int      `json:"pid"`
-	Hash     *string  `json:"hash"`
-	AtStart  bool     `json:"atStart"`
-	Loader   bool     `json:"loader"`
-	Leftover []string `json:"leftover"`
+	rune2e.Report
+	AtStart bool `json:"atStart"`
+	Loader  bool `json:"loader"`
 }
 
-// runWorld is a world with the secret API_KEY, the probe, and a rule that
+// runWorld is a world with the secret API_KEY (rune2e.Value), the probe, and a rule that
 // gives the secret by late-env to `python3 <probe>` behind the dialog gate.
 // The probe and its reports are outside the home: in the test the home's
 // parent is /tmp, which anyone can write, so the agent pins the home
 // folder too, and a file made in it during a run would refuse the run
 // (a real home is in root's /home and is not pinned).
-func runWorld(t *testing.T, value string) (w *world, probe, report string) {
+func runWorld(t *testing.T) (w *world, probe, report string) {
 	t.Helper()
 	w = newWorld(t)
 	// The nazar user must be able to enter the folder: the agent pins the
@@ -1349,7 +1347,7 @@ func runWorld(t *testing.T, value string) (w *world, probe, report string) {
 	if err := os.WriteFile(w.dialogLog, nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	w.addSecret("API_KEY", value)
+	w.addSecret("API_KEY", rune2e.Value)
 	w.approveConfig(probeConfig(probe))
 	return w, probe, report
 }
@@ -1375,8 +1373,7 @@ func readRunReport(t *testing.T, path string) (runReport, bool) {
 // and the log says late-env. Another command line is refused before any
 // prompt and runs nothing.
 func TestRunDeliversLateEnv(t *testing.T) {
-	const value = "nazar-e2e-run-value-51c9"
-	w, probe, report := runWorld(t, value)
+	w, probe, report := runWorld(t)
 	w.q.Push(true)
 	cmd := probeCommand(probe)
 	out, code := w.run("", []string{"E2E_REPORT=" + report, "PYTHONPATH=/nonexistent", "LD_PRELOAD=/nonexistent.so"}, cmd[0], cmd[1:]...)
@@ -1387,8 +1384,7 @@ func TestRunDeliversLateEnv(t *testing.T) {
 	if !ok {
 		t.Fatalf("the program did not run:\n%s", out)
 	}
-	sum := sha256.Sum256([]byte(value))
-	if rep.Hash == nil || *rep.Hash != hex.EncodeToString(sum[:]) {
+	if !rep.Got() {
 		t.Fatalf("the program did not get the value: %+v\n%s", rep, out)
 	}
 	if rep.AtStart {
@@ -1400,7 +1396,7 @@ func TestRunDeliversLateEnv(t *testing.T) {
 	if len(rep.Leftover) != 0 {
 		t.Errorf("the loader left %q in the program's environment", rep.Leftover)
 	}
-	if strings.Contains(out, value) {
+	if strings.Contains(out, rune2e.Value) {
 		t.Fatal("nazar run printed the value")
 	}
 	w.wantDialogs(1)
@@ -1427,14 +1423,7 @@ func TestRunDeliversLateEnv(t *testing.T) {
 			t.Errorf("run socket left: %s", n)
 		}
 	}
-	filepath.WalkDir(w.home, func(p string, d os.DirEntry, err error) error {
-		if err == nil && d.Type().IsRegular() {
-			if b, err := os.ReadFile(p); err == nil && bytes.Contains(b, []byte(value)) {
-				t.Errorf("%s holds the value", p)
-			}
-		}
-		return nil
-	})
+	rune2e.NoValueIn(t, []string{w.home})
 
 	// Another command line: no rule names it, so it is refused before any
 	// prompt, exit 3, and python3 never starts.
@@ -1459,8 +1448,7 @@ func TestRunDeliversLateEnv(t *testing.T) {
 // make; the agent refuses a program in one at its exec, which package
 // procfs tests.)
 func TestRunFromASandboxRunsNothing(t *testing.T) {
-	const value = "nazar-e2e-run-value-93ab"
-	w, probe, report := runWorld(t, value)
+	w, probe, report := runWorld(t)
 	w.q.Push(true)
 	out, code := w.run("", []string{"E2E_REPORT=" + report}, "/usr/bin/unshare",
 		append([]string{"--user", "--map-user=" + strconv.Itoa(os.Getuid()), "--map-group=" + strconv.Itoa(os.Getgid()), "--mount"}, probeCommand(probe)...)...)
