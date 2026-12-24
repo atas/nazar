@@ -174,7 +174,7 @@ func (c *Chain) Tool(ref platform.ProcessRef) (platform.ProcessInfo, bool) {
 			return platform.ProcessInfo{}, false
 		}
 		if p.Ref == ref {
-			return p, p.Code.Team() != "apple"
+			return p, p.Code.Team() != platform.AppleTeam
 		}
 	}
 	return platform.ProcessInfo{}, false

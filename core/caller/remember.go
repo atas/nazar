@@ -164,7 +164,7 @@ func (r *Resolver) live(recs []helperRecord) map[platform.ProcessRef]seenHelper 
 			break
 		}
 		ref := platform.ProcessRef{PID: h.PID, Generation: h.Generation}
-		if h.PID <= 0 || h.Generation == 0 || h.Team == "" || h.Team == "apple" || h.BundleID == "" {
+		if h.PID <= 0 || h.Generation == 0 || !platform.ThirdPartyTeam(h.Team) || h.BundleID == "" {
 			continue
 		}
 		info, err := r.P.Process(ref)

@@ -208,7 +208,7 @@ func (r *Resolver) helperApp(top platform.ProcessInfo) (platform.AppInfo, bool) 
 // helper forgotten stays unknown once orphaned; it is never misattributed).
 func (r *Resolver) witness(h platform.ProcessInfo, app platform.AppInfo) {
 	team := h.Code.Team()
-	if team == "" || team == "apple" || team != app.Code.Team() || app.BundleID == "" || h.Ref.IsPIDOnly() {
+	if !platform.ThirdPartyTeam(team) || team != app.Code.Team() || app.BundleID == "" || h.Ref.IsPIDOnly() {
 		return
 	}
 	rec := seenHelper{team: team, bundleID: app.BundleID}
@@ -313,13 +313,13 @@ func sessionRoot(procs []platform.ProcessInfo, k int) (platform.ProcessRef, Sess
 	bundle := bundleDir(procs[k].Path)
 	for i := k - 1; i >= 0; i-- {
 		p := procs[i]
-		if t := p.Code.Team(); t != "" && t != "apple" {
+		if t := p.Code.Team(); platform.ThirdPartyTeam(t) {
 			continue
 		}
 		if bundle != "" && strings.HasPrefix(p.Path, bundle) {
 			continue // inside the app's own bundle: a helper, verified or not
 		}
-		if p.Path == "" && p.Code.Team() != "apple" {
+		if p.Path == "" && p.Code.Team() != platform.AppleTeam {
 			continue // its file is gone (deleted by an update): can't be told from a helper
 		}
 		if p.UID != appUID {

@@ -365,7 +365,7 @@ func (b *Broker) callerEvent(req Request, target string) audit.Event {
 func AuditProc(p platform.ProcessInfo) audit.Proc {
 	name, deleted := caller.ProcName(p)
 	ap := audit.Proc{Name: name, PID: p.Ref.PID, Deleted: deleted}
-	if t := p.Code.Team(); t != "" && t != "apple" {
+	if t := p.Code.Team(); platform.ThirdPartyTeam(t) {
 		ap.Identity = t + ":" + p.Code.SigningID
 	}
 	return ap
@@ -521,7 +521,7 @@ func SuggestRule(c *caller.Chain) string {
 	below := c.Below()
 	for i := len(below) - 1; i >= 0; i-- { // innermost first: the program that asked
 		p := below[i]
-		if t := p.Code.Team(); t != "" && t != "apple" && p.Code.SigningID != "" {
+		if t := p.Code.Team(); platform.ThirdPartyTeam(t) && p.Code.SigningID != "" {
 			return fmt.Sprintf("- apps:\n    - signed:\n        team: %s\n        id: %s%s", yamlScalar(t), yamlScalar(p.Code.SigningID), tail)
 		}
 	}
@@ -541,7 +541,7 @@ func unsignedProgram(c *caller.Chain) (string, bool) {
 	}
 	for _, p := range c.Procs { // peer first: the program that asked
 		switch p.Code.Team() {
-		case "apple":
+		case platform.AppleTeam:
 			continue
 		case "":
 			if filepath.IsAbs(p.Path) && filepath.Clean(p.Path) == p.Path && !config.SystemPath(p.Path) && !config.Interpreter(filepath.Base(p.Path)) {

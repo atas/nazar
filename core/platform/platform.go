@@ -246,6 +246,14 @@ type CodeIdentity struct {
 	CDHash    []byte // code directory hash of the running code
 }
 
+// AppleTeam is the team of Apple-signed code, as Team gives it and as a
+// `signed:` or `app:` matcher writes it.
+const AppleTeam = "apple"
+
+// ThirdPartyTeam reports whether team, a value of Team, is a signing team
+// other than Apple.
+func ThirdPartyTeam(team string) bool { return team != "" && team != AppleTeam }
+
 // Team returns the identity used by `signed:`/`app:` matchers: "apple" for
 // Apple-signed code, the team ID for Developer ID code, "" otherwise.
 // Unsigned and ad-hoc code yields "" whatever the other fields claim, so it
@@ -255,7 +263,7 @@ func (c CodeIdentity) Team() string {
 		return ""
 	}
 	if c.Apple {
-		return "apple"
+		return AppleTeam
 	}
 	return c.TeamID
 }

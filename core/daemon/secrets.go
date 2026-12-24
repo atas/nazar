@@ -449,7 +449,7 @@ func (d *Daemon) gitReceiver(peer *caller.Chain) *caller.Chain {
 		return recv
 	}
 	if d.traits.CodeSigning {
-		if p.Code.Team() == "apple" && p.Code.SigningID == "com.apple.git" && len(p.Args) >= 2 && p.Args[1] == "credential-nazar" {
+		if p.Code.Team() == platform.AppleTeam && p.Code.SigningID == "com.apple.git" && len(p.Args) >= 2 && p.Args[1] == "credential-nazar" {
 			return recv.Parent()
 		}
 		return recv

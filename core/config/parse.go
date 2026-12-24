@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/atas/nazar/core/layout"
+	"github.com/atas/nazar/core/platform"
 	"github.com/atas/nazar/core/secrets/envpolicy"
 	yaml "go.yaml.in/yaml/v3"
 )
@@ -643,7 +644,7 @@ func (p *parser) commandMatcher(n *yaml.Node, path string) Matcher {
 // matched exactly, so it matches nothing, where apple is Apple's. An old
 // form with no rewrite: apple would match Apple's programs.
 func (p *parser) appleTeam(team string, n *yaml.Node, path string) {
-	if team != "apple" && strings.EqualFold(team, "apple") {
+	if team != platform.AppleTeam && strings.EqualFold(team, platform.AppleTeam) {
 		p.oldForm(n, path, nil, "%q matches nothing; Apple's team is written apple", team)
 	}
 }
@@ -1008,7 +1009,7 @@ func (p *parser) secret(name string, n *yaml.Node, path string, c *Config) *Secr
 	if s.Helper != nil && s.Helper.Git != nil {
 		for _, r := range s.Rules {
 			for _, m := range r.To {
-				if m.Kind == MatchSigned && m.Team == "apple" && (m.ID == "" || m.ID == "com.apple.git") {
+				if m.Kind == MatchSigned && m.Team == platform.AppleTeam && (m.ID == "" || m.ID == "com.apple.git") {
 					p.warnf(f["rules"].Content[r.Index-1], fmt.Sprintf("%s.rules[%d].to", path, r.Index),
 						"this to: matches git itself, which only runs the helper for `git credential fill` typed in a shell (it would hand that the token); a fetch's helper is started by git-remote-http: use to: [{signed: {team: apple, id: com.apple.git-remote-http}}]")
 					break
@@ -1237,7 +1238,7 @@ func allowedUnderNone(m Matcher) bool {
 	case MatchApp, MatchAny, MatchUnknown:
 		return true
 	case MatchSigned:
-		return !strings.EqualFold(m.Team, "apple")
+		return !strings.EqualFold(m.Team, platform.AppleTeam)
 	case MatchPath:
 		return !SystemPath(m.Path)
 	}
