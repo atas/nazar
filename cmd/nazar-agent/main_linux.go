@@ -34,8 +34,6 @@ package main
 
 import (
 	"context"
-	"crypto/rand"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -53,6 +51,7 @@ import (
 	"github.com/godbus/dbus/v5"
 	"github.com/google/go-tpm/tpm2/transport"
 
+	"github.com/atas/nazar/core/atomicfile"
 	"github.com/atas/nazar/core/audit"
 	"github.com/atas/nazar/core/aws"
 	"github.com/atas/nazar/core/daemon"
@@ -331,24 +330,7 @@ func knownHostsCopy(sys layout.System, hosts func() ([]byte, bool), logf func(st
 		if !ok {
 			return none
 		}
-		var rnd [8]byte
-		if _, err := rand.Read(rnd[:]); err != nil {
-			return none
-		}
-		tmp := filepath.Join(sys.Run, ".known_hosts.tmp-"+hex.EncodeToString(rnd[:]))
-		f, err := os.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL|syscall.O_NOFOLLOW, 0o600)
-		if err == nil {
-			_, err = f.Write(data)
-			if cerr := f.Close(); err == nil {
-				err = cerr
-			}
-			if err == nil {
-				err = os.Rename(tmp, sys.KnownHosts())
-			}
-			if err != nil {
-				os.Remove(tmp)
-			}
-		}
+		err := atomicfile.Write(sys.KnownHosts(), data, 0o600)
 		if err != nil {
 			logf("known_hosts: %v", err)
 			return none

@@ -25,7 +25,6 @@
 package peertrust
 
 import (
-	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -37,6 +36,7 @@ import (
 	"path/filepath"
 	"syscall"
 
+	"github.com/atas/nazar/core/atomicfile"
 	"github.com/atas/nazar/core/layout"
 )
 
@@ -184,36 +184,8 @@ func Write(dir string, r Record) error {
 		return fmt.Errorf("peertrust: %w", err)
 	}
 	data = append(data, '\n')
-	var rnd [8]byte
-	if _, err := rand.Read(rnd[:]); err != nil {
-		return fmt.Errorf("peertrust: %w", err)
-	}
-	tmp := filepath.Join(dir, "."+fileName+".tmp-"+hex.EncodeToString(rnd[:]))
-	f, err := os.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL|syscall.O_NOFOLLOW, 0o644)
-	if err != nil {
-		return fmt.Errorf("peertrust: %w", err)
-	}
-	fail := func(err error) error {
-		f.Close()
-		os.Remove(tmp)
-		return fmt.Errorf("peertrust: %w", err)
-	}
 	// The mode is set, not left to the umask: every user reads the record.
-	if err := f.Chmod(0o644); err != nil {
-		return fail(err)
-	}
-	if _, err := f.Write(data); err != nil {
-		return fail(err)
-	}
-	if err := f.Sync(); err != nil {
-		return fail(err)
-	}
-	if err := f.Close(); err != nil {
-		os.Remove(tmp)
-		return fmt.Errorf("peertrust: %w", err)
-	}
-	if err := os.Rename(tmp, File(dir)); err != nil {
-		os.Remove(tmp)
+	if err := atomicfile.Write(File(dir), data, 0o644); err != nil {
 		return fmt.Errorf("peertrust: %w", err)
 	}
 	if d, err := os.Open(dir); err == nil {
