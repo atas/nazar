@@ -18,7 +18,7 @@ import (
 //
 // Nothing is approved here. The file then goes through Reload like any
 // other: the approved config in the vault was rewritten the same way when
-// the stager opened (configstage.Open), and the rewrite of the same bytes
+// the stager opened (configstage.OpenWithTrust), and the rewrite of the same bytes
 // is the same bytes, so the approved file stays in force with no prompt,
 // while any other file (an edit left staged, a file another process wrote)
 // is judged against the approved config and waits for the login gate as

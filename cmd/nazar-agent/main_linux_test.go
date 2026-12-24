@@ -182,7 +182,7 @@ func TestMigrationPurge(t *testing.T) {
 	}
 	env := config.Env{Home: "/home/u", NoCodeSigning: true}
 	// The old agent's state: an approved config in force, and the rest.
-	s, err := configstage.Open(env, v, nil)
+	s, err := configstage.OpenWithTrust(env, v, nil, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

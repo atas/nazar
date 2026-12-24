@@ -31,6 +31,11 @@ apps:
   ssh: {signed: {team: apple, id: com.apple.openssh}}
 `
 
+// Open is OpenWithTrust without a trust store: no config change pins.
+func Open(env config.Env, v platform.Vault, onApply func(*config.Config)) (*Stager, error) {
+	return OpenWithTrust(env, v, nil, nil, onApply)
+}
+
 func cfg(t *testing.T, body string) *config.Config {
 	t.Helper()
 	return cfgFull(t, head+body)
