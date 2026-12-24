@@ -180,12 +180,8 @@ type named struct {
 
 // find returns the first entry called name in list of the set's files.
 func (s *Set) find(list, field, name string) (named, bool) {
-	for _, f := range s.Files {
-		for _, it := range items(f, list) {
-			if scalar(it, "name") == name {
-				return named{file: f, item: it, body: mapping(it, field)}, true
-			}
-		}
+	if all := s.findAll(list, field, name); len(all) > 0 {
+		return all[0], true
 	}
 	return named{}, false
 }

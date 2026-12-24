@@ -2,8 +2,6 @@ package kubeconfig
 
 import (
 	"bytes"
-	"crypto/rand"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"os"
@@ -11,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/atas/nazar/core/atomicfile"
 	"github.com/atas/nazar/core/k8s/cluster"
 )
 
@@ -45,17 +44,11 @@ func prepareNew(target string, data []byte) (*Pending, error) {
 	if _, err := os.Lstat(target); !errors.Is(err, os.ErrNotExist) {
 		return nil, fmt.Errorf("%s appeared while nazar read the kubeconfig (or is a link to nothing); run the command again", cluster.Display(target))
 	}
-	dir, base := filepath.Dir(target), filepath.Base(target)
-	if err := os.MkdirAll(dir, 0o700); err != nil {
+	if err := os.MkdirAll(filepath.Dir(target), 0o700); err != nil {
 		return nil, fmt.Errorf("%s can't be created: %v", cluster.Display(target), errors.Unwrap(err))
 	}
-	removeStale(dir, "."+base+".nazar-tmp.", time.Now())
-	var rnd [8]byte
-	if _, err := rand.Read(rnd[:]); err != nil {
-		return nil, err
-	}
-	tmp := filepath.Join(dir, "."+base+".nazar-tmp."+hex.EncodeToString(rnd[:]))
-	if err := writeNew(tmp, data); err != nil {
+	tmp, err := tempBeside(target, data)
+	if err != nil {
 		return nil, fmt.Errorf("%s can't be created: %v", cluster.Display(target), errors.Unwrap(err))
 	}
 	return &Pending{named: target, target: target, tmp: tmp, mode: 0o600, create: true}, nil
@@ -73,13 +66,9 @@ func (p *Pending) Tightened() bool { return p.tightened }
 // TempPath is the temp file's path.
 func (p *Pending) TempPath() string { return p.tmp }
 
-// Prepare writes data to .<base>.nazar-tmp.<random> in the directory of
+// Prepare writes data to a temp file (tempBeside) in the directory of
 // target's real file (a symlink is followed, so the rename stays on one
-// file system and the link is kept), created with O_EXCL and mode 0600:
-// the file is a full kubeconfig, other users' credentials included. A
-// temp file a crashed run left (older than a minute) is removed first,
-// never read or followed; a link there is never nazar's and is removed
-// whatever its age.
+// file system and the link is kept).
 func Prepare(target string, data []byte) (*Pending, error) {
 	real, err := filepath.EvalSymlinks(target)
 	if err != nil {
@@ -92,14 +81,8 @@ func Prepare(target string, data []byte) (*Pending, error) {
 	if !fi.Mode().IsRegular() {
 		return nil, fmt.Errorf("%s is not a regular file", cluster.Display(real))
 	}
-	dir, base := filepath.Dir(real), filepath.Base(real)
-	removeStale(dir, "."+base+".nazar-tmp.", time.Now())
-	var rnd [8]byte
-	if _, err := rand.Read(rnd[:]); err != nil {
-		return nil, err
-	}
-	tmp := filepath.Join(dir, "."+base+".nazar-tmp."+hex.EncodeToString(rnd[:]))
-	if err := writeNew(tmp, data); err != nil {
+	tmp, err := tempBeside(real, data)
+	if err != nil {
 		return nil, fmt.Errorf("%s can't be rewritten: %v", cluster.Display(real), errors.Unwrap(err))
 	}
 	return &Pending{named: target, target: real, tmp: tmp, mode: fi.Mode().Perm()}, nil
@@ -127,6 +110,21 @@ func removeStale(dir, prefix string, now time.Time) {
 	}
 }
 
+// tempBeside writes data to .<base>.nazar-tmp.<random> beside path and
+// returns its name. The file is created with O_EXCL and mode 0600: it is a
+// full kubeconfig, other users' credentials included. A temp file a crashed
+// run left (older than a minute) is removed first, never read or followed;
+// a link there is never nazar's and is removed whatever its age.
+func tempBeside(path string, data []byte) (string, error) {
+	dir, prefix := filepath.Dir(path), "."+filepath.Base(path)+".nazar-tmp."
+	removeStale(dir, prefix, time.Now())
+	f, err := atomicfile.Create(dir, prefix, 0o600)
+	if err != nil {
+		return "", err
+	}
+	return f.Name(), fill(f, data)
+}
+
 // writeNew creates path with O_EXCL and mode 0600 (never through an
 // existing file or link), writes data and syncs it.
 func writeNew(path string, data []byte) error {
@@ -134,7 +132,13 @@ func writeNew(path string, data []byte) error {
 	if err != nil {
 		return err
 	}
-	_, err = f.Write(data)
+	return fill(f, data)
+}
+
+// fill writes data to the new file f, syncs and closes it; on an error the
+// file is removed.
+func fill(f *os.File, data []byte) error {
+	_, err := f.Write(data)
 	if err == nil {
 		err = f.Sync()
 	}
@@ -142,7 +146,7 @@ func writeNew(path string, data []byte) error {
 		err = cerr
 	}
 	if err != nil {
-		_ = os.Remove(path)
+		_ = os.Remove(f.Name())
 	}
 	return err
 }
@@ -159,67 +163,88 @@ func writeNew(path string, data []byte) error {
 // group or others (Tightened). On any failure the temp file is removed and
 // the kubeconfig is as it was.
 func (p *Pending) Commit(original []byte, now time.Time) (string, error) {
-	lock := p.named + ".lock"
-	lf, err := os.OpenFile(lock, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	// After the rename the temp path no longer exists, so this removes it
+	// only where it is left over.
+	defer p.Abort()
+	unlock, err := p.lock()
 	if err != nil {
-		p.Abort()
-		if errors.Is(err, os.ErrExist) {
-			return "", fmt.Errorf("%s is locked by another program (%s exists); run the command again once it is done", cluster.Display(p.named), cluster.Display(lock))
-		}
-		return "", fmt.Errorf("the lock of %s can't be taken: %v", cluster.Display(p.named), errors.Unwrap(err))
+		return "", err
 	}
-	lf.Close()
-	defer os.Remove(lock)
+	defer unlock()
 	if p.create {
-		// link(2) never replaces: a file put there meanwhile is left alone.
-		err := os.Link(p.tmp, p.target)
-		p.Abort()
-		if err != nil {
-			return "", fmt.Errorf("%s could not be created (%v); run the command again", cluster.Display(p.target), errors.Unwrap(err))
-		}
-		syncDir(filepath.Dir(p.target))
-		return "", nil
+		return "", p.commitNew()
 	}
 	cur, err := readFile(p.target)
 	if err != nil || !bytes.Equal(cur, original) {
-		p.Abort()
 		return "", fmt.Errorf("%s changed after nazar read it; run the command again", cluster.Display(p.target))
 	}
+	backup, err := p.writeBackup(original, now)
+	if err != nil {
+		return "", err
+	}
+	if err := p.replace(); err != nil {
+		_ = os.Remove(backup)
+		return "", err
+	}
+	return backup, nil
+}
+
+// lock takes client-go's lock of the named path and returns what releases it.
+func (p *Pending) lock() (unlock func(), err error) {
+	lock := p.named + ".lock"
+	lf, err := os.OpenFile(lock, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if err != nil {
+		if errors.Is(err, os.ErrExist) {
+			return nil, fmt.Errorf("%s is locked by another program (%s exists); run the command again once it is done", cluster.Display(p.named), cluster.Display(lock))
+		}
+		return nil, fmt.Errorf("the lock of %s can't be taken: %v", cluster.Display(p.named), errors.Unwrap(err))
+	}
+	lf.Close()
+	return func() { os.Remove(lock) }, nil
+}
+
+// commitNew links the temp file into place. link(2) never replaces: a file
+// put there meanwhile is left alone.
+func (p *Pending) commitNew() error {
+	if err := os.Link(p.tmp, p.target); err != nil {
+		return fmt.Errorf("%s could not be created (%v); run the command again", cluster.Display(p.target), errors.Unwrap(err))
+	}
+	syncDir(filepath.Dir(p.target))
+	return nil
+}
+
+// writeBackup writes original to the first free backup name and returns it.
+func (p *Pending) writeBackup(original []byte, now time.Time) (string, error) {
 	stamp := filepath.Join(filepath.Dir(p.named), filepath.Base(p.named)+".nazar-backup-"+now.UTC().Format("20060102T150405Z"))
-	backup := ""
-	for i := 0; i < 10 && backup == ""; i++ {
+	for i := 0; i < 10; i++ {
 		name := stamp
 		if i > 0 {
 			name = fmt.Sprintf("%s-%d", stamp, i)
 		}
 		switch err := writeNew(name, original); {
 		case err == nil:
-			backup = name
+			return name, nil
 		case !errors.Is(err, os.ErrExist):
-			p.Abort()
 			return "", fmt.Errorf("the backup of %s can't be written: %v", cluster.Display(p.target), err)
 		}
 	}
-	if backup == "" {
-		p.Abort()
-		return "", fmt.Errorf("no free backup name beside %s", cluster.Display(p.target))
-	}
+	return "", fmt.Errorf("no free backup name beside %s", cluster.Display(p.target))
+}
+
+// replace gives the temp file its mode and renames it over the target.
+func (p *Pending) replace() error {
 	mode := p.mode
 	if mode&0o077 != 0 {
 		mode, p.tightened = 0o600, true
 	}
 	if err := os.Chmod(p.tmp, mode); err != nil {
-		p.Abort()
-		_ = os.Remove(backup)
-		return "", err
+		return err
 	}
 	if err := os.Rename(p.tmp, p.target); err != nil {
-		p.Abort()
-		_ = os.Remove(backup)
-		return "", err
+		return err
 	}
 	syncDir(filepath.Dir(p.target))
-	return backup, nil
+	return nil
 }
 
 func syncDir(dir string) {

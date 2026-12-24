@@ -11,40 +11,52 @@ import (
 	"syscall"
 )
 
+// Create makes a new file in dir named prefix and 16 random hex digits,
+// with O_EXCL and O_NOFOLLOW, so it is never an existing file or a link,
+// and gives it mode, whatever the umask. The caller writes it and renames
+// or links it into place.
+func Create(dir, prefix string, mode fs.FileMode) (*os.File, error) {
+	var rnd [8]byte
+	if _, err := rand.Read(rnd[:]); err != nil {
+		return nil, err
+	}
+	name := filepath.Join(dir, prefix+hex.EncodeToString(rnd[:]))
+	f, err := os.OpenFile(name, os.O_WRONLY|os.O_CREATE|os.O_EXCL|syscall.O_NOFOLLOW, 0o600)
+	if err != nil {
+		return nil, err
+	}
+	if err := f.Chmod(mode); err != nil {
+		f.Close()
+		os.Remove(name)
+		return nil, err
+	}
+	return f, nil
+}
+
 // Write replaces path with data and gives it mode, whatever the umask. The
 // bytes go to a temporary file in the same folder, which is synced and
 // renamed over path, so a symlink at path is replaced, never written
-// through. The temporary file is .tmp-<16 random hex digits>, made with
-// O_EXCL and O_NOFOLLOW: its name starts with a dot and does not grow with
-// path's, so a long file name never passes NAME_MAX. The folder must exist.
-// No temporary file is left behind on an error.
-func Write(path string, data []byte, mode fs.FileMode) (err error) {
-	var rnd [8]byte
-	if _, err := rand.Read(rnd[:]); err != nil {
-		return err
-	}
-	name := filepath.Join(filepath.Dir(path), ".tmp-"+hex.EncodeToString(rnd[:]))
-	tmp, err := os.OpenFile(name, os.O_WRONLY|os.O_CREATE|os.O_EXCL|syscall.O_NOFOLLOW, 0o600)
+// through. The temporary file is .tmp-<16 random hex digits> (Create): its
+// name starts with a dot and does not grow with path's, so a long file name
+// never passes NAME_MAX. The folder must exist. No temporary file is left
+// behind on an error.
+func Write(path string, data []byte, mode fs.FileMode) error {
+	tmp, err := Create(filepath.Dir(path), ".tmp-", mode)
 	if err != nil {
 		return err
 	}
-	defer func() {
-		if err != nil {
-			os.Remove(name)
-		}
-	}()
-	err = tmp.Chmod(mode)
-	if err == nil {
-		_, err = tmp.Write(data)
-	}
+	_, err = tmp.Write(data)
 	if err == nil {
 		err = tmp.Sync()
 	}
 	if cerr := tmp.Close(); err == nil {
 		err = cerr
 	}
-	if err != nil {
-		return err
+	if err == nil {
+		err = os.Rename(tmp.Name(), path)
 	}
-	return os.Rename(name, path)
+	if err != nil {
+		os.Remove(tmp.Name())
+	}
+	return err
 }
