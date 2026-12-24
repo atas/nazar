@@ -633,58 +633,93 @@ func (a *app) k8sForget(args []string) int {
 	if err != nil {
 		return a.fail(err)
 	}
-	var rm *kubeconfig.Change
-	var left []string
-	var kerr error
-	set, err := kubeconfig.Load(kubeconfig.Paths(a.getenv, a.home()))
-	if err == nil {
-		rm, left, kerr = set.Remove(name)
-	} else {
-		kerr = err
-	}
-	var pend *kubeconfig.Pending
-	if rm != nil {
-		if pend, err = kubeconfig.PrepareChange(rm); err != nil {
-			kerr, left, rm = err, append(left, byHand(rm.Removed)...), nil
-		} else {
-			defer guardTemp(pend)()
-		}
-	}
+	rm := a.prepareRemoval(name)
 	callArgs := map[string]string{"name": name}
-	if pend != nil {
-		callArgs["kubeconfig"] = rm.Path
+	if rm.pending != nil {
+		defer guardTemp(rm.pending)()
+		callArgs["kubeconfig"] = rm.change.Path
 	}
 	var c control.K8sContext
 	if err := a.call(control.CmdK8sForget, callArgs, control.KindK8sContext, &c); err != nil {
-		if pend != nil {
-			pend.Abort()
+		if rm.pending != nil {
+			rm.pending.Abort()
 		}
 		return a.fail(err)
 	}
-	backup := ""
-	if pend != nil {
-		if backup, err = pend.Commit(rm.Original, time.Now()); err != nil {
-			kerr, left, rm = err, append(left, byHand(rm.Removed)...), nil
-		}
-	}
+	rm.commit()
 	return a.emit(c, func() {
 		fmt.Fprintf(a.stdout, "nazar forgot %s: it has no CA and no config.yaml entry now.\n", name)
-		if rm != nil {
-			fmt.Fprintf(a.stdout, "Removed nazar's entries for %s from %s (%s).\n", name, term(rm.Path), strings.Join(rm.Removed, ", "))
-			if backup != "" {
-				fmt.Fprintf(a.stdout, "The file as it was is at %s; delete it when you no longer need it.\n", term(backup))
-			}
-		}
-		if kerr != nil {
-			fmt.Fprintf(a.stdout, "The kubeconfig was not changed: %s\n", term(kerr.Error()))
-		}
-		if len(left) > 0 {
-			fmt.Fprintf(a.stdout, "These kubeconfig entries are not exactly nazar's (or could not be removed); remove them yourself:\n")
-			for _, l := range left {
-				fmt.Fprintf(a.stdout, "  %s\n", term(l))
-			}
-		}
+		rm.print(a.stdout, name)
 	})
+}
+
+// kubeRemoval is the kubeconfig side of `k8s forget`: the change that
+// removes nazar's entries (nil: none, or it could not be made), written to
+// a temporary file (pending) until the agent's prompt said yes; the
+// entries left for the user to remove, why the kubeconfig was not changed,
+// and where the file as it was is kept.
+type kubeRemoval struct {
+	change  *kubeconfig.Change
+	pending *kubeconfig.Pending
+	left    []string
+	err     error
+	backup  string
+}
+
+// prepareRemoval reads the kubeconfig and renders it without nazar's
+// entries for name. It changes nothing yet.
+func (a *app) prepareRemoval(name string) *kubeRemoval {
+	r := &kubeRemoval{}
+	set, err := kubeconfig.Load(kubeconfig.Paths(a.getenv, a.home()))
+	if err != nil {
+		r.err = err
+		return r
+	}
+	if r.change, r.left, r.err = set.Remove(name); r.change == nil {
+		return r
+	}
+	if r.pending, err = kubeconfig.PrepareChange(r.change); err != nil {
+		r.pending = nil
+		r.fail(err)
+	}
+	return r
+}
+
+// fail gives the change up: its entries are the user's to remove.
+func (r *kubeRemoval) fail(err error) {
+	r.err, r.left, r.change = err, append(r.left, byHand(r.change.Removed)...), nil
+}
+
+// commit puts the prepared kubeconfig in place.
+func (r *kubeRemoval) commit() {
+	if r.pending == nil {
+		return
+	}
+	backup, err := r.pending.Commit(r.change.Original, time.Now())
+	if err != nil {
+		r.fail(err)
+		return
+	}
+	r.backup = backup
+}
+
+// print says what happened to the kubeconfig entries of name.
+func (r *kubeRemoval) print(w io.Writer, name string) {
+	if r.change != nil {
+		fmt.Fprintf(w, "Removed nazar's entries for %s from %s (%s).\n", name, term(r.change.Path), strings.Join(r.change.Removed, ", "))
+		if r.backup != "" {
+			fmt.Fprintf(w, "The file as it was is at %s; delete it when you no longer need it.\n", term(r.backup))
+		}
+	}
+	if r.err != nil {
+		fmt.Fprintf(w, "The kubeconfig was not changed: %s\n", term(r.err.Error()))
+	}
+	if len(r.left) > 0 {
+		fmt.Fprintf(w, "These kubeconfig entries are not exactly nazar's (or could not be removed); remove them yourself:\n")
+		for _, l := range r.left {
+			fmt.Fprintf(w, "  %s\n", term(l))
+		}
+	}
 }
 
 // byHand turns removed entries ("cluster nazar-hydra") into the kubectl
