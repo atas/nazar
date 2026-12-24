@@ -164,6 +164,26 @@ func (b *Bridge) take(buf C.NzBuf) ([]byte, error) {
 	return C.GoBytes(unsafe.Pointer(buf.ptr), C.int(buf.len)), nil
 }
 
+// result is the answer of a call with one output buffer. The buffer is
+// always taken and handed back, whatever the status, and the status's
+// error wins over the buffer's.
+func (b *Bridge) result(op string, st C.int32_t, out C.NzBuf) ([]byte, error) {
+	data, err := b.take(out)
+	if serr := statusErr(op, st); serr != nil {
+		return nil, serr
+	}
+	return data, err
+}
+
+// jsonIn is v's JSON as an input buffer; the caller frees it.
+func jsonIn(v any) (in, error) {
+	js, err := json.Marshal(v)
+	if err != nil {
+		return in{}, err
+	}
+	return cin(js), nil
+}
+
 func i32(v int) (C.int32_t, bool) {
 	if v < math.MinInt32 || v > math.MaxInt32 {
 		return 0, false
@@ -202,10 +222,7 @@ func (b *Bridge) Sign(handle, digestInput []byte, approval platform.ApprovalRef)
 	defer d.free()
 	var out C.NzBuf
 	st := C.nz_sign(b.cb, h.p, h.n, d.p, d.n, C.uint64_t(approval), &out)
-	sig, err := b.take(out)
-	if e := statusErr("sign", st); e != nil {
-		return nil, e
-	}
+	sig, err := b.result("sign", st, out)
 	if err != nil {
 		return nil, err
 	}
@@ -221,10 +238,7 @@ func (b *Bridge) KeyAgreement(handle, peerPublicKey []byte, approval platform.Ap
 	defer p.free()
 	var out C.NzBuf
 	st := C.nz_key_agreement(b.cb, h.p, h.n, p.p, p.n, C.uint64_t(approval), &out)
-	sec, err := b.take(out)
-	if e := statusErr("key agreement", st); e != nil {
-		return nil, e
-	}
+	sec, err := b.result("key agreement", st, out)
 	if err != nil {
 		return nil, err
 	}
@@ -247,11 +261,10 @@ func (b *Bridge) Authenticate(policy platform.AuthPolicy, prompt platform.Prompt
 	if !ok {
 		return 0, fmt.Errorf("platform: policy %v out of range", policy)
 	}
-	js, err := json.Marshal(wire.PromptOf(prompt))
+	j, err := jsonIn(wire.PromptOf(prompt))
 	if err != nil {
 		return 0, err
 	}
-	j := cin(js)
 	defer j.free()
 	var ref C.uint64_t
 	if err := statusErr("authenticate", C.nz_authenticate(b.cb, pol, j.p, j.n, &ref)); err != nil {
@@ -264,11 +277,10 @@ func (b *Bridge) Authenticate(policy platform.AuthPolicy, prompt platform.Prompt
 }
 
 func (b *Bridge) Confirm(prompt platform.Prompt) (bool, error) {
-	js, err := json.Marshal(wire.PromptOf(prompt))
+	j, err := jsonIn(wire.PromptOf(prompt))
 	if err != nil {
 		return false, err
 	}
-	j := cin(js)
 	defer j.free()
 	var allowed C.int32_t
 	if err := statusErr("confirm", C.nz_confirm(b.cb, j.p, j.n, &allowed)); err != nil {
@@ -318,10 +330,7 @@ func (b *Bridge) Process(ref platform.ProcessRef) (platform.ProcessInfo, error) 
 	}
 	var out C.NzBuf
 	st := C.nz_process(b.cb, C.int64_t(ref.PID), C.uint64_t(ref.Generation), &out)
-	js, err := b.take(out)
-	if e := statusErr("process", st); e != nil {
-		return platform.ProcessInfo{}, e
-	}
+	js, err := b.result("process", st, out)
 	if err != nil {
 		return platform.ProcessInfo{}, err
 	}
@@ -346,20 +355,16 @@ func (b *Bridge) AppFor(chain []platform.ProcessInfo) (platform.AppInfo, bool) {
 	for i, p := range chain {
 		ws[i] = wire.ProcessOf(p)
 	}
-	js, err := json.Marshal(ws)
+	j, err := jsonIn(ws)
 	if err != nil {
 		return platform.AppInfo{}, false
 	}
-	j := cin(js)
 	defer j.free()
 	var out C.NzBuf
 	st := C.nz_app_for(b.cb, j.p, j.n, &out)
-	res, err := b.take(out)
-	if st != C.NZ_OK || err != nil {
-		return platform.AppInfo{}, false
-	}
+	res, err := b.result("app for", st, out)
 	var w wire.App
-	if wire.DecodeStrict(res, &w) != nil {
+	if err != nil || wire.DecodeStrict(res, &w) != nil {
 		return platform.AppInfo{}, false
 	}
 	return w.Info()
@@ -371,12 +376,9 @@ func (b *Bridge) AppFor(chain []platform.ProcessInfo) (platform.AppInfo, bool) {
 func (b *Bridge) Apps() []platform.AppInfo {
 	var out C.NzBuf
 	st := C.nz_apps(b.cb, &out)
-	res, err := b.take(out)
-	if st != C.NZ_OK || err != nil {
-		return nil
-	}
+	res, err := b.result("apps", st, out)
 	var ws []wire.App
-	if wire.DecodeStrict(res, &ws) != nil {
+	if err != nil || wire.DecodeStrict(res, &ws) != nil {
 		return nil
 	}
 	apps := make([]platform.AppInfo, 0, len(ws))
@@ -395,10 +397,7 @@ func (b *Bridge) CodeHash(path string) ([]byte, error) {
 	defer p.free()
 	var out C.NzBuf
 	st := C.nz_code_hash(b.cb, p.p, p.n, &out)
-	h, err := b.take(out)
-	if e := statusErr("code hash", st); e != nil {
-		return nil, e
-	}
+	h, err := b.result("code hash", st, out)
 	if err != nil {
 		return nil, err
 	}
@@ -424,10 +423,7 @@ func (b *Bridge) InstalledApp(bundleID string) (platform.AppBundle, error) {
 	defer id.free()
 	var out C.NzBuf
 	st := C.nz_installed_app(b.cb, id.p, id.n, &out)
-	js, err := b.take(out)
-	if e := statusErr("installed app", st); e != nil {
-		return platform.AppBundle{}, e
-	}
+	js, err := b.result("installed app", st, out)
 	if err != nil {
 		return platform.AppBundle{}, err
 	}
@@ -453,11 +449,10 @@ func (b *Bridge) OnScreenLock(fn func()) {
 }
 
 func (b *Bridge) ShowWarning(w platform.Warning) {
-	js, err := json.Marshal(wire.WarningOf(w))
+	j, err := jsonIn(wire.WarningOf(w))
 	if err != nil {
 		return
 	}
-	j := cin(js)
 	defer j.free()
 	C.nz_show_warning(b.cb, j.p, j.n)
 }
@@ -472,10 +467,7 @@ func (v Vault) Get(name string) ([]byte, error) {
 	defer n.free()
 	var out C.NzBuf
 	st := C.nz_vault_get(v.b.cb, n.p, n.n, &out)
-	val, err := v.b.take(out)
-	if e := statusErr("vault get", st); e != nil {
-		return nil, e
-	}
+	val, err := v.b.result("vault get", st, out)
 	if err != nil {
 		return nil, err
 	}
@@ -503,10 +495,7 @@ func (v Vault) List(prefix string) ([]string, error) {
 	defer p.free()
 	var out C.NzBuf
 	st := C.nz_vault_list(v.b.cb, p.p, p.n, &out)
-	js, err := v.b.take(out)
-	if e := statusErr("vault list", st); e != nil {
-		return nil, e
-	}
+	js, err := v.b.result("vault list", st, out)
 	if err != nil {
 		return nil, err
 	}
