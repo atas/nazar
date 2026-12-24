@@ -2,13 +2,11 @@ package daemon
 
 import (
 	"crypto/rand"
-	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/atas/nazar/core/layout"
 	"net"
 	"os"
 	"os/user"
@@ -21,6 +19,9 @@ import (
 	"time"
 	"unicode"
 	"unicode/utf8"
+
+	"github.com/atas/nazar/core/hexsum"
+	"github.com/atas/nazar/core/layout"
 
 	"github.com/atas/nazar/core/audit"
 	"github.com/atas/nazar/core/broker"
@@ -104,9 +105,7 @@ func loaderOK(dir string) bool {
 
 // loaderSHA256 is what each loader must hash to: the copy this nazar-agent
 // was built with (package loaders), part of its own code.
-var loaderSHA256 = map[run.Family]string{run.FamilyNode: hexSum(loaders.Node), run.FamilyPython: hexSum(loaders.Python)}
-
-func hexSum(s string) string { h := sha256.Sum256([]byte(s)); return hex.EncodeToString(h[:]) }
+var loaderSHA256 = map[run.Family]string{run.FamilyNode: hexsum.Of([]byte(loaders.Node)), run.FamilyPython: hexsum.Of([]byte(loaders.Python))}
 
 // loader is what makes the receiver's runtime run nazar's loader (6.3.3):
 // its variables, and the loader file, its folder and every folder above

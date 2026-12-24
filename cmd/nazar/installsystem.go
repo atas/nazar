@@ -1,8 +1,6 @@
 package main
 
 import (
-	"crypto/sha256"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -19,6 +17,7 @@ import (
 	"golang.org/x/sys/unix"
 
 	"github.com/atas/nazar/core/control"
+	"github.com/atas/nazar/core/hexsum"
 	"github.com/atas/nazar/core/layout"
 	"github.com/atas/nazar/core/peertrust"
 	"github.com/atas/nazar/loaders"
@@ -250,11 +249,6 @@ func readProgram(path string) ([]byte, error) {
 	return data, nil
 }
 
-func sha256Hex(b []byte) string {
-	sum := sha256.Sum256(b)
-	return hex.EncodeToString(sum[:])
-}
-
 // stateUIDs are the uids that have a state folder: the numeric folders of
 // /var/lib/nazar, in order. Each has an agent instance.
 func (a *app) stateUIDs() []int {
@@ -415,8 +409,8 @@ func (in *systemInstall) installPrograms() error {
 		return err
 	}
 	rec := peertrust.Record{
-		CLI:      peertrust.Binary{Path: filepath.Join(layout.SystemLib, cliExeName), SHA256: sha256Hex(in.cli)},
-		Agent:    peertrust.Binary{Path: filepath.Join(layout.SystemLib, appExeName), SHA256: sha256Hex(in.agent)},
+		CLI:      peertrust.Binary{Path: filepath.Join(layout.SystemLib, cliExeName), SHA256: hexsum.Of(in.cli)},
+		Agent:    peertrust.Binary{Path: filepath.Join(layout.SystemLib, appExeName), SHA256: hexsum.Of(in.agent)},
 		AgentUID: in.nazar.uid,
 	}
 	if err := peertrust.Write(in.sys.Lib, rec); err != nil {

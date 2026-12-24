@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/atas/nazar/core/hexsum"
 	"github.com/atas/nazar/core/layout"
 )
 
@@ -55,10 +56,7 @@ func (g Gate) Strength() int {
 }
 
 // ContentHash is the hex SHA-256 of a config file's content: Config.Hash.
-func ContentHash(data []byte) string {
-	sum := sha256.Sum256(data)
-	return hex.EncodeToString(sum[:])
-}
+func ContentHash(data []byte) string { return hexsum.Of(data) }
 
 // Prompts reports whether the gate asks the user (login or dialog).
 func (g Gate) Prompts() bool { return g == GateLogin || g == GateDialog }

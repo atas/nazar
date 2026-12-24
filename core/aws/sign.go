@@ -10,6 +10,8 @@ import (
 	"errors"
 	"net/http"
 	"time"
+
+	"github.com/atas/nazar/core/hexsum"
 )
 
 // Algorithm is the SigV4 variant of Roles Anywhere for an ECDSA key (aws
@@ -25,13 +27,12 @@ const amzDateFormat = "20060102T150405Z"
 // canonicalRequest is step 2 of the signing process for nazar's one
 // request: POST /sessions, no query, the four headers, the body's hash.
 func canonicalRequest(host, amzDate, x509b64 string, body []byte) string {
-	sum := sha256.Sum256(body)
 	return "POST\n/sessions\n\n" +
 		"content-type:application/json\n" +
 		"host:" + host + "\n" +
 		"x-amz-date:" + amzDate + "\n" +
 		"x-amz-x509:" + x509b64 + "\n" +
-		"\n" + signedHeaders + "\n" + hex.EncodeToString(sum[:])
+		"\n" + signedHeaders + "\n" + hexsum.Of(body)
 }
 
 // scope is the credential scope: <date>/<region>/rolesanywhere/aws4_request.
@@ -41,8 +42,7 @@ func scope(amzDate, region string) string {
 
 // stringToSign is step 3.
 func stringToSign(amzDate, region, canonical string) string {
-	sum := sha256.Sum256([]byte(canonical))
-	return Algorithm + "\n" + amzDate + "\n" + scope(amzDate, region) + "\n" + hex.EncodeToString(sum[:])
+	return Algorithm + "\n" + amzDate + "\n" + scope(amzDate, region) + "\n" + hexsum.Of([]byte(canonical))
 }
 
 // authorization is step 5: the certificate's serial in decimal names the

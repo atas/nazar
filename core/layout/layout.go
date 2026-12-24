@@ -28,7 +28,6 @@
 package layout
 
 import (
-	"crypto/sha256"
 	"encoding/hex"
 	"errors"
 	"io/fs"
@@ -37,6 +36,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/atas/nazar/core/hexsum"
 	"github.com/atas/nazar/core/unixsock"
 )
 
@@ -147,8 +147,7 @@ const vaultMaxHexName = 116
 // item is called.
 func VaultItemFile(name string) string {
 	if len(name) > vaultMaxHexName {
-		sum := sha256.Sum256([]byte(name))
-		return hex.EncodeToString(sum[:]) + VaultItemSuffix
+		return hexsum.Of([]byte(name)) + VaultItemSuffix
 	}
 	return hex.EncodeToString([]byte(name)) + VaultItemSuffix
 }

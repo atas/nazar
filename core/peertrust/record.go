@@ -37,6 +37,7 @@ import (
 	"syscall"
 
 	"github.com/atas/nazar/core/atomicfile"
+	"github.com/atas/nazar/core/hexsum"
 	"github.com/atas/nazar/core/layout"
 )
 
@@ -163,7 +164,7 @@ func openRecord(d Dir) (*os.File, error) {
 // could have given, or a negative uid.
 func (r Record) check() error {
 	for _, b := range []struct{ what, hash string }{{"cli", r.CLI.SHA256}, {"agent", r.Agent.SHA256}} {
-		if !validHash(b.hash) {
+		if !hexsum.Valid(b.hash) {
 			return fmt.Errorf("%s.sha256 is not a SHA-256 hash", b.what)
 		}
 	}
@@ -175,20 +176,6 @@ func (r Record) check() error {
 
 // maxRecord bounds the file: two paths, two hashes and a uid fit in far less.
 const maxRecord = 64 << 10
-
-// validHash: 64 lower-case hex digits, what HashFile gives.
-func validHash(s string) bool {
-	if len(s) != sha256.Size*2 {
-		return false
-	}
-	for i := 0; i < len(s); i++ {
-		c := s[i]
-		if (c < '0' || c > '9') && (c < 'a' || c > 'f') {
-			return false
-		}
-	}
-	return true
-}
 
 // Write replaces the record in dir atomically: the file is written 0644
 // next to the record and renamed over it, so a reader sees the old record

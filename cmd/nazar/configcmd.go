@@ -12,6 +12,7 @@ import (
 
 	"github.com/atas/nazar/core/config"
 	"github.com/atas/nazar/core/control"
+	"github.com/atas/nazar/core/hexsum"
 )
 
 func (a *app) config(args []string) int {
@@ -171,25 +172,12 @@ func (a *app) printStaged(changes, loosening []string) {
 	printLines(a.stdout, "  loosens: ", loosening)
 }
 
-// validConfigHash reports whether h is the content hash of a config file
-// as nazar-agent writes them: 64 lowercase hex digits. ("missing", its hash
-// for no file, is not one: a staged change always has a file.)
-func validConfigHash(h string) bool {
-	if len(h) != 64 {
-		return false
-	}
-	for _, c := range h {
-		if (c < '0' || c > '9') && (c < 'a' || c > 'f') {
-			return false
-		}
-	}
-	return true
-}
-
 // checkStagedHash refuses a hash nazar-agent gave for a staged change that
-// is not a content hash: it is never sent back.
+// is not the content hash of a config file as nazar-agent writes them, 64
+// lower-case hex digits: it is never sent back. ("missing", its hash for no
+// file, is not one: a staged change always has a file.)
 func checkStagedHash(hash string) error {
-	if !validConfigHash(hash) {
+	if !hexsum.Valid(hash) {
 		return control.NewProblem(control.CodeError, "nazar-agent staged the change under an invalid hash; run `nazar config check`")
 	}
 	return nil
