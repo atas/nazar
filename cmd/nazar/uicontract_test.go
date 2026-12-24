@@ -595,7 +595,7 @@ func TestUIActionsAreRealCommands(t *testing.T) {
 			// A stream never ends on its own: run it against a stub that
 			// answers once and hangs up; flags and output are what count.
 			s := newHarness(t)
-			s.serve(t, func(_ context.Context, req control.Request, out control.Emitter) { replyFor(req, out) })
+			s.serve(t, replyFor)
 			s.a.runLog = w.h.a.runLog
 			if code := s.run(append([]string{"--json"}, args...)...); code == control.ExitUsage {
 				t.Errorf("%v: usage error %s", tmpl, s.errb)

@@ -33,7 +33,7 @@ func serveControlChild(sock string) int {
 			f.Close()
 		}
 		mu.Unlock()
-		replyFor(req, out)
+		replyFor(ctx, req, out)
 	})
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)

@@ -1,7 +1,6 @@
 package main
 
 import (
-	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -206,7 +205,7 @@ func (l *linuxInstall) asUser() {
 }
 
 func (l *linuxInstall) startAgent() {
-	l.serve(l.t, func(_ context.Context, req control.Request, out control.Emitter) { replyFor(req, out) })
+	l.serve(l.t, replyFor)
 }
 
 // programs writes a nazar and a nazar-agent in dir, with different bytes.

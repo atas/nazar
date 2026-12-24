@@ -13,7 +13,7 @@ import (
 // sent (the agent's default: a key that works while the Mac is locked).
 func TestOnlyWhenUnlockedSendsTheRequestArg(t *testing.T) {
 	h := newHarness(t)
-	h.serve(t, func(_ context.Context, req control.Request, out control.Emitter) { replyFor(req, out) })
+	h.serve(t, replyFor)
 	for i, c := range []struct {
 		args []string
 		says string

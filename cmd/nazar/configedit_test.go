@@ -30,7 +30,7 @@ func newEditFixture(t *testing.T, file string) *editFixture {
 	t.Helper()
 	f := &editFixture{h: linuxHarness(t), file: []byte(file)}
 	f.h.a.stdinTerminal = func() bool { return true }
-	f.h.serve(t, func(_ context.Context, req control.Request, out control.Emitter) {
+	f.h.serve(t, func(ctx context.Context, req control.Request, out control.Emitter) {
 		switch req.Command {
 		case control.CmdConfigRead:
 			out.Emit(control.ConfigFile{TypeMeta: control.Meta(control.KindConfigFile), Data: f.file, Hash: hashOf(f.file)})
@@ -50,7 +50,7 @@ func newEditFixture(t *testing.T, file string) *editFixture {
 			out.Emit(control.ConfigCheck{TypeMeta: control.Meta(control.KindConfigCheck), Path: f.h.a.configPath(), Valid: true,
 				ActiveHash: "abc", Problems: []control.ConfigProblem{}})
 		default:
-			replyFor(req, out)
+			replyFor(ctx, req, out)
 		}
 	})
 	return f
@@ -246,7 +246,7 @@ func TestConfigEditIsLinuxOnly(t *testing.T) {
 	m := newHarness(t)
 	m.a.stdinTerminal = func() bool { return true }
 	m.a.editor = func(string) error { t.Error("the editor ran on macOS"); return nil }
-	m.serve(t, func(_ context.Context, req control.Request, out control.Emitter) { replyFor(req, out) })
+	m.serve(t, replyFor)
 	code := m.run("config", "edit")
 	if code != control.ExitUsage || !strings.Contains(m.errb.String(), `unknown config subcommand "edit"`) {
 		t.Fatalf("macOS config edit: exit %d, stderr %q", code, m.errb)

@@ -13,7 +13,7 @@ import (
 // entry); without the flag the argument is not sent at all.
 func TestCreateAlwaysAskSendsTheRequestArg(t *testing.T) {
 	h := newHarness(t)
-	h.serve(t, func(_ context.Context, req control.Request, out control.Emitter) { replyFor(req, out) })
+	h.serve(t, replyFor)
 	for i, args := range [][]string{
 		{"--json", "ssh-key", "create", "prod", "--always-ask"},
 		{"--json", "ssh-key", "create", "--always-ask", "prod"},
@@ -56,7 +56,7 @@ func TestCreateAlwaysAskRefusesAKeyWithoutIt(t *testing.T) {
 // create output says so too.
 func TestKeyListMarksAlwaysAskKeys(t *testing.T) {
 	h := newHarness(t)
-	h.serve(t, func(_ context.Context, req control.Request, out control.Emitter) {
+	h.serve(t, func(ctx context.Context, req control.Request, out control.Emitter) {
 		switch req.Command {
 		case control.CmdSSHKeyList:
 			out.Emit(control.SSHKeyList{TypeMeta: control.Meta(control.KindSSHKeyList), Items: []control.SSHKey{
@@ -64,7 +64,7 @@ func TestKeyListMarksAlwaysAskKeys(t *testing.T) {
 				{TypeMeta: control.Meta(control.KindSSHKey), Name: "prod", Type: "ecdsa-sha2-nistp256", Fingerprint: "SHA256:pr", Configured: true, UserPresence: true, Rules: []string{"1: y", "fallback: gate=block"}},
 			}})
 		default:
-			replyFor(req, out)
+			replyFor(ctx, req, out)
 		}
 	})
 	h.mustRun(t, "ssh-key", "list")

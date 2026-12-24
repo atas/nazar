@@ -213,7 +213,7 @@ func jsonLines(t *testing.T, out string) []map[string]any {
 }
 
 // replyFor answers every command with an object of the kind it expects.
-func replyFor(req control.Request, out control.Emitter) {
+func replyFor(_ context.Context, req control.Request, out control.Emitter) {
 	switch req.Command {
 	case control.CmdSSHKeyCreate, control.CmdSSHKeyPubkey, control.CmdSSHKeyDelete:
 		out.Emit(control.SSHKey{TypeMeta: control.Meta(control.KindSSHKey), Name: req.Args["name"], Type: "ecdsa-sha2-nistp256",
@@ -254,7 +254,7 @@ func TestUsageAndHelp(t *testing.T) {
 // Usage errors are decided before anything is sent to Nazar.app.
 func TestUsageErrorsSendNothing(t *testing.T) {
 	h := newHarness(t)
-	h.serve(t, func(_ context.Context, req control.Request, out control.Emitter) { replyFor(req, out) })
+	h.serve(t, replyFor)
 	for _, args := range [][]string{
 		{"bogus"},
 		{"--bogus", "status"},
@@ -404,7 +404,7 @@ func TestJSONObjectsCarryVersionAndKind(t *testing.T) {
 // and --json prints the reply object of the expected kind.
 func TestCommandsMapToControlRequests(t *testing.T) {
 	h := newHarness(t)
-	h.serve(t, func(_ context.Context, req control.Request, out control.Emitter) { replyFor(req, out) })
+	h.serve(t, replyFor)
 	cases := []struct {
 		args []string
 		cmd  string
@@ -473,7 +473,7 @@ func TestCommandsMapToControlRequests(t *testing.T) {
 
 func TestHumanOutput(t *testing.T) {
 	h := newHarness(t)
-	h.serve(t, func(_ context.Context, req control.Request, out control.Emitter) {
+	h.serve(t, func(ctx context.Context, req control.Request, out control.Emitter) {
 		switch req.Command {
 		case control.CmdSSHKeyList:
 			out.Emit(control.SSHKeyList{TypeMeta: control.Meta(control.KindSSHKeyList), Items: []control.SSHKey{
@@ -481,7 +481,7 @@ func TestHumanOutput(t *testing.T) {
 				{TypeMeta: control.Meta(control.KindSSHKey), Name: "lost", Type: "ecdsa-sha2-nistp256", Fingerprint: "SHA256:lo", Broken: true, Configured: true, Rules: []string{"fallback: gate=block"}},
 			}})
 		default:
-			replyFor(req, out)
+			replyFor(ctx, req, out)
 		}
 	})
 	h.mustRun(t, "ssh-key", "list")
@@ -737,7 +737,7 @@ func TestVerifierRefusalSendsNothing(t *testing.T) {
 // the remote half of `config check`.
 func TestVerifierRunsForEveryControlCommand(t *testing.T) {
 	h := newHarness(t)
-	h.serve(t, func(_ context.Context, req control.Request, out control.Emitter) { replyFor(req, out) })
+	h.serve(t, replyFor)
 	var calls int
 	h.a.verifier = control.VerifierFunc(func(*net.UnixConn) error { calls++; return errors.New("impostor") })
 	for _, args := range [][]string{
@@ -766,7 +766,7 @@ func TestVerifierRunsForEveryControlCommand(t *testing.T) {
 func TestDefaultVerifier(t *testing.T) {
 	h := newHarness(t)
 	h.a.verifier = nil
-	h.serve(t, func(_ context.Context, req control.Request, out control.Emitter) { replyFor(req, out) })
+	h.serve(t, replyFor)
 	if code := h.run("status"); code == 0 {
 		t.Fatalf("a control socket peer that is not Nazar.app was accepted: %q", h.out)
 	}
@@ -790,7 +790,7 @@ func TestDefaultVerifier(t *testing.T) {
 func TestDefaultVerifierRefusesEveryCommand(t *testing.T) {
 	h := newHarness(t)
 	h.a.verifier = nil
-	h.serve(t, func(_ context.Context, req control.Request, out control.Emitter) { replyFor(req, out) })
+	h.serve(t, replyFor)
 	for _, args := range [][]string{
 		{"status"}, {"ssh-key", "create", "work"}, {"ssh-key", "delete", "work"}, {"ssh-key", "list"},
 		{"revoke", "--all"}, {"config", "apply"}, {"trust", "--app", "com.googlecode.iterm2"},
@@ -808,7 +808,7 @@ func TestDefaultVerifierRefusesEveryCommand(t *testing.T) {
 func TestTestPeerOverrideIsExact(t *testing.T) {
 	h := newHarness(t)
 	h.a.verifier = nil
-	h.serve(t, func(_ context.Context, req control.Request, out control.Emitter) { replyFor(req, out) })
+	h.serve(t, replyFor)
 	for _, v := range []string{"1", "true", "SAME-USER", "Same-User", " same-user", "same-user ", "same-user\n", "sameuser", "same_user", "same-user,"} {
 		h.env["NAZAR_TEST_PEER"] = v
 		if code := h.run("status"); code == 0 {
@@ -830,7 +830,7 @@ func TestTestPeerOverrideJSONHasNoWarning(t *testing.T) {
 	h := newHarness(t)
 	h.a.verifier = nil
 	h.env["NAZAR_TEST_PEER"] = "same-user"
-	h.serve(t, func(_ context.Context, req control.Request, out control.Emitter) { replyFor(req, out) })
+	h.serve(t, replyFor)
 	h.mustRun(t, "--json", "status")
 	objs := jsonLines(t, h.out.String())
 	if len(objs) != 1 || objs[0]["kind"] != control.KindStatus {
@@ -851,7 +851,7 @@ func TestDefaultVerifierWithoutAnAgentRefuses(t *testing.T) {
 	h.a.designated = func(string) (string, error) { t.Fatal("no bundle to read a requirement from"); return "", nil }
 	h.a.executable = func() (string, error) { return "/usr/local/bin/nazar", nil }
 	h.a.plistProgram = func(string) (string, error) { return h.app.MainExe, nil }
-	h.serve(t, func(_ context.Context, req control.Request, out control.Emitter) { replyFor(req, out) })
+	h.serve(t, replyFor)
 	if code := h.run("status"); code == 0 {
 		t.Fatalf("accepted a peer with no agent to trust: %q", h.out)
 	}
@@ -1397,7 +1397,7 @@ func TestLogSummaryHumanAndErrors(t *testing.T) {
 // --yes is accepted for scripts (spec 6) and changes nothing.
 func TestYesIsAccepted(t *testing.T) {
 	h := newHarness(t)
-	h.serve(t, func(_ context.Context, req control.Request, out control.Emitter) { replyFor(req, out) })
+	h.serve(t, replyFor)
 	for _, args := range [][]string{{"--yes", "status"}, {"status", "--yes"}, {"--json", "--yes", "revoke", "--all"}} {
 		if code := h.run(args...); code != 0 {
 			t.Errorf("%v: exit %d %q", args, code, h.errb)
@@ -1489,12 +1489,12 @@ func seamUses(t *testing.T, f string) []string {
 func TestNoOtherCommandUsesTheStdinSeams(t *testing.T) {
 	h := newHarness(t)
 	refuse := false
-	h.serve(t, func(_ context.Context, req control.Request, out control.Emitter) {
+	h.serve(t, func(ctx context.Context, req control.Request, out control.Emitter) {
 		if refuse {
 			out.Emit(control.NewProblem(control.CodeRefused, "denied"))
 			return
 		}
-		replyFor(req, out)
+		replyFor(ctx, req, out)
 	})
 	r := strings.NewReader("y\nyes\n")
 	asked := 0
@@ -1523,12 +1523,12 @@ func TestNoOtherCommandUsesTheStdinSeams(t *testing.T) {
 func TestNoCommandConsumesStdin(t *testing.T) {
 	h := newHarness(t)
 	refuse := false
-	h.serve(t, func(_ context.Context, req control.Request, out control.Emitter) {
+	h.serve(t, func(ctx context.Context, req control.Request, out control.Emitter) {
 		if refuse {
 			out.Emit(control.NewProblem(control.CodeRefused, "denied"))
 			return
 		}
-		replyFor(req, out)
+		replyFor(ctx, req, out)
 	})
 	r, w, err := os.Pipe()
 	if err != nil {

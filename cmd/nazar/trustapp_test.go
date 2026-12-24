@@ -24,19 +24,9 @@ const appID = "com.example.tool"
 
 var appCode = platform.CodeIdentity{Signed: true, TeamID: "TOOLTEAM01", SigningID: appID, CDHash: []byte{0x70}}
 
-func appPinReply(req control.Request, out control.Emitter) {
-	switch req.Command {
-	case control.CmdTrustApp:
-		out.Emit(control.AppPin{TypeMeta: control.Meta(control.KindAppPin), BundleID: req.Args["app"], Team: "TOOLTEAM01",
-			Path: "/Applications/Tool.app", Changed: true})
-	default:
-		replyFor(req, out)
-	}
-}
-
 func TestTrustAppMapsToControlRequest(t *testing.T) {
 	h := newHarness(t)
-	h.serve(t, func(_ context.Context, req control.Request, out control.Emitter) { appPinReply(req, out) })
+	h.serve(t, replyFor)
 	for i, args := range [][]string{
 		{"--json", "trust", "--app", appID},
 		{"--json", "trust", "--app=" + appID},
@@ -73,7 +63,7 @@ func TestTrustAppMapsToControlRequest(t *testing.T) {
 
 func TestTrustAppHumanOutput(t *testing.T) {
 	h := newHarness(t)
-	h.serve(t, func(_ context.Context, req control.Request, out control.Emitter) { appPinReply(req, out) })
+	h.serve(t, replyFor)
 	h.mustRun(t, "trust", "--app", appID)
 	for _, want := range []string{appID, "TOOLTEAM01"} {
 		if !strings.Contains(h.out.String(), want) {
@@ -85,7 +75,7 @@ func TestTrustAppHumanOutput(t *testing.T) {
 // Usage errors are decided locally and send nothing.
 func TestTrustAppUsageErrors(t *testing.T) {
 	h := newHarness(t)
-	h.serve(t, func(_ context.Context, req control.Request, out control.Emitter) { appPinReply(req, out) })
+	h.serve(t, replyFor)
 	for _, args := range [][]string{
 		{"trust", "--app"},
 		{"trust", "--app", ""},

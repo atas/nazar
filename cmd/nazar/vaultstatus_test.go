@@ -15,7 +15,7 @@ const otherBuild = "Keychain item ssh-key/github can't be read by this build of 
 // escaped like every other reply field.
 func TestStatusAndListShowUnreadableItems(t *testing.T) {
 	h := newHarness(t)
-	h.serve(t, func(_ context.Context, req control.Request, out control.Emitter) {
+	h.serve(t, func(ctx context.Context, req control.Request, out control.Emitter) {
 		switch req.Command {
 		case control.CmdStatus:
 			out.Emit(control.Status{TypeMeta: control.Meta(control.KindStatus), Approvals: []control.Approval{}, Vault: []control.VaultProblem{
@@ -29,7 +29,7 @@ func TestStatusAndListShowUnreadableItems(t *testing.T) {
 					UnusableReason: otherBuild, Remedy: "security delete-generic-password -s dev.nazar -a ssh-key/github, then nazar ssh-key create github"},
 			}})
 		default:
-			replyFor(req, out)
+			replyFor(ctx, req, out)
 		}
 	})
 	out := h.mustRun(t, "status")
@@ -58,7 +58,7 @@ func TestStatusAndListShowUnreadableItems(t *testing.T) {
 // that never reaches Nazar.app.
 func TestCreateSendsOnlyGivenFlags(t *testing.T) {
 	h := newHarness(t)
-	h.serve(t, func(_ context.Context, req control.Request, out control.Emitter) { replyFor(req, out) })
+	h.serve(t, replyFor)
 	h.mustRun(t, "ssh-key", "create", "github")
 	if r := h.requests()[0]; len(r.Args) != 1 || r.Args["name"] != "github" {
 		t.Fatalf("args %v", r.Args)

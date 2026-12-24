@@ -4,7 +4,6 @@ package main
 
 import (
 	"bufio"
-	"context"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -254,7 +253,7 @@ func TestLinuxCLIAcceptsRecordedAgent(t *testing.T) {
 func TestLinuxTestPeerOverride(t *testing.T) {
 	h := linuxHarness(t)
 	h.a.verifier = nil
-	h.serve(t, func(_ context.Context, req control.Request, out control.Emitter) { replyFor(req, out) })
+	h.serve(t, replyFor)
 	if code := h.run("status"); code == 0 {
 		t.Fatalf("an unrecorded peer was accepted: %q", h.out)
 	}

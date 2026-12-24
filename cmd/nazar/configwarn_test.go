@@ -28,9 +28,9 @@ func cfgPath(h *harness) string { return h.a.configPath() }
 // the harness's own config file; every other command gets replyFor.
 func serveCheck(t *testing.T, h *harness, staged *control.ConfigDiff, problems ...control.ConfigProblem) {
 	t.Helper()
-	h.serve(t, func(_ context.Context, req control.Request, out control.Emitter) {
+	h.serve(t, func(ctx context.Context, req control.Request, out control.Emitter) {
 		if req.Command != control.CmdConfigCheck {
-			replyFor(req, out)
+			replyFor(ctx, req, out)
 			return
 		}
 		out.Emit(control.ConfigCheck{TypeMeta: control.Meta(control.KindConfigCheck), Path: cfgPath(h), Valid: true,

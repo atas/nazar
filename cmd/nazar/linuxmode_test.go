@@ -288,7 +288,7 @@ func TestLinuxCLIMessages(t *testing.T) {
 
 func TestLinuxSSHKeyCreateOutput(t *testing.T) {
 	h := linuxHarness(t)
-	h.serve(t, func(_ context.Context, req control.Request, out control.Emitter) { replyFor(req, out) })
+	h.serve(t, replyFor)
 	h.mustRun(t, "ssh-key", "create", "hydra", "--always-ask")
 	for _, want := range []string{"asks every time (nazar): your password on every use, enforced by nazar\n", "only when unlocked: nazar refuses it while the screen is locked (enforced by nazar from the key's record)\n"} {
 		if !strings.Contains(h.out.String(), want) {
@@ -380,13 +380,13 @@ func TestLinuxTrustOutput(t *testing.T) {
 
 func TestLinuxApprovalHints(t *testing.T) {
 	h := linuxHarness(t)
-	h.serve(t, func(_ context.Context, req control.Request, out control.Emitter) {
+	h.serve(t, func(ctx context.Context, req control.Request, out control.Emitter) {
 		switch req.Command {
 		case control.CmdStatus:
 			out.Emit(control.Status{TypeMeta: control.Meta(control.KindStatus), Approvals: []control.Approval{},
 				Staged: &control.ConfigDiff{TypeMeta: control.Meta(control.KindConfigDiff), Hash: strings.Repeat("a", 64), Changes: []string{"ssh:github: added rule 1"}}})
 		default:
-			replyFor(req, out)
+			replyFor(ctx, req, out)
 		}
 	})
 	h.run("config", "apply")

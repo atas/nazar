@@ -28,7 +28,7 @@ const contractHash = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789
 
 // contractReply answers each command with a fixed reply of the kind it
 // expects, so every output is deterministic.
-func contractReply(_ context.Context, req control.Request, out control.Emitter) {
+func contractReply(ctx context.Context, req control.Request, out control.Emitter) {
 	rules := &control.SSHKeyRules{TypeMeta: control.Meta(control.KindSSHKeyRules), Name: req.Args["name"], Configured: true,
 		Rules: []control.RuleInfo{{Index: 1, Apps: []control.MatcherInfo{{Kind: "app", Ref: "app:com.googlecode.iterm2"}},
 			To: []control.MatcherInfo{}, Policy: control.PolicyInfo{Scope: "session", Gate: "login"}}},
@@ -99,7 +99,7 @@ func contractReply(_ context.Context, req control.Request, out control.Emitter) 
 	case control.CmdTrustApp:
 		out.Emit(control.AppPin{TypeMeta: control.Meta(control.KindAppPin), BundleID: req.Args["app"], Team: "TEAM", Path: "/Applications/X.app", Changed: true})
 	default:
-		replyFor(req, out)
+		replyFor(ctx, req, out)
 	}
 }
 

@@ -33,7 +33,7 @@ func stubRefusal() *control.Problem {
 // (rule.add and rule.set here): refused without allowLoosen, staged with
 // it; applied otherwise; config.apply applied; the rules and apps commands
 // with fixed objects.
-func editReply(req control.Request, out control.Emitter) {
+func editReply(ctx context.Context, req control.Request, out control.Emitter) {
 	switch req.Command {
 	case control.CmdConfigEdit:
 		r := control.ConfigEdit{TypeMeta: control.Meta(control.KindConfigEdit), Op: req.Args["op"], Key: req.Args["key"],
@@ -60,7 +60,7 @@ func editReply(req control.Request, out control.Emitter) {
 			{Name: "mytool", Matcher: control.MatcherInfo{Name: "mytool", Kind: "path", Path: "/opt/homebrew/opt/mytool/bin/mytool", Ref: "mytool"},
 				UsedBy: []string{"github rule 2"}}}})
 	default:
-		replyFor(req, out)
+		replyFor(ctx, req, out)
 	}
 }
 
@@ -72,7 +72,7 @@ func editReply(req control.Request, out control.Emitter) {
 // ConfigEdit, then the ConfigDiff).
 func TestRuleCommandsMapToConfigEdit(t *testing.T) {
 	h := newHarness(t)
-	h.serve(t, func(_ context.Context, req control.Request, out control.Emitter) { editReply(req, out) })
+	h.serve(t, editReply)
 	cases := []struct {
 		args  []string
 		want  map[string]string
@@ -136,7 +136,7 @@ func TestRuleCommandsMapToConfigEdit(t *testing.T) {
 // 2, no usage text (the command is right), nothing else sent.
 func TestRefusedLooseningPrintsTheCommandToRun(t *testing.T) {
 	h := newHarness(t)
-	h.serve(t, func(_ context.Context, req control.Request, out control.Emitter) { editReply(req, out) })
+	h.serve(t, editReply)
 	if code := h.run("ssh-key", "rule", "add", "github", "--apps", "claude", "--gate", "dialog"); code != control.ExitUsage {
 		t.Fatalf("exit %d, want 2\n%s%s", code, h.out, h.errb)
 	}
@@ -234,7 +234,7 @@ func TestSuggestedCommandQuoting(t *testing.T) {
 // Usage errors are decided locally and send nothing.
 func TestRuleCommandUsageErrors(t *testing.T) {
 	h := newHarness(t)
-	h.serve(t, func(_ context.Context, req control.Request, out control.Emitter) { editReply(req, out) })
+	h.serve(t, editReply)
 	for _, args := range [][]string{
 		{"ssh-key", "rule"},
 		{"ssh-key", "rule", "move", "github", "1"},
@@ -276,7 +276,7 @@ func TestRuleCommandUsageErrors(t *testing.T) {
 
 func TestRulesAndAppsHumanOutput(t *testing.T) {
 	h := newHarness(t)
-	h.serve(t, func(_ context.Context, req control.Request, out control.Emitter) { editReply(req, out) })
+	h.serve(t, editReply)
 	h.mustRun(t, "ssh-key", "rules", "github")
 	for _, want := range []string{"claude", "session", "dialog", "others", "defaults.fallback"} {
 		if !strings.Contains(h.out.String(), want) {
@@ -459,7 +459,7 @@ func TestRuleIndexAndRefsArg(t *testing.T) {
 // and the usage error escapes what it echoes.
 func TestRuleCommandAttackInputsSendNothing(t *testing.T) {
 	h := newHarness(t)
-	h.serve(t, func(_ context.Context, req control.Request, out control.Emitter) { editReply(req, out) })
+	h.serve(t, editReply)
 	for _, args := range [][]string{
 		// a newline or control character in a matcher could end a YAML line
 		{"ssh-key", "rule", "add", "github", "--apps", "claude\n- any", "--gate", "none"},
@@ -522,7 +522,7 @@ func TestRuleCommandAttackInputsSendNothing(t *testing.T) {
 // More flag forms map to the right config.edit args.
 func TestRuleCommandsMoreMappings(t *testing.T) {
 	h := newHarness(t)
-	h.serve(t, func(_ context.Context, req control.Request, out control.Emitter) { editReply(req, out) })
+	h.serve(t, editReply)
 	cases := []struct {
 		args []string
 		want map[string]string
@@ -665,7 +665,7 @@ func TestConfigApplyShowsAndBindsTheStagedChange(t *testing.T) {
 	var mu sync.Mutex
 	var staged *control.ConfigDiff
 	setStaged := func(d *control.ConfigDiff) { mu.Lock(); staged = d; mu.Unlock() }
-	h.serve(t, func(_ context.Context, req control.Request, out control.Emitter) {
+	h.serve(t, func(ctx context.Context, req control.Request, out control.Emitter) {
 		mu.Lock()
 		s := staged
 		mu.Unlock()
@@ -675,7 +675,7 @@ func TestConfigApplyShowsAndBindsTheStagedChange(t *testing.T) {
 		case control.CmdConfigApply:
 			out.Emit(control.ConfigDiff{TypeMeta: control.Meta(control.KindConfigDiff), Hash: req.Args["hash"], Applied: s != nil, Changes: []string{"ssh:github: added rule 1"}})
 		default:
-			replyFor(req, out)
+			replyFor(ctx, req, out)
 		}
 	})
 	good := strings.Repeat("ab", 32)
@@ -797,9 +797,9 @@ func TestEditWithTheFlagAppliesInOneStep(t *testing.T) {
 	var mu sync.Mutex
 	var applyReply any = control.ConfigDiff{TypeMeta: control.Meta(control.KindConfigDiff), Hash: stubStagedHash, Applied: true, Changes: []string{"ssh:github: rule added"}}
 	setApply := func(v any) { mu.Lock(); applyReply = v; mu.Unlock() }
-	h.serve(t, func(_ context.Context, req control.Request, out control.Emitter) {
+	h.serve(t, func(ctx context.Context, req control.Request, out control.Emitter) {
 		if req.Command != control.CmdConfigApply {
-			editReply(req, out)
+			editReply(ctx, req, out)
 			return
 		}
 		mu.Lock()

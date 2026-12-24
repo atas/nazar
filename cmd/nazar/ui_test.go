@@ -1,7 +1,6 @@
 package main
 
 import (
-	"context"
 	"errors"
 	"os"
 	"path/filepath"
@@ -21,7 +20,7 @@ func uiHarness(t *testing.T, path string, err error) (*harness, *[]string) {
 	h := newHarness(t)
 	var opened []string
 	h.a.openUI = func(id string) (string, error) { opened = append(opened, id); return path, err }
-	h.serve(t, func(_ context.Context, req control.Request, out control.Emitter) { replyFor(req, out) })
+	h.serve(t, replyFor)
 	return h, &opened
 }
 
