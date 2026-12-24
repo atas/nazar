@@ -79,9 +79,9 @@ func TestSeamedModeScriptsGatesAndKeepsUserPresenceKeys(t *testing.T) {
 }
 
 func TestSpawnGivesTheFullRefOfALiveChild(t *testing.T) {
-	c := &children{t: t}
-	t.Cleanup(c.killAll)
-	ref := c.spawn()
+	c := newChildren(t)
+	t.Cleanup(c.KillAll)
+	ref := c.Spawn()
 	if ref.PID <= 0 || ref.Generation == 0 {
 		t.Fatalf("spawn = %v, want a positive PID and a non-zero generation", ref)
 	}
@@ -109,10 +109,10 @@ func TestSpawnGivesTheFullRefOfALiveChild(t *testing.T) {
 }
 
 func TestExitKillsAndReaps(t *testing.T) {
-	c := &children{t: t}
-	t.Cleanup(c.killAll)
-	ref := c.spawn()
-	c.exit(ref)
+	c := newChildren(t)
+	t.Cleanup(c.KillAll)
+	ref := c.Spawn()
+	c.Exit(ref)
 	// Reaped, not a zombie: a zombie still answers kill(pid, 0) and
 	// KERN_PROC_PID, and the platform would see it as live.
 	if alive(ref.PID) {
@@ -123,17 +123,14 @@ func TestExitKillsAndReaps(t *testing.T) {
 			}
 		}
 	}
-	c.mu.Lock()
-	_, kept := c.cmds[ref.PID]
-	c.mu.Unlock()
-	if kept {
+	if c.Tracked(ref.PID) {
 		t.Fatalf("exit left PID %d in the children table", ref.PID)
 	}
 }
 
 func TestPeerIsConnectedToTheReturnedPID(t *testing.T) {
-	c := &children{t: t}
-	t.Cleanup(c.killAll)
+	c := newChildren(t)
+	t.Cleanup(c.KillAll)
 	fd, pid := c.peer()
 	if fd < 0 || pid <= 0 {
 		t.Fatalf("peer = %d, %d", fd, pid)
@@ -190,26 +187,26 @@ func TestEveryChildAndSocketFolderIsGoneAfterTheSubtest(t *testing.T) {
 }
 
 func TestKillAllTwiceIsHarmless(t *testing.T) {
-	c := &children{t: t}
-	pid := c.spawn().PID
+	c := newChildren(t)
+	pid := c.Spawn().PID
 	_, peer := c.peer()
-	c.killAll()
-	c.killAll()
+	c.KillAll()
+	c.KillAll()
 	waitGone(t, []int{pid, peer})
 	// The table can be used again after a killAll.
-	again := c.spawn()
-	c.killAll()
+	again := c.Spawn()
+	c.KillAll()
 	waitGone(t, []int{again.PID})
 }
 
 func TestConcurrentSpawnsAreAllTrackedAndKilled(t *testing.T) {
-	c := &children{t: t}
+	c := newChildren(t)
 	const n = 8
 	refs := make([]platform.ProcessRef, n)
 	var wg sync.WaitGroup
 	for i := 0; i < n; i++ {
 		wg.Add(1)
-		go func(i int) { defer wg.Done(); refs[i] = c.spawn() }(i)
+		go func(i int) { defer wg.Done(); refs[i] = c.Spawn() }(i)
 	}
 	wg.Wait()
 	seen := map[int]bool{}
@@ -221,7 +218,7 @@ func TestConcurrentSpawnsAreAllTrackedAndKilled(t *testing.T) {
 		seen[r.PID] = true
 		pids = append(pids, r.PID)
 	}
-	c.killAll()
+	c.KillAll()
 	waitGone(t, pids)
 }
 

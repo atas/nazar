@@ -95,9 +95,9 @@ func TestStdoutHookSetsUpEachCase(t *testing.T) {
 		{conformance.StdoutClosed, "", false},
 	} {
 		t.Run(string(tc.c), func(t *testing.T) {
-			c := &children{t: t}
-			t.Cleanup(c.killAll)
-			w, r := c.stdout(t, tc.c)
+			c := newChildren(t)
+			t.Cleanup(c.KillAll)
+			w, r := c.Stdout(t, tc.c)
 			if r.PID != self || r.Generation != generation(t, self) {
 				t.Fatalf("reader %v, want this host", r)
 			}
@@ -174,9 +174,9 @@ func TestStdoutHookSetsUpEachCase(t *testing.T) {
 		})
 	}
 	t.Run("gone", func(t *testing.T) {
-		c := &children{t: t}
-		t.Cleanup(c.killAll)
-		w, _ := c.stdout(t, conformance.StdoutGone)
+		c := newChildren(t)
+		t.Cleanup(c.KillAll)
+		w, _ := c.Stdout(t, conformance.StdoutGone)
 		if k, err := unix.SysctlKinfoProc("kern.proc.pid", w.PID); err == nil && int(k.Proc.P_pid) == w.PID &&
 			uint64(k.Proc.P_starttime.Sec)*1_000_000+uint64(k.Proc.P_starttime.Usec) == w.Generation {
 			t.Fatalf("writer %v still live", w)
