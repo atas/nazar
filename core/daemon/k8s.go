@@ -49,6 +49,31 @@ func (d *Daemon) usableCA(k *caKind, name, makes string, peer *caller.Chain) err
 	return nil
 }
 
+// sameFallback reports whether entry falls to the same policy under
+// current as under asked, the config a request was checked and shown
+// against: half of the test, at mint time, that nothing changed while the
+// request waited.
+func sameFallback(entry config.Entry, asked, current *config.Config) bool {
+	return current.EntryPolicy(entry).Fallback == asked.EntryPolicy(entry).Fallback
+}
+
+// refuseStdout is the check of where a credential's reply goes, before any
+// prompt and whatever approval is cached; the request's Do checks again.
+// It is nil for output that goes to chain[1] alone, and for a chain
+// without one, which check 1 refuses (fullCaller). A refusal is audited
+// through the broker as req, blocked, and is exit 3.
+func (d *Daemon) refuseStdout(k *caKind, req broker.Request) error {
+	if !fullCaller(req.Chain) {
+		return nil
+	}
+	reason := d.stdoutRefusal(k, req.Chain)
+	if reason == "" {
+		return nil
+	}
+	d.broker.Refuse(req, reason)
+	return control.NewProblem(control.CodeRefused, "refused: %s", reason)
+}
+
 // fullCaller reports whether peer has a chain[1] nazar knows in full: the
 // program that ran the CLI and reads its output. A chain without one is
 // check 1's to refuse, with its reason and the block warning (k8s design
@@ -102,41 +127,37 @@ func (d *Daemon) k8sCredential(args map[string]string, peer *caller.Chain, out c
 	if got != nil {
 		dest = got.Server // the audit log quotes it
 	}
-	// Where the reply goes, before any prompt and whatever approval
-	// is cached (fullCaller); Do checks again.
-	if fullCaller(peer) {
-		if reason := d.stdoutRefusal(k8sKind, peer); reason != "" {
-			d.broker.Refuse(broker.Request{Entry: config.K8sEntry(name), Cluster: got, Chain: peer, Operation: opK8sCredential, Destination: dest}, reason)
-			return control.NewProblem(control.CodeRefused, "refused: %s", reason)
-		}
+	req := broker.Request{
+		Entry: config.K8sEntry(name), Cluster: got, Chain: peer,
+		Summary: "the Kubernetes credential for " + ctx.Cluster.Server, Operation: opK8sCredential, Destination: dest,
+	}
+	if err := d.refuseStdout(k8sKind, req); err != nil {
+		return err
 	}
 	var cred k8s.Credential
 	defer func() { clear(cred.KeyPEM) }()
-	r := d.broker.Handle(broker.Request{
-		Entry: config.K8sEntry(name), Cluster: got, Chain: peer,
-		Summary: "the Kubernetes credential for " + ctx.Cluster.Server, Operation: opK8sCredential, Destination: dest,
-		Do: func(ref platform.ApprovalRef) error {
-			// Security review: the context in force now must be the
-			// one the request was checked and shown against, in full (its
-			// rules, clients, identity, ttl_cert and cluster, and the
-			// fallback it falls to); a change of any kind while the prompt
-			// was open mints nothing.
-			cur := d.stager.Active()
-			now := cur.K8s[name]
-			if now == nil || got == nil || !reflect.DeepEqual(now, ctx) || cur.EntryPolicy(config.K8sEntry(name)).Fallback != asked.EntryPolicy(config.K8sEntry(name)).Fallback {
-				return errors.New("the context changed while the request waited; nothing was minted; run the command again")
-			}
-			if err := now.Cluster.Match(*got); err != nil {
-				return errors.New("the context's cluster does not match; nothing was minted")
-			}
-			if reason := d.stdoutRefusal(k8sKind, peer); reason != "" {
-				return errors.New(reason + "; nothing was minted")
-			}
-			c, err := k8s.IssueCACert(d.k8sCA, d.o.Platform, k8s.IssueInput{Context: now, Approval: ref, Now: d.o.Now()})
-			cred = c
-			return err
-		},
-	})
+	req.Do = func(ref platform.ApprovalRef) error {
+		// Security review: the context in force now must be the
+		// one the request was checked and shown against, in full (its
+		// rules, clients, identity, ttl_cert and cluster, and the
+		// fallback it falls to); a change of any kind while the prompt
+		// was open mints nothing.
+		cur := d.stager.Active()
+		now := cur.K8s[name]
+		if now == nil || got == nil || !reflect.DeepEqual(now, ctx) || !sameFallback(req.Entry, asked, cur) {
+			return errors.New("the context changed while the request waited; nothing was minted; run the command again")
+		}
+		if err := now.Cluster.Match(*got); err != nil {
+			return errors.New("the context's cluster does not match; nothing was minted")
+		}
+		if reason := d.stdoutRefusal(k8sKind, peer); reason != "" {
+			return errors.New(reason + "; nothing was minted")
+		}
+		c, err := k8s.IssueCACert(d.k8sCA, d.o.Platform, k8s.IssueInput{Context: now, Approval: ref, Now: d.o.Now()})
+		cred = c
+		return err
+	}
+	r := d.broker.Handle(req)
 	if !r.Allowed() {
 		return resultProblem(r)
 	}

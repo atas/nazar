@@ -79,50 +79,46 @@ func (d *Daemon) awsCredential(ctx context.Context, args map[string]string, peer
 		return err
 	}
 	op := opAWSCredential + " session " + serial.Hex()
-	// Where the reply goes, before any prompt and whatever approval is
-	// cached (fullCaller); Do checks again.
-	if fullCaller(peer) {
-		if reason := d.stdoutRefusal(awsKind, peer); reason != "" {
-			d.broker.Refuse(broker.Request{Entry: config.AWSRef(name), Chain: peer, Operation: op, Destination: entry.RoleArn}, reason)
-			return control.NewProblem(control.CodeRefused, "refused: %s", reason)
-		}
-	}
-	var sess aws.Session
-	r := d.broker.Handle(broker.Request{
+	req := broker.Request{
 		Entry: config.AWSRef(name), Chain: peer,
 		Summary:   fmt.Sprintf("the AWS credential for %s, %s", entry.RoleArn, shortDuration(entry.Duration)),
 		Operation: op, Destination: entry.RoleArn,
-		Do: func(ref platform.ApprovalRef) error {
-			// The entry in force now must be the one the request was
-			// checked and shown against, in full, and the fallback it
-			// falls to; a change of any kind while the prompt was open
-			// mints nothing and calls nothing.
-			cur := d.stager.Active()
-			now := cur.AWS[name]
-			if now == nil || !reflect.DeepEqual(now, entry) || cur.EntryPolicy(config.AWSRef(name)).Fallback != asked.EntryPolicy(config.AWSRef(name)).Fallback {
-				return errors.New("the entry changed while the request waited; nothing was minted; run the command again")
-			}
-			if reason := d.stdoutRefusal(awsKind, peer); reason != "" {
-				return errors.New(reason + "; nothing was minted")
-			}
-			ca, err := d.awsCA.Get(name)
-			if err != nil {
-				return err
-			}
-			at := d.o.Now()
-			leaf, err := aws.Issue(ca, d.o.Platform, now.Identity.User, serial, at, ref)
-			if err != nil {
-				return err
-			}
-			defer func() { leaf.Key = nil }() // used once; never in a reply, a log or a file
-			s, err := d.awsClient().CreateSession(ctx, now, leaf, at)
-			if err != nil {
-				return err
-			}
-			sess = s
-			return nil
-		},
-	})
+	}
+	if err := d.refuseStdout(awsKind, req); err != nil {
+		return err
+	}
+	var sess aws.Session
+	req.Do = func(ref platform.ApprovalRef) error {
+		// The entry in force now must be the one the request was
+		// checked and shown against, in full, and the fallback it
+		// falls to; a change of any kind while the prompt was open
+		// mints nothing and calls nothing.
+		cur := d.stager.Active()
+		now := cur.AWS[name]
+		if now == nil || !reflect.DeepEqual(now, entry) || !sameFallback(req.Entry, asked, cur) {
+			return errors.New("the entry changed while the request waited; nothing was minted; run the command again")
+		}
+		if reason := d.stdoutRefusal(awsKind, peer); reason != "" {
+			return errors.New(reason + "; nothing was minted")
+		}
+		ca, err := d.awsCA.Get(name)
+		if err != nil {
+			return err
+		}
+		at := d.o.Now()
+		leaf, err := aws.Issue(ca, d.o.Platform, now.Identity.User, serial, at, ref)
+		if err != nil {
+			return err
+		}
+		defer func() { leaf.Key = nil }() // used once; never in a reply, a log or a file
+		s, err := d.awsClient().CreateSession(ctx, now, leaf, at)
+		if err != nil {
+			return err
+		}
+		sess = s
+		return nil
+	}
+	r := d.broker.Handle(req)
 	if !r.Allowed() {
 		if r.Decision == audit.Error {
 			return control.NewProblem(control.CodeError, "%s", r.Reason)
