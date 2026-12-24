@@ -59,8 +59,7 @@ jobs:
                   command -v cc >/dev/null || { echo "::error::-race needs a C compiler (cc) on the runner."; exit 1; }
                   [ "$(go env CGO_ENABLED)" = 1 ] || { echo "::error::-race needs CGO_ENABLED=1, got '$(go env CGO_ENABLED)'."; exit 1; }
 
-            # The Makefile is the single definition of what "passing" means; CI only calls it. `make test` = go vet, vet -tags integration,
-            # gofmt on core/cmd/internal/test, then go test -race -count=1 on core/cmd/internal.
+            # The Makefile is the single definition of what "passing" means; CI only calls it.
             # cmd/nazar's tests also `go build` the binary. On a runner short of memory, pass
             # `GOFLAGS=-p=1` here.
             - name: make test

@@ -65,18 +65,13 @@ func TestNoWindowCrossesTheBridge(t *testing.T) {
 		}
 	}
 	// No other file of the archive keeps the hook either (a leftover
-	// window.go would still export NazarSetShowWindow), and the Swift side
-	// registers no window opener while MenuBar.swift exists (Milestone 6
-	// deleted it).
+	// window.go would still export NazarSetShowWindow).
 	srcs, err := filepath.Glob("*.go")
 	if err != nil || len(srcs) == 0 {
 		t.Fatal(srcs, err)
 	}
 	more, _ := filepath.Glob("cbridge/*.go")
 	srcs = append(srcs, more...)
-	if _, err := os.Stat("../macos/Sources/NazarApp/MenuBar.swift"); err == nil {
-		srcs = append(srcs, "../macos/Sources/NazarApp/MenuBar.swift")
-	}
 	for _, f := range srcs {
 		if strings.HasSuffix(f, "_test.go") {
 			continue
