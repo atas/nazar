@@ -18,6 +18,7 @@ import (
 	"github.com/atas/nazar/core/platform"
 	"github.com/atas/nazar/core/platform/linux/procfs"
 	"github.com/atas/nazar/core/unixsock"
+	"github.com/atas/nazar/internal/linuxtest/stdoutcase"
 	"github.com/atas/nazar/internal/testutil"
 )
 
@@ -67,7 +68,7 @@ func startPeer(t *testing.T, dir string) peer {
 		t.Fatal(err)
 	}
 	exe := filepath.Join(dir, "nazar-peer")
-	copyFile(t, self, exe, nil)
+	testutil.CopyFile(t, self, exe)
 	sock := filepath.Join(dir, "p.sock")
 	l, err := net.ListenUnix("unix", &net.UnixAddr{Name: sock, Net: "unix"})
 	if err != nil {
@@ -103,18 +104,6 @@ func startPeer(t *testing.T, dir string) peer {
 		t.Fatalf("child: %q, %v", line, err)
 	}
 	return peer{conn: conn, pid: cmd.Process.Pid, exe: exe}
-}
-
-// copyFile copies from to to as an executable, with extra appended.
-func copyFile(t *testing.T, from, to string, extra []byte) {
-	t.Helper()
-	data, err := os.ReadFile(from)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(to, append(data, extra...), 0o755); err != nil {
-		t.Fatal(err)
-	}
 }
 
 // agentUID is the uid the test records for the nazar user. No process of
@@ -156,17 +145,8 @@ func recordFor(t *testing.T, d Dir, cli, agent string, uid int) {
 func other(t *testing.T, dir, exe string) string {
 	t.Helper()
 	p := filepath.Join(dir, "nazar-other")
-	copyFile(t, exe, p, []byte{'\n'})
+	testutil.CopyFile(t, exe, p, '\n')
 	return p
-}
-
-func fullRef(t *testing.T, pid int) platform.ProcessRef {
-	t.Helper()
-	st, err := procfs.ReadStat(pid)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return platform.ProcessRef{PID: pid, Generation: procfs.Generation(st.StartTicks)}
 }
 
 // verifyPeer runs the verifier on the test's end of the connection.
@@ -190,7 +170,7 @@ func TestCLIVerifierAcceptsRecordedBinary(t *testing.T) {
 	if err != nil {
 		t.Fatalf("the recorded CLI was refused: %v", err)
 	}
-	if want := fullRef(t, p.pid); ref != want {
+	if want := stdoutcase.Ref(t, p.pid); ref != want {
 		t.Fatalf("ref %+v, want the child's full ref %+v", ref, want)
 	}
 	if len(logged) != 0 {

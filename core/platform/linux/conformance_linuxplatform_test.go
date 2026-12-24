@@ -16,7 +16,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"runtime"
 	"testing"
 	"time"
 
@@ -24,7 +23,6 @@ import (
 	"github.com/google/go-tpm/tpm2/transport/linuxudstpm"
 	"golang.org/x/sys/unix"
 
-	"github.com/atas/nazar/core/platform"
 	"github.com/atas/nazar/core/platform/conformance"
 	"github.com/atas/nazar/core/platform/linux"
 	"github.com/atas/nazar/core/platform/linux/dialog"
@@ -40,6 +38,7 @@ import (
 	"github.com/atas/nazar/internal/linuxtest/stdoutcase"
 	"github.com/atas/nazar/internal/linuxtest/swtpm"
 	"github.com/atas/nazar/internal/proctest"
+	"github.com/atas/nazar/internal/testutil"
 )
 
 // The image's test user (test/linux/Dockerfile), whose password the test
@@ -104,7 +103,7 @@ func TestMain(m *testing.M) {
 		os.Exit(1)
 	}
 	fakePath = filepath.Join(dir, "fakedialog")
-	build := exec.Command(goTool(), "build", "-o", fakePath, "github.com/atas/nazar/internal/linuxtest/fakedialog")
+	build := exec.Command(testutil.GoTool(), "build", "-o", fakePath, "github.com/atas/nazar/internal/linuxtest/fakedialog")
 	build.Stderr = os.Stderr
 	if err := build.Run(); err != nil {
 		fmt.Fprintln(os.Stderr, "build fakedialog:", err)
@@ -114,13 +113,6 @@ func TestMain(m *testing.M) {
 	code := container.Require(m)
 	os.RemoveAll(dir)
 	os.Exit(code)
-}
-
-func goTool() string {
-	if p, err := exec.LookPath("go"); err == nil {
-		return p
-	}
-	return filepath.Join(runtime.GOROOT(), "bin", "go")
 }
 
 func TestLinuxConforms(t *testing.T) {
@@ -152,7 +144,7 @@ func newEnv(t *testing.T) conformance.Env {
 		t.Fatalf("system bus: %v", err)
 	}
 	t.Cleanup(func() { system.Close() })
-	self := fullRef(t, os.Getpid())
+	self := stdoutcase.Ref(t, os.Getpid())
 	subject := polkit.ProcessSubject(self.PID, self.Generation-1, os.Getuid())
 	polkitagent.Register(t, system, subject, testUser, testPassword, q)
 
@@ -229,7 +221,7 @@ func (c *children) execer(env []string) conformance.Execer {
 		{Path: sleep, Args: []string{"/bin/sleep", "3600"}, Hidden: true},
 	}
 	n := 0
-	return conformance.Execer{Ref: fullRef(c.T, cmd.Process.Pid), Next: func() conformance.Image {
+	return conformance.Execer{Ref: stdoutcase.Ref(c.T, cmd.Process.Pid), Next: func() conformance.Image {
 		if n >= len(images) {
 			c.T.Fatal("the Execer has three execs")
 		}
@@ -267,12 +259,6 @@ func fakeDialog(t *testing.T, q *answers.Queue) dialog.Dialog {
 		Kind:    dialog.Zenity,
 		Env:     func() []string { return []string{"DISPLAY=:0"} },
 	}
-}
-
-// fullRef is pid's full ref as the Linux platform forms it.
-func fullRef(t *testing.T, pid int) platform.ProcessRef {
-	t.Helper()
-	return stdoutcase.Ref(t, pid)
 }
 
 // children starts and ends real processes for the suite: /bin/sleep for

@@ -16,7 +16,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"runtime"
 	"slices"
 	"strings"
 	"syscall"
@@ -25,6 +24,7 @@ import (
 
 	"github.com/atas/nazar/core/platform"
 	"github.com/atas/nazar/internal/linuxtest/answers"
+	"github.com/atas/nazar/internal/testutil"
 )
 
 // fakePath is the fakedialog binary, built once in TestMain.
@@ -37,7 +37,7 @@ func TestMain(m *testing.M) {
 		os.Exit(1)
 	}
 	fakePath = filepath.Join(dir, "fakedialog")
-	build := exec.Command(goTool(), "build", "-o", fakePath, "github.com/atas/nazar/internal/linuxtest/fakedialog")
+	build := exec.Command(testutil.GoTool(), "build", "-o", fakePath, "github.com/atas/nazar/internal/linuxtest/fakedialog")
 	build.Stderr = os.Stderr
 	if err := build.Run(); err != nil {
 		fmt.Fprintln(os.Stderr, "build fakedialog:", err)
@@ -47,13 +47,6 @@ func TestMain(m *testing.M) {
 	code := m.Run()
 	os.RemoveAll(dir)
 	os.Exit(code)
-}
-
-func goTool() string {
-	if p, err := exec.LookPath("go"); err == nil {
-		return p
-	}
-	return filepath.Join(runtime.GOROOT(), "bin", "go")
 }
 
 // entry is one line of the fake's log: what it was run with.

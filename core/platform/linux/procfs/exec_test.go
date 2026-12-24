@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/atas/nazar/core/platform"
+	"github.com/atas/nazar/internal/testutil"
 )
 
 // The exec watch (exec.go) on real processes. The platform contract's exec
@@ -130,7 +131,7 @@ func TestExecWatchSeesAnExecOfTheSameFile(t *testing.T) {
 // that runs, with its own argv. Once that event is in, Environment
 // answers for that image.
 func TestExecWatchNeverMissesAQuickSecondExec(t *testing.T) {
-	sleep, err := filepath.EvalSymlinks(sleepPath())
+	sleep, err := filepath.EvalSymlinks(testutil.SleepPath())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -215,7 +216,7 @@ func TestExecWatchExitIsNotAnExec(t *testing.T) {
 // its exec is reported as an exec of nothing, which matches no plan.
 func TestExecInAnotherMountNamespaceIsAnExecOfNothing(t *testing.T) {
 	unshare := userNamespaces(t)
-	sleep := sleepPath()
+	sleep := testutil.SleepPath()
 	cmd := exec.Command(unshare, "-rm", "sh", "-c", "echo ok; read x; exec "+sleep+" 600")
 	in, err := cmd.StdinPipe()
 	if err != nil {
@@ -245,7 +246,7 @@ func TestExecInAnotherMountNamespaceIsAnExecOfNothing(t *testing.T) {
 // The same exec in this mount namespace is reported in full: the test
 // above fails for the namespace and nothing else.
 func TestExecInThisMountNamespaceIsReported(t *testing.T) {
-	sleep := sleepPath()
+	sleep := testutil.SleepPath()
 	cmd := exec.Command("sh", "-c", "echo ok; read x; exec "+sleep+" 600")
 	in, _ := cmd.StdinPipe()
 	out, _ := cmd.StdoutPipe()

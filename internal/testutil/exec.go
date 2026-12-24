@@ -2,11 +2,14 @@ package testutil
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"errors"
 	"fmt"
+	"os"
 	"os/exec"
 	"os/user"
 	"path/filepath"
+	"runtime"
 	"testing"
 	"time"
 )
@@ -87,4 +90,45 @@ func BuildBinaries(repo, dir string, bins ...Binary) error {
 		}
 	}
 	return nil
+}
+
+// GoTool is the go command: the one on PATH, or the one of the toolchain
+// that built the test.
+func GoTool() string {
+	if p, err := exec.LookPath("go"); err == nil {
+		return p
+	}
+	return filepath.Join(runtime.GOROOT(), "bin", "go")
+}
+
+// SleepPath is the sleep program.
+func SleepPath() string {
+	p, err := exec.LookPath("sleep")
+	if err != nil {
+		return "/bin/sleep"
+	}
+	return p
+}
+
+// CopyFile copies from to to as an executable, with extra appended.
+func CopyFile(t testing.TB, from, to string, extra ...byte) {
+	t.Helper()
+	data, err := os.ReadFile(from)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(to, append(data, extra...), 0o755); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// FileSum is the SHA-256 of the file's bytes as they are now.
+func FileSum(t testing.TB, path string) []byte {
+	t.Helper()
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := sha256.Sum256(data)
+	return h[:]
 }

@@ -18,6 +18,7 @@ import (
 
 	"github.com/atas/nazar/core/platform"
 	"github.com/atas/nazar/core/platform/linux/procfs"
+	"github.com/atas/nazar/internal/linuxtest/stdoutcase"
 )
 
 // childOf waits until pid has n children and returns the first one's pid.
@@ -79,7 +80,7 @@ func startShell(t *testing.T, script string) int {
 func TestThroughShell(t *testing.T) {
 	sh := startShell(t, "/bin/sleep 600; exit 0")
 	sleep := childOf(t, sh, 1)
-	self, via, w := fullRef(t, os.Getpid()), fullRef(t, sh), fullRef(t, sleep)
+	self, via, w := stdoutcase.Ref(t, os.Getpid()), stdoutcase.Ref(t, sh), stdoutcase.Ref(t, sleep)
 	if ok, err := New().StdoutReadBy(w, self); ok || err != nil {
 		t.Fatalf("StdoutReadBy with the shell holding the write end too = %v, %v; want false and no error", ok, err)
 	}
@@ -102,7 +103,7 @@ func TestThroughShellOtherCases(t *testing.T) {
 		// The sleep gets the pipe, the shell then drops its own copy.
 		sh := startShell(t, "/bin/sleep 600 & exec 1>/dev/null; wait")
 		sleep := childOf(t, sh, 1)
-		self, via, w := fullRef(t, os.Getpid()), fullRef(t, sh), fullRef(t, sleep)
+		self, via, w := stdoutcase.Ref(t, os.Getpid()), stdoutcase.Ref(t, sh), stdoutcase.Ref(t, sleep)
 		// Until the shell has run `exec 1>/dev/null` the shell still holds
 		// the end; wait for it to go.
 		deadline := time.Now().Add(5 * time.Second)
@@ -128,7 +129,7 @@ func TestThroughShellOtherCases(t *testing.T) {
 	t.Run("shell reads the pipe itself", func(t *testing.T) {
 		sh := startShell(t, "x=$(/bin/sleep 600); exit 0")
 		sleep := childOf(t, sh, 1)
-		self, via, w := fullRef(t, os.Getpid()), fullRef(t, sh), fullRef(t, sleep)
+		self, via, w := stdoutcase.Ref(t, os.Getpid()), stdoutcase.Ref(t, sh), stdoutcase.Ref(t, sleep)
 		if ok, err := th.StdoutReadByThrough(w, via, self); ok || err != nil {
 			t.Fatalf("through a shell that reads it = %v, %v; want false", ok, err)
 		}
@@ -138,7 +139,7 @@ func TestThroughShellOtherCases(t *testing.T) {
 		// Two sleeps hold the write end: whichever we ask about, the other
 		// is one holder too many.
 		sleep := childOf(t, sh, 1)
-		self, via, w := fullRef(t, os.Getpid()), fullRef(t, sh), fullRef(t, sleep)
+		self, via, w := stdoutcase.Ref(t, os.Getpid()), stdoutcase.Ref(t, sh), stdoutcase.Ref(t, sleep)
 		if ok, err := th.StdoutReadByThrough(w, via, self); ok || err != nil {
 			t.Fatalf("through with a fourth holder = %v, %v; want false", ok, err)
 		}
@@ -146,7 +147,7 @@ func TestThroughShellOtherCases(t *testing.T) {
 	t.Run("the wrong way round", func(t *testing.T) {
 		sh := startShell(t, "/bin/sleep 600; exit 0")
 		sleep := childOf(t, sh, 1)
-		self, via, w := fullRef(t, os.Getpid()), fullRef(t, sh), fullRef(t, sleep)
+		self, via, w := stdoutcase.Ref(t, os.Getpid()), stdoutcase.Ref(t, sh), stdoutcase.Ref(t, sleep)
 		if ok, err := th.StdoutReadByThrough(w, self, via); ok || err != nil {
 			t.Fatalf("via and reader swapped = %v, %v; want false", ok, err)
 		}
@@ -154,7 +155,7 @@ func TestThroughShellOtherCases(t *testing.T) {
 	t.Run("via gone", func(t *testing.T) {
 		sh := startShell(t, "/bin/sleep 600; exit 0")
 		sleep := childOf(t, sh, 1)
-		self, w := fullRef(t, os.Getpid()), fullRef(t, sleep)
+		self, w := stdoutcase.Ref(t, os.Getpid()), stdoutcase.Ref(t, sleep)
 		gone := platform.ProcessRef{PID: sh, Generation: 1}
 		if ok, err := th.StdoutReadByThrough(w, gone, self); ok || err == nil {
 			t.Fatalf("a stale via = %v, %v; want ErrNoProcess", ok, err)

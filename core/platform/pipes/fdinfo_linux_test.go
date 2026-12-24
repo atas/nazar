@@ -183,7 +183,7 @@ func TestFIFOIsNoPipe(t *testing.T) {
 	cmd.Stdout = w
 	startChild(t, cmd)
 	w.Close()
-	if ok, err := New().StdoutReadBy(fullRef(t, cmd.Process.Pid), fullRef(t, os.Getpid())); ok || err != nil {
+	if ok, err := New().StdoutReadBy(stdoutcase.Ref(t, cmd.Process.Pid), stdoutcase.Ref(t, os.Getpid())); ok || err != nil {
 		t.Fatalf("StdoutReadBy with fd 1 a FIFO = %v, %v; want false and no error", ok, err)
 	}
 }

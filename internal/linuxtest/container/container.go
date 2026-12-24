@@ -55,3 +55,14 @@ func Require(m *testing.M) int {
 	}
 	return m.Run()
 }
+
+// NotHere skips the test for the reason given, except inside the Linux
+// test image, where no test is ever skipped: there it fails, naming what
+// the container run must allow.
+func NotHere(t testing.TB, reason string) {
+	t.Helper()
+	if os.Getenv(envVar) == "1" {
+		t.Fatalf("%s; in the test image this test must run: the container must allow unprivileged user and mount namespaces (docker run --security-opt seccomp=unconfined, and --security-opt apparmor=unconfined where AppArmor confines containers)", reason)
+	}
+	t.Skip(reason)
+}

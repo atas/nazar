@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/atas/nazar/internal/linuxtest/container"
+	"github.com/atas/nazar/internal/testutil"
 )
 
 func inContainer(t *testing.T) {
@@ -30,13 +31,13 @@ func inContainer(t *testing.T) {
 // startWithEnv starts sleep with exactly env and waits until it runs.
 func startWithEnv(t *testing.T, env []string) int {
 	t.Helper()
-	cmd := exec.Command(sleepPath(), "600")
+	cmd := exec.Command(testutil.SleepPath(), "600")
 	cmd.Env = env
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { cmd.Process.Kill(); cmd.Wait() })
-	waitExe(t, cmd.Process.Pid, sleepPath())
+	waitExe(t, cmd.Process.Pid, testutil.SleepPath())
 	return cmd.Process.Pid
 }
 
@@ -109,13 +110,13 @@ func TestEnvironLarge(t *testing.T) {
 // process started with.
 func TestEnvironAfterExecIsTheNewImages(t *testing.T) {
 	inContainer(t)
-	cmd := exec.Command("/usr/bin/env", "-i", "X=new", "Y=image", sleepPath(), "600")
+	cmd := exec.Command("/usr/bin/env", "-i", "X=new", "Y=image", testutil.SleepPath(), "600")
 	cmd.Env = []string{"OLD=1", "X=old"}
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { cmd.Process.Kill(); cmd.Wait() })
-	waitExe(t, cmd.Process.Pid, sleepPath())
+	waitExe(t, cmd.Process.Pid, testutil.SleepPath())
 	want := []string{"X=new", "Y=image"}
 	if got := settled(t, cmd.Process.Pid); !slices.Equal(got, want) {
 		t.Fatalf("environ after the exec = %q, want %q", got, want)
@@ -187,7 +188,7 @@ func TestUserManagerIsTheServedUsers(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	copyFile(t, self, manager)
+	testutil.CopyFile(t, self, manager)
 	cmd, line := startChild(t, manager, "manager", []string{"--user"})
 	var sleepPID int
 	if _, err := fmt.Sscan(line, &sleepPID); err != nil {

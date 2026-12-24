@@ -9,6 +9,8 @@ import (
 	"os/exec"
 	"strings"
 	"testing"
+
+	"github.com/atas/nazar/internal/linuxtest/container"
 )
 
 // A real mount and a real unmount, each seen by every watch on and each
@@ -18,10 +20,10 @@ import (
 func TestWatchSeesAMountAndAnUnmount(t *testing.T) {
 	unshare, err := exec.LookPath("unshare")
 	if err != nil {
-		notHere(t, "no unshare")
+		container.NotHere(t, "no unshare")
 	}
 	if out, err := exec.Command(unshare, "-rm", "true").CombinedOutput(); err != nil {
-		notHere(t, fmt.Sprintf("unshare -rm is not permitted here: %v: %s", err, strings.TrimSpace(string(out))))
+		container.NotHere(t, fmt.Sprintf("unshare -rm is not permitted here: %v: %s", err, strings.TrimSpace(string(out))))
 	}
 	dir := t.TempDir()
 	// One step per line on stdin: mount, unmount, mount and unmount at once.
@@ -91,14 +93,4 @@ read x`
 	if !d() {
 		t.Fatal("a volume mounted and unmounted between two looks was not seen")
 	}
-}
-
-// notHere skips the test for the reason given, except inside the Linux
-// test image, where no test is ever skipped: there it fails.
-func notHere(t *testing.T, reason string) {
-	t.Helper()
-	if os.Getenv("NAZAR_LINUX_TEST_CONTAINER") == "1" {
-		t.Fatalf("%s; in the test image this test must run: the container must allow unprivileged user and mount namespaces (docker run --security-opt seccomp=unconfined, and --security-opt apparmor=unconfined where AppArmor confines containers)", reason)
-	}
-	t.Skip(reason)
 }

@@ -211,12 +211,7 @@ func pipeWithWriter(t *testing.T) (r *os.File, writer, reader platform.ProcessRe
 	cmd.Stdout = w
 	startChild(t, cmd)
 	w.Close()
-	return r, fullRef(t, cmd.Process.Pid), fullRef(t, os.Getpid())
-}
-
-func fullRef(t *testing.T, pid int) platform.ProcessRef {
-	t.Helper()
-	return platform.ProcessRef{PID: pid, Generation: procfs.Generation(startTicks(t, pid))}
+	return r, stdoutcase.Ref(t, cmd.Process.Pid), stdoutcase.Ref(t, os.Getpid())
 }
 
 // startHiddenHolder starts a process that holds a copy of f on fd 3 and whose
@@ -422,7 +417,7 @@ func TestHiddenCoWriterZombieLeader(t *testing.T) {
 	cmd.Stdout = pw
 	startChild(t, cmd)
 	pw.Close()
-	if ok, err := New().StdoutReadBy(fullRef(t, cmd.Process.Pid), fullRef(t, os.Getpid())); ok || err != nil {
+	if ok, err := New().StdoutReadBy(stdoutcase.Ref(t, cmd.Process.Pid), stdoutcase.Ref(t, os.Getpid())); ok || err != nil {
 		t.Fatalf("StdoutReadBy with a co-writer behind a zombie main thread = %v, %v; want false and no error", ok, err)
 	}
 }
