@@ -167,3 +167,81 @@ func eventually(_ cond: @MainActor () -> Bool) async -> Bool {
     }
     return cond()
 }
+
+/// A temporary folder, removed by the caller.
+func tempDir() throws -> URL {
+    let u = FileManager.default.temporaryDirectory.appendingPathComponent("nzui-sig-\(UUID().uuidString)")
+    try FileManager.default.createDirectory(at: u, withIntermediateDirectories: true)
+    return u
+}
+
+/// Runs a tool and requires exit 0; its stdout and stderr.
+@discardableResult
+func tool(_ path: String, _ args: [String]) throws -> String {
+    let p = Process()
+    p.executableURL = URL(fileURLWithPath: path)
+    p.arguments = args
+    let out = Pipe()
+    p.standardOutput = out
+    p.standardError = out
+    try p.run()
+    let data = out.fileHandleForReading.readDataToEndOfFile()
+    p.waitUntilExit()
+    let text = String(decoding: data, as: UTF8.self)
+    try #require(p.terminationStatus == 0, "\(path) \(args): \(text)")
+    return text
+}
+
+/// `system` (a path under /bin or /usr/bin) copied to `to`, thinned to its
+/// arm64e slice (a cdhash names one architecture; the real CLI is arm64
+/// only) and signed ad hoc as `identifier`.
+@discardableResult
+func signedCopy(of system: String, to: URL, identifier: String) throws -> URL {
+    try FileManager.default.createDirectory(at: to.deletingLastPathComponent(), withIntermediateDirectories: true)
+    try? FileManager.default.removeItem(at: to)
+    try tool("/usr/bin/lipo", [system, "-thin", "arm64e", "-output", to.path])
+    try tool("/usr/bin/codesign", ["--force", "--sign", "-", "--identifier", identifier, to.path])
+    return to
+}
+
+/// Writes body as an executable file at url (its folder is made, a file
+/// there is replaced): a script standing in for a program.
+func writeScript(_ body: String, to url: URL) throws {
+    try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+    try? FileManager.default.removeItem(at: url)
+    try Data(body.utf8).write(to: url)
+    chmod(url.path, 0o755)
+}
+
+/// Runs body with a temporary folder and, in it, `nazar`: a copy of system
+/// signed ad hoc as dev.nazar.cli. The folder is removed afterwards.
+func withSignedCLI(of system: String, _ body: (_ dir: URL, _ cli: URL) async throws -> Void) async throws {
+    let dir = try tempDir()
+    defer { try? FileManager.default.removeItem(at: dir) }
+    try await body(dir, try signedCopy(of: system, to: dir.appendingPathComponent("nazar"), identifier: "dev.nazar.cli"))
+}
+
+/// What a stream printed and how it ended.
+final class LinesBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var _lines: [String] = []
+    var exit: Int32 = -1
+    var stream: CLIStream?
+    func add(_ s: String) { lock.withLock { _lines.append(s) } }
+    var lines: [String] { lock.withLock { _lines } }
+}
+
+extension CLIRunner {
+    /// Streams args until the CLI exits: its lines and its exit code. With
+    /// stopAfterFirstLine the stream is stopped as soon as it prints a line.
+    func collect(_ args: [String], stopAfterFirstLine: Bool = false) async -> LinesBox {
+        let got = LinesBox()
+        await withCheckedContinuation { (k: CheckedContinuation<Void, Never>) in
+            got.stream = stream(args, onLine: { l in
+                got.add(String(decoding: l, as: UTF8.self))
+                if stopAfterFirstLine { got.stream?.stop() }
+            }, onExit: { code in got.exit = code; k.resume() })
+        }
+        return got
+    }
+}

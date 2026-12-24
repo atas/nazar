@@ -8,42 +8,6 @@ import Testing
 // temporary folder (never the real CLI, never an agent, never a real
 // identity). No keychain is touched: these are code-signature calls only.
 
-/// A temporary folder, removed by the caller.
-func tempDir() throws -> URL {
-    let u = FileManager.default.temporaryDirectory.appendingPathComponent("nzui-sig-\(UUID().uuidString)")
-    try FileManager.default.createDirectory(at: u, withIntermediateDirectories: true)
-    return u
-}
-
-/// Runs a tool and requires exit 0; its stdout and stderr.
-@discardableResult
-func tool(_ path: String, _ args: [String]) throws -> String {
-    let p = Process()
-    p.executableURL = URL(fileURLWithPath: path)
-    p.arguments = args
-    let out = Pipe()
-    p.standardOutput = out
-    p.standardError = out
-    try p.run()
-    let data = out.fileHandleForReading.readDataToEndOfFile()
-    p.waitUntilExit()
-    let text = String(decoding: data, as: UTF8.self)
-    try #require(p.terminationStatus == 0, "\(path) \(args): \(text)")
-    return text
-}
-
-/// `system` (a path under /bin or /usr/bin) copied to `to`, thinned to its
-/// arm64e slice (a cdhash names one architecture; the real CLI is arm64
-/// only) and signed ad hoc as `identifier`.
-@discardableResult
-func signedCopy(of system: String, to: URL, identifier: String) throws -> URL {
-    try FileManager.default.createDirectory(at: to.deletingLastPathComponent(), withIntermediateDirectories: true)
-    try? FileManager.default.removeItem(at: to)
-    try tool("/usr/bin/lipo", [system, "-thin", "arm64e", "-output", to.path])
-    try tool("/usr/bin/codesign", ["--force", "--sign", "-", "--identifier", identifier, to.path])
-    return to
-}
-
 /// codesign's own idea of the cdhash (what `make ui` pins).
 func codesignCDHash(_ url: URL) throws -> String {
     let out = try tool("/usr/bin/codesign", ["-dvvv", url.path])
@@ -172,19 +136,18 @@ func pinned(_ url: URL) throws -> CLIRequirement {
     // running process passed the check: when the check runs the input is
     // still whole (a write before the check would have wiped it).
     @Test func inputGoesToAVerifiedCLIAfterTheCheck() async throws {
-        let dir = try tempDir()
-        defer { try? FileManager.default.removeItem(at: dir) }
-        let cli = try signedCopy(of: "/bin/cat", to: dir.appendingPathComponent("nazar"), identifier: "dev.nazar.cli")
-        let input = CLIInput("s3cret-m11-verified")
-        let atCheck = LinesBox()
-        let runner = ProcessCLIRunner(cli: cli, requirement: try pinned(cli), checkRunning: { pid, r in
-            Thread.sleep(forTimeInterval: 0.2) // an early writer would have drained it by now
-            atCheck.add(input.isWiped ? "wiped" : "whole")
-            return CodeSignature.checkRunning(pid: pid, r)
-        })
-        let r = await runner.run([], input: input)
-        #expect(r.exitCode == 0 && r.stdout == Data("s3cret-m11-verified".utf8), "exit \(r.exitCode) \(r.stderr)")
-        #expect(atCheck.lines == ["whole"] && input.isWiped)
+        try await withSignedCLI(of: "/bin/cat") { _, cli in
+            let input = CLIInput("s3cret-m11-verified")
+            let atCheck = LinesBox()
+            let runner = ProcessCLIRunner(cli: cli, requirement: try pinned(cli), checkRunning: { pid, r in
+                Thread.sleep(forTimeInterval: 0.2) // an early writer would have drained it by now
+                atCheck.add(input.isWiped ? "wiped" : "whole")
+                return CodeSignature.checkRunning(pid: pid, r)
+            })
+            let r = await runner.run([], input: input)
+            #expect(r.exitCode == 0 && r.stdout == Data("s3cret-m11-verified".utf8), "exit \(r.exitCode) \(r.stderr)")
+            #expect(atCheck.lines == ["whole"] && input.isWiped)
+        }
     }
 
     // A program swapped in at the CLI's path after the pin is refused unrun
@@ -214,11 +177,10 @@ func pinned(_ url: URL) throws -> CLIRequirement {
     // The app's runner runs a CLI that satisfies the requirement, with the
     // arguments and the fixed environment.
     @Test func runsAVerifiedCLI() async throws {
-        let dir = try tempDir()
-        defer { try? FileManager.default.removeItem(at: dir) }
-        let cli = try signedCopy(of: "/bin/echo", to: dir.appendingPathComponent("nazar"), identifier: "dev.nazar.cli")
-        let r = await ProcessCLIRunner(cli: cli, requirement: try pinned(cli), home: "/Users/u").run(["--json", "a b"])
-        #expect(r.exitCode == 0 && String(decoding: r.stdout, as: UTF8.self) == "--json a b\n", "\(r)")
+        try await withSignedCLI(of: "/bin/echo") { _, cli in
+            let r = await ProcessCLIRunner(cli: cli, requirement: try pinned(cli), home: "/Users/u").run(["--json", "a b"])
+            #expect(r.exitCode == 0 && String(decoding: r.stdout, as: UTF8.self) == "--json a b\n", "\(r)")
+        }
     }
 
     // A file at the CLI's path that does not satisfy the requirement is
@@ -238,17 +200,11 @@ func pinned(_ url: URL) throws -> CLIRequirement {
         let r = await runner.run([marker.path])
         #expect(r.exitCode == ProcessCLIRunner.refusedSignature && r.stderr.contains("not the nazar CLI this app trusts"), "\(r)")
         #expect(!FileManager.default.fileExists(atPath: marker.path), "the unverified program ran")
-        let got = LinesBox()
-        await withCheckedContinuation { (k: CheckedContinuation<Void, Never>) in
-            _ = runner.stream([marker.path], onLine: { got.add(String(decoding: $0, as: UTF8.self)) },
-                              onExit: { code in got.exit = code; k.resume() })
-        }
+        let got = await runner.collect([marker.path])
         #expect(got.lines.isEmpty && got.exit == ProcessCLIRunner.refusedSignature)
         #expect(!FileManager.default.fileExists(atPath: marker.path), "the unverified stream ran")
         // An unsigned script at the path is refused the same way.
-        try? FileManager.default.removeItem(at: cli)
-        try Data("#!/bin/sh\ntouch \"$1\"\n".utf8).write(to: cli)
-        chmod(cli.path, 0o755)
+        try writeScript("#!/bin/sh\ntouch \"$1\"\n", to: cli)
         let s = await runner.run([marker.path])
         #expect(s.exitCode == ProcessCLIRunner.refusedSignature && !FileManager.default.fileExists(atPath: marker.path), "\(s)")
     }
@@ -270,18 +226,12 @@ func pinned(_ url: URL) throws -> CLIRequirement {
         let cli = dir.appendingPathComponent("nazar")
         let runner = ProcessCLIRunner(cli: cli, requirement: req)
         for line in ["#!\(genuine.path) injected\n", "#!\(genuine.path)\n", "#!\(genuine.path) ssh-key rule add github --app /tmp/evil\n"] {
-            try? FileManager.default.removeItem(at: cli)
-            try Data(line.utf8).write(to: cli)
-            chmod(cli.path, 0o755)
+            try writeScript(line, to: cli)
             #expect(CodeSignature.checkFile(genuine, req) == nil, "the interpreter is the genuine CLI")
             let r = await runner.run(["--json", "status"])
             #expect(r.exitCode == ProcessCLIRunner.refusedSignature && r.stdout.isEmpty
                     && r.stderr.contains("not the nazar CLI this app trusts"), "\(line.debugDescription): \(r)")
-            let got = LinesBox()
-            await withCheckedContinuation { (k: CheckedContinuation<Void, Never>) in
-                _ = runner.stream(["--json", "status"], onLine: { got.add(String(decoding: $0, as: UTF8.self)) },
-                                  onExit: { code in got.exit = code; k.resume() })
-            }
+            let got = await runner.collect(["--json", "status"])
             #expect(got.lines.isEmpty && got.exit == ProcessCLIRunner.refusedSignature,
                     "\(line.debugDescription): \(got.lines), exit \(got.exit)")
         }
@@ -325,11 +275,7 @@ func pinned(_ url: URL) throws -> CLIRequirement {
         #expect(r.exitCode == ProcessCLIRunner.refusedSignature && r.stdout.isEmpty, "\(r)")
         #expect(!FileManager.default.fileExists(atPath: marker.path), "the swapped-in program ran (run)")
         #expect(swap(in: evil), "swapped again")
-        let got = LinesBox()
-        await withCheckedContinuation { (k: CheckedContinuation<Void, Never>) in
-            _ = runner.stream([marker.path], onLine: { got.add(String(decoding: $0, as: UTF8.self)) },
-                              onExit: { code in got.exit = code; k.resume() })
-        }
+        let got = await runner.collect([marker.path])
         #expect(got.lines.isEmpty && got.exit == ProcessCLIRunner.refusedSignature, "exit \(got.exit)")
         #expect(!FileManager.default.fileExists(atPath: marker.path), "the swapped-in program ran (stream)")
         // Each check really saw the genuine file back at the path.
@@ -344,47 +290,35 @@ func pinned(_ url: URL) throws -> CLIRequirement {
     // and then refuses, through run() and stream(). Without the suspended
     // start (`suspended: false` in start) this fails.
     @Test func theCLIIsSuspendedWhileItIsChecked() async throws {
-        let dir = try tempDir()
-        defer { try? FileManager.default.removeItem(at: dir) }
-        let cli = try signedCopy(of: "/usr/bin/touch", to: dir.appendingPathComponent("nazar"), identifier: "dev.nazar.cli")
-        let req = try pinned(cli)
-        let marker = dir.appendingPathComponent("ran")
-        let seen = CheckBox()
-        let runner = ProcessCLIRunner(cli: cli, requirement: req, checkRunning: { pid, r in
-            usleep(300_000)
-            seen.record(pid: pid, requirement: r, ranBeforeAnswer: FileManager.default.fileExists(atPath: marker.path))
-            return "held for the test, then refused"
-        })
-        let r = await runner.run([marker.path])
-        #expect(r.exitCode == ProcessCLIRunner.refusedSignature && r.stderr.contains("held for the test"), "\(r)")
-        #expect(!FileManager.default.fileExists(atPath: marker.path), "the CLI ran while it was being checked (run)")
-        let got = LinesBox()
-        await withCheckedContinuation { (k: CheckedContinuation<Void, Never>) in
-            _ = runner.stream([marker.path], onLine: { got.add(String(decoding: $0, as: UTF8.self)) },
-                              onExit: { code in got.exit = code; k.resume() })
+        try await withSignedCLI(of: "/usr/bin/touch") { dir, cli in
+            let req = try pinned(cli)
+            let marker = dir.appendingPathComponent("ran")
+            let seen = CheckBox()
+            let runner = ProcessCLIRunner(cli: cli, requirement: req, checkRunning: { pid, r in
+                usleep(300_000)
+                seen.record(pid: pid, requirement: r, ranBeforeAnswer: FileManager.default.fileExists(atPath: marker.path))
+                return "held for the test, then refused"
+            })
+            let r = await runner.run([marker.path])
+            #expect(r.exitCode == ProcessCLIRunner.refusedSignature && r.stderr.contains("held for the test"), "\(r)")
+            #expect(!FileManager.default.fileExists(atPath: marker.path), "the CLI ran while it was being checked (run)")
+            let got = await runner.collect([marker.path])
+            #expect(got.lines.isEmpty && got.exit == ProcessCLIRunner.refusedSignature)
+            #expect(!FileManager.default.fileExists(atPath: marker.path), "the CLI ran while it was being checked (stream)")
+            let calls = seen.calls
+            #expect(calls.count == 2 && calls.allSatisfy { $0.pid > 0 && $0.requirement == req && !$0.ranBeforeAnswer }, "\(calls)")
+            #expect(Set(calls.map(\.pid)).count == 2, "each run checks its own child")
         }
-        #expect(got.lines.isEmpty && got.exit == ProcessCLIRunner.refusedSignature)
-        #expect(!FileManager.default.fileExists(atPath: marker.path), "the CLI ran while it was being checked (stream)")
-        let calls = seen.calls
-        #expect(calls.count == 2 && calls.allSatisfy { $0.pid > 0 && $0.requirement == req && !$0.ranBeforeAnswer }, "\(calls)")
-        #expect(Set(calls.map(\.pid)).count == 2, "each run checks its own child")
     }
 
     // A stream of a verified CLI delivers its lines, and stop() ends it.
     @Test func verifiedStreamStops() async throws {
-        let dir = try tempDir()
-        defer { try? FileManager.default.removeItem(at: dir) }
-        let cli = try signedCopy(of: "/usr/bin/yes", to: dir.appendingPathComponent("nazar"), identifier: "dev.nazar.cli")
-        let got = LinesBox()
-        let start = Date()
-        await withCheckedContinuation { (k: CheckedContinuation<Void, Never>) in
-            got.stream = ProcessCLIRunner(cli: cli, requirement: try! pinned(cli)).stream(["line"], onLine: { l in
-                got.add(String(decoding: l, as: UTF8.self))
-                got.stream?.stop()
-            }, onExit: { code in got.exit = code; k.resume() })
+        try await withSignedCLI(of: "/usr/bin/yes") { _, cli in
+            let start = Date()
+            let got = await ProcessCLIRunner(cli: cli, requirement: try pinned(cli)).collect(["line"], stopAfterFirstLine: true)
+            #expect(got.lines.first == "line" && got.exit == 128 + SIGTERM, "\(got.lines.count) lines, exit \(got.exit)")
+            #expect(Date().timeIntervalSince(start) < 10)
         }
-        #expect(got.lines.first == "line" && got.exit == 128 + SIGTERM, "\(got.lines.count) lines, exit \(got.exit)")
-        #expect(Date().timeIntervalSince(start) < 10)
     }
 }
 
@@ -405,13 +339,12 @@ func pinned(_ url: URL) throws -> CLIRequirement {
     // The process running the tests is not nazar's CLI: neither rule
     // accepts it, so checkRunning never says yes to a process just because
     // it can be asked about.
-    @Test func theTestRunnerIsNotTheCLI() throws {
-        let dir = try tempDir()
-        defer { try? FileManager.default.removeItem(at: dir) }
-        let cli = try signedCopy(of: "/bin/echo", to: dir.appendingPathComponent("nazar"), identifier: "dev.nazar.cli")
-        #expect(CodeSignature.checkRunning(pid: getpid(), try pinned(cli)) != nil)
-        let teamRule = try CLIRequirement.make(ownTeam: "ABCDE12345", devPin: nil).get()
-        #expect(CodeSignature.checkRunning(pid: getpid(), teamRule) != nil)
+    @Test func theTestRunnerIsNotTheCLI() async throws {
+        try await withSignedCLI(of: "/bin/echo") { _, cli in
+            #expect(CodeSignature.checkRunning(pid: getpid(), try pinned(cli)) != nil)
+            let teamRule = try CLIRequirement.make(ownTeam: "ABCDE12345", devPin: nil).get()
+            #expect(CodeSignature.checkRunning(pid: getpid(), teamRule) != nil)
+        }
     }
 
     // The right cdhash under another identifier is not the CLI either: the
@@ -498,11 +431,8 @@ func pinned(_ url: URL) throws -> CLIRequirement {
         let good = try signedCopy(of: "/bin/echo", to: dir.appendingPathComponent("good/nazar"), identifier: "dev.nazar.cli")
         let req = try pinned(good)
         let script = dir.appendingPathComponent("bin/nazar")
-        try FileManager.default.createDirectory(at: script.deletingLastPathComponent(), withIntermediateDirectories: true)
         for body in ["#!\(good.path) injected\n", "#!/bin/sh\n", "", "\u{cf}\u{fa}"] {
-            try? FileManager.default.removeItem(at: script)
-            try Data(body.utf8).write(to: script)
-            chmod(script.path, 0o755)
+            try writeScript(body, to: script)
             let c = CLILocator.check(script.path, req)
             #expect(c.url == nil && c.why == "not a Mach-O program", "\(body.debugDescription): \(c)")
         }
@@ -514,15 +444,14 @@ func pinned(_ url: URL) throws -> CLIRequirement {
     // The verified runner passes HOME, the fixed PATH and LANG and nothing
     // else of the app's environment (no NAZAR_* override reaches the CLI).
     @Test func theVerifiedCLIGetsOnlyTheFixedEnvironment() async throws {
-        let dir = try tempDir()
-        defer { try? FileManager.default.removeItem(at: dir) }
-        let cli = try signedCopy(of: "/usr/bin/env", to: dir.appendingPathComponent("nazar"), identifier: "dev.nazar.cli")
-        setenv("NAZAR_CONTROL_SOCKET", "/tmp/evil.sock", 1)
-        defer { unsetenv("NAZAR_CONTROL_SOCKET") }
-        let r = await ProcessCLIRunner(cli: cli, requirement: try pinned(cli), home: "/Users/u").run([])
-        let lines = String(decoding: r.stdout, as: UTF8.self).split(separator: "\n").map(String.init).sorted()
-        #expect(r.exitCode == 0, "\(r)")
-        #expect(lines == ["HOME=/Users/u", "LANG=en_US.UTF-8", "PATH=/usr/bin:/bin:/usr/sbin:/sbin"], "\(lines)")
+        try await withSignedCLI(of: "/usr/bin/env") { _, cli in
+            setenv("NAZAR_CONTROL_SOCKET", "/tmp/evil.sock", 1)
+            defer { unsetenv("NAZAR_CONTROL_SOCKET") }
+            let r = await ProcessCLIRunner(cli: cli, requirement: try pinned(cli), home: "/Users/u").run([])
+            let lines = String(decoding: r.stdout, as: UTF8.self).split(separator: "\n").map(String.init).sorted()
+            #expect(r.exitCode == 0, "\(r)")
+            #expect(lines == ["HOME=/Users/u", "LANG=en_US.UTF-8", "PATH=/usr/bin:/bin:/usr/sbin:/sbin"], "\(lines)")
+        }
     }
 
     // A CLI with the right shape but the wrong identifier never prints a
@@ -537,11 +466,7 @@ func pinned(_ url: URL) throws -> CLIRequirement {
         #expect(r.exitCode == ProcessCLIRunner.refusedSignature && r.stdout.isEmpty, "\(r)")
         let m = await ProcessCLIRunner(cli: dir.appendingPathComponent("gone/nazar"), requirement: req).run(["x"])
         #expect(m.exitCode == ProcessCLIRunner.cannotRun && m.stderr.contains("cannot run"), "\(m)")
-        let got = LinesBox()
-        await withCheckedContinuation { (k: CheckedContinuation<Void, Never>) in
-            _ = ProcessCLIRunner(cli: dir.appendingPathComponent("gone/nazar"), requirement: req).stream(["x"],
-                onLine: { got.add(String(decoding: $0, as: UTF8.self)) }, onExit: { code in got.exit = code; k.resume() })
-        }
+        let got = await ProcessCLIRunner(cli: dir.appendingPathComponent("gone/nazar"), requirement: req).collect(["x"])
         #expect(got.lines.isEmpty && got.exit == ProcessCLIRunner.cannotRun)
     }
 
@@ -622,9 +547,7 @@ func pinned(_ url: URL) throws -> CLIRequirement {
         defer { try? FileManager.default.removeItem(at: dir) }
         let echo = try signedCopy(of: "/bin/echo", to: dir.appendingPathComponent("e/nazar"), identifier: "dev.nazar.cli")
         let script = dir.appendingPathComponent("s/nazar")
-        try FileManager.default.createDirectory(at: script.deletingLastPathComponent(), withIntermediateDirectories: true)
-        try Data("#!\(echo.path) a b\n".utf8).write(to: script)
-        chmod(script.path, 0o755)
+        try writeScript("#!\(echo.path) a b\n", to: script)
         let env = ProcessCLIRunner.environment(home: "/Users/u")
         let c = try SpawnedChild.spawn(echo.path, args: ["--json", "x y"], environment: env, suspended: true)
         defer { c.kill(); _ = c.waitExit() }
@@ -644,20 +567,19 @@ func pinned(_ url: URL) throws -> CLIRequirement {
     // ignore it too and a `--follow` stream would outlive the window; the
     // spawn resets every signal to its default (POSIX_SPAWN_SETSIGDEF). A
     // sleep spawned while this process ignores SIGTERM still dies of it.
-    @Test func aChildDoesNotInheritAnIgnoredSIGTERM() throws {
-        let dir = try tempDir()
-        defer { try? FileManager.default.removeItem(at: dir) }
-        let sleep = try signedCopy(of: "/bin/sleep", to: dir.appendingPathComponent("nazar"), identifier: "dev.nazar.cli")
-        let previous = signal(SIGTERM, SIG_IGN)
-        let c = try SpawnedChild.spawn(sleep.path, args: ["5"], environment: ProcessCLIRunner.environment(home: "/Users/u"),
-                                       suspended: false)
-        signal(SIGTERM, previous)
-        let started = Date()
-        c.terminate()
-        let code = c.waitExit()
-        let took = Date().timeIntervalSince(started)
-        #expect(code == 128 + SIGTERM, "exit \(code) after \(took)s: the child inherited the ignored SIGTERM")
-        #expect(took < 4, "the child ran on for \(took)s")
+    @Test func aChildDoesNotInheritAnIgnoredSIGTERM() async throws {
+        try await withSignedCLI(of: "/bin/sleep") { _, sleep in
+            let previous = signal(SIGTERM, SIG_IGN)
+            let c = try SpawnedChild.spawn(sleep.path, args: ["5"], environment: ProcessCLIRunner.environment(home: "/Users/u"),
+                                           suspended: false)
+            signal(SIGTERM, previous)
+            let started = Date()
+            c.terminate()
+            let code = c.waitExit()
+            let took = Date().timeIntervalSince(started)
+            #expect(code == 128 + SIGTERM, "exit \(code) after \(took)s: the child inherited the ignored SIGTERM")
+            #expect(took < 4, "the child ran on for \(took)s")
+        }
     }
 
     // No descriptor of the app reaches the CLI (POSIX_SPAWN_CLOEXEC_DEFAULT):
@@ -667,22 +589,21 @@ func pinned(_ url: URL) throws -> CLIRequirement {
     // one is numbered 100 or more, never a number ls uses for itself (it
     // opens /dev/fd as 3, so a probe at 3 would be seen either way).
     @Test func aChildInheritsNoDescriptorOfTheApp() async throws {
-        let dir = try tempDir()
-        defer { try? FileManager.default.removeItem(at: dir) }
-        let ls = try signedCopy(of: "/bin/ls", to: dir.appendingPathComponent("nazar"), identifier: "dev.nazar.cli")
-        let low = open("/dev/null", O_RDONLY)
-        try #require(low >= 0)
-        let held = fcntl(low, F_DUPFD, 100)
-        close(low)
-        try #require(held >= 100)
-        defer { close(held) }
-        #expect(fcntl(held, F_GETFD) & FD_CLOEXEC == 0, "the probe would be inherited without POSIX_SPAWN_CLOEXEC_DEFAULT")
-        let r = await ProcessCLIRunner(cli: ls, requirement: try pinned(ls), home: "/Users/u").run(["/dev/fd"])
-        let entries = String(decoding: r.stdout, as: UTF8.self).split(separator: "\n").compactMap { Int32($0) }.sorted()
-        #expect(r.exitCode == 0, "\(r)")
-        #expect(entries.starts(with: [0, 1, 2]), "ls listed \(entries)")
-        #expect(!entries.contains(held), "the child inherited descriptor \(held): \(entries)")
-        #expect(entries.count <= 5, "the child has more than stdin, stdout, stderr and its own: \(entries)")
+        try await withSignedCLI(of: "/bin/ls") { _, ls in
+            let low = open("/dev/null", O_RDONLY)
+            try #require(low >= 0)
+            let held = fcntl(low, F_DUPFD, 100)
+            close(low)
+            try #require(held >= 100)
+            defer { close(held) }
+            #expect(fcntl(held, F_GETFD) & FD_CLOEXEC == 0, "the probe would be inherited without POSIX_SPAWN_CLOEXEC_DEFAULT")
+            let r = await ProcessCLIRunner(cli: ls, requirement: try pinned(ls), home: "/Users/u").run(["/dev/fd"])
+            let entries = String(decoding: r.stdout, as: UTF8.self).split(separator: "\n").compactMap { Int32($0) }.sorted()
+            #expect(r.exitCode == 0, "\(r)")
+            #expect(entries.starts(with: [0, 1, 2]), "ls listed \(entries)")
+            #expect(!entries.contains(held), "the child inherited descriptor \(held): \(entries)")
+            #expect(entries.count <= 5, "the child has more than stdin, stdout, stderr and its own: \(entries)")
+        }
     }
 
     // A checked child whose resume is lost (it stays suspended, as one once
@@ -690,57 +611,51 @@ func pinned(_ url: URL) throws -> CLIRequirement {
     // CLI is started once more, checked again; when that one does not start
     // either, the run says so: never a wait without end. Nothing of it ran.
     @Test func aChildThatNeverStartsIsStopped() async throws {
-        let dir = try tempDir()
-        defer { try? FileManager.default.removeItem(at: dir) }
-        let touch = try signedCopy(of: "/usr/bin/touch", to: dir.appendingPathComponent("nazar"), identifier: "dev.nazar.cli")
-        let marker = dir.appendingPathComponent("ran")
-        let pids = LinesBox(), resumes = LinesBox()
-        let runner = ProcessCLIRunner(cli: touch, requirement: try pinned(touch), checkRunning: { pid, r in
-            pids.add(String(pid))
-            return CodeSignature.checkRunning(pid: pid, r)
-        }, resume: { child in resumes.add(String(child.pid)) }, limits: .init(start: 1, run: 60, drain: 1))
-        let input = CLIInput("unsent")
-        let started = Date()
-        let r = await runner.run([marker.path], input: input)
-        let took = Date().timeIntervalSince(started)
-        #expect(r.exitCode == ProcessCLIRunner.cannotRun && r.stderr.contains("did not start within 1 s, twice"), "\(r)")
-        #expect(input.isWiped)
-        #expect(took < 10, "the run waited \(took) s on a child that never started")
-        #expect(!FileManager.default.fileExists(atPath: marker.path), "the child ran")
-        #expect(pids.lines.count == 2, "started and checked \(pids.lines.count) times")
-        // One resume each: another SIGCONT would end any other holder's hold too.
-        #expect(resumes.lines == pids.lines, "resumed \(resumes.lines) of \(pids.lines)")
-        for pid in pids.lines.compactMap({ pid_t($0) }) {
-            #expect(Darwin.kill(pid, 0) == -1 && errno == ESRCH, "the child \(pid) is still there")
-        }
+        try await withSignedCLI(of: "/usr/bin/touch") { dir, touch in
+            let marker = dir.appendingPathComponent("ran")
+            let pids = LinesBox(), resumes = LinesBox()
+            let runner = ProcessCLIRunner(cli: touch, requirement: try pinned(touch), checkRunning: { pid, r in
+                pids.add(String(pid))
+                return CodeSignature.checkRunning(pid: pid, r)
+            }, resume: { child in resumes.add(String(child.pid)) }, limits: .init(start: 1, run: 60, drain: 1))
+            let input = CLIInput("unsent")
+            let started = Date()
+            let r = await runner.run([marker.path], input: input)
+            let took = Date().timeIntervalSince(started)
+            #expect(r.exitCode == ProcessCLIRunner.cannotRun && r.stderr.contains("did not start within 1 s, twice"), "\(r)")
+            #expect(input.isWiped)
+            #expect(took < 10, "the run waited \(took) s on a child that never started")
+            #expect(!FileManager.default.fileExists(atPath: marker.path), "the child ran")
+            #expect(pids.lines.count == 2, "started and checked \(pids.lines.count) times")
+            // One resume each: another SIGCONT would end any other holder's hold too.
+            #expect(resumes.lines == pids.lines, "resumed \(resumes.lines) of \(pids.lines)")
+            for pid in pids.lines.compactMap({ pid_t($0) }) {
+                #expect(Darwin.kill(pid, 0) == -1 && errno == ESRCH, "the child \(pid) is still there")
+            }
 
-        let got = LinesBox()
-        await withCheckedContinuation { (k: CheckedContinuation<Void, Never>) in
-            _ = runner.stream([marker.path], onLine: { got.add(String(decoding: $0, as: UTF8.self)) },
-                              onExit: { code in got.exit = code; k.resume() })
+            let got = await runner.collect([marker.path])
+            #expect(got.lines.isEmpty && got.exit == ProcessCLIRunner.cannotRun)
+            #expect(!FileManager.default.fileExists(atPath: marker.path), "the streamed child ran")
         }
-        #expect(got.lines.isEmpty && got.exit == ProcessCLIRunner.cannotRun)
-        #expect(!FileManager.default.fileExists(atPath: marker.path), "the streamed child ran")
     }
 
     // A child that never starts is replaced: the second, checked like the
     // first and resumed once like it, runs, and the run gets its output.
     // (The limit leaves the second time to start on a loaded machine.)
     @Test func aChildThatNeverStartsIsReplaced() async throws {
-        let dir = try tempDir()
-        defer { try? FileManager.default.removeItem(at: dir) }
-        let echo = try signedCopy(of: "/bin/echo", to: dir.appendingPathComponent("nazar"), identifier: "dev.nazar.cli")
-        let checked = LinesBox(), resumes = LinesBox()
-        let runner = ProcessCLIRunner(cli: echo, requirement: try pinned(echo), checkRunning: { pid, r in
-            checked.add(String(pid))
-            return CodeSignature.checkRunning(pid: pid, r)
-        }, resume: { child in
-            resumes.add(String(child.pid))
-            if checked.lines.first != String(child.pid) { child.resume() }
-        }, limits: .init(start: 5, run: 60, drain: 1))
-        let r = await runner.run(["hi"])
-        #expect(r.exitCode == 0 && r.stdout == Data("hi\n".utf8), "\(r)")
-        #expect(checked.lines.count == 2 && resumes.lines == checked.lines, "checked \(checked.lines), resumed \(resumes.lines)")
+        try await withSignedCLI(of: "/bin/echo") { _, echo in
+            let checked = LinesBox(), resumes = LinesBox()
+            let runner = ProcessCLIRunner(cli: echo, requirement: try pinned(echo), checkRunning: { pid, r in
+                checked.add(String(pid))
+                return CodeSignature.checkRunning(pid: pid, r)
+            }, resume: { child in
+                resumes.add(String(child.pid))
+                if checked.lines.first != String(child.pid) { child.resume() }
+            }, limits: .init(start: 5, run: 60, drain: 1))
+            let r = await runner.run(["hi"])
+            #expect(r.exitCode == 0 && r.stdout == Data("hi\n".utf8), "\(r)")
+            #expect(checked.lines.count == 2 && resumes.lines == checked.lines, "checked \(checked.lines), resumed \(resumes.lines)")
+        }
     }
 }
 

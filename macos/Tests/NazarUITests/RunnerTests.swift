@@ -8,12 +8,9 @@ import Testing
 // every app run makes is VerifiedRunnerTests'.
 @Suite struct RunnerTests {
     func script(_ body: String) throws -> (URL, URL) {
-        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("nzui-\(UUID().uuidString)")
-        let macos = dir.appendingPathComponent("nazar-agent.app/Contents/MacOS")
-        try FileManager.default.createDirectory(at: macos, withIntermediateDirectories: true)
-        let cli = macos.appendingPathComponent("nazar")
-        try Data(("#!/bin/sh\n" + body).utf8).write(to: cli)
-        chmod(cli.path, 0o755)
+        let dir = try tempDir()
+        let cli = dir.appendingPathComponent("nazar-agent.app/Contents/MacOS/nazar")
+        try writeScript("#!/bin/sh\n" + body, to: cli)
         return (dir, cli)
     }
 
@@ -78,26 +75,16 @@ import Testing
     @Test func streamDeliversLinesThenTheExitCode() async throws {
         let (dir, cli) = try script("printf 'one\\ntwo\\n'; printf 'three'; exit 3\n")
         defer { try? FileManager.default.removeItem(at: dir) }
-        let got = LinesBox()
-        await withCheckedContinuation { (k: CheckedContinuation<Void, Never>) in
-            _ = ProcessCLIRunner(cli: cli).stream(["x"], onLine: { got.add(String(decoding: $0, as: UTF8.self)) },
-                                                  onExit: { code in got.exit = code; k.resume() })
-        }
+        let got = await ProcessCLIRunner(cli: cli).collect(["x"])
         #expect(got.lines == ["one", "two"] && got.exit == 3) // an unterminated last line is not an object
     }
 
     @Test func stopEndsAStream() async throws {
         let (dir, cli) = try script("echo started; exec sleep 30\n")
         defer { try? FileManager.default.removeItem(at: dir) }
-        let got = LinesBox()
         let start = Date()
-        await withCheckedContinuation { (k: CheckedContinuation<Void, Never>) in
-            // Stopped as soon as it printed its first line.
-            got.stream = ProcessCLIRunner(cli: cli).stream(["x"], onLine: { l in
-                got.add(String(decoding: l, as: UTF8.self))
-                got.stream?.stop()
-            }, onExit: { code in got.exit = code; k.resume() })
-        }
+        // Stopped as soon as it printed its first line.
+        let got = await ProcessCLIRunner(cli: cli).collect(["x"], stopAfterFirstLine: true)
         #expect(got.lines == ["started"], "\(got.lines)")
         #expect(Date().timeIntervalSince(start) < 10)
     }
@@ -119,21 +106,13 @@ import Testing
     @Test func streamDropsAnOverlongLine() async throws {
         let (dir, cli) = try script("head -c \(ProcessCLIRunner.maxLine + 1000) /dev/zero | tr '\\0' a; echo; echo ok; exit 0\n")
         defer { try? FileManager.default.removeItem(at: dir) }
-        let got = LinesBox()
-        await withCheckedContinuation { (k: CheckedContinuation<Void, Never>) in
-            _ = ProcessCLIRunner(cli: cli).stream(["x"], onLine: { got.add(String(decoding: $0, as: UTF8.self)) },
-                                                  onExit: { code in got.exit = code; k.resume() })
-        }
+        let got = await ProcessCLIRunner(cli: cli).collect(["x"])
         #expect(got.lines == ["ok"] && got.exit == 0, "\(got.lines.map(\.count))")
     }
 
     /// A stream whose CLI can't be started reports an exit, never hangs.
     @Test func aMissingCLIStreamExits() async {
-        let got = LinesBox()
-        await withCheckedContinuation { (k: CheckedContinuation<Void, Never>) in
-            _ = ProcessCLIRunner(cli: URL(fileURLWithPath: "/nonexistent/nazar")).stream(["--json", "status", "--follow"],
-                onLine: { got.add(String(decoding: $0, as: UTF8.self)) }, onExit: { code in got.exit = code; k.resume() })
-        }
+        let got = await ProcessCLIRunner(cli: URL(fileURLWithPath: "/nonexistent/nazar")).collect(["--json", "status", "--follow"])
         #expect(got.lines.isEmpty && got.exit != 0)
     }
 
@@ -190,13 +169,4 @@ import Testing
         let r = await ProcessCLIRunner(cli: cli).run(["x"])
         #expect(String(decoding: r.stdout, as: UTF8.self) == "eof\n")
     }
-}
-
-final class LinesBox: @unchecked Sendable {
-    private let lock = NSLock()
-    private var _lines: [String] = []
-    var exit: Int32 = -1
-    var stream: CLIStream?
-    func add(_ s: String) { lock.withLock { _lines.append(s) } }
-    var lines: [String] { lock.withLock { _lines } }
 }

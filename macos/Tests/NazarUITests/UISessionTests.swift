@@ -229,11 +229,7 @@ import Testing
         let r = await runner.run([marker.path])
         #expect(r.exitCode == ProcessCLIRunner.refusedSignature && r.stderr.contains("not the nazar CLI this app trusts"), "\(r)")
         #expect(!FileManager.default.fileExists(atPath: marker.path), "the unverified program ran")
-        let got = LinesBox()
-        await withCheckedContinuation { (k: CheckedContinuation<Void, Never>) in
-            _ = runner.stream([marker.path], onLine: { got.add(String(decoding: $0, as: UTF8.self)) },
-                              onExit: { code in got.exit = code; k.resume() })
-        }
+        let got = await runner.collect([marker.path])
         #expect(got.lines.isEmpty && got.exit == ProcessCLIRunner.refusedSignature)
         #expect(!FileManager.default.fileExists(atPath: marker.path), "the unverified stream ran")
         let ok = await UISession.verifiedRunner(genuine, req).run(["--json", "status"])
