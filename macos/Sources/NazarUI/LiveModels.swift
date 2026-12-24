@@ -101,10 +101,13 @@ public final class ApprovalsModel: ObservableObject {
     /// when it is shown and after every change it makes.
     public func refreshStatus() async {
         let out = await client.call(.status)
-        if let s = out.first(Kind.status, as: Status.self) {
-            status = s
-            approvals = s.approvals
-        }
+        if let s = out.first(Kind.status, as: Status.self) { show(s) }
+    }
+
+    /// Takes over a status: the config state and the approvals it lists.
+    private func show(_ s: Status) {
+        status = s
+        approvals = s.approvals
     }
 
     /// What the window re-reads every few seconds while on screen: whether
@@ -120,10 +123,7 @@ public final class ApprovalsModel: ObservableObject {
     func apply(_ o: CLIObject) {
         switch o.kind {
         case Kind.status:
-            if let s = o.decode(Status.self) {
-                status = s
-                approvals = s.approvals
-            }
+            if let s = o.decode(Status.self) { show(s) }
         case Kind.approval:
             guard let a = o.decode(Approval.self) else { return }
             approvals.removeAll { $0.identity == a.identity }
