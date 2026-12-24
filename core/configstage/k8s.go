@@ -23,7 +23,7 @@ import (
 // block slot, as an absent one: removing the line loosens.
 func k8sContexts(d *Diff, old, nw *config.Config) {
 	for _, name := range union(old.K8sNames(), nw.K8sNames()) {
-		target := "k8s:" + name
+		target := config.K8sEntry(name).Target()
 		o, inOld := old.K8s[name]
 		n, inNew := nw.K8s[name]
 		os, ns := entrySlots(old, config.K8sEntry(name)), entrySlots(nw, config.K8sEntry(name))

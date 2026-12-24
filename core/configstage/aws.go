@@ -18,7 +18,7 @@ import (
 // is no client set to compare.
 func awsEntries(d *Diff, old, nw *config.Config) {
 	for _, name := range union(old.AWSNames(), nw.AWSNames()) {
-		target := "aws:" + name
+		target := config.AWSRef(name).Target()
 		o, inOld := old.AWS[name]
 		n, inNew := nw.AWS[name]
 		os, ns := entrySlots(old, config.AWSRef(name)), entrySlots(nw, config.AWSRef(name))

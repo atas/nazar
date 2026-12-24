@@ -201,15 +201,13 @@ func stagePins(pins PinStore, apps AppResolver, old, nw *config.Config, d *Diff)
 	for _, c := range cands {
 		d.Pins = append(d.Pins, c)
 		if w.hash {
-			d.Changes = append(d.Changes, fmt.Sprintf("%s: executable hash %s pinned from %s", appTarget(c.BundleID), q(c.Team), q(c.Path)))
-			d.Loosening = append(d.Loosening, Finding{Target: appTarget(c.BundleID), Why: fmt.Sprintf(
+			d.loosen(appTarget(c.BundleID), fmt.Sprintf("executable hash %s pinned from %s", q(c.Team), q(c.Path)), fmt.Sprintf(
 				"trusts the executable at %s (hash %s) as this app from now on; an update of the app changes the hash, and then `%s` pins the new one",
-				q(c.Path), q(c.Team), FixTrustApp(c.BundleID))})
+				q(c.Path), q(c.Team), FixTrustApp(c.BundleID)))
 			continue
 		}
-		d.Changes = append(d.Changes, fmt.Sprintf("%s: team %s pinned from %s", appTarget(c.BundleID), q(c.Team), q(c.Path)))
-		d.Loosening = append(d.Loosening, Finding{Target: appTarget(c.BundleID), Why: fmt.Sprintf(
-			"trusts team %s, the signer of the installed app at %s, as this app from now on", q(c.Team), q(c.Path))})
+		d.loosen(appTarget(c.BundleID), fmt.Sprintf("team %s pinned from %s", q(c.Team), q(c.Path)), fmt.Sprintf(
+			"trusts team %s, the signer of the installed app at %s, as this app from now on", q(c.Team), q(c.Path)))
 	}
 }
 

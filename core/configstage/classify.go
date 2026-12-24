@@ -45,10 +45,15 @@ func (d Diff) PromptLines() []string {
 // change adds one line of what changed for target.
 func (d *Diff) change(target, text string) { d.Changes = append(d.Changes, target+": "+text) }
 
+// finding adds one reason target loosens.
+func (d *Diff) finding(target, why string) {
+	d.Loosening = append(d.Loosening, Finding{Target: target, Why: why})
+}
+
 // loosen adds a change of target that loosens, and why.
 func (d *Diff) loosen(target, change, why string) {
 	d.change(target, change)
-	d.Loosening = append(d.Loosening, Finding{Target: target, Why: why})
+	d.finding(target, why)
 }
 
 // lifetime compares how long what an entry mints lives (field, a k8s
@@ -144,15 +149,15 @@ func helpers(d *Diff, target string, old, nw *config.GitHelper, listed, open boo
 	if listed {
 		switch {
 		case nw == nil:
-			d.Changes = append(d.Changes, fmt.Sprintf("%s: helper.git for %s removed", target, old))
+			d.change(target, fmt.Sprintf("helper.git for %s removed", old))
 		case old == nil:
-			d.Changes = append(d.Changes, fmt.Sprintf("%s: helper.git for %s added", target, nw))
+			d.change(target, fmt.Sprintf("helper.git for %s added", nw))
 		default:
-			d.Changes = append(d.Changes, fmt.Sprintf("%s: helper.git %s (user %q) → %s (user %q)", target, old, old.Username, nw, nw.Username))
+			d.change(target, fmt.Sprintf("helper.git %s (user %q) → %s (user %q)", old, old.Username, nw, nw.Username))
 		}
 	}
 	if nw != nil && open {
-		d.Loosening = append(d.Loosening, Finding{Target: target, Why: "can now answer git for " + nw.String()})
+		d.finding(target, "can now answer git for "+nw.String())
 	}
 }
 
@@ -171,15 +176,13 @@ func envAllow(c *config.Config, name string) []string {
 // tightens.
 func envAllows(d *Diff, target string, old, nw []string) {
 	for _, n := range nw {
-		if slices.Contains(old, n) {
-			continue
+		if !slices.Contains(old, n) {
+			d.loosen(target, "envAllow adds "+n, "the receiver gets "+n+" from the caller")
 		}
-		d.Changes = append(d.Changes, fmt.Sprintf("%s: envAllow adds %s", target, n))
-		d.Loosening = append(d.Loosening, Finding{Target: target, Why: "the receiver gets " + n + " from the caller"})
 	}
 	for _, n := range old {
 		if !slices.Contains(nw, n) {
-			d.Changes = append(d.Changes, fmt.Sprintf("%s: envAllow drops %s", target, n))
+			d.change(target, "envAllow drops "+n)
 		}
 	}
 }
@@ -215,10 +218,10 @@ func deliveries(d *Diff, target string, old, nw []config.Delivery, listed, open 
 			continue
 		}
 		if listed {
-			d.Changes = append(d.Changes, fmt.Sprintf("%s: deliver adds %s", target, m))
+			d.change(target, fmt.Sprintf("deliver adds %s", m))
 		}
 		if open {
-			d.Loosening = append(d.Loosening, Finding{Target: target, Why: fmt.Sprintf("can now be delivered by %s", m)})
+			d.finding(target, fmt.Sprintf("can now be delivered by %s", m))
 		}
 	}
 	if !listed {
@@ -226,7 +229,7 @@ func deliveries(d *Diff, target string, old, nw []config.Delivery, listed, open 
 	}
 	for _, m := range old {
 		if !slices.Contains(nw, m) {
-			d.Changes = append(d.Changes, fmt.Sprintf("%s: deliver drops %s", target, m))
+			d.change(target, fmt.Sprintf("deliver drops %s", m))
 		}
 	}
 }
@@ -310,7 +313,7 @@ func expireLE(n, o time.Duration) bool {
 func Classify(old, nw *config.Config) Diff {
 	var d Diff
 	for _, key := range append(union(old.KeyNames(), nw.KeyNames()), unconfigured) {
-		target := "ssh:" + key
+		target := config.KeyEntry(key).Target()
 		var os, ns []slot
 		inOld, inNew := true, true
 		if key == unconfigured {
@@ -324,7 +327,7 @@ func Classify(old, nw *config.Config) Diff {
 		compare(&d, target, "key", inOld, inNew, os, ns)
 	}
 	for _, name := range union(old.SecretNames(), nw.SecretNames()) {
-		target := "secret:" + name
+		target := config.SecretEntry(name).Target()
 		_, inOld := old.Secrets[name]
 		_, inNew := nw.Secrets[name]
 		os, ns := entrySlots(old, config.SecretEntry(name)), entrySlots(nw, config.SecretEntry(name))
@@ -361,18 +364,17 @@ func unvetted(d *Diff, old, nw *config.Config) {
 		was[sec] = true
 	}
 	for _, sec := range nw.Unimplemented {
+		text := "section added, not checked by this version"
 		if was[sec] {
-			d.Changes = append(d.Changes, sec+": section present, not checked by this version (it may have changed)")
-		} else {
-			d.Changes = append(d.Changes, sec+": section added, not checked by this version")
+			text = "section present, not checked by this version (it may have changed)"
 		}
-		d.Loosening = append(d.Loosening, Finding{Target: sec, Why: fmt.Sprintf(
-			"this version cannot check the %s section, so every change to a file that carries it needs approval", sec)})
+		d.loosen(sec, text, fmt.Sprintf(
+			"this version cannot check the %s section, so every change to a file that carries it needs approval", sec))
 		delete(was, sec)
 	}
 	for _, sec := range old.Unimplemented {
 		if was[sec] {
-			d.Changes = append(d.Changes, sec+": section removed")
+			d.change(sec, "section removed")
 		}
 	}
 }
@@ -510,26 +512,25 @@ func describe(target, noun string, inOld, inNew bool, os, ns []slot) []string {
 
 func settings(d *Diff, old, nw *config.Config) {
 	if old.SSHAgent.Socket != nw.SSHAgent.Socket {
-		d.Changes = append(d.Changes, fmt.Sprintf("ssh_agent.socket: %s → %s", old.SSHAgent.Socket, nw.SSHAgent.Socket))
-		d.Loosening = append(d.Loosening, Finding{Target: "ssh_agent.socket", Why: "the agent socket moves"})
+		d.loosen("ssh_agent.socket", fmt.Sprintf("%s → %s", old.SSHAgent.Socket, nw.SSHAgent.Socket), "the agent socket moves")
 	}
 	if old.Audit.Args != nw.Audit.Args {
-		d.Changes = append(d.Changes, fmt.Sprintf("audit.args: %s → %s", old.Audit.Args, nw.Audit.Args))
+		d.change("audit.args", fmt.Sprintf("%s → %s", old.Audit.Args, nw.Audit.Args))
 		if nw.Audit.Args == config.ArgsNone {
 			// "none" logs less; it is asked for so a caller can't quietly
 			// reduce what the audit log shows about it.
-			d.Loosening = append(d.Loosening, Finding{Target: "audit.args", Why: "less is logged about each request"})
+			d.finding("audit.args", "less is logged about each request")
 		}
 	}
 	if !slices.Equal(old.Defaults.TrustedPath, nw.Defaults.TrustedPath) {
 		// Where nazar run resolves a receiver and the receiver's PATH:
 		// adding, removing or reordering a directory can each make a name
 		// resolve to another file (secrets design 4).
-		d.Changes = append(d.Changes, fmt.Sprintf("defaults.trustedPath: %s → %s", pathList(old.Defaults.TrustedPath), pathList(nw.Defaults.TrustedPath)))
-		d.Loosening = append(d.Loosening, Finding{Target: "defaults.trustedPath", Why: "nazar run receivers are found in, and given as PATH, other directories"})
+		d.loosen("defaults.trustedPath", fmt.Sprintf("%s → %s", pathList(old.Defaults.TrustedPath), pathList(nw.Defaults.TrustedPath)),
+			"nazar run receivers are found in, and given as PATH, other directories")
 	}
 	if old.Defaults.Timeout != nw.Defaults.Timeout {
-		d.Changes = append(d.Changes, fmt.Sprintf("defaults.timeout: %s → %s", old.Defaults.Timeout, nw.Defaults.Timeout))
+		d.change("defaults.timeout", fmt.Sprintf("%s → %s", old.Defaults.Timeout, nw.Defaults.Timeout))
 	}
 }
 
