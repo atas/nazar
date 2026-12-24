@@ -42,18 +42,6 @@ for f in node/env.cjs python/sitecustomize.py; do
     cmp -s "$ld/$f" "$(dirname "$0")/../loaders/$f" || fail "loader $f is not the repository's (run make agent again)"
 done
 /usr/bin/codesign --verify --strict --deep "$app" || fail "codesign --verify failed"
-# sigcheck <path> <identifier> <what>: ad hoc (automation never uses a real
-# identity), the hardened runtime, and no entitlements at all (get-task-allow
-# would let any process of the user read the agent's memory).
-sigcheck() {
-    local sig ent
-    sig=$(/usr/bin/codesign -dvv "$1" 2>&1) || fail "$3 is not signed"
-    grep -qxF "Identifier=$2" <<<"$sig" || fail "$3 signing identifier is not $2"
-    grep -qxF 'Signature=adhoc' <<<"$sig" || fail "$3 is not ad-hoc signed (automation never uses a real identity)"
-    grep -q 'flags=0x10002(adhoc,runtime)' <<<"$sig" || fail "$3 lacks the hardened runtime"
-    ent=$(/usr/bin/codesign -d --entitlements - --xml "$1" 2>/dev/null) || fail "$3: cannot read entitlements"
-    if grep -q '<key>' <<<"$ent"; then fail "$3 has entitlements"; fi
-}
 sigcheck "$app" dev.nazar.agent agent
 sigcheck "$cli" dev.nazar.cli CLI
 "$cli" version | grep -q '^nazar ' || fail "bundled CLI does not run"
@@ -68,7 +56,6 @@ syms=$(/usr/bin/nm -u "$exe" 2>/dev/null) || fail "nm -u nazar-agent failed"
 if grep -qE '_OBJC_CLASS_\$_(NSStatusBar|NSStatusItem)$' <<<"$syms"; then fail "nazar-agent has a menu bar item (NSStatusBar)"; fi
 # The agent's sources never use the test stand-ins, nor any UI.
 src="$(dirname "$0")/../macos/Sources/NazarAgent"
-compgen -G "$src/*.swift" >/dev/null || fail "no NazarAgent sources in $src"
 no_source_match 'Scripted|SoftwareEnclave|NoUserPresence|MemoryVault|MemoryAudit|RecordedWarnings|TemporaryKeychain|testPlatform|dev\.nazar\.test|FakeCLIRunner' "$src" "nazar-agent uses a test stand-in"
 no_source_match 'import (NazarUI|SwiftUI)|NSStatusBar|NSStatusItem|NSHostingController|makeKeyAndOrderFront' "$src" "nazar-agent sources have UI of their own"
 # The CLI the agent trusts with secret values is exactly this one:

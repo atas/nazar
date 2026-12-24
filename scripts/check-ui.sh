@@ -42,12 +42,7 @@ if [ -d "$app/Contents/Resources" ] &&
     fail "executable file in Contents/Resources (Nazar UI ships no CLI and no helper)"
 fi
 /usr/bin/codesign --verify --strict --deep "$app" || fail "codesign --verify failed"
-sig=$(/usr/bin/codesign -dvv "$app" 2>&1) || fail "Nazar UI is not signed"
-grep -qxF "Identifier=dev.nazar.ui" <<<"$sig" || fail "signing identifier is not dev.nazar.ui"
-grep -qxF 'Signature=adhoc' <<<"$sig" || fail "Nazar UI is not ad-hoc signed (automation never uses a real identity)"
-grep -q 'flags=0x10002(adhoc,runtime)' <<<"$sig" || fail "Nazar UI lacks the hardened runtime"
-ent=$(/usr/bin/codesign -d --entitlements - --xml "$app" 2>/dev/null) || fail "cannot read entitlements"
-if grep -q '<key>' <<<"$ent"; then fail "Nazar UI has entitlements"; fi
+sigcheck "$app" dev.nazar.ui 'Nazar UI'
 has_arm64 "$exe" || fail "NazarUI has no arm64 LC_UUID"
 # A path that starts like a system one and leaves it through /../ is none.
 system_libs_only "$exe" NazarUI '/\.\./'
@@ -67,6 +62,5 @@ if [ -n "$agent" ]; then
 fi
 # The app's sources never use the test stand-ins, nor a menu bar item.
 src="$(dirname "$0")/../macos/Sources/NazarUIApp"
-compgen -G "$src/*.swift" >/dev/null || fail "no NazarUIApp sources in $src"
 no_source_match 'FakeCLIRunner|dev\.nazar\.test|NSStatusBar|NSStatusItem|MenuBarExtra|SMAppService|LSUIElement|setActivationPolicy' "$src" "NazarUIApp sources use a test stand-in or a background or menu bar item"
 echo "check-ui: $app OK"

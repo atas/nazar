@@ -249,7 +249,7 @@ expect_fail "a pin edited after signing is refused" "$R" "$B" "codesign --verify
 
 unsigned_bundle "$B"
 sign_adhoc "$B" --options runtime --identifier dev.nazar.agent
-expect_fail "signing identifier dev.nazar.agent is refused" "$R" "$B" "signing identifier is not dev.nazar.ui"
+expect_fail "signing identifier dev.nazar.agent is refused" "$R" "$B" "Nazar UI signing identifier is not dev.nazar.ui"
 
 unsigned_bundle "$B"
 sign_adhoc "$B" --identifier dev.nazar.ui
