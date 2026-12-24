@@ -22,6 +22,7 @@ import (
 
 	"github.com/atas/nazar/core/display"
 	"github.com/atas/nazar/core/k8s"
+	"github.com/atas/nazar/core/yamlnode"
 )
 
 // maxFile bounds a kubeconfig (and a file it names) nazar reads.
@@ -203,28 +204,15 @@ func items(f *File, list string) []*yaml.Node {
 	if f.doc == nil {
 		return nil
 	}
-	n := get(f.doc, list)
+	n := yamlnode.Value(f.doc, list)
 	if n == nil || n.Kind != yaml.SequenceNode {
 		return nil
 	}
 	return n.Content
 }
 
-// get is the value of key in mapping m, or nil.
-func get(m *yaml.Node, key string) *yaml.Node {
-	if m == nil || m.Kind != yaml.MappingNode {
-		return nil
-	}
-	for i := 0; i+1 < len(m.Content); i += 2 {
-		if m.Content[i].Value == key {
-			return m.Content[i+1]
-		}
-	}
-	return nil
-}
-
 func scalar(m *yaml.Node, key string) string {
-	n := get(m, key)
+	n := yamlnode.Value(m, key)
 	if n == nil || n.Kind != yaml.ScalarNode {
 		return ""
 	}
@@ -232,14 +220,14 @@ func scalar(m *yaml.Node, key string) string {
 }
 
 func mapping(m *yaml.Node, key string) *yaml.Node {
-	n := get(m, key)
+	n := yamlnode.Value(m, key)
 	if n == nil || n.Kind != yaml.MappingNode {
 		return nil
 	}
 	return n
 }
 
-func has(m *yaml.Node, key string) bool { return get(m, key) != nil }
+func has(m *yaml.Node, key string) bool { return yamlnode.Value(m, key) != nil }
 
 // keysAre reports whether mapping m has exactly the keys in want (each
 // once), with optional ones allowed.
@@ -270,7 +258,7 @@ func keysAre(m *yaml.Node, want []string, optional ...string) bool {
 // runsNazar reports whether an exec mapping runs `… k8s credential
 // <context>`, whatever its command.
 func runsNazar(ex *yaml.Node, context string) bool {
-	args := get(ex, "args")
+	args := yamlnode.Value(ex, "args")
 	if args == nil || args.Kind != yaml.SequenceNode || len(args.Content) != 3 {
 		return false
 	}

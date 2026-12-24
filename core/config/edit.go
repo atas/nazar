@@ -5,6 +5,8 @@ import (
 	"fmt"
 
 	yaml "go.yaml.in/yaml/v3"
+
+	"github.com/atas/nazar/core/yamlnode"
 )
 
 // AddSSHKey returns src with a new ssh_agent.keys entry `name: {scope, gate}`
@@ -143,16 +145,6 @@ func blockStyle(n *yaml.Node) {
 
 func scalar(v string) *yaml.Node { return &yaml.Node{Kind: yaml.ScalarNode, Value: v} }
 
-// lookup returns the value node for key in mapping m, or nil.
-func lookup(m *yaml.Node, key string) *yaml.Node {
-	for i := 0; i+1 < len(m.Content); i += 2 {
-		if m.Content[i].Kind == yaml.ScalarNode && m.Content[i].Value == key {
-			return m.Content[i+1]
-		}
-	}
-	return nil
-}
-
 // child returns the mapping under the last path element of path in m,
 // creating it when it is absent or null. An existing value of any other
 // shape is an error: the edit must not replace what the user wrote.
@@ -161,12 +153,12 @@ func child(m *yaml.Node, path string) (*yaml.Node, error) {
 	if i := bytes.LastIndexByte([]byte(path), '.'); i >= 0 {
 		key = path[i+1:]
 	}
-	if v := lookup(m, key); v != nil {
+	if v := yamlnode.Value(m, key); v != nil {
 		switch {
 		case v.Kind == yaml.MappingNode:
 			return v, nil
-		case v.Kind == yaml.ScalarNode && v.Tag == "!!null":
-			v.Kind, v.Tag, v.Value, v.Style = yaml.MappingNode, "", "", 0
+		case yamlnode.IsNull(v):
+			yamlnode.Become(v, yaml.MappingNode)
 			return v, nil
 		}
 		return nil, fmt.Errorf("config: %s is not a mapping", path)

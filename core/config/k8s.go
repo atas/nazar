@@ -13,6 +13,7 @@ import (
 	yaml "go.yaml.in/yaml/v3"
 
 	"github.com/atas/nazar/core/k8s/cluster"
+	"github.com/atas/nazar/core/yamlnode"
 )
 
 // The k8s section (k8s design 3, as built in Milestone 12): contexts whose
@@ -126,7 +127,7 @@ func (p *parser) k8s(n *yaml.Node, c *Config) {
 
 // k8sContext parses one context.
 func (p *parser) k8sContext(name string, n *yaml.Node, path string, c *Config) *K8sContext {
-	if n.Kind == yaml.ScalarNode && n.Tag == "!!null" {
+	if yamlnode.IsNull(n) {
 		p.errorf(n, join(path, "credential"), "credential is required (credential: ca-cert)")
 		return nil
 	}

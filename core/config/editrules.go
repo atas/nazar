@@ -10,6 +10,8 @@ import (
 	"unicode/utf8"
 
 	yaml "go.yaml.in/yaml/v3"
+
+	"github.com/atas/nazar/core/yamlnode"
 )
 
 // The edits `nazar ssh-key rule ...` and `nazar ssh-key set` make to
@@ -203,7 +205,7 @@ func (e Entry) section(root *yaml.Node, create bool) (*yaml.Node, error) {
 			if m, err = child(m, path); err != nil {
 				return nil, err
 			}
-		} else if m = lookup(m, key); m == nil || m.Kind != yaml.MappingNode {
+		} else if m = yamlnode.Value(m, key); m == nil || m.Kind != yaml.MappingNode {
 			return nil, nil
 		}
 	}
@@ -402,7 +404,7 @@ func RemoveRule(src []byte, e Entry, index int) ([]byte, error) {
 		if _, err := ruleAt(k, e, index); err != nil {
 			return err
 		}
-		rules := lookup(k, "rules")
+		rules := yamlnode.Value(k, "rules")
 		rules.Content = append(rules.Content[:index-1], rules.Content[index:]...)
 		if len(rules.Content) == 0 {
 			deleteField(k, "rules")
@@ -422,7 +424,7 @@ func SetKeyPolicy(src []byte, key string, p PolicyPatch) ([]byte, error) {
 		return nil, errors.New("config: a key's own gate applies to every caller, so it can't be none; add a rule with an apps: matcher")
 	}
 	return editEntry(src, KeyEntry(key), true, func(k *yaml.Node) error {
-		if p.Gate == nil && lookup(k, "gate") == nil {
+		if p.Gate == nil && yamlnode.Value(k, "gate") == nil {
 			return fmt.Errorf("config: ssh_agent.keys.%s has no gate of its own; give --gate too", key)
 		}
 		return patchPolicy(k, p.Scope, p.Gate, p.Expire)
@@ -449,11 +451,11 @@ func patchPolicy(m *yaml.Node, scope *Scope, gate *Gate, expire *time.Duration) 
 	}
 	// scope and expire do nothing with block and none, expire nothing with
 	// scope use: Parse refuses them there, so they are never left there.
-	if g := lookup(m, "gate"); g != nil && g.Kind == yaml.ScalarNode && !Gate(g.Value).Prompts() {
+	if g := yamlnode.Value(m, "gate"); g != nil && g.Kind == yaml.ScalarNode && !Gate(g.Value).Prompts() {
 		deleteField(m, "scope")
 		deleteField(m, "expire")
 	}
-	if s := lookup(m, "scope"); s == nil || s.Kind == yaml.ScalarNode && Scope(s.Value) == ScopeUse {
+	if s := yamlnode.Value(m, "scope"); s == nil || s.Kind == yaml.ScalarNode && Scope(s.Value) == ScopeUse {
 		deleteField(m, "expire")
 	}
 	return nil
@@ -482,7 +484,7 @@ func editEntry(src []byte, e Entry, create bool, fn func(k *yaml.Node) error) ([
 	// child's dotted paths can't name it).
 	var k *yaml.Node
 	if section != nil {
-		k = lookup(section, e.Name)
+		k = yamlnode.Value(section, e.Name)
 	}
 	switch {
 	case k == nil && create:
@@ -495,8 +497,8 @@ func editEntry(src []byte, e Entry, create bool, fn func(k *yaml.Node) error) ([
 		section.Content = append(section.Content, scalar(e.Name), k)
 	case k == nil:
 		return nil, fmt.Errorf("config: there is no %s", e)
-	case k.Kind == yaml.ScalarNode && k.Tag == "!!null":
-		k.Kind, k.Tag, k.Value, k.Style = yaml.MappingNode, "", "", 0
+	case yamlnode.IsNull(k):
+		yamlnode.Become(k, yaml.MappingNode)
 	case k.Kind != yaml.MappingNode:
 		return nil, fmt.Errorf("config: %s is not a mapping", e)
 	}
@@ -530,13 +532,13 @@ func decodeOne(src []byte) (*yaml.Node, error) {
 // rulesOf returns the key's rules sequence, creating it when it is missing
 // or null.
 func rulesOf(k *yaml.Node) (*yaml.Node, error) {
-	rules := lookup(k, "rules")
+	rules := yamlnode.Value(k, "rules")
 	switch {
 	case rules == nil:
 		rules = &yaml.Node{Kind: yaml.SequenceNode}
 		setField(k, "rules", rules)
-	case rules.Kind == yaml.ScalarNode && rules.Tag == "!!null":
-		rules.Kind, rules.Tag, rules.Value, rules.Style = yaml.SequenceNode, "", "", 0
+	case yamlnode.IsNull(rules):
+		yamlnode.Become(rules, yaml.SequenceNode)
 	case rules.Kind != yaml.SequenceNode:
 		return nil, errors.New("config: rules is not a list")
 	}
@@ -545,7 +547,7 @@ func rulesOf(k *yaml.Node) (*yaml.Node, error) {
 
 // ruleAt returns rule index (1-based) of e's mapping k, which must be a mapping.
 func ruleAt(k *yaml.Node, e Entry, index int) (*yaml.Node, error) {
-	rules := lookup(k, "rules")
+	rules := yamlnode.Value(k, "rules")
 	if rules == nil || rules.Kind != yaml.SequenceNode || index < 1 || index > len(rules.Content) {
 		n := 0
 		if rules != nil && rules.Kind == yaml.SequenceNode {
@@ -563,23 +565,18 @@ func ruleAt(k *yaml.Node, e Entry, index int) (*yaml.Node, error) {
 // setField sets key to v in mapping m, replacing the value in place (its
 // comments kept) or appending the pair.
 func setField(m *yaml.Node, key string, v *yaml.Node) {
-	for i := 0; i+1 < len(m.Content); i += 2 {
-		if m.Content[i].Kind == yaml.ScalarNode && m.Content[i].Value == key {
-			v.LineComment = m.Content[i+1].LineComment
-			m.Content[i+1] = v
-			return
-		}
+	if i := yamlnode.Index(m, key); i >= 0 {
+		v.LineComment = m.Content[i+1].LineComment
+		m.Content[i+1] = v
+		return
 	}
 	m.Content = append(m.Content, scalar(key), v)
 }
 
 // deleteField removes key from mapping m.
 func deleteField(m *yaml.Node, key string) {
-	for i := 0; i+1 < len(m.Content); i += 2 {
-		if m.Content[i].Kind == yaml.ScalarNode && m.Content[i].Value == key {
-			m.Content = append(m.Content[:i], m.Content[i+2:]...)
-			return
-		}
+	if i := yamlnode.Index(m, key); i >= 0 {
+		m.Content = append(m.Content[:i], m.Content[i+2:]...)
 	}
 }
 

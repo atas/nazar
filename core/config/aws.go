@@ -9,6 +9,8 @@ import (
 	"time"
 
 	yaml "go.yaml.in/yaml/v3"
+
+	"github.com/atas/nazar/core/yamlnode"
 )
 
 // The aws section (aws design 7): an entry per IAM Roles Anywhere role,
@@ -110,7 +112,7 @@ func (p *parser) aws(n *yaml.Node, c *Config) {
 
 // awsEntry parses one entry.
 func (p *parser) awsEntry(name string, n *yaml.Node, path string, c *Config) *AWSEntry {
-	if n.Kind == yaml.ScalarNode && n.Tag == "!!null" {
+	if yamlnode.IsNull(n) {
 		p.errorf(n, join(path, "identity"), "identity is required; nazar aws ca create %s writes it", name)
 		return nil
 	}

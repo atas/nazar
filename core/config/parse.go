@@ -15,6 +15,7 @@ import (
 	"github.com/atas/nazar/core/layout"
 	"github.com/atas/nazar/core/platform"
 	"github.com/atas/nazar/core/secrets/envpolicy"
+	"github.com/atas/nazar/core/yamlnode"
 	yaml "go.yaml.in/yaml/v3"
 )
 
@@ -819,7 +820,7 @@ var kinds = [...]struct {
 // key parses one ssh_agent.keys entry. A bare "name:" is a key with no
 // rules and no own policy, so defaults.fallback applies to every caller.
 func (p *parser) key(name string, n *yaml.Node, path string, c *Config) *Key {
-	if n.Kind == yaml.ScalarNode && n.Tag == "!!null" {
+	if yamlnode.IsNull(n) {
 		return &Key{Name: name}
 	}
 	f := p.mapping(n, path, "rules", "scope", "gate", "expire")
@@ -968,7 +969,7 @@ var laterFields = []string{"file"}
 // names an app, which then covers any child of it; rule() refuses any and unknown.
 func (p *parser) secret(name string, n *yaml.Node, path string, c *Config) *Secret {
 	s := &Secret{Name: name, Deliver: DefaultDeliver()}
-	if n.Kind == yaml.ScalarNode && n.Tag == "!!null" {
+	if yamlnode.IsNull(n) {
 		return s
 	}
 	f := p.mapping(n, path, append([]string{"deliver", "rules", "scope", "gate", "expire", "helper", "envAllow"}, laterFields...)...)

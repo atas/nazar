@@ -18,6 +18,7 @@ import (
 	"github.com/atas/nazar/core/display"
 	"github.com/atas/nazar/core/k8s"
 	"github.com/atas/nazar/core/k8s/cluster"
+	"github.com/atas/nazar/core/yamlnode"
 )
 
 // Entries are the three kubeconfig entries nazar adds for a context
@@ -359,7 +360,7 @@ func removeSplice(lines [][]byte, list string, v, it *yaml.Node) (splice, error)
 // key and value are key and v.
 func addSplice(lines [][]byte, list string, key, v *yaml.Node, add []string) (splice, error) {
 	switch {
-	case isNull(v) || (v.Kind == yaml.SequenceNode && v.Style&yaml.FlowStyle != 0 && len(v.Content) == 0):
+	case yamlnode.IsNull(v) || (v.Kind == yaml.SequenceNode && v.Style&yaml.FlowStyle != 0 && len(v.Content) == 0):
 		// `clusters: null`, `clusters:` or `clusters: []` on the key's own line.
 		if key.Column != 1 || v.Line != key.Line {
 			return splice{}, fmt.Errorf("its %s: list is laid out in a way nazar can't edit", list)
@@ -457,16 +458,13 @@ func withoutItem(old []any, name string) ([]any, bool) {
 	return keep, len(keep) == len(old)-1
 }
 
+// keyOf is the key and value nodes of key in the top mapping, or nil.
 func keyOf(top *yaml.Node, key string) (*yaml.Node, *yaml.Node) {
-	for i := 0; i+1 < len(top.Content); i += 2 {
-		if top.Content[i].Value == key {
-			return top.Content[i], top.Content[i+1]
-		}
+	if i := yamlnode.Index(top, key); i >= 0 {
+		return top.Content[i], top.Content[i+1]
 	}
 	return nil, nil
 }
-
-func isNull(n *yaml.Node) bool { return n.Kind == yaml.ScalarNode && n.Tag == "!!null" }
 
 // splitLines splits b after each newline; the last line may have none.
 func splitLines(b []byte) [][]byte {
