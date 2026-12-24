@@ -17,10 +17,11 @@ var events = struct {
 	execs map[uint64]*execWatch
 }{exits: map[uint64]func(){}, locks: map[uint64]func(){}, execs: map[uint64]*execWatch{}}
 
-func addExec(w *execWatch) uint64 {
+// add registers v in m, one of the registry's maps, under a new token.
+func add[V any](m map[uint64]V, v V) uint64 {
 	t := events.next.Add(1)
 	events.mu.Lock()
-	events.execs[t] = w
+	m[t] = v
 	events.mu.Unlock()
 	return t
 }
@@ -29,22 +30,6 @@ func dropExec(t uint64) {
 	events.mu.Lock()
 	delete(events.execs, t)
 	events.mu.Unlock()
-}
-
-func addExit(fn func()) uint64 {
-	t := events.next.Add(1)
-	events.mu.Lock()
-	events.exits[t] = fn
-	events.mu.Unlock()
-	return t
-}
-
-func addLock(fn func()) uint64 {
-	t := events.next.Add(1)
-	events.mu.Lock()
-	events.locks[t] = fn
-	events.mu.Unlock()
-	return t
 }
 
 // ProcessExited runs the exit callback registered under token, at most

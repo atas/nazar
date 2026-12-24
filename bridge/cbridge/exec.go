@@ -41,7 +41,7 @@ func (e execSeam) OnProcessExec(ref platform.ProcessRef, fn func(platform.Proces
 		return nil, platform.ErrNoProcess
 	}
 	w := newExecWatch(ref, fn)
-	t := addExec(w)
+	t := add(events.execs, w)
 	if err := statusErr("watch exec", C.nz_watch_exec(e.b.cb, C.int64_t(ref.PID), C.uint64_t(ref.Generation), C.uint64_t(t))); err != nil {
 		dropExec(t)
 		return nil, err

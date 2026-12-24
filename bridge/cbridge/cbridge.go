@@ -440,12 +440,12 @@ func (b *Bridge) InstalledApp(bundleID string) (platform.AppBundle, error) {
 // ---- events -----------------------------------------------------------------
 
 func (b *Bridge) OnProcessExit(ref platform.ProcessRef, fn func()) {
-	t := addExit(fn)
+	t := add(events.exits, fn)
 	C.nz_watch_exit(b.cb, C.int64_t(ref.PID), C.uint64_t(ref.Generation), C.uint64_t(t))
 }
 
 func (b *Bridge) OnScreenLock(fn func()) {
-	C.nz_watch_screen_lock(b.cb, C.uint64_t(addLock(fn)))
+	C.nz_watch_screen_lock(b.cb, C.uint64_t(add(events.locks, fn)))
 }
 
 func (b *Bridge) ShowWarning(w platform.Warning) {
