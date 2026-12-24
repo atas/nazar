@@ -419,17 +419,9 @@ func (p *parser) defaults(n *yaml.Node, c *Config) {
 // absolute directories (~ expanded), each once, none holding ":", which
 // would split it in two as the receiver's PATH.
 func (p *parser) trustedPath(n *yaml.Node, path string) ([]string, bool) {
-	if n.Kind != yaml.SequenceNode || len(n.Content) == 0 {
-		p.errorf(n, path, "must be a non-empty list of directories")
-		return nil, false
-	}
 	before := len(p.probs)
 	var out []string
-	for _, it := range n.Content {
-		raw, ok := p.text(it, path)
-		if !ok {
-			continue
-		}
+	p.list(n, path, "must be a non-empty list of directories", func(it *yaml.Node, raw string) {
 		d := p.expand(raw)
 		switch {
 		case !layout.CleanAbs(d) || strings.ContainsAny(d, "\x00\n"):
@@ -441,8 +433,32 @@ func (p *parser) trustedPath(n *yaml.Node, path string) ([]string, bool) {
 		default:
 			out = append(out, d)
 		}
-	}
+	})
 	return out, !p.errorsSince(before)
+}
+
+// list reads n, a non-empty list of scalars at path (emptyMsg says of
+// what), and calls each for every item that is one, with its text.
+func (p *parser) list(n *yaml.Node, path, emptyMsg string, each func(item *yaml.Node, s string)) {
+	if n.Kind != yaml.SequenceNode || len(n.Content) == 0 {
+		p.errorf(n, path, "%s", emptyMsg)
+		return
+	}
+	for _, it := range n.Content {
+		if s, ok := p.text(it, path); ok {
+			each(it, s)
+		}
+	}
+}
+
+// refuseLater refuses the fields of f, a mapping at path, that a later
+// version reads: format says so of each, by its name.
+func (p *parser) refuseLater(f map[string]*yaml.Node, path, format string, names ...string) {
+	for _, k := range names {
+		if f[k] != nil {
+			p.errorf(f[k], join(path, k), format, k)
+		}
+	}
 }
 
 func (p *parser) audit(n *yaml.Node, c *Config) {
@@ -909,11 +925,7 @@ func (p *parser) helper(n *yaml.Node, path string) *Helper {
 	if f == nil {
 		return nil
 	}
-	for _, k := range []string{"docker", "aws"} {
-		if f[k] != nil {
-			p.errorf(f[k], join(path, k), "helper.%s is not in this version (helper.git is)", k)
-		}
-	}
+	p.refuseLater(f, path, "helper.%s is not in this version (helper.git is)", "docker", "aws")
 	gn := f["git"]
 	if gn == nil {
 		if f["docker"] == nil && f["aws"] == nil {
@@ -977,11 +989,7 @@ func (p *parser) secret(name string, n *yaml.Node, path string, c *Config) *Secr
 		return nil
 	}
 	before := len(p.probs)
-	for _, field := range laterFields {
-		if f[field] != nil {
-			p.errorf(f[field], join(path, field), "the %s: field is not in this version", field)
-		}
-	}
+	p.refuseLater(f, path, "the %s: field is not in this version", laterFields...)
 	if dn := f["deliver"]; dn != nil {
 		s.Deliver = p.deliver(dn, join(path, "deliver"))
 	}
@@ -1058,16 +1066,8 @@ var launcherNames = []string{"npx", "npx-cli.js", "npm", "pnpm", "bunx", "uvx", 
 // envAllow reads a secret's envAllow: list (secrets design 6.3.4): variable
 // names, each once, none in the deny set, none that nazar sets itself.
 func (p *parser) envAllow(n *yaml.Node, path string) []string {
-	if n.Kind != yaml.SequenceNode || len(n.Content) == 0 {
-		p.errorf(n, path, "must be a non-empty list of variable names")
-		return nil
-	}
 	var out []string
-	for _, it := range n.Content {
-		name, ok := p.text(it, path)
-		if !ok {
-			continue
-		}
+	p.list(n, path, "must be a non-empty list of variable names", func(it *yaml.Node, name string) {
 		entry, denied := envpolicy.Denied(name)
 		switch {
 		case !envpolicy.ValidName(name):
@@ -1083,22 +1083,16 @@ func (p *parser) envAllow(n *yaml.Node, path string) []string {
 		default:
 			out = append(out, name)
 		}
-	}
+	})
 	return out
 }
 
 // deliver reads a secret's deliver: list: the methods this version builds,
 // each once. A method a later version builds is refused by name.
 func (p *parser) deliver(n *yaml.Node, path string) []Delivery {
-	if n.Kind != yaml.SequenceNode || len(n.Content) == 0 {
-		p.errorf(n, path, "must be a non-empty list of methods (helper, late-env, stdout)")
-		return nil
-	}
 	var out []Delivery
-	for _, it := range n.Content {
-		t, ok := p.text(it, path)
+	p.list(n, path, "must be a non-empty list of methods (helper, late-env, stdout)", func(it *yaml.Node, t string) {
 		switch d := Delivery(t); {
-		case !ok:
 		case slices.Contains(out, d):
 			p.errorf(it, path, "%s is listed twice", d)
 		case d.Built():
@@ -1108,7 +1102,7 @@ func (p *parser) deliver(n *yaml.Node, path string) []Delivery {
 		default:
 			p.errorf(it, path, "unknown delivery %q (helper, late-env or stdout)", string(d))
 		}
-	}
+	})
 	return out
 }
 
