@@ -319,16 +319,10 @@ func asNazar(t *testing.T, args ...string) (string, int) {
 // and the helper and waits for both.
 func newWorld(t *testing.T, setup ...func(w *world)) *world {
 	t.Helper()
-	home, err := filepath.EvalSymlinks(testutil.ShortDir(t))
-	if err != nil {
-		t.Fatal(err)
-	}
 	// Others may pass through the home, as `setfacl -m u:nazar:x ~` lets
 	// the nazar user: the agent pins the programs nazar run starts and
 	// reads the test's desktop entries by path (design 15.5).
-	if err := os.Chmod(home, 0o755); err != nil {
-		t.Fatal(err)
-	}
+	home := testutil.OpenDir(t)
 	var rnd [6]byte
 	if _, err := rand.Read(rnd[:]); err != nil {
 		t.Fatal(err)
@@ -1280,15 +1274,9 @@ type runReport struct {
 func runWorld(t *testing.T, value string) (w *world, probe, report string) {
 	t.Helper()
 	w = newWorld(t)
-	dir, err := filepath.EvalSymlinks(testutil.ShortDir(t))
-	if err != nil {
-		t.Fatal(err)
-	}
 	// The nazar user must be able to enter the folder: the agent pins the
 	// script by its path (design 15.5).
-	if err := os.Chmod(dir, 0o755); err != nil {
-		t.Fatal(err)
-	}
+	dir := testutil.OpenDir(t)
 	probe, report = filepath.Join(dir, "probe.py"), filepath.Join(dir, "report.json")
 	if err := os.WriteFile(probe, []byte(runProbe), 0o644); err != nil {
 		t.Fatal(err)

@@ -31,11 +31,34 @@ func ShortDir(t testing.TB) string {
 // other spelling back.
 func RealDir(t testing.TB) string {
 	t.Helper()
-	dir, err := filepath.EvalSymlinks(t.TempDir())
-	if err != nil {
+	return realDir(t, t.TempDir())
+}
+
+// RealShortDir is ShortDir with its symlinks resolved (/tmp is a link on
+// macOS).
+func RealShortDir(t testing.TB) string {
+	t.Helper()
+	return realDir(t, ShortDir(t))
+}
+
+// OpenDir is RealShortDir with mode 0755: a folder another user can enter,
+// as the agent of the Linux tests does to pin a program by its path.
+func OpenDir(t testing.TB) string {
+	t.Helper()
+	dir := RealShortDir(t)
+	if err := os.Chmod(dir, 0o755); err != nil {
 		t.Fatal(err)
 	}
 	return dir
+}
+
+func realDir(t testing.TB, dir string) string {
+	t.Helper()
+	real, err := filepath.EvalSymlinks(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return real
 }
 
 // WaitFor polls cond until it holds, and fails the test when it does not

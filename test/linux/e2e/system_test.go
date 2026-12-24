@@ -478,11 +478,8 @@ func TestLoginGateWithNazarAsTheOnlyOwner(t *testing.T) {
 func TestRunRefusesAProgramTheAgentCannotReach(t *testing.T) {
 	const value = "nazar-e2e-run-value-0d4e"
 	w, probeFile, report := runWorld(t, value)
-	private, err := filepath.EvalSymlinks(testutil.ShortDir(t))
-	if err != nil {
-		t.Fatal(err)
-	}
 	// 0700, as a home is: the nazar user can't enter it.
+	private := testutil.RealShortDir(t)
 	script := filepath.Join(private, "probe.py")
 	body, err := os.ReadFile(probeFile)
 	if err != nil {

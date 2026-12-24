@@ -44,13 +44,7 @@ const elfNode = "\x7fELF fake node for the daemon tests"
 
 func startRun(t *testing.T, mod func(f *fake.Fake, o *Options)) *runEnv {
 	t.Helper()
-	tmp := func() string {
-		d, err := filepath.EvalSymlinks(testutil.ShortDir(t)) // /tmp is a symlink on macOS
-		if err != nil {
-			t.Fatal(err)
-		}
-		return d
-	}
+	tmp := func() string { return testutil.RealShortDir(t) }
 	// The loaders in a folder of their own, as in the agent's bundle: the
 	// agent pins the folders above them, and the test writes npx's cache
 	// into root during a run.

@@ -65,8 +65,7 @@ func newE2EWorld(t *testing.T, cfg func(w *e2eWorld) string) *e2eWorld {
 	}
 	_, here, _, _ := runtime.Caller(0)
 	repo := filepath.Join(filepath.Dir(here), "..", "..")
-	tmp := testutil.ShortDir(t)
-	tmp, _ = filepath.EvalSymlinks(tmp)
+	tmp := testutil.RealShortDir(t)
 	w := &e2eWorld{tmp: tmp, cli: filepath.Join(tmp, "nazar"), rhome: filepath.Join(tmp, "home")}
 	// The nazartest build, for NAZAR_TEST_PEER: the agent here is the test
 	// binary, not the nazar-agent an install recorded.
@@ -77,8 +76,7 @@ func newE2EWorld(t *testing.T, cfg func(w *e2eWorld) string) *e2eWorld {
 	// Python writes no __pycache__ into the repository, in a folder of its
 	// own: the agent pins the folders above them, and runs write their
 	// reports into tmp.
-	top := testutil.ShortDir(t)
-	top, _ = filepath.EvalSymlinks(top)
+	top := testutil.RealShortDir(t)
 	loaders := filepath.Join(top, "loaders")
 	rune2e.CopyLoaders(t, filepath.Join(repo, "loaders"), loaders)
 	os.MkdirAll(w.rhome, 0o700)

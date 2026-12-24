@@ -39,13 +39,7 @@ func TestPinAboveForAnotherUser(t *testing.T) {
 	if os.Geteuid() == 0 {
 		t.Skip("running as root")
 	}
-	base, err := filepath.EvalSymlinks(testutil.ShortDir(t))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Chmod(base, 0o755); err != nil {
-		t.Fatal(err)
-	}
+	base := testutil.OpenDir(t)
 	open := filepath.Join(base, "open")
 	dir := filepath.Join(open, "in", "loaders")
 	if err := os.MkdirAll(dir, 0o755); err != nil {
