@@ -139,31 +139,41 @@ type EntryPolicy struct {
 
 // EntryPolicy returns how c decides requests for e.
 func (c *Config) EntryPolicy(e Entry) EntryPolicy {
-	switch e.kind {
-	case entrySecret:
-		p := EntryPolicy{Fallback: c.SecretFallback(e.Name), OwnSource: "secret-gate"}
-		if s := c.Secrets[e.Name]; s != nil {
-			p.Configured, p.Rules, p.Own = true, s.Rules, s.Own
+	p := EntryPolicy{Fallback: c.Defaults.Fallback, OwnSource: ownSources[e.kind]}
+	if rules, own := c.rulesOf(e); rules != nil {
+		p.Configured, p.Rules, p.Own = true, *rules, own
+		if own != nil {
+			p.Fallback = *own
 		}
-		return p
-	case entryK8s:
-		p := EntryPolicy{Fallback: c.K8sFallback(e.Name), OwnSource: "context-gate"}
-		if k := c.K8s[e.Name]; k != nil {
-			p.Configured, p.Rules, p.Own = true, k.Rules, k.Own
-		}
-		return p
-	case entryAWS:
-		p := EntryPolicy{Fallback: c.AWSFallback(e.Name), OwnSource: "entry-gate"}
-		if a := c.AWS[e.Name]; a != nil {
-			p.Configured, p.Rules, p.Own = true, a.Rules, a.Own
-		}
-		return p
-	}
-	p := EntryPolicy{Fallback: c.Fallback(e.Name), OwnSource: "key-gate"}
-	if k := c.SSHAgent.Keys[e.Name]; k != nil {
-		p.Configured, p.Rules, p.Own = true, k.Rules, k.Own
 	}
 	return p
+}
+
+// ownSources names an entry's own policy as its fallback's source.
+var ownSources = [...]string{entryKey: "key-gate", entrySecret: "secret-gate", entryK8s: "context-gate", entryAWS: "entry-gate"}
+
+// rulesOf returns e's rules list in c, for reading or changing, and its
+// own policy; a nil list when c has no entry for e.
+func (c *Config) rulesOf(e Entry) (*[]Rule, *Policy) {
+	switch e.kind {
+	case entrySecret:
+		if s := c.Secrets[e.Name]; s != nil {
+			return &s.Rules, s.Own
+		}
+	case entryK8s:
+		if k := c.K8s[e.Name]; k != nil {
+			return &k.Rules, k.Own
+		}
+	case entryAWS:
+		if a := c.AWS[e.Name]; a != nil {
+			return &a.Rules, a.Own
+		}
+	default:
+		if k := c.SSHAgent.Keys[e.Name]; k != nil {
+			return &k.Rules, k.Own
+		}
+	}
+	return nil, nil
 }
 
 // Entries lists every entry of c: the keys, then the secrets, the k8s

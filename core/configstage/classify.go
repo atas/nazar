@@ -77,21 +77,23 @@ func slots(rules []config.Rule, fallback config.Policy) []slot {
 	return append(out, slot{pol: fallback, label: "fallback"})
 }
 
-func keySlots(c *config.Config, key string) []slot {
-	var rules []config.Rule
-	if k, ok := c.SSHAgent.Keys[key]; ok {
-		rules = k.Rules
+// entrySlots is the slots of entry e in c. A key or a secret without an
+// entry has the fallback alone; a k8s context or an aws entry c does not
+// have is one block slot (absent), as is a context off for a leftover
+// clients: line.
+func entrySlots(c *config.Config, e config.Entry) []slot {
+	p := c.EntryPolicy(e)
+	switch {
+	case (e.IsK8s() || e.IsAWS()) && !p.Configured:
+		return absent
+	case e.IsK8s() && c.K8s[e.Name].LeftoverClients:
+		return []slot{{pol: config.Policy{Scope: config.ScopeUse, Gate: config.GateBlock}, label: "off: clients: line"}}
 	}
-	return slots(rules, c.Fallback(key))
+	return slots(p.Rules, p.Fallback)
 }
 
-func secretSlots(c *config.Config, name string) []slot {
-	var rules []config.Rule
-	if s, ok := c.Secrets[name]; ok {
-		rules = s.Rules
-	}
-	return slots(rules, c.SecretFallback(name))
-}
+// absent is the slot of a context or an aws entry a config does not have.
+var absent = []slot{{pol: config.Policy{Scope: config.ScopeUse, Gate: config.GateBlock}, label: "no entry"}}
 
 // gitHelper is secret name's helper.git mapping in c, or nil.
 func gitHelper(c *config.Config, name string) *config.GitHelper {
@@ -305,7 +307,7 @@ func Classify(old, nw *config.Config) Diff {
 		} else {
 			_, inOld = old.SSHAgent.Keys[key]
 			_, inNew = nw.SSHAgent.Keys[key]
-			os, ns = keySlots(old, key), keySlots(nw, key)
+			os, ns = entrySlots(old, config.KeyEntry(key)), entrySlots(nw, config.KeyEntry(key))
 		}
 		d.Changes = append(d.Changes, describe(target, "key", inOld, inNew, os, ns)...)
 		d.Loosening = append(d.Loosening, loosenings(target, os, ns)...)
@@ -314,7 +316,7 @@ func Classify(old, nw *config.Config) Diff {
 		target := "secret:" + name
 		_, inOld := old.Secrets[name]
 		_, inNew := nw.Secrets[name]
-		os, ns := secretSlots(old, name), secretSlots(nw, name)
+		os, ns := entrySlots(old, config.SecretEntry(name)), entrySlots(nw, config.SecretEntry(name))
 		d.Changes = append(d.Changes, describe(target, "secret", inOld, inNew, os, ns)...)
 		d.Loosening = append(d.Loosening, loosenings(target, os, ns)...)
 		deliveries(&d, target, old.Deliver(name), nw.Deliver(name), inOld && inNew, delivers(ns))

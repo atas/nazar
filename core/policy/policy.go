@@ -217,37 +217,26 @@ func FallbackRuleID(target string, p config.Policy) string {
 // secrets have no live ids, so their approvals are dropped too.
 func LiveRuleIDs(c *config.Config) map[string]bool {
 	live := map[string]bool{}
-	for _, name := range c.KeyNames() {
-		target := "ssh:" + name
-		if k := c.SSHAgent.Keys[name]; k != nil {
-			for _, r := range k.Rules {
-				live[target+"|"+r.ID()] = true
-			}
+	for _, en := range c.Entries() {
+		target, p, bind := en.Target(), c.EntryPolicy(en), binding(c, en)
+		for _, r := range p.Rules {
+			live[target+"|"+bind(r.ID())] = true
 		}
-		live[target+"|"+FallbackRuleID(target, c.Fallback(name))] = true
-	}
-	for _, name := range c.SecretNames() {
-		target := "secret:" + name
-		for _, r := range c.Secrets[name].Rules {
-			live[target+"|"+r.ID()] = true
-		}
-		live[target+"|"+FallbackRuleID(target, c.SecretFallback(name))] = true
-	}
-	for _, name := range c.K8sNames() {
-		target, k := "k8s:"+name, c.K8s[name]
-		for _, r := range k.Rules {
-			live[target+"|"+k8sRuleID(r.ID(), k)] = true
-		}
-		live[target+"|"+k8sRuleID(FallbackRuleID(target, c.K8sFallback(name)), k)] = true
-	}
-	for _, name := range c.AWSNames() {
-		target, e := "aws:"+name, c.AWS[name]
-		for _, r := range e.Rules {
-			live[target+"|"+awsRuleID(r.ID(), e)] = true
-		}
-		live[target+"|"+awsRuleID(FallbackRuleID(target, c.AWSFallback(name)), e)] = true
+		live[target+"|"+bind(FallbackRuleID(target, p.Fallback))] = true
 	}
 	return live
+}
+
+// binding returns what ties a rule id of entry en to what the entry mints
+// (k8sRuleID, awsRuleID); a key's and a secret's ids stay as they are.
+func binding(c *config.Config, en config.Entry) func(id string) string {
+	switch {
+	case en.IsK8s():
+		return func(id string) string { return k8sRuleID(id, c.K8s[en.Name]) }
+	case en.IsAWS():
+		return func(id string) string { return awsRuleID(id, c.AWS[en.Name]) }
+	}
+	return func(id string) string { return id }
 }
 
 // scope fills Session, and ScopeID, Root and OneShot. The session is the

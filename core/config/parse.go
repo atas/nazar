@@ -1168,18 +1168,7 @@ func allowedUnderNone(m Matcher) bool {
 // through a receiver that rule does not list (see fallthrough.go). Rules of
 // different entries never interact.
 func (p *parser) checkRuleOrder(c *Config) {
-	for _, name := range c.KeyNames() {
-		p.checkRules("ssh_agent.keys."+name, c.SSHAgent.Keys[name].Rules)
-	}
-	for _, name := range c.SecretNames() {
-		p.checkRules("secrets."+name, c.Secrets[name].Rules)
-	}
-	for _, name := range c.K8sNames() {
-		p.checkRules("k8s.contexts."+name, c.K8s[name].Rules)
-	}
-	for _, name := range c.AWSNames() {
-		p.checkRules("aws."+name, c.AWS[name].Rules)
-	}
+	c.eachRules(func(path string, rules *[]Rule) { p.checkRules(path, *rules) })
 }
 
 func (p *parser) checkRules(path string, rules []Rule) {

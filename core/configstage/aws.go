@@ -21,7 +21,7 @@ func awsEntries(d *Diff, old, nw *config.Config) {
 		target := "aws:" + name
 		o, inOld := old.AWS[name]
 		n, inNew := nw.AWS[name]
-		os, ns := awsSlots(old, name), awsSlots(nw, name)
+		os, ns := entrySlots(old, config.AWSRef(name)), entrySlots(nw, config.AWSRef(name))
 		d.Changes = append(d.Changes, describe(target, "aws", inOld, inNew, os, ns)...)
 		d.Loosening = append(d.Loosening, loosenings(target, os, ns)...)
 		switch {
@@ -31,14 +31,6 @@ func awsEntries(d *Diff, old, nw *config.Config) {
 			awsFields(d, target, &config.AWSEntry{}, n)
 		}
 	}
-}
-
-func awsSlots(c *config.Config, name string) []slot {
-	e, ok := c.AWS[name]
-	if !ok {
-		return absent
-	}
-	return slots(e.Rules, c.AWSFallback(name))
 }
 
 // awsFields compares what an entry mints and for whom, beyond its rules.

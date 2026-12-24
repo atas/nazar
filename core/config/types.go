@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"maps"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -216,33 +217,24 @@ type Config struct {
 
 // KeyNames returns the configured key names, sorted.
 func (c *Config) KeyNames() []string {
-	names := make([]string, 0, len(c.SSHAgent.Keys))
-	for n := range c.SSHAgent.Keys {
-		names = append(names, n)
-	}
-	sort.Strings(names)
-	return names
+	return slices.Sorted(maps.Keys(c.SSHAgent.Keys))
 }
 
 // Fallback is the policy for callers no rule of key matches: the key's own
 // policy if set, otherwise defaults.fallback. Unknown keys get defaults.fallback.
 func (c *Config) Fallback(key string) Policy {
-	if k, ok := c.SSHAgent.Keys[key]; ok && k.Own != nil {
-		return *k.Own
-	}
-	return c.Defaults.Fallback
+	return c.EntryPolicy(KeyEntry(key)).Fallback
 }
 
 // Policies lists every policy that can apply to key: all its rules plus
 // its fallback (its own policy or defaults.fallback).
 func (c *Config) Policies(key string) []Policy {
 	var ps []Policy
-	if k, ok := c.SSHAgent.Keys[key]; ok {
-		for _, r := range k.Rules {
-			ps = append(ps, r.Policy)
-		}
+	p := c.EntryPolicy(KeyEntry(key))
+	for _, r := range p.Rules {
+		ps = append(ps, r.Policy)
 	}
-	return append(ps, c.Fallback(key))
+	return append(ps, p.Fallback)
 }
 
 // Gates lists every gate that can apply to key: all its rules plus its fallback.
@@ -379,22 +371,14 @@ func (c *Config) GitSecret(host string) (string, bool) {
 
 // SecretNames returns the configured secret names, sorted.
 func (c *Config) SecretNames() []string {
-	names := make([]string, 0, len(c.Secrets))
-	for n := range c.Secrets {
-		names = append(names, n)
-	}
-	sort.Strings(names)
-	return names
+	return slices.Sorted(maps.Keys(c.Secrets))
 }
 
 // SecretFallback is the policy for callers no rule of secret name matches:
 // its own policy if set, otherwise defaults.fallback (also for a secret
 // without an entry).
 func (c *Config) SecretFallback(name string) Policy {
-	if s, ok := c.Secrets[name]; ok && s.Own != nil {
-		return *s.Own
-	}
-	return c.Defaults.Fallback
+	return c.EntryPolicy(SecretEntry(name)).Fallback
 }
 
 // Deliver is the methods secret name may be delivered by: its entry's

@@ -26,7 +26,7 @@ func k8sContexts(d *Diff, old, nw *config.Config) {
 		target := "k8s:" + name
 		o, inOld := old.K8s[name]
 		n, inNew := nw.K8s[name]
-		os, ns := k8sSlots(old, name), k8sSlots(nw, name)
+		os, ns := entrySlots(old, config.K8sEntry(name)), entrySlots(nw, config.K8sEntry(name))
 		d.Changes = append(d.Changes, describe(target, "context", inOld, inNew, os, ns)...)
 		d.Loosening = append(d.Loosening, loosenings(target, os, ns)...)
 		switch {
@@ -36,20 +36,6 @@ func k8sContexts(d *Diff, old, nw *config.Config) {
 			k8sFields(d, target, &config.K8sContext{}, n)
 		}
 	}
-}
-
-// absent is the slot of a context a config does not have.
-var absent = []slot{{pol: config.Policy{Scope: config.ScopeUse, Gate: config.GateBlock}, label: "no entry"}}
-
-func k8sSlots(c *config.Config, name string) []slot {
-	k, ok := c.K8s[name]
-	if !ok {
-		return absent
-	}
-	if k.LeftoverClients {
-		return []slot{{pol: config.Policy{Scope: config.ScopeUse, Gate: config.GateBlock}, label: "off: clients: line"}}
-	}
-	return slots(k.Rules, c.K8sFallback(name))
 }
 
 // k8sFields compares what a context mints and for whom, beyond its rules.

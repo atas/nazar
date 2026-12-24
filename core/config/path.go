@@ -1,8 +1,9 @@
 package config
 
 import (
+	"maps"
 	"path/filepath"
-	"sort"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -20,12 +21,7 @@ type PathUse struct {
 // order. A rule that uses a named entry is not listed again.
 func (c *Config) PathMatchers() []PathUse {
 	var out []PathUse
-	names := make([]string, 0, len(c.Apps))
-	for n := range c.Apps {
-		names = append(names, n)
-	}
-	sort.Strings(names)
-	for _, n := range names {
+	for _, n := range slices.Sorted(maps.Keys(c.Apps)) {
 		if m := c.Apps[n]; m.Kind == MatchPath {
 			out = append(out, PathUse{Path: m.Path, Where: "apps." + n})
 		}
@@ -92,17 +88,9 @@ func withoutPaths(ms []Matcher) []Matcher {
 // eachRules calls f with every rules list of c and its config path, in
 // name order: keys, secrets, k8s contexts, aws entries.
 func (c *Config) eachRules(f func(path string, rules *[]Rule)) {
-	for _, n := range c.KeyNames() {
-		f("ssh_agent.keys."+n, &c.SSHAgent.Keys[n].Rules)
-	}
-	for _, n := range c.SecretNames() {
-		f("secrets."+n, &c.Secrets[n].Rules)
-	}
-	for _, n := range c.K8sNames() {
-		f("k8s.contexts."+n, &c.K8s[n].Rules)
-	}
-	for _, n := range c.AWSNames() {
-		f("aws."+n, &c.AWS[n].Rules)
+	for _, e := range c.Entries() {
+		rules, _ := c.rulesOf(e)
+		f(e.String(), rules)
 	}
 }
 

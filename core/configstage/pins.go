@@ -3,7 +3,8 @@ package configstage
 import (
 	"errors"
 	"fmt"
-	"sort"
+	"maps"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -95,8 +96,8 @@ func ShellWord(s string) string {
 }
 
 // appIDs lists, sorted and without duplicates, the bundle IDs of the app:
-// matchers without an explicit team: in the rules of c's keys and secrets
-// (apps: and to:).
+// matchers without an explicit team: in the rules of c's entries (apps:
+// and to:).
 // Those are the matchers in force, so those are the ones that need a pin.
 func appIDs(c *config.Config) []string {
 	seen := map[string]bool{}
@@ -107,34 +108,13 @@ func appIDs(c *config.Config) []string {
 			}
 		}
 	}
-	for _, k := range c.SSHAgent.Keys {
-		for _, r := range k.Rules {
+	for _, e := range c.Entries() {
+		for _, r := range c.EntryPolicy(e).Rules {
 			add(r.Apps)
 			add(r.To)
 		}
 	}
-	for _, s := range c.Secrets {
-		for _, r := range s.Rules {
-			add(r.Apps)
-			add(r.To)
-		}
-	}
-	for _, k := range c.K8s {
-		for _, r := range k.Rules {
-			add(r.Apps)
-		}
-	}
-	for _, e := range c.AWS {
-		for _, r := range e.Rules {
-			add(r.Apps)
-		}
-	}
-	ids := make([]string, 0, len(seen))
-	for id := range seen {
-		ids = append(ids, id)
-	}
-	sort.Strings(ids)
-	return ids
+	return slices.Sorted(maps.Keys(seen))
 }
 
 // pinWords words the pin texts for what a pin records: the signing team

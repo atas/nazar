@@ -5,7 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"sort"
+	"maps"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -150,12 +151,7 @@ func (d *Daemon) appsList(out control.Emitter) error {
 		return e
 	}
 	used := usedBy(c)
-	names := make([]string, 0, len(c.Apps))
-	for n := range c.Apps {
-		names = append(names, n)
-	}
-	sort.Strings(names)
-	for _, n := range names {
+	for _, n := range slices.Sorted(maps.Keys(c.Apps)) {
 		res.Items = append(res.Items, entry(n, c.Apps[n], used[n]))
 	}
 	// Then the matchers written inline in rules, once each, in key and rule

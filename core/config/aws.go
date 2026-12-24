@@ -2,8 +2,9 @@ package config
 
 import (
 	"fmt"
+	"maps"
 	"regexp"
-	"sort"
+	"slices"
 	"strings"
 	"time"
 
@@ -97,21 +98,13 @@ func ParseTrustAnchorArn(arn string) (region, account string, ok bool) {
 
 // AWSNames returns the configured entry names, sorted.
 func (c *Config) AWSNames() []string {
-	names := make([]string, 0, len(c.AWS))
-	for n := range c.AWS {
-		names = append(names, n)
-	}
-	sort.Strings(names)
-	return names
+	return slices.Sorted(maps.Keys(c.AWS))
 }
 
 // AWSFallback is the policy for callers no rule of entry name matches: its
 // own policy if set, otherwise defaults.fallback.
 func (c *Config) AWSFallback(name string) Policy {
-	if e, ok := c.AWS[name]; ok && e.Own != nil {
-		return *e.Own
-	}
-	return c.Defaults.Fallback
+	return c.EntryPolicy(AWSRef(name)).Fallback
 }
 
 // AWSNoClients is the error on a clients: line in an aws entry: there is

@@ -2,11 +2,11 @@ package config
 
 import (
 	"fmt"
+	"maps"
 	"net/url"
 	"path/filepath"
 	"regexp"
 	"slices"
-	"sort"
 	"strings"
 	"time"
 
@@ -92,21 +92,13 @@ func ValidK8sSubject(s string) bool { return k8sSubjectRE.MatchString(s) }
 
 // K8sNames returns the configured context names, sorted.
 func (c *Config) K8sNames() []string {
-	names := make([]string, 0, len(c.K8s))
-	for n := range c.K8s {
-		names = append(names, n)
-	}
-	sort.Strings(names)
-	return names
+	return slices.Sorted(maps.Keys(c.K8s))
 }
 
 // K8sFallback is the policy for callers no rule of context name matches:
 // its own policy if set, otherwise defaults.fallback.
 func (c *Config) K8sFallback(name string) Policy {
-	if k, ok := c.K8s[name]; ok && k.Own != nil {
-		return *k.Own
-	}
-	return c.Defaults.Fallback
+	return c.EntryPolicy(K8sEntry(name)).Fallback
 }
 
 // k8sLaterFields are fields of the k8s design that this version does not
