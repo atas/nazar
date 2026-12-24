@@ -276,16 +276,13 @@ type world struct {
 	tpm       string         // the swtpm socket
 	bus       string         // the private bus address
 	agentLog  string
-	helper    *exec.Cmd
 	helperLog string
-	// helperDone closes when the helper of the last startHelper or
-	// spawnHelper has exited.
-	helperDone chan struct{}
-	// sessionPID is the process the agent asks polkit about; agentStdin
-	// and agentExited are of the agent startAgent started last.
-	sessionPID  int
-	agentStdin  io.Closer
-	agentExited chan struct{}
+	// helper is the session helper startHelper or spawnHelper started
+	// last, and agent the agent startAgent started last.
+	helper *testutil.Proc
+	agent  *testutil.Proc
+	// sessionPID is the process the agent asks polkit about.
+	sessionPID int
 	// agentEnv is what a setup function adds to the agent's environment
 	// (a NAZAR_TEST_* variable of its own) before the agent starts.
 	agentEnv []string
@@ -419,20 +416,19 @@ func (w *world) startAgent() {
 		t.Fatal(err)
 	}
 	agent.Stdout, agent.Stderr = logf, logf
-	if err := agent.Start(); err != nil {
+	p, err := testutil.Start(agent)
+	if err != nil {
 		t.Fatal(err)
 	}
-	exited := make(chan struct{})
-	go func() { agent.Wait(); close(exited) }()
-	w.agentStdin, w.agentExited = stdin, exited
+	p.Stdin = stdin
+	w.agent = p
 	t.Cleanup(func() {
+		// Not Stop: the test can't kill another user's process.
 		stdin.Close()
-		select {
-		case <-exited:
-		case <-time.After(10 * time.Second):
+		if !p.ExitedWithin(10 * time.Second) {
 			t.Errorf("nazar-agent did not stop when its stdin closed")
 			sudo(t, worldPath, "rm", w.name) // kills it
-			<-exited
+			<-p.Exited
 		}
 		logf.Close()
 		if t.Failed() {
@@ -444,7 +440,7 @@ func (w *world) startAgent() {
 	})
 	w.waitFor("the agent's sockets", func() bool {
 		select {
-		case <-exited:
+		case <-p.Exited:
 			t.Fatalf("nazar-agent exited: %v\n%s", agent.ProcessState, w.read(w.agentLog))
 		default:
 		}
@@ -461,10 +457,8 @@ func (w *world) startAgent() {
 // lost, as when it crashes.
 func (w *world) stopAgent() {
 	w.t.Helper()
-	w.agentStdin.Close()
-	select {
-	case <-w.agentExited:
-	case <-time.After(10 * time.Second):
+	w.agent.Stdin.Close()
+	if !w.agent.ExitedWithin(10 * time.Second) {
 		w.t.Fatal("nazar-agent did not stop when its stdin closed")
 	}
 }
@@ -476,11 +470,11 @@ func (w *world) startHelper() {
 	w.t.Helper()
 	before := w.helperConnections()
 	w.spawnHelper()
-	h, done := w.helper, w.helperDone
+	h := w.helper
 	w.waitFor("the session helper", func() bool {
 		select {
-		case <-done:
-			w.t.Fatalf("the session helper exited: %v\n%s", h.ProcessState, w.read(w.helperLog))
+		case <-h.Exited:
+			w.t.Fatalf("the session helper exited: %v\n%s", h.Cmd.ProcessState, w.read(w.helperLog))
 		default:
 		}
 		return w.helperConnections() > before
@@ -509,15 +503,13 @@ func (w *world) spawnHelper() {
 		"NAZAR_TEST_DIALOG=" + filepath.Join(w.home, "dialog"),
 	}
 	h.Stdout, h.Stderr = logf, logf
-	if err := h.Start(); err != nil {
+	p, err := testutil.Start(h)
+	if err != nil {
 		w.t.Fatal(err)
 	}
-	done := make(chan struct{})
-	go func() { h.Wait(); close(done) }()
-	w.helper, w.helperDone = h, done
+	w.helper = p
 	w.t.Cleanup(func() {
-		h.Process.Kill()
-		<-done
+		p.Stop(os.Kill, 0)
 		logf.Close()
 	})
 }

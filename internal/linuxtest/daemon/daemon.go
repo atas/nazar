@@ -10,49 +10,26 @@ import (
 	"syscall"
 	"testing"
 	"time"
-)
 
-// Proc is a started program.
-type Proc struct {
-	// Exited closes when the program has exited and been reaped.
-	Exited chan struct{}
-	cmd    *exec.Cmd
-	err    error
-}
+	"github.com/atas/nazar/internal/testutil"
+)
 
 // Start starts cmd in its own process group, so a terminal's signals reach
 // the test and not it, and stops it at cleanup.
-func Start(t testing.TB, cmd *exec.Cmd) *Proc {
+func Start(t testing.TB, cmd *exec.Cmd) *testutil.Proc {
 	t.Helper()
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	if err := cmd.Start(); err != nil {
+	p, err := testutil.Start(cmd)
+	if err != nil {
 		t.Fatalf("%s: %v", cmd.Path, err)
 	}
-	p := &Proc{Exited: make(chan struct{}), cmd: cmd}
-	go func() { p.err = cmd.Wait(); close(p.Exited) }()
-	t.Cleanup(p.Stop)
+	t.Cleanup(func() { Stop(p) })
 	return p
 }
 
-// Err is what Wait returned. Call it only once Exited has closed.
-func (p *Proc) Err() error { return p.err }
-
-// Stop ends the program: SIGTERM, then SIGKILL after five seconds. It
-// returns once the program is gone.
-func (p *Proc) Stop() {
-	select {
-	case <-p.Exited:
-		return
-	default:
-	}
-	p.cmd.Process.Signal(syscall.SIGTERM)
-	select {
-	case <-p.Exited:
-	case <-time.After(5 * time.Second):
-		p.cmd.Process.Kill()
-		<-p.Exited
-	}
-}
+// Stop ends a program Start started: SIGTERM, then SIGKILL after five
+// seconds. It returns once the program is gone.
+func Stop(p *testutil.Proc) { p.Stop(syscall.SIGTERM, 5*time.Second) }
 
 // SharedDir is a fresh folder under /tmp, removed at cleanup, that other
 // users can enter and not list: for a socket a process of another user

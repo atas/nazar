@@ -87,10 +87,10 @@ func start(t testing.TB, dir string) (address string) {
 		if address != "" {
 			return address
 		}
-		p.Stop()
+		daemon.Stop(p)
 		t.Fatalf("dbustest: dbus-daemon printed no address (%v): %s", p.Err(), stderr.String())
 	case <-time.After(startTimeout):
-		p.Stop()
+		daemon.Stop(p)
 		t.Fatalf("dbustest: dbus-daemon did not listen within %v: %s", startTimeout, stderr.String())
 	}
 	return ""

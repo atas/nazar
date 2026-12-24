@@ -65,7 +65,7 @@ func start(t testing.TB, sockDir, sockOpts string) (socket string) {
 			return socket
 		}
 		if time.Now().After(deadline) {
-			p.Stop()
+			daemon.Stop(p)
 			t.Fatalf("swtpm did not listen on %s within %v: %s", socket, startTimeout, out.String())
 		}
 		time.Sleep(20 * time.Millisecond)

@@ -182,20 +182,13 @@ func (w *world) startDaemon(cmd *exec.Cmd, logName string, grace time.Duration, 
 		t.Fatal(err)
 	}
 	cmd.Stdout, cmd.Stderr = logf, logf
-	if err := cmd.Start(); err != nil {
+	p, err := testutil.Start(cmd)
+	if err != nil {
 		t.Fatal(err)
 	}
 	track(cmd)
 	t.Cleanup(func() {
-		cmd.Process.Signal(os.Interrupt)
-		done := make(chan struct{})
-		go func() { cmd.Wait(); close(done) }()
-		select {
-		case <-done:
-		case <-time.After(grace):
-			cmd.Process.Kill()
-			<-done
-		}
+		p.Stop(os.Interrupt, grace)
 		logf.Close()
 		if after != nil {
 			after()

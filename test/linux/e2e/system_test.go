@@ -347,7 +347,7 @@ func TestHelperKilledWithThePromptOpen(t *testing.T) {
 	}()
 	w.waitFor("the window", func() bool { return w.dialogs() == 1 })
 	killed := time.Now()
-	if err := w.helper.Process.Signal(syscall.SIGKILL); err != nil {
+	if err := w.helper.Cmd.Process.Signal(syscall.SIGKILL); err != nil {
 		t.Fatal(err)
 	}
 	select {
@@ -381,32 +381,28 @@ func TestHelperComesBackAfterTheAgentRestarts(t *testing.T) {
 	w.approveConfig(keyConfig("github", "dialog", "use", sshPath))
 	s := w.startSSHD(pub)
 
-	first, firstDone := w.helper, w.helperDone
+	first := w.helper
 	w.stopAgent()
-	select {
-	case <-firstDone:
-	case <-time.After(10 * time.Second):
+	if !first.ExitedWithin(10 * time.Second) {
 		t.Fatal("the helper was still running 10 s after the agent went away")
 	}
-	if code := first.ProcessState.ExitCode(); code != 1 {
+	if code := first.Cmd.ProcessState.ExitCode(); code != 1 {
 		t.Fatalf("the helper that lost its link ended with exit %d, want 1 so that its unit starts it again\n%s", code, w.read(w.helperLog))
 	}
 
 	// The helper's unit starts it again. The agent is not back yet.
 	before := w.helperConnections()
 	w.spawnHelper()
-	second, secondDone := w.helper, w.helperDone
-	select {
-	case <-secondDone:
-		t.Fatalf("the helper started with no agent ended (exit %d) and did not wait for it\n%s", second.ProcessState.ExitCode(), w.read(w.helperLog))
-	case <-time.After(3 * time.Second): // longer than either unit's RestartSec
+	second := w.helper
+	if second.ExitedWithin(3 * time.Second) { // longer than either unit's RestartSec
+		t.Fatalf("the helper started with no agent ended (exit %d) and did not wait for it\n%s", second.Cmd.ProcessState.ExitCode(), w.read(w.helperLog))
 	}
 
 	w.startAgent()
 	w.waitFor("the helper to connect to the new agent", func() bool {
 		select {
-		case <-secondDone:
-			t.Fatalf("the helper ended (exit %d) when the agent came back\n%s", second.ProcessState.ExitCode(), w.read(w.helperLog))
+		case <-second.Exited:
+			t.Fatalf("the helper ended (exit %d) when the agent came back\n%s", second.Cmd.ProcessState.ExitCode(), w.read(w.helperLog))
 		default:
 		}
 		return w.helperConnections() > before
