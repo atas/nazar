@@ -4,7 +4,6 @@ package integration
 
 import (
 	"bytes"
-	"context"
 	"fmt"
 	"os"
 	"os/exec"
@@ -445,21 +444,18 @@ func TestSSHSIGThroughAgentVerifies(t *testing.T) {
 	}
 	allowed := filepath.Join(w.home, "allowed_signers")
 	testutil.AllowedSigners(t, allowed, pub, "tester")
-	verify := func(namespace string) (string, error) {
-		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
-		defer cancel()
-		cmd := exec.CommandContext(ctx, "/usr/bin/ssh-keygen", "-Y", "verify", "-f", allowed, "-I", "tester", "-n", namespace, "-s", msg+".sig")
+	verify := func(namespace string) (string, int) {
+		cmd := exec.Command("/usr/bin/ssh-keygen", "-Y", "verify", "-f", allowed, "-I", "tester", "-n", namespace, "-s", msg+".sig")
 		cmd.Env = w.env()
 		in, _ := os.Open(msg)
 		defer in.Close()
 		cmd.Stdin = in
-		out, err := cmd.CombinedOutput()
-		return string(out), err
+		return testutil.RunCombined(t, cmd, 20*time.Second)
 	}
-	if out, err := verify("file"); err != nil || !strings.Contains(out, `Good "file" signature for tester`) {
-		t.Fatalf("verify: %v %s", err, out)
+	if out, code := verify("file"); code != 0 || !strings.Contains(out, `Good "file" signature for tester`) {
+		t.Fatalf("verify: exit %d %s", code, out)
 	}
-	if out, err := verify("git"); err == nil {
+	if out, code := verify("git"); code == 0 {
 		t.Fatalf("a file signature verified as a git one: %s", out)
 	}
 	w.wantAudit("decision=approved", "target=ssh:itest", "namespace=file")
