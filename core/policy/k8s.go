@@ -1,8 +1,6 @@
 package policy
 
 import (
-	"crypto/sha256"
-	"encoding/hex"
 	"fmt"
 
 	"github.com/atas/nazar/core/caller"
@@ -40,14 +38,9 @@ func (e *Engine) EvaluateK8s(name string, c *caller.Chain, got *cluster.Info) Ou
 	if c == nil {
 		c = &caller.Chain{Unknown: true}
 	}
-	out := Outcome{Target: "k8s:" + name, Key: name, Unknown: c.Unknown}
-	block := func(reason string) Outcome {
-		out.Policy = config.Policy{Scope: config.ScopeUse, Gate: config.GateBlock}
-		out.RuleID = FallbackRuleID(out.Target, out.Policy)
-		out.Reason = reason
-		e.scope(&out, c)
-		return out
-	}
+	en := config.K8sEntry(name)
+	out := Outcome{Target: en.Target(), Key: name, Unknown: c.Unknown}
+	block := func(reason string) Outcome { return e.block(out, reason, c) }
 	ctx := e.cfg.K8s[name]
 	// A kind other than ca-cert never parses; refusing it here is defence.
 	if ctx == nil || ctx.Credential != config.CredentialCACert {
@@ -75,13 +68,30 @@ func (e *Engine) EvaluateK8s(name string, c *caller.Chain, got *cluster.Info) Ou
 	// chain's app and session; the CLI is never matched, nor is the client
 	// unless launchd started it (nothing called it: Callers), so a program
 	// outside every allowed chain gets nothing, whatever it runs.
-	view := c.Callers()
-	e.first(&out, ctx.Rules, e.cfg.K8sFallback(name), ctx.Own != nil, view, nil)
-	out.RuleID = k8sRuleID(out.RuleID, ctx)
-	out.Receiver = match.Identity(client)
-	// The scope is the full chain's: when the
-	// client is its own session root (an app running kubectl with no shell
-	// between), the view has no root and every run would share the app's.
+	return e.credential(out, en, c, match.Identity(client))
+}
+
+// credential is check 3 of a k8s or aws credential: the first-match walk
+// over entry en's rules on whoever called the program that ran the CLI
+// (caller.Chain.Callers), else its own policy or defaults.fallback, with
+// the rule id bound to what the entry mints and receiver as who receives.
+// The scope is the full chain's: when the client is its own session root
+// (an app running kubectl with no shell between), the view has no root and
+// every run would share the app's.
+func (e *Engine) credential(out Outcome, en config.Entry, c *caller.Chain, receiver string) Outcome {
+	p := e.cfg.EntryPolicy(en)
+	e.first(&out, p.Rules, p.Fallback, p.Own != nil, c.Callers(), nil)
+	out.RuleID = binding(e.cfg, en)(out.RuleID)
+	out.Receiver = receiver
+	e.scope(&out, c)
+	return out
+}
+
+// block is out blocked for reason, before any rule is read.
+func (e *Engine) block(out Outcome, reason string, c *caller.Chain) Outcome {
+	out.Policy = config.Policy{Scope: config.ScopeUse, Gate: config.GateBlock}
+	out.RuleID = FallbackRuleID(out.Target, out.Policy)
+	out.Reason = reason
 	e.scope(&out, c)
 	return out
 }
@@ -109,11 +119,10 @@ func (e *Engine) identified(p platform.ProcessInfo) bool {
 // ttl_cert gives every rule a new id, so approvals remembered for the old
 // credential end on reload.
 func k8sRuleID(id string, ctx *config.K8sContext) string {
-	h := sha256.New()
-	fmt.Fprintf(h, "%q %q %q %q %q %q %d", ctx.Credential, ctx.Cluster.Server, ctx.Cluster.CASHA256, ctx.Cluster.TLSServerName,
+	s := fmt.Sprintf("%q %q %q %q %q %q %d", ctx.Credential, ctx.Cluster.Server, ctx.Cluster.CASHA256, ctx.Cluster.TLSServerName,
 		ctx.Cluster.ProxyURL, ctx.Identity.User, ctx.TTLCert)
 	for _, g := range ctx.Identity.Groups {
-		fmt.Fprintf(h, " O=%q", g)
+		s += fmt.Sprintf(" O=%q", g)
 	}
-	return id + "@" + hex.EncodeToString(h.Sum(nil)[:4])
+	return id + "@" + config.ShortHash(s)
 }

@@ -1,8 +1,6 @@
 package policy
 
 import (
-	"crypto/sha256"
-	"encoding/hex"
 	"fmt"
 	"path/filepath"
 
@@ -34,14 +32,9 @@ func (e *Engine) EvaluateAWS(name string, c *caller.Chain) Outcome {
 	if c == nil {
 		c = &caller.Chain{Unknown: true}
 	}
-	out := Outcome{Target: "aws:" + name, Key: name, Unknown: c.Unknown}
-	block := func(reason string) Outcome {
-		out.Policy = config.Policy{Scope: config.ScopeUse, Gate: config.GateBlock}
-		out.RuleID = FallbackRuleID(out.Target, out.Policy)
-		out.Reason = reason
-		e.scope(&out, c)
-		return out
-	}
+	en := config.AWSRef(name)
+	out := Outcome{Target: en.Target(), Key: name, Unknown: c.Unknown}
+	block := func(reason string) Outcome { return e.block(out, reason, c) }
 	entry := e.cfg.AWS[name]
 	if entry == nil {
 		return block(ReasonAWSEntry)
@@ -59,20 +52,16 @@ func (e *Engine) EvaluateAWS(name string, c *caller.Chain) Outcome {
 	// itself when launchd started it: caller.Chain.Callers); the scope is
 	// the full chain's (as EvaluateK8s). The CLI is never matched, so a
 	// program outside every allowed chain gets nothing, whatever it runs.
-	view := c.Callers()
-	e.first(&out, entry.Rules, e.cfg.AWSFallback(name), entry.Own != nil, view, nil)
-	out.RuleID = awsRuleID(out.RuleID, entry)
-	out.Receiver = match.Identity(client)
+	receiver := match.Identity(client)
 	if len(c.Procs) >= 3 && shellC(client.Path, client.Args) {
 		// The Go SDK and Terraform run credential_process through
 		// `/bin/sh -c`, which on Debian and Ubuntu stays as the CLI's
 		// parent. The shell is the same file for every program, so the
 		// program that ran it is part of who receives: an approval given
 		// to one program's shell is not another program's.
-		out.Receiver += " for " + match.Identity(c.Procs[2])
+		receiver += " for " + match.Identity(c.Procs[2])
 	}
-	e.scope(&out, c)
-	return out
+	return e.credential(out, en, c, receiver)
 }
 
 // shellC reports whether a process is the system's shell (sh, dash or bash
@@ -90,7 +79,5 @@ func shellC(path string, args []string) bool {
 // rule a new id, so approvals remembered for the old credential end on
 // reload.
 func awsRuleID(id string, e *config.AWSEntry) string {
-	h := sha256.New()
-	fmt.Fprintf(h, "%q %q %q %q %d", e.TrustAnchorArn, e.ProfileArn, e.RoleArn, e.Identity.User, e.Duration)
-	return id + "@" + hex.EncodeToString(h.Sum(nil)[:4])
+	return id + "@" + config.ShortHash(fmt.Sprintf("%q %q %q %q %d", e.TrustAnchorArn, e.ProfileArn, e.RoleArn, e.Identity.User, e.Duration))
 }

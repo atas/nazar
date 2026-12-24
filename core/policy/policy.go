@@ -4,8 +4,6 @@
 package policy
 
 import (
-	"crypto/sha256"
-	"encoding/hex"
 	"slices"
 	"strconv"
 	"strings"
@@ -90,12 +88,8 @@ const ReasonName = "invalid secret name"
 // policy or defaults.fallback applies.
 func (e *Engine) EvaluateSSH(key string, c *caller.Chain) Outcome {
 	out := Outcome{Target: "ssh:" + key, Key: key, Unknown: c.Unknown}
-	k := e.cfg.SSHAgent.Keys[key]
-	var rules []config.Rule
-	if k != nil {
-		rules = k.Rules
-	}
-	if r := e.first(&out, rules, e.cfg.Fallback(key), k != nil && k.Own != nil, c, c); r != nil && len(r.To) > 0 {
+	p := e.cfg.EntryPolicy(config.KeyEntry(key))
+	if r := e.first(&out, p.Rules, p.Fallback, p.Own != nil, c, c); r != nil && len(r.To) > 0 {
 		if peer, ok := c.Peer(); ok {
 			out.Receiver = match.Identity(peer)
 		}
@@ -122,28 +116,17 @@ func (e *Engine) EvaluateSecret(name string, d config.Delivery, ask, recv *calle
 		recv = &caller.Chain{Unknown: true}
 	}
 	out := Outcome{Target: "secret:" + name, Key: name, Unknown: ask.Unknown}
-	block := func(reason string) Outcome {
-		out.Policy = config.Policy{Scope: config.ScopeUse, Gate: config.GateBlock}
-		out.RuleID = FallbackRuleID(out.Target, out.Policy)
-		out.Reason = reason
-		e.scope(&out, ask)
-		return out
-	}
 	if !config.ValidSecretName(name) || e.caseVariant(name) {
-		return block(ReasonName)
+		return e.block(out, ReasonName, ask)
 	}
 	if !d.Built() || !slices.Contains(e.cfg.Deliver(name), d) {
-		return block(ReasonDelivery)
+		return e.block(out, ReasonDelivery, ask)
 	}
-	s := e.cfg.Secrets[name]
-	var rules []config.Rule
-	if s != nil {
-		rules = s.Rules
-	}
+	p := e.cfg.EntryPolicy(config.SecretEntry(name))
 	// The asking chain's peer is the nazar CLI, whoever runs it, so apps:
 	// is judged on the chain above it: a rule naming the CLI's own
 	// identity would otherwise match every program (in effect apps: any).
-	e.first(&out, rules, e.cfg.SecretFallback(name), s != nil && s.Own != nil, ask.Parent(), recv)
+	e.first(&out, p.Rules, p.Fallback, p.Own != nil, ask.Parent(), recv)
 	askPeer, _ := ask.Peer()
 	if peer, ok := recv.Peer(); ok && recv.Synthetic {
 		out.Receiver = match.RunIdentity(peer)
@@ -207,8 +190,7 @@ func (e *Engine) first(out *Outcome, rules []config.Rule, fallback config.Policy
 // whenever the fallback policy changes, so an edited fallback never inherits
 // approvals.
 func FallbackRuleID(target string, p config.Policy) string {
-	sum := sha256.Sum256([]byte(target + "\x00" + p.String()))
-	return "fallback:" + hex.EncodeToString(sum[:4])
+	return "fallback:" + config.ShortHash(target+"\x00"+p.String())
 }
 
 // LiveRuleIDs returns "target|ruleID" for every rule and the fallback of

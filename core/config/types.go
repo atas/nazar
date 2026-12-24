@@ -148,8 +148,14 @@ func (r Rule) Canonical() string {
 // ID identifies the rule for approval caching: position plus a hash of its
 // meaning, so an edited or moved rule never inherits the old rule's approvals.
 func (r Rule) ID() string {
-	sum := sha256.Sum256([]byte(r.Canonical()))
-	return fmt.Sprintf("%d:%s", r.Index, hex.EncodeToString(sum[:4]))
+	return fmt.Sprintf("%d:%s", r.Index, ShortHash(r.Canonical()))
+}
+
+// ShortHash is the first four bytes of s's SHA-256, in hex: the hash in a
+// rule id.
+func ShortHash(s string) string {
+	sum := sha256.Sum256([]byte(s))
+	return hex.EncodeToString(sum[:4])
 }
 
 // atoms joins the matchers' Canonical forms, sorted. Each element is quoted
