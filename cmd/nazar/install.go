@@ -200,21 +200,14 @@ func (a *app) install(args []string) int {
 		return a.fail(err)
 	}
 	binDir, noLinks := opts.binDir, opts.noLinks
-	var loc appLocation
-	if a.executable != nil {
-		if exe, err := a.executable(); err == nil {
-			if l, ok := bundleOf(exe); ok && isFile(l.MainExe) && filepath.Base(exe) == cliExeName {
-				loc = l
-			}
-		}
-	}
-	if loc.Bundle == "" {
+	loc, ok, err := a.ownBundle()
+	if err != nil || !ok {
 		return a.errorf("run install from the CLI inside nazar-agent.app: /path/to/nazar-agent.app/Contents/MacOS/nazar install")
 	}
 	if !plistSafe(loc.MainExe) {
 		return a.errorf("the path %q cannot be written into a LaunchAgent plist; move nazar-agent.app to a plain path", loc.MainExe)
 	}
-	var links []string
+	links := []string{}
 	if !noLinks {
 		ours := func(t string) bool { return t == loc.CLI || isNazarCLI(t) }
 		if links, err = claimLinks(binDir, ours, "move it away or use --bin-dir"); err != nil {
@@ -234,23 +227,15 @@ func (a *app) install(args []string) int {
 		return a.fail(err)
 	}
 	plist := a.launchAgentPlist()
-	if err := os.MkdirAll(filepath.Dir(plist), 0o755); err != nil {
+	if err := a.writeLaunchAgent(plist, loc); err != nil {
 		return a.fail(err)
-	}
-	if err := atomicfile.Write(plist, launchAgentPlist(a.launchLabel(), loc.MainExe), 0o644); err != nil {
-		return a.fail(err)
-	}
-	if len(links) > 0 {
-		if err := os.MkdirAll(binDir, 0o755); err != nil {
-			return a.fail(err)
-		}
 	}
 	for _, l := range links {
 		if t, err := os.Readlink(l); err == nil && t != loc.CLI && mig != nil {
 			mig.Links = append(mig.Links, l) // an old install's link, replaced
 		}
 	}
-	if err := relink(links, loc.CLI); err != nil {
+	if err := relink(binDir, links, loc.CLI); err != nil {
 		return a.fail(err)
 	}
 	if err := a.restartAgent(domain, plist); err != nil {
@@ -259,23 +244,52 @@ func (a *app) install(args []string) int {
 	if mig != nil && mig.Label == "" && len(mig.Links) == 0 {
 		mig = nil
 	}
-	out := Installation{TypeMeta: control.Meta("Installation"), Label: a.launchLabel(), Plist: plist, App: loc.Bundle, Links: links, Migrated: mig}
-	if out.Links == nil {
-		out.Links = []string{}
+	out := Installation{TypeMeta: control.Meta("Installation"), Label: a.launchLabel(), Plist: plist, App: loc.Bundle, Links: links, Migrated: mig,
+		PathHint: a.pathHint(binDir, noLinks)}
+	return a.emit(out, func() { a.printInstallation(out) })
+}
+
+// ownBundle is the agent bundle this CLI ships in. ok is false when the CLI
+// does not run as nazar inside a bundle that has the agent; err is why its
+// own path can't be told.
+func (a *app) ownBundle() (loc appLocation, ok bool, err error) {
+	if a.executable == nil {
+		return appLocation{}, false, nil
 	}
-	if !noLinks && !onPath(a.getenv("PATH"), binDir) {
-		out.PathHint = fmt.Sprintf("add %s to PATH", binDir)
+	exe, err := a.executable()
+	if err != nil {
+		return appLocation{}, false, err
 	}
-	return a.emit(out, func() {
-		fmt.Fprintf(a.stdout, "installed %s\n  LaunchAgent %s (%s)\n", term(loc.Bundle), term(plist), term(a.launchLabel()))
-		if len(links) > 0 {
-			fmt.Fprintf(a.stdout, "  links %s\n", term(strings.Join(links, ", ")))
-		}
-		if out.PathHint != "" {
-			fmt.Fprintf(a.stdout, "  %s\n", term(out.PathHint))
-		}
-		a.printMigration(mig)
-	})
+	loc, ok = bundleOf(exe)
+	return loc, ok && isFile(loc.MainExe) && filepath.Base(exe) == cliExeName, nil
+}
+
+// writeLaunchAgent writes the LaunchAgent plist that starts loc's agent.
+func (a *app) writeLaunchAgent(plist string, loc appLocation) error {
+	if err := os.MkdirAll(filepath.Dir(plist), 0o755); err != nil {
+		return err
+	}
+	return atomicfile.Write(plist, launchAgentPlist(a.launchLabel(), loc.MainExe), 0o644)
+}
+
+// removeLaunchAgent removes a LaunchAgent's plist; a missing one is fine.
+func removeLaunchAgent(plist string) error {
+	if err := os.Remove(plist); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	return nil
+}
+
+// printInstallation is the human view of `nazar install`.
+func (a *app) printInstallation(out Installation) {
+	fmt.Fprintf(a.stdout, "installed %s\n  LaunchAgent %s (%s)\n", term(out.App), term(out.Plist), term(out.Label))
+	if len(out.Links) > 0 {
+		fmt.Fprintf(a.stdout, "  links %s\n", term(strings.Join(out.Links, ", ")))
+	}
+	if out.PathHint != "" {
+		fmt.Fprintf(a.stdout, "  %s\n", term(out.PathHint))
+	}
+	a.printMigration(out.Migrated)
 }
 
 // ensurePrivateRoot makes ~/.nazar when it is missing and says how to fix it
@@ -346,7 +360,7 @@ func (a *app) migrate(domain, cli, binDir string, noLinks bool) (*Migration, err
 		if !a.waitGone(service) {
 			return nil, control.NewProblem(control.CodeError, "the old LaunchAgent %s did not stop; run `launchctl bootout %s` and install again", label, service)
 		}
-		if err := os.Remove(plist); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		if err := removeLaunchAgent(plist); err != nil {
 			return nil, err
 		}
 		m.Label, m.Plist = label, plist
@@ -460,13 +474,13 @@ func (a *app) uninstall(args []string) int {
 	domain := "gui/" + strconv.Itoa(a.uid())
 	plist := a.launchAgentPlist()
 	_ = a.launchctl("bootout", domain+"/"+a.launchLabel()) // not loaded is fine
-	if err := os.Remove(plist); err != nil && !errors.Is(err, fs.ErrNotExist) {
+	if err := removeLaunchAgent(plist); err != nil {
 		return a.fail(err)
 	}
 	var mig *Migration
 	if _, err := os.Lstat(legacy); err == nil {
-		_ = a.launchctl("bootout", domain+"/"+a.legacyLabel())
-		if err := os.Remove(legacy); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		_ = a.launchctl("bootout", domain+"/"+a.legacyLabel()) // it does not wait, as migrate does
+		if err := removeLaunchAgent(legacy); err != nil {
 			return a.fail(err)
 		}
 		mig = &Migration{Label: a.legacyLabel(), Plist: legacy}
@@ -488,6 +502,15 @@ func (a *app) uninstall(args []string) int {
 func isNazarCLI(target string) bool {
 	l, ok := bundleOf(target)
 	return ok && filepath.Base(target) == cliExeName && l.CLI == target
+}
+
+// pathHint is install's hint when the folder it linked into is not on
+// $PATH; "" when it is, or when install made no links.
+func (a *app) pathHint(binDir string, noLinks bool) string {
+	if noLinks || onPath(a.getenv("PATH"), binDir) {
+		return ""
+	}
+	return fmt.Sprintf("add %s to PATH", binDir)
 }
 
 func onPath(path, dir string) bool {

@@ -350,7 +350,7 @@ func (a *app) installLinux(args []string) int {
 	if err := a.checkMachineInstall(cli, sys); err != nil {
 		return a.fail(err)
 	}
-	var links []string
+	links := []string{}
 	if !opts.noLinks {
 		if links, err = claimLinks(opts.binDir, isLinuxCLILink, "move it away or use --bin-dir"); err != nil {
 			return a.fail(err)
@@ -369,12 +369,7 @@ func (a *app) installLinux(args []string) int {
 	if err := linkHome(root, moved, sys); err != nil {
 		return a.fail(err)
 	}
-	if len(links) > 0 {
-		if err := os.MkdirAll(opts.binDir, 0o755); err != nil {
-			return a.fail(err)
-		}
-	}
-	if err := relink(links, filepath.Join(sys.Lib, cliExeName)); err != nil {
+	if err := relink(opts.binDir, links, filepath.Join(sys.Lib, cliExeName)); err != nil {
 		return a.fail(err)
 	}
 	for _, call := range [][]string{{"daemon-reload"}, {"start", sessionService}} {
@@ -386,13 +381,8 @@ func (a *app) installLinux(args []string) int {
 	if err := a.waitForAgent(); err != nil {
 		return a.errorf("install: nazar-agent did not answer in %v: %v; see its log: journalctl -u %s", agentAnswerWait, err, agent)
 	}
-	out := LinuxInstallation{TypeMeta: control.Meta("Installation"), Unit: sessionService, Agent: agent, Root: root, Links: links, Moved: moved}
-	if out.Links == nil {
-		out.Links = []string{}
-	}
-	if !opts.noLinks && !onPath(a.getenv("PATH"), opts.binDir) {
-		out.PathHint = fmt.Sprintf("add %s to PATH", opts.binDir)
-	}
+	out := LinuxInstallation{TypeMeta: control.Meta("Installation"), Unit: sessionService, Agent: agent, Root: root, Links: links, Moved: moved,
+		PathHint: a.pathHint(opts.binDir, opts.noLinks)}
 	// The helper's unit is wanted by graphical-session.target, which the
 	// desktop activates at login (GNOME and KDE do; Xfce, MATE, sway, i3
 	// and Hyprland may not without extra setup). Where it doesn't, only the
@@ -985,7 +975,7 @@ func (in *systemInstall) installPrograms() error {
 	if err := a.sysMkdirAll(a.rooted(systemBinDir)); err != nil {
 		return err
 	}
-	return relink(in.links, filepath.Join(in.sys.Lib, cliExeName))
+	return relink(a.rooted(systemBinDir), in.links, filepath.Join(in.sys.Lib, cliExeName))
 }
 
 // installUnits writes the units, the autostart entry, the polkit action

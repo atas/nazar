@@ -35,7 +35,7 @@ func checkLinkSlot(path string, ours func(target string) bool, fix string) error
 // claimLinks checks the slot of every link in dir and returns their paths.
 // It writes nothing.
 func claimLinks(dir string, ours func(target string) bool, fix string) ([]string, error) {
-	var links []string
+	links := []string{}
 	for _, n := range linkNames {
 		l := filepath.Join(dir, n)
 		if err := checkLinkSlot(l, ours, fix); err != nil {
@@ -46,8 +46,14 @@ func claimLinks(dir string, ours func(target string) bool, fix string) ([]string
 	return links, nil
 }
 
-// relink points every link claimLinks returned at target.
-func relink(links []string, target string) error {
+// relink points every link claimLinks returned at target, making their
+// folder dir first; with no links it makes nothing.
+func relink(dir string, links []string, target string) error {
+	if len(links) > 0 {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			return err
+		}
+	}
 	for _, l := range links {
 		os.Remove(l) // checkLinkSlot allowed only a missing path or a nazar link
 		if err := os.Symlink(target, l); err != nil {

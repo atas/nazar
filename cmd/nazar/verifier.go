@@ -3,7 +3,6 @@ package main
 import (
 	"fmt"
 	"net"
-	"path/filepath"
 
 	"github.com/atas/nazar/core/codesign"
 	"github.com/atas/nazar/core/control"
@@ -90,12 +89,11 @@ func (a *app) agentRequirement() (string, error) {
 		}
 		return req, nil
 	}
-	exe, err := a.executable()
+	loc, ok, err := a.ownBundle()
 	if err != nil {
 		return "", control.NewProblem(control.CodeError, "can't tell where this nazar CLI runs from: %v", err)
 	}
-	loc, ok := bundleOf(exe)
-	if !ok || !isFile(loc.MainExe) || filepath.Base(exe) != cliExeName {
+	if !ok {
 		return "", errNoAgentToTrust
 	}
 	return a.designated(loc.Bundle)
