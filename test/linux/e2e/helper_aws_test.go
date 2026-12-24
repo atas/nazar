@@ -9,8 +9,6 @@ package e2e
 // the image's real git and sh against local TLS servers.
 
 import (
-	"bytes"
-	"context"
 	"encoding/base64"
 	"encoding/json"
 	"encoding/pem"
@@ -25,6 +23,7 @@ import (
 	"time"
 
 	"github.com/atas/nazar/core/aws/awstest"
+	"github.com/atas/nazar/internal/testutil"
 )
 
 // gitTransport is the file git's HTTPS transport runs as on this image:
@@ -78,10 +77,7 @@ func TestGitHTTPSCredentialHelper(t *testing.T) {
 	host := strings.TrimPrefix(srv.URL, "https://")
 	ca := certFile(t, w.home, srv)
 
-	w.q.Push(true)
-	if out, code := w.run(token, nil, filepath.Join(bin, "nazar"), "secret", "add", "GH_TOKEN"); code != 0 {
-		t.Fatalf("secret add: exit %d\n%s", code, out)
-	}
+	w.addSecret("GH_TOKEN", token)
 	w.approveConfig("apiVersion: nazar/v1\nkind: Config\napps:\n  githttp: {path: " + gitTransport(t) + "}\n" +
 		"secrets:\n  GH_TOKEN:\n    deliver: [helper]\n    helper:\n      git: {host: \"" + host + "\", username: atas}\n" +
 		"    rules:\n      - apps: [any]\n        to: [githttp]\n        gate: dialog\n        scope: use\n")
@@ -96,13 +92,8 @@ func TestGitHTTPSCredentialHelper(t *testing.T) {
 	if strings.Contains(out, token) {
 		t.Fatal("the token is in git's output")
 	}
-	if n := w.dialogs(); n != 1 {
-		t.Fatalf("%d dialogs shown, want 1", n)
-	}
-	approved := w.log("--decision", "approved", "--target", "secret:GH_TOKEN")
-	if !strings.Contains(approved, "git-remote-http") {
-		t.Fatalf("the approval does not name the transport as the receiver:\n%s", approved)
-	}
+	w.wantDialogs(1)
+	w.wantLog([]string{"--decision", "approved", "--target", "secret:GH_TOKEN"}, "git-remote-http")
 
 	// `git credential fill` from a shell: the dispatcher and the sh are
 	// stepped over and the receiver is git itself, which to: does not name.
@@ -111,15 +102,9 @@ func TestGitHTTPSCredentialHelper(t *testing.T) {
 	if strings.Contains(out, token) || strings.Contains(out, "password=") {
 		t.Fatalf("git credential fill got the token (exit %d):\n%s", code, out)
 	}
-	if n := w.dialogs(); n != 1 {
-		t.Fatalf("%d dialogs shown, want 1: the refusal comes before any prompt", n)
-	}
-	if allow, ok := w.q.Pop(0); !ok || !allow {
-		t.Fatal("credential fill consumed the queued answer: a prompt was shown")
-	}
-	if blocked := w.log("--decision", "blocked", "--target", "secret:GH_TOKEN"); !strings.Contains(blocked, "to:") {
-		t.Fatalf("no blocked line naming the to: rule:\n%s", blocked)
-	}
+	w.wantDialogs(1)
+	w.wantNoPrompt("credential fill")
+	w.wantLog([]string{"--decision", "blocked", "--target", "secret:GH_TOKEN"}, "to:")
 }
 
 // TestAWSCredentialProcess: an aws entry set up with nazar aws ca create
@@ -158,22 +143,9 @@ func TestAWSCredentialProcess(t *testing.T) {
 	// process reads, stderr apart.
 	run := func(name string, args ...string) (stdout, stderr string, code int) {
 		t.Helper()
-		ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
-		defer cancel()
-		cmd := exec.CommandContext(ctx, name, args...)
+		cmd := exec.Command(name, args...)
 		cmd.Env = w.env()
-		var out, errb bytes.Buffer
-		cmd.Stdout, cmd.Stderr = &out, &errb
-		err := cmd.Run()
-		if ctx.Err() != nil {
-			t.Fatalf("%s %v hung", name, args)
-		}
-		if ee, ok := err.(*exec.ExitError); ok {
-			return out.String(), errb.String(), ee.ExitCode()
-		} else if err != nil {
-			t.Fatal(err)
-		}
-		return out.String(), errb.String(), 0
+		return testutil.RunCmd(t, cmd, 60*time.Second)
 	}
 	session := func(name string, stdout string) {
 		t.Helper()
@@ -234,10 +206,6 @@ func TestAWSCredentialProcess(t *testing.T) {
 	if srv.Accepted() != 2 || w.dialogs() != 2 {
 		t.Fatalf("%d sessions, %d dialogs; want still 2 and 2", srv.Accepted(), w.dialogs())
 	}
-	if allow, ok := w.q.Pop(0); !ok || !allow {
-		t.Fatal("the relayed run consumed the queued answer: a prompt was shown")
-	}
-	if blocked := w.log("--decision", "blocked", "--target", "aws:dev"); !strings.Contains(blocked, "does not go straight") {
-		t.Fatalf("the refusal is not in the log:\n%s", blocked)
-	}
+	w.wantNoPrompt("the relayed run")
+	w.wantLog([]string{"--decision", "blocked", "--target", "aws:dev"}, "does not go straight")
 }

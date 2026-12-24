@@ -179,21 +179,12 @@ func testMain(m *testing.M) int {
 	}
 	_, here, _, _ := runtime.Caller(0)
 	repo := filepath.Join(filepath.Dir(here), "..", "..", "..")
-	for _, b := range [][3]string{
-		{"nazar", "./cmd/nazar", "nazartest"},
-		{"nazar-agent", "./cmd/nazar-agent", "nazartest"},
-		{"fakedialog", "./internal/linuxtest/fakedialog", ""},
-		{"peerprobe", "./internal/linuxtest/peerprobe", ""},
-	} {
-		args := []string{"build", "-o", filepath.Join(dir, b[0])}
-		if b[2] != "" {
-			args = append(args, "-tags", b[2])
-		}
-		cmd := exec.Command("go", append(args, b[1])...)
-		cmd.Dir = repo
-		if out, err := cmd.CombinedOutput(); err != nil {
-			return fail(fmt.Sprintf("build %s: %v\n%s", b[0], err, out))
-		}
+	if err := testutil.BuildBinaries(repo, dir,
+		testutil.Binary{Name: "nazar", Pkg: "./cmd/nazar", Tags: "nazartest"},
+		testutil.Binary{Name: "nazar-agent", Pkg: "./cmd/nazar-agent", Tags: "nazartest"},
+		testutil.Binary{Name: "fakedialog", Pkg: "./internal/linuxtest/fakedialog"},
+		testutil.Binary{Name: "peerprobe", Pkg: "./internal/linuxtest/peerprobe"}); err != nil {
+		return fail(err)
 	}
 	// The links nazar install makes: git's signing program and its
 	// credential helper, both the CLI under another name.
@@ -320,17 +311,7 @@ func sudo(t *testing.T, args ...string) string {
 // returns its output and exit code.
 func asNazar(t *testing.T, args ...string) (string, int) {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
-	defer cancel()
-	out, err := exec.CommandContext(ctx, sudoPath, append([]string{"-n", asAgentPath, "PATH=/usr/bin:/bin"}, args...)...).CombinedOutput()
-	var ee *exec.ExitError
-	switch {
-	case errors.As(err, &ee):
-		return string(out), ee.ExitCode()
-	case err != nil:
-		t.Fatalf("as nazar %v: %v\n%s", args, err, out)
-	}
-	return string(out), 0
+	return testutil.RunCombined(t, exec.Command(sudoPath, append([]string{"-n", asAgentPath, "PATH=/usr/bin:/bin"}, args...)...), 60*time.Second)
 }
 
 // newWorld makes the home, the folders and the fakes, runs setup (anything
@@ -592,25 +573,10 @@ func (w *world) env(extra ...string) []string {
 // can prompt.
 func (w *world) run(stdin string, extra []string, name string, args ...string) (string, int) {
 	w.t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
-	defer cancel()
-	cmd := exec.CommandContext(ctx, name, args...)
+	cmd := exec.Command(name, args...)
 	cmd.Env = w.env(extra...)
 	cmd.Stdin = strings.NewReader(stdin)
-	var out bytes.Buffer
-	cmd.Stdout, cmd.Stderr = &out, &out
-	err := cmd.Run()
-	if ctx.Err() != nil {
-		w.t.Fatalf("%s %v hung: %s", name, args, out.String())
-	}
-	var ee *exec.ExitError
-	switch {
-	case errors.As(err, &ee):
-		return out.String(), ee.ExitCode()
-	case err != nil:
-		w.t.Fatal(err)
-	}
-	return out.String(), 0
+	return testutil.RunCombined(w.t, cmd, 60*time.Second)
 }
 
 // nazar runs the CLI.
@@ -660,26 +626,11 @@ func (w *world) editConfig(body string) (string, int) {
 	ptmx, pts := pty.Open(w.t)
 	defer pts.Close()
 	defer ptmx.Close()
-	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
-	defer cancel()
-	cmd := exec.CommandContext(ctx, filepath.Join(bin, "nazar"), "config", "edit")
+	cmd := exec.Command(filepath.Join(bin, "nazar"), "config", "edit")
 	// The editor is run by the shell with the copy as its argument.
 	cmd.Env = w.env("EDITOR=cp "+shellQuote([]string{src}), "XDG_RUNTIME_DIR="+w.home)
 	cmd.Stdin = pts
-	var out bytes.Buffer
-	cmd.Stdout, cmd.Stderr = &out, &out
-	err := cmd.Run()
-	if ctx.Err() != nil {
-		w.t.Fatalf("nazar config edit hung: %s", out.String())
-	}
-	var ee *exec.ExitError
-	switch {
-	case errors.As(err, &ee):
-		return out.String(), ee.ExitCode()
-	case err != nil:
-		w.t.Fatal(err)
-	}
-	return out.String(), 0
+	return testutil.RunCombined(w.t, cmd, 60*time.Second)
 }
 
 // approveConfig makes body the config with `nazar config edit` and waits
@@ -734,71 +685,11 @@ func (w *world) log(filters ...string) string {
 }
 
 // sshd is a user-level sshd on 127.0.0.1 that trusts one key.
-type sshd struct {
-	port    int
-	hostPub string
-}
+type sshd = testutil.SSHD
 
 func (w *world) startSSHD(pubFile string) *sshd {
 	w.t.Helper()
-	d := filepath.Join(w.home, "sshd")
-	if err := os.MkdirAll(d, 0o700); err != nil {
-		w.t.Fatal(err)
-	}
-	hostKey := filepath.Join(d, "host_ed25519")
-	if out, err := exec.Command("/usr/bin/ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", hostKey).CombinedOutput(); err != nil {
-		w.t.Fatalf("ssh-keygen: %v %s", err, out)
-	}
-	pub, err := os.ReadFile(pubFile)
-	if err != nil {
-		w.t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(d, "authorized_keys"), pub, 0o600); err != nil {
-		w.t.Fatal(err)
-	}
-	l, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		w.t.Fatal(err)
-	}
-	port := l.Addr().(*net.TCPAddr).Port
-	l.Close()
-	cfg := fmt.Sprintf("Port %d\nListenAddress 127.0.0.1\nHostKey %s\nAuthorizedKeysFile %s\nPidFile %s\nStrictModes no\nUsePAM no\nPasswordAuthentication no\nKbdInteractiveAuthentication no\nMaxStartups 100\n",
-		port, hostKey, filepath.Join(d, "authorized_keys"), filepath.Join(d, "sshd.pid"))
-	if err := os.WriteFile(filepath.Join(d, "sshd_config"), []byte(cfg), 0o600); err != nil {
-		w.t.Fatal(err)
-	}
-	cmd := exec.Command("/usr/sbin/sshd", "-D", "-e", "-f", filepath.Join(d, "sshd_config"))
-	logf, err := os.Create(filepath.Join(d, "sshd.log"))
-	if err != nil {
-		w.t.Fatal(err)
-	}
-	cmd.Stdout, cmd.Stderr = logf, logf
-	if err := cmd.Start(); err != nil {
-		w.t.Fatal(err)
-	}
-	w.t.Cleanup(func() {
-		cmd.Process.Kill()
-		cmd.Wait()
-		logf.Close()
-		if w.t.Failed() {
-			w.t.Logf("sshd log:\n%s", w.read(filepath.Join(d, "sshd.log")))
-		}
-	})
-	w.waitFor("sshd", func() bool {
-		c, err := net.Dial("tcp", fmt.Sprintf("127.0.0.1:%d", port))
-		if err == nil {
-			c.Close()
-		}
-		return err == nil
-	})
-	hostPub, err := os.ReadFile(hostKey + ".pub")
-	if err != nil {
-		w.t.Fatal(err)
-	}
-	if err := os.WriteFile(w.kh, []byte(fmt.Sprintf("[127.0.0.1]:%d %s", port, hostPub)), 0o600); err != nil {
-		w.t.Fatal(err)
-	}
-	return &sshd{port: port, hostPub: hostKey + ".pub"}
+	return testutil.StartSSHD(w.t, filepath.Join(w.home, "sshd"), pubFile, w.kh, false)
 }
 
 // sshArgs are the ssh arguments for logging in to s with only the nazar
@@ -806,11 +697,7 @@ func (w *world) startSSHD(pubFile string) *sshd {
 // interactive, and stdin from /dev/null (-n), so an ssh run from a shell
 // that reads its commands from a pipe does not eat the shell's next line.
 func (w *world) sshArgs(s *sshd, pubFile string) []string {
-	return []string{"-F", "/dev/null", "-T", "-n",
-		"-o", "IdentityAgent=" + w.sys.AgentSocket(), "-o", "IdentitiesOnly=yes", "-i", pubFile,
-		"-o", "UserKnownHostsFile=" + w.kh, "-o", "GlobalKnownHostsFile=/dev/null", "-o", "StrictHostKeyChecking=yes",
-		"-o", "BatchMode=yes", "-o", "ControlMaster=no", "-o", "ControlPath=none", "-o", "ConnectTimeout=10",
-		"-p", fmt.Sprint(s.port), currentUser(w.t) + "@127.0.0.1"}
+	return append(testutil.SSHArgs(s.Port, pubFile, w.sys.AgentSocket(), w.kh), "-n", testutil.CurrentUser(w.t)+"@127.0.0.1")
 }
 
 // ssh runs /usr/bin/ssh against s and returns the output and exit code.
@@ -819,13 +706,61 @@ func (w *world) ssh(s *sshd, pubFile, command string) (string, int) {
 	return w.run("", nil, sshPath, append(w.sshArgs(s, pubFile), command)...)
 }
 
-func currentUser(t *testing.T) string {
-	t.Helper()
-	u, err := user.Current()
-	if err != nil {
-		t.Fatal(err)
+// wantLogin fails the test unless an ssh login to s with the key works.
+func (w *world) wantLogin(s *sshd, pub string) {
+	w.t.Helper()
+	if out, code := w.ssh(s, pub, "echo nazar-ok"); code != 0 || !strings.Contains(out, "nazar-ok") {
+		w.t.Fatalf("ssh: exit %d, want a login\n%s\nlog:\n%s", code, out, w.log())
 	}
-	return u.Username
+}
+
+// wantRefused fails the test if an ssh login to s with the key works.
+func (w *world) wantRefused(s *sshd, pub string) {
+	w.t.Helper()
+	if out, code := w.ssh(s, pub, "echo nazar-ok"); code == 0 || strings.Contains(out, "nazar-ok") {
+		w.t.Fatalf("ssh logged in, want it refused: exit %d\n%s\nlog:\n%s", code, out, w.log())
+	}
+}
+
+// wantDialogs fails the test unless fakedialog has stood for n windows so
+// far.
+func (w *world) wantDialogs(n int) {
+	w.t.Helper()
+	if got := w.dialogs(); got != n {
+		w.t.Fatalf("%d dialogs shown, want %d\n%s", got, n, w.read(w.dialogLog))
+	}
+}
+
+// wantNoPrompt takes back the answer the test queued before a request that
+// must be refused before any prompt, and fails the test if a prompt took
+// it. what names the request.
+func (w *world) wantNoPrompt(what string) {
+	w.t.Helper()
+	if allow, ok := w.q.Pop(0); !ok || !allow {
+		w.t.Fatalf("%s consumed the queued answer: a prompt was shown", what)
+	}
+}
+
+// addSecret stores value as the secret name through the CLI, from stdin,
+// the login gate allowed.
+func (w *world) addSecret(name, value string) {
+	w.t.Helper()
+	w.q.Push(true)
+	if out, code := w.run(value, nil, filepath.Join(bin, "nazar"), "secret", "add", name); code != 0 {
+		w.t.Fatalf("secret add %s: exit %d\n%s", name, code, out)
+	}
+}
+
+// wantLog fails the test unless `nazar log` with the given filters shows
+// every part.
+func (w *world) wantLog(filters []string, parts ...string) {
+	w.t.Helper()
+	out := w.log(filters...)
+	for _, p := range parts {
+		if !strings.Contains(out, p) {
+			w.t.Fatalf("nazar log %v does not show %q:\n%s\nall:\n%s", filters, p, out, w.log())
+		}
+	}
 }
 
 // TestSSHKeyCreateAndUse: a key is made in the TPM behind the login gate,
@@ -848,26 +783,13 @@ func TestSSHKeyCreateAndUse(t *testing.T) {
 
 	s := w.startSSHD(pub)
 	w.q.Push(true)
-	if out, code := w.ssh(s, pub, "echo nazar-ok"); code != 0 || !strings.Contains(out, "nazar-ok") {
-		t.Fatalf("ssh after an allow: exit %d\n%s", code, out)
-	}
-	if n := w.dialogs(); n != 1 {
-		t.Fatalf("%d dialogs shown, want 1", n)
-	}
+	w.wantLogin(s, pub)
+	w.wantDialogs(1)
 	w.q.Push(false)
-	if out, code := w.ssh(s, pub, "echo nazar-ok"); code == 0 || strings.Contains(out, "nazar-ok") {
-		t.Fatalf("ssh after a deny logged in: exit %d\n%s", code, out)
-	}
-	if n := w.dialogs(); n != 2 {
-		t.Fatalf("%d dialogs shown, want 2", n)
-	}
-	denied := w.log("--decision", "denied")
-	if !strings.Contains(denied, "decision=denied") || !strings.Contains(denied, "target=ssh:github") {
-		t.Fatalf("nazar log --decision denied does not show the denial:\n%s\nall:\n%s", denied, w.log())
-	}
-	if all := w.log(); !strings.Contains(all, "decision=approved") || !strings.Contains(all, "ssh(") {
-		t.Fatalf("nazar log does not show the approved login with its chain:\n%s", all)
-	}
+	w.wantRefused(s, pub)
+	w.wantDialogs(2)
+	w.wantLog([]string{"--decision", "denied"}, "decision=denied", "target=ssh:github")
+	w.wantLog(nil, "decision=approved", "ssh(")
 }
 
 // TestGitSigning: a commit signed through nazar-sign-git, the key's rule
@@ -882,33 +804,19 @@ func TestGitSigning(t *testing.T) {
 	}
 	git := func(args ...string) (string, int) {
 		t.Helper()
-		base := []string{"-C", repo,
-			"-c", "user.name=nazar test", "-c", "user.email=test@example.invalid",
-			"-c", "gpg.format=ssh", "-c", "user.signingkey=" + pub,
-			"-c", "gpg.ssh.program=" + filepath.Join(bin, "nazar-sign-git")}
+		base := testutil.GitSignArgs(repo, pub, filepath.Join(bin, "nazar-sign-git"))
 		return w.run("", nil, gitPath, append(base, args...)...)
 	}
 	w.q.Push(true)
 	if out, code := git("commit", "-q", "-S", "--allow-empty", "-m", "signed by nazar"); code != 0 {
 		t.Fatalf("signed commit: %d\n%s", code, out)
 	}
-	key, err := os.ReadFile(pub)
-	if err != nil {
-		t.Fatal(err)
-	}
-	allowed := filepath.Join(w.home, "allowed_signers")
-	if err := os.WriteFile(allowed, []byte("test@example.invalid "+string(key)), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	allowed := testutil.AllowedSigners(t, w.home, pub)
 	if out, code := git("-c", "gpg.ssh.allowedSignersFile="+allowed, "verify-commit", "HEAD"); code != 0 || !strings.Contains(out, `Good "git" signature`) {
 		t.Fatalf("verify-commit: %d\n%s", code, out)
 	}
-	if all := w.log(); !strings.Contains(all, "decision=approved") || !strings.Contains(all, "target=ssh:gitsign") || !strings.Contains(all, `operation="sign git commit"`) {
-		t.Fatalf("signing not audited:\n%s", all)
-	}
-	if n := w.dialogs(); n != 1 {
-		t.Fatalf("%d dialogs shown, want 1", n)
-	}
+	w.wantLog(nil, "decision=approved", "target=ssh:gitsign", `operation="sign git commit"`)
+	w.wantDialogs(1)
 }
 
 // TestSecretToRecordedCLIOnly: a secret added from stdin behind the login
@@ -919,10 +827,7 @@ func TestGitSigning(t *testing.T) {
 func TestSecretToRecordedCLIOnly(t *testing.T) {
 	const value = "nazar-e2e-value-7c1b"
 	w := newWorld(t)
-	w.q.Push(true)
-	if out, code := w.run(value, nil, filepath.Join(bin, "nazar"), "secret", "add", "API"); code != 0 {
-		t.Fatalf("secret add: exit %d\n%s", code, out)
-	}
+	w.addSecret("API", value)
 	// stdout delivery is judged on the receiver (what runs the script)
 	// when the rule has a to:; without one any receiver may take it. A
 	// `to: [any]` means the same and is refused as the old form.
@@ -931,9 +836,7 @@ func TestSecretToRecordedCLIOnly(t *testing.T) {
 	if out, code := w.nazar("get", "API"); code != 0 || out != value+"\n" {
 		t.Fatalf("nazar get: exit %d, output %q", code, out)
 	}
-	if n := w.dialogs(); n != 1 {
-		t.Fatalf("%d dialogs shown, want 1", n)
-	}
+	w.wantDialogs(1)
 
 	// A copy of the CLI with one more byte: not the recorded nazar. It
 	// refuses itself before sending anything, and no prompt is shown.
@@ -954,9 +857,7 @@ func TestSecretToRecordedCLIOnly(t *testing.T) {
 	if code == 0 || strings.Contains(out, value) || !strings.Contains(out, "not the nazar that nazar install recorded") {
 		t.Fatalf("the changed CLI: exit %d\n%s", code, out)
 	}
-	if allow, ok := w.q.Pop(0); !ok || !allow {
-		t.Fatal("the changed CLI consumed the queued answer: a prompt was shown")
-	}
+	w.wantNoPrompt("the changed CLI")
 
 	// This test process on the control socket: the agent itself refuses
 	// the value to a peer that does not hash to the recorded CLI.
@@ -975,12 +876,8 @@ func TestSecretToRecordedCLIOnly(t *testing.T) {
 	if strings.Contains(strings.Join(got, "\n"), value) {
 		t.Fatal("the value reached a process that is not the CLI")
 	}
-	if blocked := w.log("--decision", "blocked"); !strings.Contains(blocked, "target=secret:API") || !strings.Contains(blocked, "not the nazar CLI") {
-		t.Fatalf("the refusal is not in the log:\n%s", blocked)
-	}
-	if n := w.dialogs(); n != 1 {
-		t.Fatalf("%d dialogs shown, want 1: the refusals come before any prompt", n)
-	}
+	w.wantLog([]string{"--decision", "blocked"}, "target=secret:API", "not the nazar CLI")
+	w.wantDialogs(1)
 }
 
 // TestAlwaysAskEnforcedByNazar: a key made with --always-ask asks on the
@@ -1008,25 +905,19 @@ func TestAlwaysAskEnforcedByNazar(t *testing.T) {
 	before := len(w.pk.Messages())
 	for i := 0; i < 2; i++ {
 		w.q.Push(true)
-		if out, code := w.ssh(s, pub, "echo nazar-ok"); code != 0 || !strings.Contains(out, "nazar-ok") {
-			t.Fatalf("ssh %d: exit %d\n%s", i+1, code, out)
-		}
+		w.wantLogin(s, pub)
 	}
 	if n := len(w.pk.Messages()) - before; n != 2 {
 		t.Fatalf("%d login prompts for two signatures, want 2:\n%s", n, strings.Join(w.pk.Messages(), "\n---\n"))
 	}
-	if n := w.dialogs(); n != 0 {
-		t.Fatalf("%d dialogs shown, want none: the key asks on the login gate", n)
-	}
+	w.wantDialogs(0)
 	// A looser rule for the key is refused, naming the enforcer.
 	w.q.Push(true)
 	out, code = w.nazar("ssh-key", "rule", "add", "ci", "--apps", "path:"+sshPath, "--gate", "dialog", "--scope", "session", "--allow-loosen-access")
 	if code == 0 || !strings.Contains(out, "(enforced by nazar)") {
 		t.Fatalf("a looser rule for the always-ask key: exit %d\n%s", code, out)
 	}
-	if allow, ok := w.q.Pop(0); !ok || !allow {
-		t.Fatal("the refused rule consumed the queued answer: a prompt was shown")
-	}
+	w.wantNoPrompt("the refused rule")
 }
 
 // TestWhenUnlockedKeyWhileLocked: a key made with --only-when-unlocked is
@@ -1040,23 +931,16 @@ func TestWhenUnlockedKeyWhileLocked(t *testing.T) {
 
 	w.logind.SetLocked(true)
 	w.q.Push(true) // an answer, should a dialog be shown anyway
-	if out, code := w.ssh(s, pub, "echo nazar-ok"); code == 0 || strings.Contains(out, "nazar-ok") {
-		t.Fatalf("ssh while locked logged in: exit %d\n%s", code, out)
-	}
+	w.wantRefused(s, pub)
 	w.q.Pop(0) // the answer, when no dialog took it
-	errLines := w.log("--decision", "error")
-	if !strings.Contains(errLines, "target=ssh:locked") || !strings.Contains(errLines, "the screen is locked") {
-		t.Fatalf("the log does not say the screen is locked:\n%s\nall:\n%s", errLines, w.log())
-	}
+	w.wantLog([]string{"--decision", "error"}, "target=ssh:locked", "the screen is locked")
 	if denied := w.log("--decision", "denied"); strings.Contains(denied, "target=ssh:locked") {
 		t.Fatalf("a locked screen was logged as the user's refusal:\n%s", denied)
 	}
 
 	w.logind.SetLocked(false)
 	w.q.Push(true)
-	if out, code := w.ssh(s, pub, "echo nazar-ok"); code != 0 || !strings.Contains(out, "nazar-ok") {
-		t.Fatalf("ssh once unlocked: exit %d\n%s", code, out)
-	}
+	w.wantLogin(s, pub)
 }
 
 // installTerminalApp makes a desktop app for the test: a copy of bash
@@ -1211,20 +1095,14 @@ func TestScreenLockEndsSessions(t *testing.T) {
 	if out, code := sh.run(ssh); code != 0 || !strings.Contains(out, "nazar-ok") {
 		t.Fatalf("first ssh: exit %d\n%s", code, out)
 	}
-	if n := w.dialogs(); n != 1 {
-		t.Fatalf("%d dialogs shown, want 1", n)
-	}
+	w.wantDialogs(1)
 	// The same session, nothing queued: only the remembered approval can
 	// let it through (a dialog would wait for an answer and time out).
 	if out, code := sh.run(ssh); code != 0 || !strings.Contains(out, "nazar-ok") {
 		t.Fatalf("second ssh in the session: exit %d\n%s", code, out)
 	}
-	if n := w.dialogs(); n != 1 {
-		t.Fatalf("%d dialogs shown after the second ssh, want still 1", n)
-	}
-	if cached := w.log("--decision", "allowed"); !strings.Contains(cached, "target=ssh:term") {
-		t.Fatalf("the second login was not served from the remembered approval:\n%s", w.log())
-	}
+	w.wantDialogs(1)
+	w.wantLog([]string{"--decision", "allowed"}, "target=ssh:term")
 
 	// The screen locks. The signal is delivered on its own time, so a
 	// request that was still remembered is tried again until the lock has
@@ -1247,30 +1125,28 @@ func TestScreenLockEndsSessions(t *testing.T) {
 	if !prompted {
 		t.Fatalf("the lock did not end the session: no new dialog after it\n%s", w.log())
 	}
-	if n := w.dialogs(); n != 2 {
-		t.Fatalf("%d dialogs shown in all, want 2", n)
-	}
+	w.wantDialogs(2)
 }
 
-// TestKubectlCredential: a k8s context set up with nazar k8s ca create
-// against a test API server, then the image's kubectl gets a client
-// certificate through nazar's credential plugin after a dialog, and the
-// server sees the context's identity.
-func TestKubectlCredential(t *testing.T) {
+// setUpHydra sets the k8s context hydra up against srv: a kubeconfig that
+// knows the cluster, `nazar k8s ca create` through nazar (the login gate
+// allowed), the server told to trust the new CA, and a config approved that
+// gives admin's certificate behind the dialog gate. It returns the
+// kubeconfig's path.
+func setUpHydra(w *world, srv *k8stest.Server, nazar func(args ...string) (string, int)) (kubeconfig string) {
+	t := w.t
+	t.Helper()
 	if _, err := os.Stat(kubectlPath); err != nil {
 		t.Fatalf("no kubectl at %s, and the test image has one: %v", kubectlPath, err)
 	}
-	w := newWorld(t)
-	srv := k8stest.Start(t, nil)
 	kc := filepath.Join(w.home, "kubeconfig")
 	seed := "apiVersion: v1\nkind: Config\nclusters:\n- name: hydra-admin\n  cluster:\n    server: " + srv.URL +
 		"\n    certificate-authority-data: " + base64.StdEncoding.EncodeToString(srv.CAPEM) + "\n"
 	if err := os.WriteFile(kc, []byte(seed), 0o600); err != nil {
 		t.Fatal(err)
 	}
-
 	w.q.Push(true)
-	out, code := w.nazar("--json", "k8s", "ca", "create", "hydra", srv.URL)
+	out, code := nazar("--json", "k8s", "ca", "create", "hydra", srv.URL)
 	var setup struct {
 		Context struct {
 			CA struct {
@@ -1302,13 +1178,31 @@ func TestKubectlCredential(t *testing.T) {
 		"k8s:\n  contexts:\n    hydra:\n      credential: ca-cert\n      identity: {user: admin, groups: [system:masters]}\n" +
 		"      cluster: {server: " + fmt.Sprintf("%q", pin.Server) + ", ca_sha256: " + pin.CASHA256 + "}\n" +
 		"      scope: use\n      gate: dialog\n")
+	return kc
+}
 
-	// kubectl runs the exec entry ca create added to the kubeconfig: the
-	// nazartest CLI, which finds this agent's socket through NAZAR_TEST_RUN.
-	// The agent is another user: it finds who reads the plugin's output
-	// from fdinfo, which CAP_SYS_PTRACE opens to it (design 15.3).
+// kubectlGetPods is the image's kubectl listing the default namespace's
+// pods in the context hydra. kubectl runs the exec entry ca create added
+// to the kubeconfig: the nazartest CLI, which finds this agent's socket
+// through NAZAR_TEST_RUN. The agent is another user: it finds who reads
+// the plugin's output from fdinfo, which CAP_SYS_PTRACE opens to it
+// (design 15.3).
+func kubectlGetPods(w *world, kubeconfig string) (string, int) {
+	w.t.Helper()
+	return w.run("", nil, kubectlPath, "--kubeconfig", kubeconfig, "--context", "hydra", "--request-timeout=30s", "get", "--raw", "/api/v1/namespaces/default/pods")
+}
+
+// TestKubectlCredential: a k8s context set up with nazar k8s ca create
+// against a test API server, then the image's kubectl gets a client
+// certificate through nazar's credential plugin after a dialog, and the
+// server sees the context's identity.
+func TestKubectlCredential(t *testing.T) {
+	w := newWorld(t)
+	srv := k8stest.Start(t, nil)
+	kc := setUpHydra(w, srv, w.nazar)
+
 	w.q.Push(true)
-	out, code = w.run("", nil, kubectlPath, "--kubeconfig", kc, "--context", "hydra", "--request-timeout=30s", "get", "--raw", "/api/v1/namespaces/default/pods")
+	out, code := kubectlGetPods(w, kc)
 	if code != 0 || !strings.Contains(out, "web-1") || !strings.Contains(out, `"k8stest/user":"admin"`) {
 		t.Fatalf("kubectl: exit %d\n%s", code, out)
 	}
@@ -1320,17 +1214,20 @@ func TestKubectlCredential(t *testing.T) {
 	if !last.Verified || last.CN != "admin" || strings.Join(last.O, ",") != "system:masters" {
 		t.Fatalf("the server saw %+v, want a verified certificate for admin in system:masters", last)
 	}
-	if n := w.dialogs(); n != 1 {
-		t.Fatalf("%d dialogs shown, want 1", n)
-	}
-	if approved := w.log("--decision", "approved"); !strings.Contains(approved, "target=k8s:hydra") || !strings.Contains(approved, "kubectl") {
-		t.Fatalf("the credential is not in the log with kubectl as the receiver:\n%s", approved)
-	}
+	w.wantDialogs(1)
+	w.wantLog([]string{"--decision", "approved"}, "target=k8s:hydra", "kubectl")
 
-	// A shell that relays the plugin's output through another program: the
-	// pipe's reader is tee, not the program that ran nazar. The agent,
-	// another user, still sees that (fdinfo), refuses before any prompt
-	// and mints nothing.
+	wantRelayRefused(w, srv)
+}
+
+// wantRelayRefused runs the credential plugin from a shell that relays its
+// output through another program: the pipe's reader is tee, not the program
+// that ran nazar. The agent, another user, still sees that (fdinfo), refuses
+// before any prompt and mints nothing.
+func wantRelayRefused(w *world, srv *k8stest.Server) {
+	t := w.t
+	t.Helper()
+	shown := w.dialogs()
 	info, err := json.Marshal(map[string]any{
 		"apiVersion": "client.authentication.k8s.io/v1", "kind": "ExecCredential",
 		"spec": map[string]any{"interactive": false, "cluster": map[string]any{
@@ -1341,22 +1238,16 @@ func TestKubectlCredential(t *testing.T) {
 	}
 	requests := len(srv.Seen())
 	w.q.Push(true)
-	out, code = w.run("", []string{"KUBERNETES_EXEC_INFO=" + string(info)}, "/bin/sh", "-c", filepath.Join(bin, "nazar")+" k8s credential hydra | tee /dev/null")
+	out, code := w.run("", []string{"KUBERNETES_EXEC_INFO=" + string(info)}, "/bin/sh", "-c", filepath.Join(bin, "nazar")+" k8s credential hydra | tee /dev/null")
 	if strings.Contains(out, "PRIVATE KEY") || strings.Contains(out, "clientKeyData") || !strings.Contains(out, "the plugin's output does not go straight to the program that ran it") {
 		t.Fatalf("relayed through tee: exit %d\n%s", code, out)
 	}
-	if allow, ok := w.q.Pop(0); !ok || !allow {
-		t.Fatal("the relayed run consumed the queued answer: a prompt was shown")
-	}
-	if n := w.dialogs(); n != 1 {
-		t.Fatalf("%d dialogs shown, want still 1", n)
-	}
+	w.wantNoPrompt("the relayed run")
+	w.wantDialogs(shown)
 	if n := len(srv.Seen()); n != requests {
 		t.Fatalf("the server saw %d more requests", n-requests)
 	}
-	if blocked := w.log("--decision", "blocked", "--target", "k8s:hydra"); !strings.Contains(blocked, "does not go straight") {
-		t.Fatalf("the refusal is not in the log:\n%s", blocked)
-	}
+	w.wantLog([]string{"--decision", "blocked", "--target", "k8s:hydra"}, "does not go straight")
 }
 
 // runProbe is the program nazar run starts: it reports whether it has the
@@ -1407,10 +1298,7 @@ func runWorld(t *testing.T, value string) (w *world, probe, report string) {
 	if err := os.WriteFile(w.dialogLog, nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	w.q.Push(true)
-	if out, code := w.run(value, nil, filepath.Join(bin, "nazar"), "secret", "add", "API_KEY"); code != 0 {
-		t.Fatalf("secret add: exit %d\n%s", code, out)
-	}
+	w.addSecret("API_KEY", value)
 	w.approveConfig("apiVersion: nazar/v1\nkind: Config\napps:\n  probe: {command: [python3, " + strconv.Quote(probe) + "]}\n" +
 		"defaults:\n  trustedPath: [/usr/bin, /bin]\n" +
 		"secrets:\n  API_KEY:\n    deliver: [late-env]\n    envAllow: [E2E_REPORT]\n    rules:\n" +
@@ -1467,12 +1355,8 @@ func TestRunDeliversLateEnv(t *testing.T) {
 	if strings.Contains(out, value) {
 		t.Fatal("nazar run printed the value")
 	}
-	if n := w.dialogs(); n != 1 {
-		t.Fatalf("%d dialogs shown, want 1", n)
-	}
-	if approved := w.log("--decision", "approved", "--target", "secret:API_KEY"); !strings.Contains(approved, "delivery=late-env") {
-		t.Fatalf("the run is not in the log as late-env:\n%s", approved)
-	}
+	w.wantDialogs(1)
+	w.wantLog([]string{"--decision", "approved", "--target", "secret:API_KEY"}, "delivery=late-env")
 	// The loaders are install's, in root's folder: root owns the folder
 	// and the file, and nobody else can write either.
 	for _, p := range []string{w.sys.LoaderDir(), filepath.Join(w.sys.LoaderDir(), "python"), filepath.Join(w.sys.LoaderDir(), "python", "sitecustomize.py")} {
@@ -1515,9 +1399,7 @@ func TestRunDeliversLateEnv(t *testing.T) {
 	if _, ran := readRunReport(t, report); ran {
 		t.Fatal("a refused run started the program")
 	}
-	if allow, ok := w.q.Pop(0); !ok || !allow {
-		t.Fatal("the refused run consumed the queued answer: a prompt was shown")
-	}
+	w.wantNoPrompt("the refused run")
 }
 
 // TestRunFromASandboxRunsNothing: a caller in a user and mount namespace
@@ -1540,12 +1422,8 @@ func TestRunFromASandboxRunsNothing(t *testing.T) {
 	if _, ran := readRunReport(t, report); ran {
 		t.Fatal("the program ran")
 	}
-	if allow, ok := w.q.Pop(0); !ok || !allow {
-		t.Fatal("the run consumed the queued answer: a prompt was shown")
-	}
-	if n := w.dialogs(); n != 0 {
-		t.Fatalf("%d dialogs shown, want none", n)
-	}
+	w.wantNoPrompt("the run")
+	w.wantDialogs(0)
 }
 
 // TestKubectlSurvivesUpgrade: the kubeconfig `nazar k8s ca create` writes
@@ -1558,9 +1436,6 @@ func TestRunFromASandboxRunsNothing(t *testing.T) {
 // on, and it takes the new CLI because the record names it. A copy of the
 // CLI outside /usr/lib/nazar passes when it is the same bytes.
 func TestKubectlSurvivesUpgrade(t *testing.T) {
-	if _, err := os.Stat(kubectlPath); err != nil {
-		t.Fatalf("no kubectl at %s, and the test image has one: %v", kubectlPath, err)
-	}
 	w := newWorld(t)
 	lib := filepath.Join(w.home, ".local", "lib", "nazar")
 	binDir := filepath.Join(w.home, ".local", "bin")
@@ -1610,55 +1485,14 @@ func TestKubectlSurvivesUpgrade(t *testing.T) {
 			"/bin/sh", append([]string{"-c", `exec nazar "$@"`, "sh"}, args...)...)
 	}
 
-	srv := k8stest.Start(t, nil)
-	kc := filepath.Join(w.home, "kubeconfig")
-	seed := "apiVersion: v1\nkind: Config\nclusters:\n- name: hydra-admin\n  cluster:\n    server: " + srv.URL +
-		"\n    certificate-authority-data: " + base64.StdEncoding.EncodeToString(srv.CAPEM) + "\n"
-	if err := os.WriteFile(kc, []byte(seed), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	w.q.Push(true)
-	out, code := viaPath("--json", "k8s", "ca", "create", "hydra", srv.URL)
-	var setup struct {
-		Context struct {
-			CA struct {
-				CertFile string `json:"certFile"`
-			} `json:"ca"`
-		} `json:"context"`
-	}
-	if code != 0 || json.Unmarshal([]byte(out), &setup) != nil || setup.Context.CA.CertFile == "" {
-		t.Fatalf("k8s ca create: exit %d\n%s", code, out)
-	}
-	conf := w.read(kc)
-	if !strings.Contains(conf, link) || strings.Contains(conf, old) {
+	kc := setUpHydra(w, k8stest.Start(t, nil), viaPath)
+	if conf := w.read(kc); !strings.Contains(conf, link) || strings.Contains(conf, old) {
 		t.Fatalf("the kubeconfig must name the link %s, never the versioned file under %s:\n%s", link, old, conf)
 	}
-	certPEM, err := os.ReadFile(setup.Context.CA.CertFile)
-	if err != nil {
-		t.Fatal(err)
-	}
-	block, _ := pem.Decode(certPEM)
-	if block == nil {
-		t.Fatalf("%s holds no PEM certificate", setup.Context.CA.CertFile)
-	}
-	caCert, err := x509.ParseCertificate(block.Bytes)
-	if err != nil {
-		t.Fatal(err)
-	}
-	srv.TrustClientCA(caCert)
-	pin, err := cluster.PinOf(cluster.Info{Server: srv.URL, CAData: srv.CAPEM})
-	if err != nil {
-		t.Fatal(err)
-	}
-	w.approveConfig("apiVersion: nazar/v1\nkind: Config\n" +
-		"k8s:\n  contexts:\n    hydra:\n      credential: ca-cert\n      identity: {user: admin, groups: [system:masters]}\n" +
-		"      cluster: {server: " + fmt.Sprintf("%q", pin.Server) + ", ca_sha256: " + pin.CASHA256 + "}\n" +
-		"      scope: use\n      gate: dialog\n")
 	kubectl := func(when string) {
 		t.Helper()
 		w.q.Push(true)
-		out, code := w.run("", nil, kubectlPath, "--kubeconfig", kc, "--context", "hydra", "--request-timeout=30s", "get", "--raw", "/api/v1/namespaces/default/pods")
-		if code != 0 || !strings.Contains(out, `"k8stest/user":"admin"`) {
+		if out, code := kubectlGetPods(w, kc); code != 0 || !strings.Contains(out, `"k8stest/user":"admin"`) {
 			t.Fatalf("kubectl %s: exit %d\n%s", when, code, out)
 		}
 	}
@@ -1674,7 +1508,5 @@ func TestKubectlSurvivesUpgrade(t *testing.T) {
 		t.Fatalf("the upgraded nazar: exit %d\n%s", code, out)
 	}
 	kubectl("after the upgrade")
-	if n := w.dialogs(); n != 2 {
-		t.Fatalf("%d dialogs shown, want 2", n)
-	}
+	w.wantDialogs(2)
 }
