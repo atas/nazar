@@ -63,9 +63,9 @@ func TestSecretsSectionParses(t *testing.T) {
 	if got := strings.Join(c.SecretNames(), ","); got != "BRAVE_API_KEY,GH_TOKEN,k8s/hydra" {
 		t.Fatalf("SecretNames = %s", got)
 	}
-	if c.SecretFallback("BRAVE_API_KEY") != *brave.Own || c.SecretFallback("GH_TOKEN") != c.Defaults.Fallback ||
-		c.SecretFallback("NOT_CONFIGURED") != c.Defaults.Fallback {
-		t.Fatal("SecretFallback: the entry's own policy, else defaults.fallback")
+	if c.EntryPolicy(SecretEntry("BRAVE_API_KEY")).Fallback != *brave.Own || c.EntryPolicy(SecretEntry("GH_TOKEN")).Fallback != c.Defaults.Fallback ||
+		c.EntryPolicy(SecretEntry("NOT_CONFIGURED")).Fallback != c.Defaults.Fallback {
+		t.Fatal("fallback: the entry's own policy, else defaults.fallback")
 	}
 	if !slices.Equal(c.Deliver("GH_TOKEN"), []Delivery{DeliverHelper}) || !slices.Equal(c.Deliver("NOT_CONFIGURED"), DefaultDeliver()) {
 		t.Fatal("Deliver: the entry's list, else the default")

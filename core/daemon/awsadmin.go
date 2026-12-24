@@ -80,7 +80,7 @@ func (d *Daemon) awsObj(name string, c *config.Config, setup bool) control.AWSEn
 		o.Configured, o.Duration = true, shortDuration(e.Duration)
 		o.Identity = &control.AWSIdentity{User: e.Identity.User}
 		o.TrustAnchorArn, o.ProfileArn, o.RoleArn, o.Region = e.TrustAnchorArn, e.ProfileArn, e.RoleArn, e.Region
-		o.Rules = ruleLines(c, config.AWSRef(name))
+		o.Rules = c.EntryPolicy(config.AWSRef(name)).Lines()
 	}
 	st := d.caStatus(awsKind, name, o.Configured)
 	if st.state == control.CAStateOK && !e.Connected() {

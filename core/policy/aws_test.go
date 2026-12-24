@@ -196,7 +196,7 @@ func TestAWSRuleIDsTrackTheEntry(t *testing.T) {
 	en := newAWSEnv(t)
 	tab := en.f.ITermTab(platform.ProcessRef{}, awsProc(), awsCredProc("dev"))
 	before := en.e.EvaluateAWS("dev", en.r.Resolve(tab.Peer()))
-	fallback := "aws:dev|" + awsRuleID(FallbackRuleID("aws:dev", en.e.Config().AWSFallback("dev")), en.e.Config().AWS["dev"])
+	fallback := "aws:dev|" + awsRuleID(FallbackRuleID("aws:dev", en.e.Config().EntryPolicy(config.AWSRef("dev")).Fallback), en.e.Config().AWS["dev"])
 	if !LiveRuleIDs(en.e.Config())[fallback] {
 		t.Fatal("the fallback's id must be live")
 	}

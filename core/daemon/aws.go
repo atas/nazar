@@ -99,7 +99,7 @@ func (d *Daemon) awsCredential(ctx context.Context, args map[string]string, peer
 			// mints nothing and calls nothing.
 			cur := d.stager.Active()
 			now := cur.AWS[name]
-			if now == nil || !reflect.DeepEqual(now, entry) || cur.AWSFallback(name) != asked.AWSFallback(name) {
+			if now == nil || !reflect.DeepEqual(now, entry) || cur.EntryPolicy(config.AWSRef(name)).Fallback != asked.EntryPolicy(config.AWSRef(name)).Fallback {
 				return errors.New("the entry changed while the request waited; nothing was minted; run the command again")
 			}
 			if reason := d.stdoutRefusal(awsKind, peer); reason != "" {

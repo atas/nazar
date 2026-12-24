@@ -251,12 +251,6 @@ func (c *Config) KeyNames() []string {
 	return slices.Sorted(maps.Keys(c.SSHAgent.Keys))
 }
 
-// Fallback is the policy for callers no rule of key matches: the key's own
-// policy if set, otherwise defaults.fallback. Unknown keys get defaults.fallback.
-func (c *Config) Fallback(key string) Policy {
-	return c.EntryPolicy(KeyEntry(key)).Fallback
-}
-
 // Policies lists every policy that can apply to key: all its rules plus
 // its fallback (its own policy or defaults.fallback).
 func (c *Config) Policies(key string) []Policy {
@@ -392,13 +386,6 @@ func (c *Config) GitSecret(host string) (string, bool) {
 // SecretNames returns the configured secret names, sorted.
 func (c *Config) SecretNames() []string {
 	return slices.Sorted(maps.Keys(c.Secrets))
-}
-
-// SecretFallback is the policy for callers no rule of secret name matches:
-// its own policy if set, otherwise defaults.fallback (also for a secret
-// without an entry).
-func (c *Config) SecretFallback(name string) Policy {
-	return c.EntryPolicy(SecretEntry(name)).Fallback
 }
 
 // Deliver is the methods secret name may be delivered by: its entry's

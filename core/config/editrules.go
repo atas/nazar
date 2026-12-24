@@ -109,6 +109,16 @@ type EntryPolicy struct {
 	OwnSource  string
 }
 
+// Lines is p as the lists show it: "N: rule" for each rule, then the
+// fallback for callers no rule matches.
+func (p EntryPolicy) Lines() []string {
+	lines := make([]string, 0, len(p.Rules)+1)
+	for _, r := range p.Rules {
+		lines = append(lines, fmt.Sprintf("%d: %s", r.Index, r.Canonical()))
+	}
+	return append(lines, "fallback: "+p.Fallback.String())
+}
+
 // EntryPolicy returns how c decides requests for e.
 func (c *Config) EntryPolicy(e Entry) EntryPolicy {
 	p := EntryPolicy{Fallback: c.Defaults.Fallback, OwnSource: kinds[e.kind].ownSource}

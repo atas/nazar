@@ -347,10 +347,10 @@ func TestLiveRuleIDsCoverK8s(t *testing.T) {
 			t.Fatalf("rule %d of hydra is not live: %v", r.Index, live)
 		}
 	}
-	if !live["k8s:hydra|"+k8sRuleID(FallbackRuleID("k8s:hydra", en.e.Config().K8sFallback("hydra")), hydra)] {
+	if !live["k8s:hydra|"+k8sRuleID(FallbackRuleID("k8s:hydra", en.e.Config().EntryPolicy(config.K8sEntry("hydra")).Fallback), hydra)] {
 		t.Fatal("the fallback of hydra is not live")
 	}
-	if !live["k8s:blocked|"+k8sRuleID(FallbackRuleID("k8s:blocked", en.e.Config().K8sFallback("blocked")), en.e.Config().K8s["blocked"])] {
+	if !live["k8s:blocked|"+k8sRuleID(FallbackRuleID("k8s:blocked", en.e.Config().EntryPolicy(config.K8sEntry("blocked")).Fallback), en.e.Config().K8s["blocked"])] {
 		t.Fatal("the own policy of blocked is not live")
 	}
 	// An edited rule gets a new id: the old approvals are dropped.

@@ -73,7 +73,7 @@ func (d *Daemon) secretObj(name string, info *secrets.Info, c *config.Config) co
 		s.Deliver = append(s.Deliver, string(m))
 	}
 	_, s.Configured = c.Secrets[name]
-	s.Rules = ruleLines(c, config.SecretEntry(name))
+	s.Rules = c.EntryPolicy(config.SecretEntry(name)).Lines()
 	// The structured rules are the config the window shows and edits (the
 	// staged change when there is one), as for a key.
 	shown, staged := d.shownConfig()

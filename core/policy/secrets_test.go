@@ -176,7 +176,7 @@ func TestLiveRuleIDsCoverSecrets(t *testing.T) {
 	}
 	for _, n := range []string{"GH_TOKEN", "NOTES", "OWN"} {
 		target := "secret:" + n
-		if !live[target+"|"+FallbackRuleID(target, cfg.SecretFallback(n))] {
+		if !live[target+"|"+FallbackRuleID(target, cfg.EntryPolicy(config.SecretEntry(n)).Fallback)] {
 			t.Errorf("the fallback of %s is not live", n)
 		}
 	}

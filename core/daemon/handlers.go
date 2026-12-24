@@ -122,19 +122,8 @@ func (d *Daemon) sshKey(info keys.Info) control.SSHKey {
 	policy := entryRules(config.KeyEntry(info.Name), shown, staged)
 	k.Policy, k.Warnings, k.LastUsed = &policy, d.keyWarnings(info, shown), d.uses.last(info.Name)
 	_, k.Configured = c.SSHAgent.Keys[info.Name]
-	k.Rules = ruleLines(c, config.KeyEntry(info.Name))
+	k.Rules = c.EntryPolicy(config.KeyEntry(info.Name)).Lines()
 	return k
-}
-
-// ruleLines is e's rules in c as the lists show them: "N: rule" for each,
-// then the fallback for callers no rule matches.
-func ruleLines(c *config.Config, e config.Entry) []string {
-	p := c.EntryPolicy(e)
-	lines := make([]string, 0, len(p.Rules)+1)
-	for _, r := range p.Rules {
-		lines = append(lines, fmt.Sprintf("%d: %s", r.Index, r.Canonical()))
-	}
-	return append(lines, "fallback: "+p.Fallback.String())
 }
 
 // noRuleLine is the prompt's line for a new entry of kind ("ssh-key",

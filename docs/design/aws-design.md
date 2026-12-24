@@ -812,7 +812,7 @@ Each step lands with its tests; `make check` passes after each; no step changes 
 ### Part 2: the AWS adapter
 
 1. **Config:** `core/config/aws.go` (`AWSEntry`, parse, validation table, `AddAWSEntry`,
-   `RemoveAWSEntry`, `AWSFallback`), `configstage` rules, `config.Entry` of kind aws for rule
+   `RemoveAWSEntry`), `configstage` rules, `config.Entry` of kind aws for rule
    edits.
 2. **Policy:** `EvaluateAWS(name, chain)` (check 1, check 3, rule id fingerprint), the broker's
    `AWS` request field, `aws:` op and prompt text.

@@ -376,7 +376,7 @@ func TestLiveRuleIDsExact(t *testing.T) {
 		for _, r := range cfg.SSHAgent.Keys[name].Rules {
 			want[target+"|"+r.ID()] = true
 		}
-		want[target+"|"+FallbackRuleID(target, cfg.Fallback(name))] = true
+		want[target+"|"+FallbackRuleID(target, cfg.EntryPolicy(config.KeyEntry(name)).Fallback)] = true
 	}
 	if len(live) != len(want) {
 		t.Fatalf("live ids %v, want %v", live, want)

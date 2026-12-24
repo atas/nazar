@@ -133,7 +133,7 @@ func TestReadmeQuickStartRulesReachTheExamplePosture(t *testing.T) {
 	}
 	// The example: "anything else → blocked". A dialog here would let any
 	// process as the user put an Allow button for this key on screen.
-	if fb := cfg.Fallback("github"); fb.Gate != config.GateBlock {
+	if fb := cfg.EntryPolicy(config.KeyEntry("github")).Fallback; fb.Gate != config.GateBlock {
 		t.Errorf("callers no github rule matches get %s; the example blocks them", fb)
 	}
 }

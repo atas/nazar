@@ -123,7 +123,7 @@ func (d *Daemon) k8sCredential(args map[string]string, peer *caller.Chain, out c
 			// was open mints nothing.
 			cur := d.stager.Active()
 			now := cur.K8s[name]
-			if now == nil || got == nil || !reflect.DeepEqual(now, ctx) || cur.K8sFallback(name) != asked.K8sFallback(name) {
+			if now == nil || got == nil || !reflect.DeepEqual(now, ctx) || cur.EntryPolicy(config.K8sEntry(name)).Fallback != asked.EntryPolicy(config.K8sEntry(name)).Fallback {
 				return errors.New("the context changed while the request waited; nothing was minted; run the command again")
 			}
 			if err := now.Cluster.Match(*got); err != nil {

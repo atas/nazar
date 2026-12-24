@@ -91,12 +91,6 @@ func (c *Config) AWSNames() []string {
 	return slices.Sorted(maps.Keys(c.AWS))
 }
 
-// AWSFallback is the policy for callers no rule of entry name matches: its
-// own policy if set, otherwise defaults.fallback.
-func (c *Config) AWSFallback(name string) Policy {
-	return c.EntryPolicy(AWSRef(name)).Fallback
-}
-
 // AWSNoClients is the error on a clients: line in an aws entry: there is
 // no client list (aws design 6.1). AWS was never released with one, so the
 // line is an error, not k8s's leftover warning.

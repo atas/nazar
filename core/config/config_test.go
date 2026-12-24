@@ -108,7 +108,7 @@ func TestSpecExampleParses(t *testing.T) {
 	if own := c.SSHAgent.Keys["hydra"].Own; own == nil || own.Gate != GateLogin || own.Scope != ScopeUse {
 		t.Fatalf("hydra own %+v", own)
 	}
-	if c.Fallback("github").Gate != GateBlock || c.Fallback("hydra").Gate != GateLogin || c.Fallback("nope").Gate != GateBlock {
+	if c.EntryPolicy(KeyEntry("github")).Fallback.Gate != GateBlock || c.EntryPolicy(KeyEntry("hydra")).Fallback.Gate != GateLogin || c.EntryPolicy(KeyEntry("nope")).Fallback.Gate != GateBlock {
 		t.Fatal("Fallback()")
 	}
 	if !c.NeedsUserPresence("hydra") || c.NeedsUserPresence("github") {
@@ -790,8 +790,8 @@ func TestPolicyBasics(t *testing.T) {
 	}
 	// The fallback may prompt; scope and expire are kept for prompting gates.
 	c, _ := mustParse(t, hdr+"defaults:\n  fallback: {gate: login, scope: session, expire: 1h}\n")
-	if want := (Policy{Scope: ScopeSession, Gate: GateLogin, Expire: time.Hour}); c.Fallback("anything") != want {
-		t.Errorf("Fallback = %+v, want %+v", c.Fallback("anything"), want)
+	if want := (Policy{Scope: ScopeSession, Gate: GateLogin, Expire: time.Hour}); c.EntryPolicy(KeyEntry("anything")).Fallback != want {
+		t.Errorf("Fallback = %+v, want %+v", c.EntryPolicy(KeyEntry("anything")).Fallback, want)
 	}
 	wantError(t, hdr+"defaults:\n  fallback: {}\n", "missing gate")
 	// block takes no scope or expire, there as everywhere.
@@ -817,8 +817,8 @@ func TestMinimalConfigAndDefault(t *testing.T) {
 			t.Errorf("%s: socket %q keys %v", name, got.SSHAgent.Socket, got.KeyNames())
 		}
 		// Spec 4.2: keys without a config entry get defaults.fallback.
-		if got.Fallback("unconfigured") != got.Defaults.Fallback {
-			t.Errorf("%s: unconfigured key fallback %+v", name, got.Fallback("unconfigured"))
+		if got.EntryPolicy(KeyEntry("unconfigured")).Fallback != got.Defaults.Fallback {
+			t.Errorf("%s: unconfigured key fallback %+v", name, got.EntryPolicy(KeyEntry("unconfigured")).Fallback)
 		}
 	}
 	if d := Default(env); d.Raw != nil || d.Hash != "" {

@@ -95,12 +95,6 @@ func (c *Config) K8sNames() []string {
 	return slices.Sorted(maps.Keys(c.K8s))
 }
 
-// K8sFallback is the policy for callers no rule of context name matches:
-// its own policy if set, otherwise defaults.fallback.
-func (c *Config) K8sFallback(name string) Policy {
-	return c.EntryPolicy(K8sEntry(name)).Fallback
-}
-
 // k8sLaterFields are fields of the k8s design that this version does not
 // build: refused by name, never ignored.
 var k8sLaterFields = []string{"ttl", "credential_ref", "kubeconfig_context", "issuer", "ttl_token"}

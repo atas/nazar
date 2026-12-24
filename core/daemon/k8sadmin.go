@@ -145,7 +145,7 @@ func (d *Daemon) k8sObj(name string, c *config.Config, setup bool) control.K8sCo
 		o.Configured, o.Credential, o.TTLCert = true, string(k.Credential), k.TTLCert.String()
 		o.Identity = &control.K8sIdentity{User: k.Identity.User, Groups: append([]string{}, k.Identity.Groups...)}
 		o.Cluster = &control.K8sCluster{Server: k.Cluster.Server, CASHA256: k.Cluster.CASHA256, TLSServerName: k.Cluster.TLSServerName, ProxyURL: k.Cluster.ProxyURL}
-		o.Rules = ruleLines(c, config.K8sEntry(name))
+		o.Rules = c.EntryPolicy(config.K8sEntry(name)).Lines()
 	}
 	st := d.caStatus(k8sKind, name, o.Configured)
 	o.CA, o.State, o.CABroken, o.UnusableReason, o.Remedy = st.reply(setup), st.state, st.broken, st.reason, st.remedy

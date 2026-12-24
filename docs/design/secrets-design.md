@@ -359,7 +359,7 @@ secrets:
 - **Secrets parsed, now implemented (M8):** `core/config` no longer reports the `secrets`
   section as `Unimplemented` (only `k8s` is). `Config.Secrets map[string]*Secret` with
   `Secret{Name, Deliver []Delivery, Rules []Rule, Own *Policy}`; `Config.SecretNames`,
-  `SecretFallback` (own policy, else `defaults.fallback`) and `Deliver` (the entry's list, else
+  `EntryPolicy(e).Fallback` (own policy, else `defaults.fallback`) and `Deliver` (the entry's list, else
   `DefaultDeliver()`); `Delivery.Built()` says which methods this version has. Names follow
   `ValidSecretName` and must differ in more than letter case (the store compares names
   case-insensitively). `rules`, `scope`, `gate` and `expire` are read by the code that

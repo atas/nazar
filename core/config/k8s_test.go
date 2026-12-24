@@ -65,10 +65,10 @@ func TestK8sContextParses(t *testing.T) {
 		k.Rules[1].Policy.Gate != GateDialog {
 		t.Fatalf("rules %+v", k.Rules)
 	}
-	if k.Own == nil || k.Own.Gate != GateBlock || c.K8sFallback("hydra") != *k.Own {
+	if k.Own == nil || k.Own.Gate != GateBlock || c.EntryPolicy(K8sEntry("hydra")).Fallback != *k.Own {
 		t.Fatalf("own %+v", k.Own)
 	}
-	if c.K8sFallback("nope") != c.Defaults.Fallback {
+	if c.EntryPolicy(K8sEntry("nope")).Fallback != c.Defaults.Fallback {
 		t.Fatal("an unknown context falls back to defaults.fallback")
 	}
 	if got := strings.Join(c.K8sNames(), ","); got != "hydra" {
@@ -98,7 +98,7 @@ func TestK8sContextDefaults(t *testing.T) {
 	if k.Cluster.Server != "https://hydra.example" || k.Cluster.TLSServerName != "hydra.internal" || k.Cluster.ProxyURL != "socks5://localhost:1080" {
 		t.Fatalf("the server is kept normalised: %+v", k.Cluster)
 	}
-	if k.Own != nil || len(k.Rules) != 0 || c.K8sFallback("hydra") != c.Defaults.Fallback {
+	if k.Own != nil || len(k.Rules) != 0 || c.EntryPolicy(K8sEntry("hydra")).Fallback != c.Defaults.Fallback {
 		t.Fatalf("no own policy: %+v", k.Own)
 	}
 	// credential, identity and cluster are required.

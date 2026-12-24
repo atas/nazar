@@ -65,10 +65,10 @@ func TestAWSEntryParses(t *testing.T) {
 		e.Rules[1].Policy.Gate != GateDialog {
 		t.Fatalf("rules %+v", e.Rules)
 	}
-	if e.Own == nil || e.Own.Gate != GateBlock || c.AWSFallback("dev") != *e.Own {
+	if e.Own == nil || e.Own.Gate != GateBlock || c.EntryPolicy(AWSRef("dev")).Fallback != *e.Own {
 		t.Fatalf("own %+v", e.Own)
 	}
-	if c.AWSFallback("nope") != c.Defaults.Fallback {
+	if c.EntryPolicy(AWSRef("nope")).Fallback != c.Defaults.Fallback {
 		t.Fatal("an unknown entry falls back to defaults.fallback")
 	}
 	if got := strings.Join(c.AWSNames(), ","); got != "dev" {
@@ -82,7 +82,7 @@ func TestAWSEntryDefaults(t *testing.T) {
 	if e.Duration != DefaultAWSDuration || DefaultAWSDuration != time.Hour {
 		t.Fatalf("duration defaults to 1h: %v", e.Duration)
 	}
-	if e.Own != nil || len(e.Rules) != 0 || c.AWSFallback("dev") != c.Defaults.Fallback {
+	if e.Own != nil || len(e.Rules) != 0 || c.EntryPolicy(AWSRef("dev")).Fallback != c.Defaults.Fallback {
 		t.Fatalf("no own policy: %+v", e.Own)
 	}
 	// The range's ends are accepted.
