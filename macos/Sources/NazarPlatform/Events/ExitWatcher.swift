@@ -12,9 +12,9 @@ import Foundation
 /// still sees the ref's instance, the source was attached to that instance,
 /// so an exit between the two is caught either by the event or by the
 /// check, and fired runs a single time whichever is first: only the one
-/// that takes the watch out of `sources` runs it. The
-/// check also covers the kqueue refusing to attach for a reason other than
-/// ESRCH (libdispatch turns ESRCH into a synthetic NOTE_EXIT).
+/// that takes the watch out of `sources` runs it. The check also covers
+/// the kqueue refusing to attach for a reason other than ESRCH (libdispatch
+/// turns ESRCH into a synthetic NOTE_EXIT).
 public final class ExitWatcher: @unchecked Sendable {
     private let queue = DispatchQueue(label: "dev.nazar.exit-watcher")
     private let lock = NSLock()
