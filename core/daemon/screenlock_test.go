@@ -11,6 +11,7 @@ import (
 	"github.com/atas/nazar/core/audit"
 	"github.com/atas/nazar/core/control"
 	"github.com/atas/nazar/core/platform/fake"
+	"github.com/atas/nazar/internal/testkit"
 )
 
 // ScreenLocked ends every remembered approval, as a host that wants
@@ -88,11 +89,11 @@ func TestScreenLockedEndsApprovals(t *testing.T) {
 	// The third signature was remembered again; a lock with nothing left to
 	// end is still written down.
 	e.d.ScreenLocked()
-	if last := e.lastAudit(t); last["target"] != "approvals" || last["reason"] != "screen locked: 1 approval ended" {
+	if last := testkit.LastAudit(t, e.sink); last["target"] != "approvals" || last["reason"] != "screen locked: 1 approval ended" {
 		t.Fatalf("audit %v", last)
 	}
 	e.d.ScreenLocked()
-	if last := e.lastAudit(t); last["target"] != "approvals" || last["reason"] != "screen locked: 0 approvals ended" {
+	if last := testkit.LastAudit(t, e.sink); last["target"] != "approvals" || last["reason"] != "screen locked: 0 approvals ended" {
 		t.Fatalf("audit %v", last)
 	}
 }

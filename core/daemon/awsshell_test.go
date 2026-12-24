@@ -7,6 +7,7 @@ import (
 	"github.com/atas/nazar/core/control"
 	"github.com/atas/nazar/core/platform"
 	"github.com/atas/nazar/core/platform/fake"
+	"github.com/atas/nazar/internal/testkit"
 )
 
 // aws design 3.4 on a /bin/sh that does not exec its command (dash, the
@@ -48,7 +49,7 @@ func TestAWSCredentialThroughAShellThatStays(t *testing.T) {
 	if len(e.fake.Seen()) != sent+1 || len(e.f.Shown()) != e.shown0+1 {
 		t.Fatal("one prompt, one CreateSession")
 	}
-	if f := e.lastAudit(t); f["decision"] != "approved" || f["target"] != "aws:dev" {
+	if f := testkit.LastAudit(t, e.sink); f["decision"] != "approved" || f["target"] != "aws:dev" {
 		t.Fatalf("audit %v", f)
 	}
 	// bash as /bin/sh (Fedora, Arch) execs a lone command, so it is not
@@ -87,7 +88,7 @@ func TestAWSCredentialThroughAShellThatStays(t *testing.T) {
 		if p == nil || p.Code != control.CodeRefused || p.Message != "refused: "+errAWSStdout || cred.SecretAccessKey != "" {
 			t.Fatalf("%s: %+v", name, p)
 		}
-		if f := e.lastAudit(t); f["decision"] != "blocked" || f["reason"] != errAWSStdout {
+		if f := testkit.LastAudit(t, e.sink); f["decision"] != "blocked" || f["reason"] != errAWSStdout {
 			t.Fatalf("%s: audit %v", name, f)
 		}
 	}

@@ -11,6 +11,7 @@ import (
 	"github.com/atas/nazar/core/audit"
 	"github.com/atas/nazar/core/platform"
 	"github.com/atas/nazar/core/platform/fake"
+	"github.com/atas/nazar/internal/testkit"
 	"github.com/atas/nazar/internal/testutil"
 )
 
@@ -53,7 +54,7 @@ func TestForwardedGateNoneGetsOneTimeDialog(t *testing.T) {
 		if got := e.calls.Load(); got != int32(i) {
 			t.Fatalf("Do ran %d times after %d approved requests", got, i)
 		}
-		f := e.lastLine(t)
+		f := testkit.LastAudit(t, e.sink)
 		if f["decision"] != "approved" || f["gate"] != "dialog" || f["scope"] != "use" {
 			t.Fatalf("forwarded gate none audit %v, want decision=approved gate=dialog scope=use", f)
 		}
@@ -74,7 +75,7 @@ func TestForwardedGateNoneGetsOneTimeDialog(t *testing.T) {
 	if r := e.b.Handle(e.req("deploy", tab.Peer())); r.Decision != audit.Allowed || len(e.f.Shown()) != shown {
 		t.Fatalf("a local gate none request must stay silent: %+v (prompts %d -> %d)", r, shown, len(e.f.Shown()))
 	}
-	if f := e.lastLine(t); f["gate"] != "none" || f["decision"] != "allowed" {
+	if f := testkit.LastAudit(t, e.sink); f["gate"] != "none" || f["decision"] != "allowed" {
 		t.Fatalf("local gate none audit %v", f)
 	}
 }
@@ -90,7 +91,7 @@ func TestForwardedGateNoneDenialAndTimeoutRefuse(t *testing.T) {
 	if r.Allowed() || r.Decision != audit.Denied {
 		t.Fatalf("denied dialog: %+v", r)
 	}
-	if f := e.lastLine(t); f["decision"] != "denied" || f["gate"] != "dialog" {
+	if f := testkit.LastAudit(t, e.sink); f["decision"] != "denied" || f["gate"] != "dialog" {
 		t.Fatalf("audit %v", f)
 	}
 
@@ -263,7 +264,7 @@ func TestPanickingLonePromptFailsClosed(t *testing.T) {
 	if r.Allowed() || r.Decision != audit.Error || e.calls.Load() != 0 {
 		t.Fatalf("%+v (Do ran %d times)", r, e.calls.Load())
 	}
-	if f := e.lastLine(t); f["decision"] != "error" {
+	if f := testkit.LastAudit(t, e.sink); f["decision"] != "error" {
 		t.Fatalf("audit %v", f)
 	}
 	if len(e.cache.List()) != 0 {

@@ -11,6 +11,7 @@ import (
 	"github.com/atas/nazar/core/platform"
 	"github.com/atas/nazar/core/platform/fake"
 	"github.com/atas/nazar/core/policy"
+	"github.com/atas/nazar/internal/testkit"
 )
 
 // aws design 6.1: a request for an entry's credential runs the shared
@@ -105,7 +106,7 @@ func TestAWSPromptNamesTheClientCommand(t *testing.T) {
 		!strings.Contains(text, "arn:aws:iam::123456789012:role/dev, 1h") {
 		t.Fatalf("prompt %q:\n%s", p.Title, text)
 	}
-	f := e.lastLine(t)
+	f := testkit.LastAudit(t, e.sink)
 	if f["target"] != "aws:dev" || f["operation"] != "aws credential session 0123" || f["destination"] != "arn:aws:iam::123456789012:role/dev" ||
 		!strings.HasPrefix(f["receiver"], "aws s3 ls") {
 		t.Fatalf("audit %v", f)
@@ -122,7 +123,7 @@ func TestAWSBlocksWarnAndAudit(t *testing.T) {
 	if r.Decision != audit.Blocked || r.Reason != policy.ReasonAWSCaller || e.calls.Load() != 0 || len(e.f.Shown()) != 0 {
 		t.Fatalf("check 1: %+v", r)
 	}
-	if f := e.lastLine(t); f["decision"] != "blocked" || f["target"] != "aws:dev" || f["reason"] != policy.ReasonAWSCaller {
+	if f := testkit.LastAudit(t, e.sink); f["decision"] != "blocked" || f["target"] != "aws:dev" || f["reason"] != policy.ReasonAWSCaller {
 		t.Fatalf("audit %v", f)
 	}
 	w := e.f.Warnings()
@@ -158,7 +159,7 @@ func TestAWSBlocksWarnAndAudit(t *testing.T) {
 	if r := e.b.Refuse(Request{Entry: config.AWSRef("dev"), Chain: e.r.Resolve(tab.Peer()), Operation: "aws credential"}, "not the nazar CLI"); r.Outcome.Target != "aws:dev" || r.Outcome.Key != "dev" {
 		t.Fatalf("refuse: %+v", r)
 	}
-	if f := e.lastLine(t); f["target"] != "aws:dev" || f["decision"] != "blocked" {
+	if f := testkit.LastAudit(t, e.sink); f["target"] != "aws:dev" || f["decision"] != "blocked" {
 		t.Fatalf("audit %v", f)
 	}
 }

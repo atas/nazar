@@ -16,7 +16,7 @@ import (
 	"github.com/atas/nazar/core/layout"
 	"github.com/atas/nazar/core/platform"
 	"github.com/atas/nazar/core/platform/fake"
-	"github.com/atas/nazar/core/secrets/envpolicy"
+	"github.com/atas/nazar/internal/testkit"
 )
 
 // aws design 3.3, 6: aws.credential is a value command, answered only to
@@ -133,7 +133,7 @@ func TestAWSCredentialMintsASession(t *testing.T) {
 		seen[0].UserAgent != "nazar" {
 		t.Fatalf("%+v", seen)
 	}
-	f := e.lastAudit(t)
+	f := testkit.LastAudit(t, e.sink)
 	if f["target"] != "aws:dev" || f["decision"] != "approved" || f["destination"] != testRole ||
 		f["operation"] != "aws credential session "+seen[0].SerialHex || !strings.HasPrefix(f["receiver"], "aws s3 ls") {
 		t.Fatalf("audit %v (the serial AWS saw: %s)", f, seen[0].SerialHex)
@@ -148,7 +148,7 @@ func TestAWSCredentialMintsASession(t *testing.T) {
 	if _, p := e.credential(t, "dev"); p != nil {
 		t.Fatal(p)
 	}
-	if f := e.lastAudit(t); f["decision"] != "allowed" || f["reason"] != "cached approval" || f["operation"] == "aws credential session "+seen[0].SerialHex {
+	if f := testkit.LastAudit(t, e.sink); f["decision"] != "allowed" || f["reason"] != "cached approval" || f["operation"] == "aws credential session "+seen[0].SerialHex {
 		t.Fatalf("audit %v", f)
 	}
 	if n := len(e.fake.Seen()); n != 2 || e.fake.Accepted() != 2 {
@@ -169,7 +169,7 @@ func TestAWSCredentialAnswersOnlyTheGenuineCLI(t *testing.T) {
 		if p == nil || p.Code != control.CodeRefused || p.Message != errNotCLI || c.SecretAccessKey != "" {
 			t.Fatalf("%s: %+v", name, p)
 		}
-		if f := e.lastAudit(t); f["decision"] != "blocked" || f["target"] != "aws:dev" || f["reason"] != errNotCLI {
+		if f := testkit.LastAudit(t, e.sink); f["decision"] != "blocked" || f["target"] != "aws:dev" || f["reason"] != errNotCLI {
 			t.Fatalf("%s: audit %v", name, f)
 		}
 	}
@@ -177,7 +177,7 @@ func TestAWSCredentialAnswersOnlyTheGenuineCLI(t *testing.T) {
 	if _, p := e.credential(t, "../x\x1b"); p == nil || p.Code != control.CodeRefused {
 		t.Fatalf("%+v", p)
 	}
-	if f := e.lastAudit(t); f["target"] != "aws:(invalid name)" {
+	if f := testkit.LastAudit(t, e.sink); f["target"] != "aws:(invalid name)" {
 		t.Fatalf("audit %v", f)
 	}
 	if len(e.fake.Seen()) != 0 || len(e.f.Shown()) != e.shown0 {
@@ -225,7 +225,7 @@ func TestAWSCredentialRefusals(t *testing.T) {
 	if _, p := e.credential(t, "dev"); p == nil || p.Code != control.CodeRefused || p.Message != "refused: "+errAWSStdout {
 		t.Fatalf("stdout: %+v", p)
 	}
-	if f := e.lastAudit(t); f["decision"] != "blocked" || f["reason"] != errAWSStdout || !strings.HasPrefix(f["operation"], "aws credential session ") {
+	if f := testkit.LastAudit(t, e.sink); f["decision"] != "blocked" || f["reason"] != errAWSStdout || !strings.HasPrefix(f["operation"], "aws credential session ") {
 		t.Fatalf("audit %v", f)
 	}
 	if e.f.SignCalls() != signs || len(e.f.Shown()) != e.shown0 || len(e.fake.Seen()) != 0 {
@@ -295,7 +295,7 @@ func TestAWSCredentialRefusesAnOutputThatDoesNotGoStraightToTheProgram(t *testin
 		if p == nil || p.Code != control.CodeRefused || p.Message != "refused: "+errAWSStdout || c.SecretAccessKey != "" {
 			t.Fatalf("%s: %+v", name, p)
 		}
-		if f := e.lastAudit(t); f["decision"] != "blocked" || f["target"] != "aws:dev" || f["reason"] != errAWSStdout {
+		if f := testkit.LastAudit(t, e.sink); f["decision"] != "blocked" || f["target"] != "aws:dev" || f["reason"] != errAWSStdout {
 			t.Fatalf("%s: audit %v", name, f)
 		}
 	}
@@ -349,7 +349,7 @@ func TestAWSCredentialAWSErrors(t *testing.T) {
 		if p == nil || p.ExitCode() != control.ExitError || !strings.Contains(p.Message, tc.code+": nope") || strings.HasPrefix(p.Message, "refused") || c.SecretAccessKey != "" {
 			t.Fatalf("%s: %+v", tc.code, p)
 		}
-		if f := e.lastAudit(t); f["decision"] != "error" || !strings.Contains(f["reason"], tc.code) {
+		if f := testkit.LastAudit(t, e.sink); f["decision"] != "error" || !strings.Contains(f["reason"], tc.code) {
 			t.Fatalf("%s: audit %v", tc.code, f)
 		}
 	}
@@ -379,7 +379,7 @@ func TestAWSCredentialLockedCA(t *testing.T) {
 	if len(e.fake.Seen()) != 0 {
 		t.Fatal("nothing may be sent")
 	}
-	if f := e.lastAudit(t); f["decision"] != "error" || !strings.Contains(f["reason"], "the Mac is locked") {
+	if f := testkit.LastAudit(t, e.sink); f["decision"] != "error" || !strings.Contains(f["reason"], "the Mac is locked") {
 		t.Fatalf("audit %v", f)
 	}
 }
@@ -479,11 +479,7 @@ type awsAdmin struct {
 
 func startAWSAdmin(t *testing.T) *awsAdmin {
 	t.Helper()
-	e := startWith(t, func(f *fake.Fake, o *Options) {
-		o.VerifyCLI = genuineCLI(f)
-		o.Pipes = f
-		o.RunHost = func(int) (envpolicy.Host, error) { return envpolicy.Host{Home: "/Users/dev", User: "dev"}, nil }
-	})
+	e := startWith(t, func(f *fake.Fake, o *Options) { adminOptions(f, o, "/Users/dev") })
 	// No apps.aws and no aws binary: nothing needs them (ca create pins no
 	// program).
 	e.approved(t, "apiVersion: nazar/v1\nkind: Config\napps:\n  iterm: {app: com.googlecode.iterm2}\n")

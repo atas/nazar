@@ -9,6 +9,7 @@ import (
 	"github.com/atas/nazar/core/control"
 	"github.com/atas/nazar/core/platform"
 	"github.com/atas/nazar/core/platform/fake"
+	"github.com/atas/nazar/internal/testkit"
 )
 
 // THREAT-MODEL 5.16 (from a security review): client-go runs
@@ -48,7 +49,7 @@ func (e *k8sEnv) refusedForStdout(t *testing.T, what string, c control.K8sCreden
 	if p == nil || p.Code != control.CodeRefused || p.Message != "refused: "+errStdoutNotPiped || c.ClientKeyData != "" || c.ClientCertificateData != "" {
 		t.Fatalf("%s: %+v (a credential came back: %v)", what, p, c.ClientKeyData != "") // never the credential itself
 	}
-	if f := e.lastAudit(t); f["decision"] != "blocked" || f["target"] != "k8s:hydra" || f["operation"] != "k8s credential" ||
+	if f := testkit.LastAudit(t, e.sink); f["decision"] != "blocked" || f["target"] != "k8s:hydra" || f["operation"] != "k8s credential" ||
 		f["reason"] != errStdoutNotPiped || !strings.HasPrefix(f["receiver"], "kubectl get pods") {
 		t.Fatalf("%s: audit %v", what, f)
 	}
@@ -170,7 +171,7 @@ func TestK8sCredentialSessionApprovalDoesNotCoverARelayedOutput(t *testing.T) {
 	if c, p := e.credential(t, "hydra", e.ok(t)); p != nil || c.ClientKeyData == "" {
 		t.Fatalf("kubectl run straight: %+v", p)
 	}
-	if f := e.lastAudit(t); f["decision"] != "allowed" || f["reason"] != "cached approval" {
+	if f := testkit.LastAudit(t, e.sink); f["decision"] != "allowed" || f["reason"] != "cached approval" {
 		t.Fatalf("audit %v", f)
 	}
 }
@@ -186,7 +187,7 @@ func TestK8sCredentialWithoutAStdoutCheckIsRefused(t *testing.T) {
 	if p == nil || p.Code != control.CodeRefused || !strings.Contains(p.Message, "output") || c.ClientKeyData != "" {
 		t.Fatalf("%+v", p)
 	}
-	if f := e.lastAudit(t); f["decision"] != "blocked" || f["target"] != "k8s:hydra" {
+	if f := testkit.LastAudit(t, e.sink); f["decision"] != "blocked" || f["target"] != "k8s:hydra" {
 		t.Fatalf("audit %v", f)
 	}
 	if e.f.SignCalls() != signs || len(e.f.Shown()) != e.shown0 {

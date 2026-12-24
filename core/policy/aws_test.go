@@ -7,6 +7,7 @@ import (
 	"github.com/atas/nazar/core/config"
 	"github.com/atas/nazar/core/platform"
 	"github.com/atas/nazar/core/platform/fake"
+	"github.com/atas/nazar/internal/testkit"
 )
 
 // aws design 6.1: a request for an entry's credential is decided by check 1
@@ -206,13 +207,13 @@ func TestAWSRuleIDsTrackTheEntry(t *testing.T) {
 		"identity":     strings.Replace(awsSrc, "    identity: {user: you-nazar}\n    trustAnchorArn", "    identity: {user: me-nazar}\n    trustAnchorArn", 1),
 		"duration":     strings.Replace(awsSrc, "duration: 30m", "duration: 1h", 1),
 	} {
-		live := LiveRuleIDs(parse(t, edited))
+		live := LiveRuleIDs(testkit.ParseConfig(t, edited))
 		if live["aws:dev|"+before.RuleID] || live[fallback] {
 			t.Errorf("%s changed: the old approvals must not stay live", name)
 		}
 	}
 	other := strings.Replace(awsSrc, "  later:\n    identity: {user: you-nazar}\n", "  later:\n    identity: {user: other-nazar}\n", 1)
-	if !LiveRuleIDs(parse(t, other))["aws:dev|"+before.RuleID] {
+	if !LiveRuleIDs(testkit.ParseConfig(t, other))["aws:dev|"+before.RuleID] {
 		t.Fatal("another entry's change must not drop dev's approvals")
 	}
 }

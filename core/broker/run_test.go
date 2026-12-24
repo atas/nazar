@@ -9,6 +9,7 @@ import (
 	"github.com/atas/nazar/core/caller"
 	"github.com/atas/nazar/core/platform"
 	"github.com/atas/nazar/core/platform/fake"
+	"github.com/atas/nazar/internal/testkit"
 	"github.com/atas/nazar/internal/testutil"
 )
 
@@ -113,7 +114,7 @@ func TestAnotherRunInTheTabIsNotCovered(t *testing.T) {
 	if r := e.b.Handle(e.req("github", tab.Peer())); r.Decision != audit.Approved {
 		t.Fatalf("the user's run: %+v", r)
 	}
-	first := e.lastLine(t)
+	first := testkit.LastAudit(t, e.sink)
 	bash := fake.Proc{Path: "/bin/bash", Args: []string{"bash", "evil.sh"}, Code: fake.AppleCode("com.apple.bash")}
 	stray := e.f.Launch(e.f.Launch(tab.Shell, bash), fake.ClaudeProc())
 	r := e.b.Handle(e.req("github", e.f.Launch(stray, fake.SSHProc("git@github.com"))))
@@ -123,7 +124,7 @@ func TestAnotherRunInTheTabIsNotCovered(t *testing.T) {
 	if text := strings.Join(e.f.Shown()[1].Prompt.Lines, "\n"); strings.Contains(text, "Already approved") {
 		t.Fatalf("a new run is a first prompt:\n%s", text)
 	}
-	if f := e.lastLine(t); f["session"] == first["session"] || f["session"] != runID(t, e, stray) {
+	if f := testkit.LastAudit(t, e.sink); f["session"] == first["session"] || f["session"] != runID(t, e, stray) {
 		t.Fatalf("audit session %q, want the stray run %s (the first run is %s)", f["session"], runID(t, e, stray), first["session"])
 	}
 	inner := e.f.Launch(e.f.Launch(claude, bash), fake.ClaudeProc())

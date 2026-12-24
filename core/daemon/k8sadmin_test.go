@@ -22,6 +22,7 @@ import (
 	"github.com/atas/nazar/core/platform"
 	"github.com/atas/nazar/core/platform/fake"
 	"github.com/atas/nazar/core/secrets/envpolicy"
+	"github.com/atas/nazar/internal/testkit"
 )
 
 // The k8s design: nazar k8s ca create (the CA and
@@ -90,16 +91,22 @@ type adminEnv struct {
 	clusterPEM []byte
 }
 
+// adminOptions are the options the k8s and aws admin tests start a daemon
+// with: the genuine CLI, the fake's pipes and a host whose home is home.
+func adminOptions(f *fake.Fake, o *Options, home string) {
+	o.VerifyCLI = genuineCLI(f)
+	o.Pipes = f
+	o.RunHost = func(int) (envpolicy.Host, error) { return envpolicy.Host{Home: home, User: "dev"}, nil }
+}
+
 func startAdmin(t *testing.T) *adminEnv {
 	t.Helper()
 	lv := &lockedVault{Vault: fake.NewVault(), locked: map[string]bool{}, failPut: map[string]bool{}}
 	e := startWith(t, func(f *fake.Fake, o *Options) {
-		o.VerifyCLI = genuineCLI(f)
+		adminOptions(f, o, "/Users/dev")
 		o.Vault = lv
-		o.Pipes = f
-		o.RunHost = func(int) (envpolicy.Host, error) { return envpolicy.Host{Home: "/Users/dev", User: "dev"}, nil }
 	})
-	clusterPEM := clusterCA(t, "hydra cluster CA")
+	clusterPEM := testkit.CAPEM(t, "hydra cluster CA")
 	pin, err := cluster.PinOf(cluster.Info{Server: "https://hydra.example:16443", CAData: clusterPEM})
 	if err != nil {
 		t.Fatal(err)
@@ -198,7 +205,7 @@ func TestK8sCACreateSetsUpOnOnePrompt(t *testing.T) {
 		c.CA == nil || c.CA.CertPEM != string(stored.CertPEM()) || c.CA.CertFile != e.certFile("hydra") {
 		t.Fatalf("%+v", c)
 	}
-	if f := e.lastAudit(t); f["target"] != "k8s:hydra" {
+	if f := testkit.LastAudit(t, e.sink); f["target"] != "k8s:hydra" {
 		t.Fatalf("audit %v", f)
 	}
 	// Again, the same: set up already, answered at once (it finishes a run

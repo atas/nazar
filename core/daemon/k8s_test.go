@@ -2,16 +2,11 @@ package daemon
 
 import (
 	"bytes"
-	"crypto/ecdsa"
-	"crypto/elliptic"
-	"crypto/rand"
 	"crypto/x509"
-	"crypto/x509/pkix"
 	"encoding/base64"
 	"encoding/json"
 	"encoding/pem"
 	"fmt"
-	"math/big"
 	"os"
 	"path/filepath"
 	"slices"
@@ -20,12 +15,12 @@ import (
 	"testing"
 	"time"
 
-	"github.com/atas/nazar/core/audit"
 	"github.com/atas/nazar/core/control"
 	"github.com/atas/nazar/core/k8s"
 	"github.com/atas/nazar/core/k8s/cluster"
 	"github.com/atas/nazar/core/platform"
 	"github.com/atas/nazar/core/platform/fake"
+	"github.com/atas/nazar/internal/testkit"
 )
 
 // k8s design 1.2, 2, 6.1: k8s.credential is a value command,
@@ -46,21 +41,6 @@ func credCLI(ctx string) fake.Proc {
 	p := cliProc("k8s", "credential", ctx)
 	p.StdoutToParent = true
 	return p
-}
-
-func clusterCA(t *testing.T, cn string) []byte {
-	t.Helper()
-	k, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	if err != nil {
-		t.Fatal(err)
-	}
-	tmpl := &x509.Certificate{SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: cn},
-		NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(time.Hour), IsCA: true, BasicConstraintsValid: true}
-	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &k.PublicKey, k)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})
 }
 
 func execInfo(t *testing.T, server string, ca []byte) string {
@@ -140,7 +120,7 @@ func startK8sWith(t *testing.T, mod func(f *fake.Fake, o *Options)) *k8sEnv {
 			mod(f, o)
 		}
 	})
-	ke := &k8sEnv{env: e, server: "https://hydra.example:16443", ca: clusterCA(t, "hydra cluster CA"), logs: logs}
+	ke := &k8sEnv{env: e, server: "https://hydra.example:16443", ca: testkit.CAPEM(t, "hydra cluster CA"), logs: logs}
 	pin, err := cluster.PinOf(cluster.Info{Server: ke.server, CAData: ke.ca})
 	if err != nil {
 		t.Fatal(err)
@@ -205,7 +185,7 @@ func TestK8sCredentialMintsForTheIdentity(t *testing.T) {
 	if err != nil || !key.PublicKey.Equal(cert.PublicKey) {
 		t.Fatal("the key is the certificate's")
 	}
-	f := e.lastAudit(t)
+	f := testkit.LastAudit(t, e.sink)
 	if f["target"] != "k8s:hydra" || f["decision"] != "approved" || f["destination"] != e.server || f["operation"] != "k8s credential" ||
 		!strings.HasPrefix(f["receiver"], "kubectl get pods") {
 		t.Fatalf("audit %v", f)
@@ -218,7 +198,7 @@ func TestK8sCredentialMintsForTheIdentity(t *testing.T) {
 	if p != nil || c2.ClientKeyData == c.ClientKeyData {
 		t.Fatalf("same tab: %+v", p)
 	}
-	if f := e.lastAudit(t); f["decision"] != "allowed" || f["reason"] != "cached approval" {
+	if f := testkit.LastAudit(t, e.sink); f["decision"] != "allowed" || f["reason"] != "cached approval" {
 		t.Fatalf("audit %v", f)
 	}
 	// Another tab asks again.
@@ -229,19 +209,6 @@ func TestK8sCredentialMintsForTheIdentity(t *testing.T) {
 	if n := e.f.CountShown(fake.KindConfirm); n != 2 {
 		t.Fatalf("one dialog per tab: %d", n)
 	}
-}
-
-func (e *env) lastAudit(t *testing.T) map[string]string {
-	t.Helper()
-	lines := e.sink.Lines()
-	if len(lines) == 0 {
-		t.Fatal("no audit line")
-	}
-	f, err := audit.ParseLine(lines[len(lines)-1])
-	if err != nil {
-		t.Fatal(err)
-	}
-	return f
 }
 
 func TestK8sCredentialAnswersOnlyTheGenuineCLI(t *testing.T) {
@@ -260,7 +227,7 @@ func TestK8sCredentialAnswersOnlyTheGenuineCLI(t *testing.T) {
 		if p == nil || p.Code != control.CodeRefused || p.Message != errNotCLI || c.ClientKeyData != "" {
 			t.Fatalf("%s: %+v %+v", name, p, c)
 		}
-		if f := e.lastAudit(t); f["decision"] != "blocked" || f["target"] != "k8s:hydra" || f["reason"] != errNotCLI {
+		if f := testkit.LastAudit(t, e.sink); f["decision"] != "blocked" || f["target"] != "k8s:hydra" || f["reason"] != errNotCLI {
 			t.Fatalf("%s: audit %v", name, f)
 		}
 	}
@@ -272,7 +239,7 @@ func TestK8sCredentialAnswersOnlyTheGenuineCLI(t *testing.T) {
 	if _, p := e.credential(t, "../../x\x1b", e.ok(t)); p == nil || p.Code != control.CodeRefused {
 		t.Fatalf("%+v", p)
 	}
-	if f := e.lastAudit(t); f["target"] != "k8s:(invalid name)" {
+	if f := testkit.LastAudit(t, e.sink); f["target"] != "k8s:(invalid name)" {
 		t.Fatalf("audit %v", f)
 	}
 }
@@ -318,7 +285,7 @@ func TestK8sCredentialRefusesOtherClusters(t *testing.T) {
 		"spec": map[string]any{"cluster": map[string]any{"server": e.server, "certificate-authority-data": e.ca, "insecure-skip-tls-verify": true}}})
 	noCluster, _ := json.Marshal(map[string]any{"apiVersion": k8s.ExecAPIVersion, "kind": "ExecCredential", "spec": map[string]any{"interactive": false}})
 	for name, tc := range map[string][2]string{
-		"look-alike CA": {execInfo(t, e.server, clusterCA(t, "look-alike")), "cluster mismatch: ca:"},
+		"look-alike CA": {execInfo(t, e.server, testkit.CAPEM(t, "look-alike")), "cluster mismatch: ca:"},
 		"another host":  {execInfo(t, "https://10.0.0.9:16443", e.ca), "cluster mismatch: server:"},
 		"another port":  {execInfo(t, "https://hydra.example:6443", e.ca), "cluster mismatch: server:"},
 		"a path":        {execInfo(t, e.server+"/proxy", e.ca), "cluster mismatch: server:"},
@@ -372,7 +339,7 @@ func TestK8sCredentialChecksAgainAtMint(t *testing.T) {
 			return "apiVersion: nazar/v1\nkind: Config\napps:\n  iterm: {app: com.googlecode.iterm2}\n"
 		},
 		"re-pointed": func(e *k8sEnv) string {
-			pin, _ := cluster.PinOf(cluster.Info{Server: "https://hydra.example:16443", CAData: clusterCA(t, "new")})
+			pin, _ := cluster.PinOf(cluster.Info{Server: "https://hydra.example:16443", CAData: testkit.CAPEM(t, "new")})
 			return k8sConfig(e.server, pin.CASHA256)
 		},
 		// Security review: any change to the context while the
@@ -511,7 +478,7 @@ func TestK8sCredentialRefusesAnUnusableCA(t *testing.T) {
 		strings.Contains(p.Message, "k8s: the vault") || e.logins() != logins || len(e.f.Shown()) != shown {
 		t.Fatalf("%+v", p)
 	}
-	if f := e.lastAudit(t); f["target"] != "k8s:hydra" || f["decision"] != "error" {
+	if f := testkit.LastAudit(t, e.sink); f["target"] != "k8s:hydra" || f["decision"] != "error" {
 		t.Fatalf("audit %v", f)
 	}
 }

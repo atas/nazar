@@ -19,6 +19,7 @@ import (
 	"github.com/atas/nazar/core/layout"
 	"github.com/atas/nazar/core/platform"
 	"github.com/atas/nazar/core/platform/fake"
+	"github.com/atas/nazar/internal/testkit"
 	"github.com/atas/nazar/internal/testutil"
 )
 
@@ -185,7 +186,7 @@ func TestKubectlThroughNazar(t *testing.T) {
 	if len(seen) == 0 || !seen[len(seen)-1].Verified || seen[len(seen)-1].CN != "admin" || strings.Join(seen[len(seen)-1].O, ",") != "system:masters" {
 		t.Fatalf("seen %+v", seen)
 	}
-	if f := e.lastAudit(t); f["target"] != "k8s:hydra" || f["decision"] != "approved" || !strings.HasPrefix(f["receiver"], "kubectl get --raw") {
+	if f := testkit.LastAudit(t, e.sink); f["target"] != "k8s:hydra" || f["decision"] != "approved" || !strings.HasPrefix(f["receiver"], "kubectl get --raw") {
 		t.Fatalf("audit %v", f)
 	}
 

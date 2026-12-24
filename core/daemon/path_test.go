@@ -11,6 +11,7 @@ import (
 	"github.com/atas/nazar/core/control"
 	"github.com/atas/nazar/core/platform"
 	"github.com/atas/nazar/core/platform/fake"
+	"github.com/atas/nazar/internal/testkit"
 )
 
 // brewTool lays out a Homebrew-style install under a fresh directory:
@@ -69,7 +70,7 @@ func TestK8sPathRuleForALaunchdDaemon(t *testing.T) {
 	if len(e.f.Shown()) != shown {
 		t.Fatal("gate none: nothing may be shown")
 	}
-	if f := e.lastAudit(t); f["decision"] != "allowed" || f["target"] != "k8s:hydra" {
+	if f := testkit.LastAudit(t, e.sink); f["decision"] != "allowed" || f["target"] != "k8s:hydra" {
 		t.Fatalf("audit %v", f)
 	}
 

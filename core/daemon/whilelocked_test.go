@@ -13,6 +13,7 @@ import (
 	"github.com/atas/nazar/core/layout"
 	"github.com/atas/nazar/core/platform"
 	"github.com/atas/nazar/core/platform/fake"
+	"github.com/atas/nazar/internal/testkit"
 )
 
 // The create prompts' line on when the chip lets the new key work.
@@ -176,7 +177,7 @@ func TestSecretAddAccess(t *testing.T) {
 	if p == nil || p.ExitCode() != control.ExitError || !strings.Contains(p.Message, why) {
 		t.Fatalf("locked get: an error (exit 1), not a refusal: %+v", p)
 	}
-	if f := e.lastAudit(t); f["reason"] != why || f["target"] != "secret:GH" {
+	if f := testkit.LastAudit(t, e.sink); f["reason"] != why || f["target"] != "secret:GH" {
 		t.Fatalf("audit %v", f)
 	}
 	e.asCLI(cliProc("get", "BOT"))
@@ -263,7 +264,7 @@ func TestSSHKeyCreateOnlyWhenUnlockedWhileLocked(t *testing.T) {
 		if got := e.readConfig(t); got != before {
 			t.Fatalf("%s: config.yaml changed:\n%s", name, got)
 		}
-		if f := e.lastAudit(t); f["decision"] != "error" || !strings.Contains(f["reason"], "the Mac is locked") {
+		if f := testkit.LastAudit(t, e.sink); f["decision"] != "error" || !strings.Contains(f["reason"], "the Mac is locked") {
 			t.Fatalf("%s: audit %v", name, f)
 		}
 	}

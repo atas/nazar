@@ -10,6 +10,7 @@ import (
 	"github.com/atas/nazar/core/audit"
 	"github.com/atas/nazar/core/platform"
 	"github.com/atas/nazar/core/platform/fake"
+	"github.com/atas/nazar/internal/testkit"
 )
 
 // Milestone 7: a remembered approval covers only what was approved.
@@ -40,7 +41,7 @@ func TestApprovalCoversOnlyWhatWasApproved(t *testing.T) {
 		if res := e.b.Handle(r); res.Decision != audit.Allowed || res.Reason != "cached approval" {
 			t.Fatalf("%s: second request %+v, want the remembered approval", op.ID, res)
 		}
-		if f := e.lastLine(t); f["scope"] != "session" {
+		if f := testkit.LastAudit(t, e.sink); f["scope"] != "session" {
 			t.Fatalf("%s: audit scope %q", op.ID, f["scope"])
 		}
 		text := strings.Join(e.f.Shown()[i].Prompt.Lines, "\n")
@@ -94,7 +95,7 @@ func TestRequestWithoutOpIsNeverRemembered(t *testing.T) {
 		if r := e.b.Handle(bare); r.Decision != audit.Approved || r.Reason != "approved for this request" {
 			t.Fatalf("request %d without an op: %+v, want a one-shot prompt", i, r)
 		}
-		if f := e.lastLine(t); f["scope"] != "use" {
+		if f := testkit.LastAudit(t, e.sink); f["scope"] != "use" {
 			t.Fatalf("audit scope %q, want use", f["scope"])
 		}
 	}

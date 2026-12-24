@@ -13,6 +13,7 @@ import (
 	"github.com/atas/nazar/core/platform"
 	"github.com/atas/nazar/core/platform/fake"
 	"github.com/atas/nazar/core/trust"
+	"github.com/atas/nazar/internal/testkit"
 )
 
 var t0 = time.Date(2026, 10, 4, 0, 0, 0, 0, time.UTC)
@@ -124,29 +125,12 @@ type env struct {
 	st *trust.Store
 }
 
-func parse(t *testing.T, src string) *config.Config {
-	t.Helper()
-	cfg, probs := config.Parse([]byte(src), config.Env{Home: "/Users/u"})
-	if probs.HasErrors() {
-		t.Fatal(probs.Error())
-	}
-	return cfg
-}
-
 func newEnvSrc(t *testing.T, src string) *env {
 	t.Helper()
-	cfg := parse(t, src)
+	cfg := testkit.ParseConfig(t, src)
 	f := fake.New(t0)
-	st, err := trust.Open(fake.NewVault())
-	if err != nil {
-		t.Fatal(err)
-	}
-	// As config approval does (spec 4.2): iTerm2's team is pinned from
-	// the installed app when the config is approved, never while matching.
-	if _, err := st.Pin("com.googlecode.iterm2", "H7V7XYVQ7D"); err != nil {
-		t.Fatal(err)
-	}
-	return &env{f: f, r: &caller.Resolver{P: f}, e: New(cfg, &match.Evaluator{Trust: st}), st: st}
+	m, st := testkit.PinnedEvaluator(t)
+	return &env{f: f, r: &caller.Resolver{P: f}, e: New(cfg, m), st: st}
 }
 
 func newEnv(t *testing.T) *env { return newEnvSrc(t, cfgSrc) }
@@ -291,7 +275,7 @@ func TestLiveRuleIDs(t *testing.T) {
 // --- additional behaviour, edge and attack cases ---
 
 func TestEngineKeepsItsConfig(t *testing.T) {
-	cfg := parse(t, cfgSrc)
+	cfg := testkit.ParseConfig(t, cfgSrc)
 	st, _ := trust.Open(fake.NewVault())
 	e := New(cfg, &match.Evaluator{Trust: st})
 	if e.Config() != cfg {
@@ -337,7 +321,7 @@ func TestRuleIDsTrackRuleMeaning(t *testing.T) {
 		t.Fatal("the edited rule's old id must not be live")
 	}
 	// Rule 1 is unchanged and keeps its id.
-	if !LiveRuleIDs(edited.e.Config())["ssh:github|"+parse(t, cfgSrc).SSHAgent.Keys["github"].Rules[0].ID()] {
+	if !LiveRuleIDs(edited.e.Config())["ssh:github|"+testkit.ParseConfig(t, cfgSrc).SSHAgent.Keys["github"].Rules[0].ID()] {
 		t.Fatal("an unchanged rule must stay live after another rule is edited")
 	}
 }
@@ -384,7 +368,7 @@ func TestFallbackRuleIDTracksPolicyAndTarget(t *testing.T) {
 // LiveRuleIDs lists exactly every rule plus the fallback of every configured
 // key, and nothing for unconfigured keys.
 func TestLiveRuleIDsExact(t *testing.T) {
-	cfg := parse(t, cfgSrc)
+	cfg := testkit.ParseConfig(t, cfgSrc)
 	live := LiveRuleIDs(cfg)
 	want := map[string]bool{}
 	for _, name := range cfg.KeyNames() {

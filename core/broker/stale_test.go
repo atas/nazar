@@ -29,6 +29,7 @@ import (
 	"github.com/atas/nazar/core/audit"
 	"github.com/atas/nazar/core/platform"
 	"github.com/atas/nazar/core/platform/fake"
+	"github.com/atas/nazar/internal/testkit"
 	"github.com/atas/nazar/internal/testutil"
 )
 
@@ -102,25 +103,11 @@ func (e *env) staleReq(key string, peer platform.ProcessRef, s *staleSigner) Req
 	return r
 }
 
-// auditLines parses every audit line written so far.
-func (e *env) auditLines(t *testing.T) []map[string]string {
-	t.Helper()
-	var out []map[string]string
-	for _, l := range e.sink.Lines() {
-		f, err := audit.ParseLine(l)
-		if err != nil {
-			t.Fatalf("unparseable audit line %q: %v", l, err)
-		}
-		out = append(out, f)
-	}
-	return out
-}
-
 // staleLines returns the audit lines that report a dropped stale approval.
 func (e *env) staleLines(t *testing.T) []map[string]string {
 	t.Helper()
 	var out []map[string]string
-	for _, f := range e.auditLines(t) {
+	for _, f := range testkit.AuditLines(t, e.sink) {
 		if f["reason"] == staleReason {
 			out = append(out, f)
 		}
@@ -228,7 +215,7 @@ func TestStaleRememberedApprovalIsReaskedOnce(t *testing.T) {
 
 	// Audit: the drop is one error line with the fixed reason, then the
 	// request's own line says approved.
-	lines := e.auditLines(t)[linesBefore:]
+	lines := testkit.AuditLines(t, e.sink)[linesBefore:]
 	if len(lines) != 2 {
 		t.Fatalf("audit lines for the re-asked request: %d, want 2 (stale drop + approved): %v", len(lines), lines)
 	}
@@ -329,7 +316,7 @@ func TestFreshApprovalAlsoRejectedFailsWithoutLooping(t *testing.T) {
 	if got := len(e.staleLines(t)); got != 1 {
 		t.Fatalf("stale lines %d, want 1 (only the remembered approval was stale)", got)
 	}
-	if f := e.lastLine(t); f["decision"] != "error" {
+	if f := testkit.LastAudit(t, e.sink); f["decision"] != "error" {
 		t.Fatalf("final line %v", f)
 	}
 	if s.ok.Load() != 1 {
@@ -361,7 +348,7 @@ func TestReaskDeniedAfterStaleDrop(t *testing.T) {
 	if got := len(e.staleLines(t)); got != 1 {
 		t.Fatalf("stale lines %d, want 1", got)
 	}
-	if f := e.lastLine(t); f["decision"] != "denied" {
+	if f := testkit.LastAudit(t, e.sink); f["decision"] != "denied" {
 		t.Fatalf("final line %v", f)
 	}
 	if s.ok.Load() != 1 {
@@ -623,7 +610,7 @@ func TestForwardedAuthRequiredIsNotReasked(t *testing.T) {
 	if e.f.LiveApprovals() != 1 {
 		t.Fatalf("live %d: the forwarded one-shot ref must be released", e.f.LiveApprovals())
 	}
-	if f := e.lastLine(t); f["decision"] != "error" || f["scope"] != "use" {
+	if f := testkit.LastAudit(t, e.sink); f["decision"] != "error" || f["scope"] != "use" {
 		t.Fatalf("%v", f)
 	}
 }
@@ -645,7 +632,7 @@ func TestOneShotAuthRequiredIsNotReasked(t *testing.T) {
 	if len(s.calls()) != 1 || len(e.staleLines(t)) != 0 || len(e.cache.List()) != 0 || e.f.LiveApprovals() != 0 {
 		t.Fatalf("calls %v stale lines %d cache %d live %d", s.calls(), len(e.staleLines(t)), len(e.cache.List()), e.f.LiveApprovals())
 	}
-	if lines := e.auditLines(t); len(lines) != 1 {
+	if lines := testkit.AuditLines(t, e.sink); len(lines) != 1 {
 		t.Fatalf("one-shot request wrote %d audit lines, want 1", len(lines))
 	}
 }

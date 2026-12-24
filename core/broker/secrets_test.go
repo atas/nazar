@@ -11,6 +11,7 @@ import (
 	"github.com/atas/nazar/core/platform"
 	"github.com/atas/nazar/core/platform/fake"
 	"github.com/atas/nazar/core/policy"
+	"github.com/atas/nazar/internal/testkit"
 )
 
 // Secrets design 5, 5.1, 8: a secret request runs the ssh pipeline:
@@ -81,7 +82,7 @@ func TestSecretHelperRequestIsApprovedRememberedAndAudited(t *testing.T) {
 	if e.calls.Load() != 2 || e.f.CountShown(fake.KindConfirm) != 1 {
 		t.Fatalf("Do ran %d times, %d dialogs", e.calls.Load(), e.f.CountShown(fake.KindConfirm))
 	}
-	f := e.lastLine(t)
+	f := testkit.LastAudit(t, e.sink)
 	if f["target"] != "secret:GH_TOKEN" || f["delivery"] != "helper" || f["rule"] != "1" || f["gate"] != "dialog" || f["operation"] != "git credential fill" {
 		t.Fatalf("audit %v", f)
 	}
@@ -132,7 +133,7 @@ func TestSecretDeliveryNotAllowedIsBlockedWithoutAPrompt(t *testing.T) {
 	if len(w) != 1 || w[0].Title != `Blocked: iTerm2 tried to use secret "GH_TOKEN"` || !strings.Contains(strings.Join(w[0].Lines, "\n"), "deliver:") {
 		t.Fatalf("warning %+v", w)
 	}
-	if f := e.lastLine(t); f["decision"] != "blocked" || f["delivery"] != "stdout" || f["target"] != "secret:GH_TOKEN" || f["reason"] != policy.ReasonDelivery {
+	if f := testkit.LastAudit(t, e.sink); f["decision"] != "blocked" || f["delivery"] != "stdout" || f["target"] != "secret:GH_TOKEN" || f["reason"] != policy.ReasonDelivery {
 		t.Fatalf("audit %v", f)
 	}
 }
@@ -145,7 +146,7 @@ func TestRefuseTakesASecretRequest(t *testing.T) {
 	if r.Decision != audit.Blocked || r.Outcome.Target != "secret:GH_TOKEN" || r.Outcome.Key != "GH_TOKEN" {
 		t.Fatalf("refuse: %+v", r)
 	}
-	if f := e.lastLine(t); f["target"] != "secret:GH_TOKEN" || f["delivery"] != "helper" || f["reason"] != "peer is not the nazar CLI" || !strings.HasPrefix(f["receiver"], "git-remote-https ") {
+	if f := testkit.LastAudit(t, e.sink); f["target"] != "secret:GH_TOKEN" || f["delivery"] != "helper" || f["reason"] != "peer is not the nazar CLI" || !strings.HasPrefix(f["receiver"], "git-remote-https ") {
 		t.Fatalf("audit %v", f)
 	}
 }

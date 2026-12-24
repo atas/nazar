@@ -8,6 +8,7 @@ import (
 	"github.com/atas/nazar/core/audit"
 	"github.com/atas/nazar/core/platform"
 	"github.com/atas/nazar/core/platform/fake"
+	"github.com/atas/nazar/internal/testkit"
 )
 
 // Spec 4.6: every request is logged, including the ones a module refuses
@@ -37,7 +38,7 @@ func TestRefuseWritesOneBlockedLine(t *testing.T) {
 	if len(lines) != 1 {
 		t.Fatalf("want exactly one audit line, got %d:\n%s", len(lines), strings.Join(lines, "\n"))
 	}
-	f := e.lastLine(t)
+	f := testkit.LastAudit(t, e.sink)
 	chain := e.r.Resolve(tab.Peer())
 	for k, want := range map[string]string{
 		"decision":  "blocked",
@@ -130,7 +131,7 @@ func TestRefuseUnknownChainAndHostileReason(t *testing.T) {
 	if strings.IndexFunc(lines[0], func(r rune) bool { return unicode.IsControl(r) || r == '\u202e' }) >= 0 {
 		t.Fatalf("audit line carries a control rune: %q", lines[0])
 	}
-	f := e.lastLine(t)
+	f := testkit.LastAudit(t, e.sink)
 	if f["decision"] != "blocked" || f["target"] != "ssh:github" || f["app"] != "" {
 		t.Fatalf("%v", f)
 	}

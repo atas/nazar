@@ -17,6 +17,7 @@ import (
 	"github.com/atas/nazar/core/platform/fake"
 	"github.com/atas/nazar/core/secrets/envpolicy"
 	"github.com/atas/nazar/core/trust"
+	"github.com/atas/nazar/internal/testkit"
 )
 
 // Every message the daemon words from its platform's traits, pinned on
@@ -278,12 +279,10 @@ func startAdminOn(t *testing.T, linux bool) *adminEnv {
 		return startAdmin(t)
 	}
 	e := startWith(t, func(f *fake.Fake, o *Options) {
-		o.VerifyCLI = genuineCLI(f)
-		o.Pipes = f
-		o.RunHost = func(int) (envpolicy.Host, error) { return envpolicy.Host{Home: "/home/dev", User: "dev"}, nil }
+		adminOptions(f, o, "/home/dev")
 		onLinux(f, o)
 	})
-	clusterPEM := clusterCA(t, "hydra cluster CA")
+	clusterPEM := testkit.CAPEM(t, "hydra cluster CA")
 	pin, err := cluster.PinOf(cluster.Info{Server: "https://hydra.example:16443", CAData: clusterPEM})
 	if err != nil {
 		t.Fatal(err)

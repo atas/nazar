@@ -8,6 +8,7 @@ import (
 	"github.com/atas/nazar/core/control"
 	"github.com/atas/nazar/core/platform"
 	"github.com/atas/nazar/core/platform/fake"
+	"github.com/atas/nazar/internal/testkit"
 )
 
 // The clients: list is gone (k8s design 2.1, "no client list"). An
@@ -48,7 +49,7 @@ func TestK8sLeftoverClientsLineKeepsTheRestWorking(t *testing.T) {
 	if p == nil || p.Code != control.CodeRefused || !strings.Contains(p.Message, "clients: line") || c.ClientKeyData != "" || len(e.f.Shown()) != shown {
 		t.Fatalf("hydra must be off: %+v", p)
 	}
-	if f := e.lastAudit(t); f["decision"] != "blocked" || f["target"] != "k8s:hydra" || !strings.Contains(f["reason"], "clients: line") {
+	if f := testkit.LastAudit(t, e.sink); f["decision"] != "blocked" || f["target"] != "k8s:hydra" || !strings.Contains(f["reason"], "clients: line") {
 		t.Fatalf("audit %v", f)
 	}
 	var chk control.ConfigCheck

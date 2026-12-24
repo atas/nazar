@@ -29,15 +29,14 @@ import (
 	"github.com/atas/nazar/core/audit"
 	"github.com/atas/nazar/core/broker"
 	"github.com/atas/nazar/core/caller"
-	"github.com/atas/nazar/core/config"
 	"github.com/atas/nazar/core/keys"
 	"github.com/atas/nazar/core/match"
 	"github.com/atas/nazar/core/platform"
 	"github.com/atas/nazar/core/platform/fake"
 	"github.com/atas/nazar/core/policy"
 	"github.com/atas/nazar/core/ssh/knownhosts"
-	"github.com/atas/nazar/core/trust"
 	"github.com/atas/nazar/core/unixsock"
+	"github.com/atas/nazar/internal/testkit"
 	"github.com/atas/nazar/internal/testutil"
 )
 
@@ -76,40 +75,21 @@ func newEnv(t *testing.T) *env {
 	return newEnvWith(t, cfgSrc)
 }
 
-// parseCfg parses src as an approved config.
-func parseCfg(t *testing.T, src string) *config.Config {
-	t.Helper()
-	cfg, probs := config.Parse([]byte(src), config.Env{Home: "/Users/u"})
-	if probs.HasErrors() {
-		t.Fatal(probs.Error())
-	}
-	return cfg
-}
-
 // reload makes src the active config, as the daemon does when a config
 // change is approved: the broker's policy engine is swapped.
 func (e *env) reload(t *testing.T, src string) {
 	t.Helper()
-	e.eng.Store(policy.New(parseCfg(t, src), e.m))
+	e.eng.Store(policy.New(testkit.ParseConfig(t, src), e.m))
 }
 
 // newEnvWith is newEnv over the config src. The registry holds one key,
 // "github", whatever src configures.
 func newEnvWith(t *testing.T, src string) *env {
 	t.Helper()
-	cfg := parseCfg(t, src)
+	cfg := testkit.ParseConfig(t, src)
 	f := fake.New(t0)
 	f.SetDefaults(fake.Answer{}, fake.Answer{Allow: true})
-	st, err := trust.Open(fake.NewVault())
-	if err != nil {
-		t.Fatal(err)
-	}
-	// As config approval does (spec 4.2): iTerm2's team is pinned from
-	// the installed app when the config is approved, never while matching.
-	if _, err := st.Pin("com.googlecode.iterm2", fake.ITermCode.Team()); err != nil {
-		t.Fatal(err)
-	}
-	m := &match.Evaluator{Trust: st}
+	m, _ := testkit.PinnedEvaluator(t)
 	eng := &atomic.Pointer[policy.Engine]{}
 	eng.Store(policy.New(cfg, m))
 	sink := &audit.MemorySink{}

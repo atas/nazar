@@ -12,6 +12,7 @@ import (
 	"github.com/atas/nazar/core/config"
 	"github.com/atas/nazar/core/platform"
 	"github.com/atas/nazar/core/platform/fake"
+	"github.com/atas/nazar/internal/testkit"
 )
 
 // Secrets design 5.1, 8: a late-env request runs the same
@@ -66,7 +67,7 @@ func TestLateEnvRequestIsApprovedRememberedAndAudited(t *testing.T) {
 	if len(shown) != 1 || !strings.Contains(promptText(shown[0].Prompt), "Scope: this terminal session, for nazar run only") {
 		t.Fatalf("prompt:\n%s", promptText(shown[0].Prompt))
 	}
-	f := e.lastLine(t)
+	f := testkit.LastAudit(t, e.sink)
 	if f["delivery"] != "late-env" || f["env_passed"] != "HTTPS_PROXY" || f["operation"] != "nazar run" || !strings.HasPrefix(f["receiver"], "npx-cli.js -y") {
 		t.Fatalf("audit %v", f)
 	}
@@ -97,7 +98,7 @@ func TestDeniedAfterExecIsOneDeniedLine(t *testing.T) {
 	if n := len(e.sink.Lines()) - before; n != 1 {
 		t.Fatalf("one audit line, got %d", n)
 	}
-	if f := e.lastLine(t); f["decision"] != "denied" || f["reason"] != "unexpected environment: npm_config_script_shell" {
+	if f := testkit.LastAudit(t, e.sink); f["decision"] != "denied" || f["reason"] != "unexpected environment: npm_config_script_shell" {
 		t.Fatalf("audit %v", f)
 	}
 	// A wrapped DeniedError is a denial too; any other error stays an error.
@@ -128,7 +129,7 @@ func TestRunReceiverIsShownByItsRealpath(t *testing.T) {
 	if !strings.Contains(text, npxReal+" -y") || strings.Contains(text, "git -y") {
 		t.Fatalf("the dialog must show the realpath, not argv[0]:\n%s", text)
 	}
-	f := e.lastLine(t)
+	f := testkit.LastAudit(t, e.sink)
 	if !strings.HasPrefix(f["receiver"], "npx-cli.js -y") || f["cwd"] != "~/projects/foo" || !strings.HasPrefix(f["command"], "claude") {
 		t.Fatalf("audit %v", f)
 	}

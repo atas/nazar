@@ -1,13 +1,6 @@
 package broker
 
 import (
-	"crypto/ecdsa"
-	"crypto/elliptic"
-	"crypto/rand"
-	"crypto/x509"
-	"crypto/x509/pkix"
-	"encoding/pem"
-	"math/big"
 	"strings"
 	"testing"
 	"time"
@@ -19,6 +12,7 @@ import (
 	"github.com/atas/nazar/core/platform"
 	"github.com/atas/nazar/core/platform/fake"
 	"github.com/atas/nazar/core/policy"
+	"github.com/atas/nazar/internal/testkit"
 )
 
 // K8s design 2, 2.4: a request for a context's credential runs the
@@ -39,21 +33,6 @@ func k9s() fake.Proc {
 	return fake.Proc{Path: "/usr/local/bin/k9s", Args: []string{"k9s"}, Cwd: "/Users/u", Code: k9Code}
 }
 
-func testCA(t *testing.T) []byte {
-	t.Helper()
-	k, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	if err != nil {
-		t.Fatal(err)
-	}
-	tmpl := &x509.Certificate{SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: "ca"},
-		NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(time.Hour), IsCA: true, BasicConstraintsValid: true}
-	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &k.PublicKey, k)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})
-}
-
 type k8sBroker struct {
 	*env
 	info cluster.Info
@@ -61,7 +40,7 @@ type k8sBroker struct {
 
 func newK8sBroker(t *testing.T) *k8sBroker {
 	t.Helper()
-	ca := testCA(t)
+	ca := testkit.CAPEM(t, "ca")
 	info := cluster.Info{Server: "https://hydra.example:16443", CAData: ca}
 	pin, err := cluster.PinOf(info)
 	if err != nil {
@@ -146,7 +125,7 @@ func TestK8sPromptNamesTheClientCommand(t *testing.T) {
 		!strings.Contains(text, "for the Kubernetes credential for hydra") {
 		t.Fatalf("prompt %q:\n%s", p.Title, text)
 	}
-	f := e.lastLine(t)
+	f := testkit.LastAudit(t, e.sink)
 	if f["target"] != "k8s:hydra" || f["operation"] != "k8s credential" || f["destination"] != "https://hydra.example:16443" ||
 		!strings.HasPrefix(f["receiver"], "kubectl delete") || f["delivery"] != "" {
 		t.Fatalf("audit %v", f)
@@ -163,7 +142,7 @@ func TestK8sBlocksWarnAndAudit(t *testing.T) {
 	if r.Decision != audit.Blocked || r.Reason != policy.ReasonK8sCaller || e.calls.Load() != 0 || len(e.f.Shown()) != 0 {
 		t.Fatalf("check 1: %+v", r)
 	}
-	f := e.lastLine(t)
+	f := testkit.LastAudit(t, e.sink)
 	if f["decision"] != "blocked" || f["target"] != "k8s:hydra" || f["reason"] != policy.ReasonK8sCaller {
 		t.Fatalf("audit %v", f)
 	}
@@ -175,12 +154,12 @@ func TestK8sBlocksWarnAndAudit(t *testing.T) {
 	// Check 2: a look-alike server.
 	tab = e.f.ITermTab(platform.ProcessRef{}, kubectl("get", "pods"), cred())
 	req := e.k8sReq("hydra", tab.Peer())
-	req.Cluster = &cluster.Info{Server: "https://10.0.0.9:16443", CAData: testCA(t)}
+	req.Cluster = &cluster.Info{Server: "https://10.0.0.9:16443", CAData: testkit.CAPEM(t, "ca")}
 	r = e.b.Handle(req)
 	if r.Decision != audit.Blocked || !strings.HasPrefix(r.Reason, policy.ReasonCluster) || e.calls.Load() != 0 || len(e.f.Shown()) != 0 {
 		t.Fatalf("check 2: %+v", r)
 	}
-	if f := e.lastLine(t); !strings.HasPrefix(f["reason"], policy.ReasonCluster) || !strings.Contains(f["reason"], "10.0.0.9") {
+	if f := testkit.LastAudit(t, e.sink); !strings.HasPrefix(f["reason"], policy.ReasonCluster) || !strings.Contains(f["reason"], "10.0.0.9") {
 		t.Fatalf("audit %v", f)
 	}
 	w = e.f.Warnings()

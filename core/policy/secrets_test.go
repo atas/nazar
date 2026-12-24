@@ -7,6 +7,7 @@ import (
 	"github.com/atas/nazar/core/config"
 	"github.com/atas/nazar/core/platform"
 	"github.com/atas/nazar/core/platform/fake"
+	"github.com/atas/nazar/internal/testkit"
 )
 
 // Secrets design 5, 5.2: a request for a secret is decided by the
@@ -166,7 +167,7 @@ func TestSecretReceiverIsAlwaysPartOfTheApproval(t *testing.T) {
 }
 
 func TestLiveRuleIDsCoverSecrets(t *testing.T) {
-	cfg := parse(t, secretSrc)
+	cfg := testkit.ParseConfig(t, secretSrc)
 	live := LiveRuleIDs(cfg)
 	for _, r := range cfg.Secrets["GH_TOKEN"].Rules {
 		if !live["secret:GH_TOKEN|"+r.ID()] {
@@ -186,7 +187,7 @@ func TestLiveRuleIDsCoverSecrets(t *testing.T) {
 		t.Error("a secret without an entry has no live ids")
 	}
 	// An edited rule is a new id, so its old approvals are dropped.
-	edited := parse(t, strings.Replace(secretSrc, "        scope: session\n        gate: login\n", "        scope: session\n        gate: dialog\n", 1))
+	edited := testkit.ParseConfig(t, strings.Replace(secretSrc, "        scope: session\n        gate: login\n", "        scope: session\n        gate: dialog\n", 1))
 	if LiveRuleIDs(edited)["secret:GH_TOKEN|"+cfg.Secrets["GH_TOKEN"].Rules[1].ID()] {
 		t.Error("an edited secret rule must not stay live")
 	}

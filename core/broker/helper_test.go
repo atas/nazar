@@ -8,6 +8,7 @@ import (
 	"github.com/atas/nazar/core/audit"
 	"github.com/atas/nazar/core/platform"
 	"github.com/atas/nazar/core/platform/fake"
+	"github.com/atas/nazar/internal/testkit"
 )
 
 // A tab whose iTermServer was orphaned before nazar-agent saw it
@@ -88,7 +89,7 @@ func TestOrphanedTabKeepsItsAppRules(t *testing.T) {
 	if r := e.b.Handle(e.req("deploy", tabA.Peer())); r.Decision != audit.Allowed {
 		t.Fatalf("gate none through the orphaned helper: %+v", r)
 	}
-	if l := e.lastLine(t); l["app"] != "com.googlecode.iterm2" || l["gate"] != "none" || l["decision"] != "allowed" {
+	if l := testkit.LastAudit(t, e.sink); l["app"] != "com.googlecode.iterm2" || l["gate"] != "none" || l["decision"] != "allowed" {
 		t.Fatalf("audit %+v", l)
 	}
 }

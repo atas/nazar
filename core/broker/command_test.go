@@ -49,6 +49,7 @@ import (
 	"github.com/atas/nazar/core/audit"
 	"github.com/atas/nazar/core/platform"
 	"github.com/atas/nazar/core/platform/fake"
+	"github.com/atas/nazar/internal/testkit"
 )
 
 // Executables of the fake chains.
@@ -127,7 +128,7 @@ func (e *env) handleShown(t *testing.T, req Request) (platform.Prompt, map[strin
 	if len(shown) != before+1 {
 		t.Fatalf("want exactly one prompt, %d shown", len(shown)-before)
 	}
-	return shown[len(shown)-1].Prompt, e.lastLine(t)
+	return shown[len(shown)-1].Prompt, testkit.LastAudit(t, e.sink)
 }
 
 // commandOf returns the dialog's command line: the line right after the
@@ -373,7 +374,7 @@ func TestBlockWarningShowsCommand(t *testing.T) {
 	if cmd != "git push origin main" || dir != "~/projects/foo" {
 		t.Fatalf("warning command line %q in %q:\n%s", cmd, dir, strings.Join(w.Lines, "\n"))
 	}
-	if f := e.lastLine(t); f["command"] != "git push origin main" || f["decision"] != "blocked" {
+	if f := testkit.LastAudit(t, e.sink); f["command"] != "git push origin main" || f["decision"] != "blocked" {
 		t.Fatalf("audit %v", f)
 	}
 }
@@ -741,7 +742,7 @@ func TestNoMatchedHopWithoutRule(t *testing.T) {
 	if r := e.b.Handle(e.req("github", peer)); r.Decision != audit.Blocked {
 		t.Fatalf("%+v", r)
 	}
-	if f := e.lastLine(t); f["rule"] != "fallback" || f["matched"] != "" {
+	if f := testkit.LastAudit(t, e.sink); f["rule"] != "fallback" || f["matched"] != "" {
 		t.Fatalf("fallback decision must not name a matched hop: %v", f)
 	}
 }

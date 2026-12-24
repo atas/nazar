@@ -16,6 +16,7 @@ import (
 	"github.com/atas/nazar/core/control"
 	"github.com/atas/nazar/core/platform"
 	"github.com/atas/nazar/core/platform/fake"
+	"github.com/atas/nazar/internal/testkit"
 )
 
 // `nazar trust --app <bundle id>` (spec 4.2, 4.8, 6): pins the team of the
@@ -132,11 +133,7 @@ func mentionsFix(ps []control.ConfigProblem, id string) bool {
 func (e *env) auditFor(t *testing.T, s string) []map[string]string {
 	t.Helper()
 	var out []map[string]string
-	for _, l := range e.sink.Lines() {
-		f, err := audit.ParseLine(l)
-		if err != nil {
-			t.Fatalf("unparseable audit line %q: %v", l, err)
-		}
+	for _, f := range testkit.AuditLines(t, e.sink) {
 		if strings.Contains(f["target"], s) {
 			out = append(out, f)
 		}

@@ -4,9 +4,9 @@ import (
 	"sort"
 	"testing"
 
-	"github.com/atas/nazar/core/audit"
 	"github.com/atas/nazar/core/platform"
 	"github.com/atas/nazar/core/platform/fake"
+	"github.com/atas/nazar/internal/testkit"
 )
 
 // ---------------------------------------------------------------------------
@@ -68,7 +68,7 @@ func TestForwardedGateNoneAsksEveryTime(t *testing.T) {
 		if n := e.f.CountShown(fake.KindConfirm); n != i+1 {
 			t.Fatalf("request %d: %d dialogs, want %d: a forwarded gate-none request must never be silent", i, n, i+1)
 		}
-		f := lastAudit(t, e)
+		f := testkit.LastAudit(t, e.sink)
 		if f["decision"] != "approved" || f["gate"] != "dialog" {
 			t.Fatalf("request %d: audit %v, want decision=approved gate=dialog", i, f)
 		}
@@ -96,7 +96,7 @@ func TestForwardedGateNoneDeniedSignsNothing(t *testing.T) {
 	if n := e.f.CountShown(fake.KindConfirm); n != 2 {
 		t.Fatalf("dialogs %d, want 2", n)
 	}
-	if f := lastAudit(t, e); f["decision"] != "denied" {
+	if f := testkit.LastAudit(t, e.sink); f["decision"] != "denied" {
 		t.Fatalf("audit %v", f)
 	}
 	// A plain local connection from the same caller is still silent.
@@ -107,19 +107,6 @@ func TestForwardedGateNoneDeniedSignsNothing(t *testing.T) {
 	if n := e.f.CountShown(fake.KindConfirm); n != 2 {
 		t.Fatalf("local gate none prompted (dialogs %d)", n)
 	}
-}
-
-func lastAudit(t *testing.T, e *env) map[string]string {
-	t.Helper()
-	lines := e.sink.Lines()
-	if len(lines) == 0 {
-		t.Fatal("no audit line")
-	}
-	f, err := audit.ParseLine(lines[len(lines)-1])
-	if err != nil {
-		t.Fatal(err)
-	}
-	return f
 }
 
 // ---------------------------------------------------------------------------
