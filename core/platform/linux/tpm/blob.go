@@ -59,7 +59,7 @@ func decodeBlob(item []byte) (blob, error) {
 	if _, ok := keyTemplate(b.purpose); !ok {
 		return blob{}, fmt.Errorf("%w: %v", errBlob, b.purpose)
 	}
-	if b.auth != platform.AuthNone && b.auth != platform.AuthUserPresence {
+	if !b.auth.Valid() {
 		return blob{}, fmt.Errorf("%w: %v", errBlob, b.auth)
 	}
 	if !b.access.Fits(b.auth) {

@@ -50,7 +50,7 @@ func (f *Fake) CreateKey(purpose platform.Purpose, auth platform.AuthPolicy, acc
 	if purpose != platform.PurposeSign && purpose != platform.PurposeKeyAgreement {
 		return nil, nil, fmt.Errorf("fake: unknown key purpose %v", purpose)
 	}
-	if auth != platform.AuthNone && auth != platform.AuthUserPresence {
+	if !auth.Valid() {
 		return nil, nil, fmt.Errorf("fake: unknown auth policy %v", auth)
 	}
 	if !access.Fits(auth) {

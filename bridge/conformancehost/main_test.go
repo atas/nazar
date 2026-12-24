@@ -82,7 +82,7 @@ func TestSpawnGivesTheFullRefOfALiveChild(t *testing.T) {
 	c := newChildren(t)
 	t.Cleanup(c.KillAll)
 	ref := c.Spawn()
-	if ref.PID <= 0 || ref.Generation == 0 {
+	if !ref.IsFull() {
 		t.Fatalf("spawn = %v, want a positive PID and a non-zero generation", ref)
 	}
 	if !alive(ref.PID) {

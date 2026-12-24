@@ -33,7 +33,7 @@ type execSeam struct{ b *Bridge }
 
 // full reports whether ref can name one live instance across the ABI.
 func full(ref platform.ProcessRef) bool {
-	return ref.PID > 0 && ref.PID <= math.MaxInt32 && ref.Generation != 0
+	return ref.IsFull() && ref.PID <= math.MaxInt32
 }
 
 func (e execSeam) OnProcessExec(ref platform.ProcessRef, fn func(platform.ProcessInfo)) (func(), error) {

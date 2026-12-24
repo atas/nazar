@@ -135,7 +135,7 @@ func (k *Keys) CreateKey(purpose platform.Purpose, auth platform.AuthPolicy, acc
 	if !ok {
 		return nil, nil, fmt.Errorf("tpm: unknown key purpose %v", purpose)
 	}
-	if auth != platform.AuthNone && auth != platform.AuthUserPresence {
+	if !auth.Valid() {
 		return nil, nil, fmt.Errorf("tpm: unknown auth policy %v", auth)
 	}
 	if !access.Fits(auth) {

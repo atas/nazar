@@ -168,7 +168,7 @@ func procErr(what string, errno C.int) error {
 // PID-only or zero) whose PID holds the instance with that start time.
 func live(refs ...platform.ProcessRef) error {
 	for _, r := range refs {
-		if r.PID <= 0 || r.Generation == 0 {
+		if !r.IsFull() {
 			return platform.ErrNoProcess
 		}
 		k, err := unix.SysctlKinfoProc("kern.proc.pid", r.PID)

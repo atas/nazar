@@ -86,7 +86,7 @@ func alive(f *os.File) bool {
 
 // OnProcessExec watches the live process ref names (platform.Exec).
 func (p *Procs) OnProcessExec(ref platform.ProcessRef, fn func(platform.ProcessInfo)) (func(), error) {
-	if ref.PID <= 0 || ref.Generation == 0 {
+	if !ref.IsFull() {
 		return nil, platform.ErrNoProcess
 	}
 	p.execMu.Lock()
@@ -150,7 +150,7 @@ func (p *Procs) OnProcessExec(ref platform.ProcessRef, fn func(platform.ProcessI
 // ref saw (platform.Exec). It looks at the latch first, so an exec that
 // happened before the call has reached every fn before it answers.
 func (p *Procs) Environment(ref platform.ProcessRef) ([]string, error) {
-	if ref.PID <= 0 || ref.Generation == 0 {
+	if !ref.IsFull() {
 		return nil, platform.ErrNoProcess
 	}
 	p.execMu.Lock()

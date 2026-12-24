@@ -296,7 +296,7 @@ func decode(name string, b []byte, chip string) (record, error) {
 		why = "record name does not match"
 	case len(rec.Handle) == 0:
 		why = "no " + chip + " handle"
-	case rec.Auth != platform.AuthNone && rec.Auth != platform.AuthUserPresence:
+	case !rec.Auth.Valid():
 		why = "unknown auth policy " + rec.Auth.String()
 	case !rec.Access.Valid():
 		why = "unknown access " + rec.Access.String()

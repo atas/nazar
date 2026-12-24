@@ -106,7 +106,7 @@ func (r *Registry) Create(name string, auth platform.AuthPolicy, access platform
 	if !config.ValidKeyName(name) {
 		return Info{}, ErrInvalidName
 	}
-	if auth != platform.AuthNone && auth != platform.AuthUserPresence {
+	if !auth.Valid() {
 		return Info{}, fmt.Errorf("keys: unknown auth policy %v", auth)
 	}
 	if !access.Fits(auth) {
@@ -199,7 +199,7 @@ func decode(name string, b []byte, chip string) (record, ssh.PublicKey, error) {
 	if len(rec.Handle) == 0 {
 		return broken("no " + chip + " handle")
 	}
-	if rec.Auth != platform.AuthNone && rec.Auth != platform.AuthUserPresence {
+	if !rec.Auth.Valid() {
 		return broken("unknown auth policy " + rec.Auth.String())
 	}
 	if !rec.Access.Valid() {

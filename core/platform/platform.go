@@ -151,6 +151,9 @@ func (a Access) String() string {
 // Valid reports whether a is one of the defined values.
 func (a Access) Valid() bool { return a == AccessWhenUnlocked || a == AccessAfterFirstUnlock }
 
+// Valid reports whether a is one of the defined values.
+func (a AuthPolicy) Valid() bool { return a == AuthNone || a == AuthUserPresence }
+
 // Fits reports whether a key with auth may be made with access: a key
 // that asks for the user on every use can't work while the Mac is
 // locked, so AuthUserPresence takes AccessWhenUnlocked only.
@@ -232,6 +235,10 @@ func (r ProcessRef) IsZero() bool { return r.PID == 0 && r.Generation == 0 }
 // IsPIDOnly reports whether r names a PID without saying which process
 // instance holds it (Generation 0 with a non-zero PID).
 func (r ProcessRef) IsPIDOnly() bool { return r.PID != 0 && r.Generation == 0 }
+
+// IsFull reports whether r names one process instance: a PID and the
+// generation of the instance that holds it.
+func (r ProcessRef) IsFull() bool { return r.PID > 0 && r.Generation != 0 }
 
 // String formats r as "pid/generation".
 func (r ProcessRef) String() string { return fmt.Sprintf("%d/%d", r.PID, r.Generation) }

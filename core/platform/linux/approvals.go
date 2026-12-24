@@ -93,7 +93,7 @@ var errNoPolkit = errors.New("linux: no connection to the system bus; the login 
 // platform.ErrDenied with the zero ref; every other outcome (no agent, no
 // session, polkit down) is an error with the zero ref.
 func (p *Platform) Authenticate(policy platform.AuthPolicy, prompt platform.Prompt) (platform.ApprovalRef, error) {
-	if policy != platform.AuthNone && policy != platform.AuthUserPresence {
+	if !policy.Valid() {
 		return 0, fmt.Errorf("linux: Authenticate: unknown policy %v", policy)
 	}
 	if p.auth == nil {
