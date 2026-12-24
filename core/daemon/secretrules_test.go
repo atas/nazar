@@ -183,7 +183,7 @@ func TestSecretAddFromNazarUIWritesNoRule(t *testing.T) {
 	e.f.SetDefaults(fake.Answer{Allow: true}, fake.Answer{})
 	uiCode := platform.CodeIdentity{Signed: true, TeamID: "ABCDE12345", SigningID: "dev.nazar.ui", CDHash: []byte{0xd1}}
 	ui := e.f.Launch(platform.ProcessRef{}, fake.Proc{Path: "/Applications/Nazar UI.app/Contents/MacOS/NazarUI", Code: uiCode, App: &fake.App{BundleID: "dev.nazar.ui", Name: "Nazar UI"}})
-	e.f.SetDefaultPeer(e.f.Launch(ui, cliProc("--json", "secret", "add", "X")))
+	e.f.SetDefaultPeer(e.f.Launch(ui, fake.NazarCLIProc("--json", "secret", "add", "X")))
 	s, p := e.addSecret(t, "X", testValue)
 	if p != nil || len(s.Rules) != 1 || s.Rules[0] != "fallback: gate=block" || s.Policy == nil || len(s.Policy.Rules) != 0 || s.Policy.FallbackSource != "secret-gate" {
 		t.Fatalf("%+v %v", s, p)

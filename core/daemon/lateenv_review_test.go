@@ -73,7 +73,7 @@ func (r *runEnv) serving(t *testing.T, cli platform.ProcessRef, plan control.Run
 
 func (r *runEnv) runNode(t *testing.T) (platform.ProcessRef, control.RunPlan) {
 	t.Helper()
-	cli := r.asCLI(cliProc("run"))
+	cli := r.asCLI(fake.NazarCLIProc("run"))
 	plan, p := r.run(t, []string{"node", r.srv}, nil, nil)
 	if p != nil {
 		t.Fatal(p)
@@ -139,7 +139,7 @@ func TestRunScriptSwappedAfterTheExecCheck(t *testing.T) {
 func TestRunFIFOPackageJSONDoesNotHang(t *testing.T) {
 	r := startRun(t, func(_ *fake.Fake, o *Options) { o.RunHandoverTimeout = time.Second })
 	r.ready(t, itermRule)
-	cli := r.asCLI(cliProc("run"))
+	cli := r.asCLI(fake.NazarCLIProc("run"))
 	plan, p := r.run(t, []string{"npx", "-y", "@brave/brave-search-mcp-server"}, nil, nil)
 	if p != nil {
 		t.Fatal(p)
@@ -257,7 +257,7 @@ func TestRunAgentStopping(t *testing.T) {
 func TestRunDeniedAtExecAsksAgain(t *testing.T) {
 	r := startRun(t, nil)
 	r.ready(t, itermRule)
-	tab := r.f.ITermTab(platform.ProcessRef{}, cliProc("run"))
+	tab := r.f.ITermTab(platform.ProcessRef{}, fake.NazarCLIProc("run"))
 	cli := tab.Peer()
 	r.f.SetDefaultPeer(cli)
 	plan, p := r.run(t, []string{"node", r.srv}, nil, nil)
@@ -266,7 +266,7 @@ func TestRunDeniedAtExecAsksAgain(t *testing.T) {
 	}
 	r.execAs(t, cli, plan, func(_ *fake.Proc, env *[]string) { *env = append(*env, "EXTRA=1") })
 	r.lastAudit(t, audit.Denied)
-	cli2 := r.f.Launch(tab.Shell, cliProc("run"))
+	cli2 := r.f.Launch(tab.Shell, fake.NazarCLIProc("run"))
 	r.f.SetDefaultPeer(cli2)
 	plan2, p := r.run(t, []string{"node", r.srv}, nil, nil)
 	if p != nil {
@@ -288,7 +288,7 @@ func TestRunConfigChangedDuringThePrompt(t *testing.T) {
 	r.ready(t, itermRule)
 	open := make(chan struct{})
 	r.f.SetDefaults(fake.Answer{}, fake.Answer{Allow: true, Wait: open})
-	r.asCLI(cliProc("run"))
+	r.asCLI(fake.NazarCLIProc("run"))
 	wait := r.runBehind(t, []string{"node", r.srv}, []string{"HTTPS_PROXY=http://proxy:8080"})
 	waitFor(t, func() bool { return r.f.CountShown(fake.KindConfirm) == 1 })
 	tighter := strings.Replace(r.config(itermRule), "    envAllow: [HTTPS_PROXY]\n", "", 1)
@@ -338,7 +338,7 @@ func TestRunPythonPlan(t *testing.T) {
 		t.Fatal(err)
 	}
 	r.f.SetDefaults(fake.Answer{}, fake.Answer{Allow: true})
-	r.asCLI(cliProc("run"))
+	r.asCLI(fake.NazarCLIProc("run"))
 	plan, p := r.run(t, []string{"python3", app}, nil, nil)
 	if p != nil {
 		t.Fatal(p)
@@ -384,7 +384,7 @@ func TestRunRefusedBeforeAnyPromptReview(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			r := startRun(t, tc.mod)
 			r.ready(t, itermRule)
-			r.asCLI(cliProc("run"))
+			r.asCLI(fake.NazarCLIProc("run"))
 			_, p := r.run(t, []string{"node", r.srv}, nil, tc.args)
 			if p == nil || p.Code != tc.code || !strings.Contains(p.Message, tc.msg) {
 				t.Fatalf("problem %+v, want %s %q", p, tc.code, tc.msg)

@@ -35,7 +35,7 @@ func helmProc() fake.Proc {
 	return fake.Proc{Path: "/opt/homebrew/bin/helm", Args: []string{"helm", "list"}, Code: platform.CodeIdentity{Signed: true, AdHoc: true, CDHash: []byte{0x4e, 0x1e}}}
 }
 
-func credProc(ctx string) fake.Proc { return cliProc("nazar", "k8s", "credential", ctx) }
+func credProc(ctx string) fake.Proc { return fake.NazarCLIProc("k8s", "credential", ctx) }
 
 type k8sEnv struct {
 	*env
@@ -368,7 +368,7 @@ func TestLiveRuleIDsCoverK8s(t *testing.T) {
 func TestEvaluateK8sRulesNeverSeeTheCLIOrTheClient(t *testing.T) {
 	en := newK8sEnv(t)
 	hydra := en.e.Config().K8s["hydra"]
-	cliRule := config.Rule{Index: 1, Apps: []config.Matcher{{Kind: config.MatchSigned, Team: nazarCLI.TeamID, ID: nazarCLI.SigningID}},
+	cliRule := config.Rule{Index: 1, Apps: []config.Matcher{{Kind: config.MatchSigned, Team: fake.NazarCLICode.TeamID, ID: fake.NazarCLICode.SigningID}},
 		Policy: config.Policy{Scope: config.ScopeUse, Gate: config.GateDialog}}
 	clientRule := config.Rule{Index: 2, Apps: []config.Matcher{{Kind: config.MatchSigned, Team: k9sCode.TeamID, ID: "k9s"}},
 		Policy: config.Policy{Scope: config.ScopeUse, Gate: config.GateDialog}}

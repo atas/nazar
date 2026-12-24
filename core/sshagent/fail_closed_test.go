@@ -7,6 +7,7 @@ import (
 	"github.com/atas/nazar/core/platform"
 	"github.com/atas/nazar/core/platform/fake"
 	"github.com/atas/nazar/internal/testkit"
+	"github.com/atas/nazar/internal/testutil"
 )
 
 // ---------------------------------------------------------------------------
@@ -31,7 +32,7 @@ ssh_agent:
 func TestLocalGateNoneIsSilent(t *testing.T) {
 	e := newEnvWith(t, noneCfg)
 	c, _ := e.client(t, e.peer)
-	for _, data := range [][]byte{sshsig("git"), userauth([]byte("sid"), e.pub.Marshal(), nil)} {
+	for _, data := range [][]byte{testutil.SSHSIG("git"), userauth([]byte("sid"), e.pub.Marshal(), nil)} {
 		sig, err := c.Sign(e.pub, data)
 		if err != nil {
 			t.Fatal(err)
@@ -55,7 +56,7 @@ func TestForwardedGateNoneAsksEveryTime(t *testing.T) {
 	reqs := [][]byte{
 		userauth(sid, e.pub.Marshal(), e.signer.PublicKey()),
 		userauth(sid, e.pub.Marshal(), e.signer.PublicKey()),
-		sshsig("git"),
+		testutil.SSHSIG("git"),
 	}
 	for i, data := range reqs {
 		sig, err := c.Sign(e.pub, data)
@@ -87,7 +88,7 @@ func TestForwardedGateNoneDeniedSignsNothing(t *testing.T) {
 	if _, err := c.Sign(e.pub, userauth(sid, e.pub.Marshal(), e.signer.PublicKey())); err == nil {
 		t.Fatal("a denied forwarded request must fail")
 	}
-	if _, err := c.Sign(e.pub, sshsig("git")); err == nil {
+	if _, err := c.Sign(e.pub, testutil.SSHSIG("git")); err == nil {
 		t.Fatal("a denied forwarded git signature must fail")
 	}
 	if e.f.SignCalls() != 0 {
@@ -101,7 +102,7 @@ func TestForwardedGateNoneDeniedSignsNothing(t *testing.T) {
 	}
 	// A plain local connection from the same caller is still silent.
 	local, _ := e.client(t, e.peer)
-	if _, err := local.Sign(e.pub, sshsig("git")); err != nil {
+	if _, err := local.Sign(e.pub, testutil.SSHSIG("git")); err != nil {
 		t.Fatal(err)
 	}
 	if n := e.f.CountShown(fake.KindConfirm); n != 2 {

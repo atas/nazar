@@ -487,10 +487,6 @@ func noControl(t *testing.T, what, s string) {
 	}
 }
 
-func promptText(p platform.Prompt) string {
-	return p.Title + "\n" + strings.Join(p.Lines, "\n")
-}
-
 // Spec 4.6: every request writes exactly one audit line, whatever happens to
 // it, and the line's decision is the request's decision.
 func TestExactlyOneAuditLinePerRequest(t *testing.T) {
@@ -1021,7 +1017,7 @@ func TestPromptSanitizesCallerText(t *testing.T) {
 	for i, l := range p.Lines {
 		noControl(t, fmt.Sprintf("line %d", i), l)
 	}
-	if text := promptText(p); strings.Contains(text, "secretsecret") {
+	if text := testkit.PromptText(p); strings.Contains(text, "secretsecret") {
 		t.Fatalf("prompt leaks a token:\n%s", text)
 	}
 	// A caller cannot forge the approval line: exactly one line starts with
@@ -1205,7 +1201,7 @@ func TestPromptReasonAndUnknownHeader(t *testing.T) {
 	mux := e.f.Launch(platform.ProcessRef{}, fake.SSHProc("[mux]"))
 	e.b.Handle(e.req("unk", mux))
 	u := e.f.Shown()[1].Prompt
-	if !u.Unknown || !strings.Contains(promptText(u), "Unknown app") || !strings.Contains(promptText(u), "this request only") {
+	if !u.Unknown || !strings.Contains(testkit.PromptText(u), "Unknown app") || !strings.Contains(testkit.PromptText(u), "this request only") {
 		t.Fatalf("unknown prompt %+v", u)
 	}
 	if f := testkit.LastAudit(t, e.sink); f["scope"] != "use" {

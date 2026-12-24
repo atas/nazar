@@ -20,12 +20,6 @@ import (
 // one not connected block without a prompt, audited, with the block warning
 // and no drafted rule.
 
-var awsCLICode = platform.CodeIdentity{Signed: true, TeamID: "94KV3E626L", SigningID: "aws", CDHash: []byte{0xa5}}
-
-func awsCLI(args ...string) fake.Proc {
-	return fake.Proc{Path: "/usr/local/aws-cli/aws", Args: append([]string{"aws"}, args...), Cwd: "/Users/u/projects/foo", Code: awsCLICode}
-}
-
 const awsEntries = `aws:
   dev:
     identity: {user: you-nazar}
@@ -69,14 +63,14 @@ func (e *env) awsReq(name string, peer platform.ProcessRef) Request {
 func TestAWSApprovalCoversOneEntryAndOneClient(t *testing.T) {
 	e := newAWSBroker(t)
 	e.f.SetDefaults(fake.Answer{}, fake.Answer{Allow: true})
-	tab := e.f.ITermTab(platform.ProcessRef{}, awsCLI("s3", "ls"), cliProc())
+	tab := e.f.ITermTab(platform.ProcessRef{}, fake.AWSProc("s3", "ls"), fake.NazarCLIProc())
 	first := e.awsReq("dev", tab.Peer())
 	first.Op = approval.Op{ID: "login:SHA256:gh", Text: "github.com"} // a module can't choose what it covers
 	if r := e.b.Handle(first); r.Decision != audit.Approved || r.Outcome.Target != "aws:dev" {
 		t.Fatalf("first: %+v", r)
 	}
-	again := e.f.Launch(tab.Shell, awsCLI("sts", "get-caller-identity"))
-	if r := e.b.Handle(e.awsReq("dev", e.f.Launch(again, cliProc()))); r.Decision != audit.Allowed || r.Reason != "cached approval" {
+	again := e.f.Launch(tab.Shell, fake.AWSProc("sts", "get-caller-identity"))
+	if r := e.b.Handle(e.awsReq("dev", e.f.Launch(again, fake.NazarCLIProc()))); r.Decision != audit.Allowed || r.Reason != "cached approval" {
 		t.Fatalf("another aws in the same tab, same entry: %+v", r)
 	}
 	if r := e.b.Handle(e.awsReq("prod", tab.Peer())); r.Decision != audit.Approved {
@@ -96,12 +90,12 @@ func TestAWSApprovalCoversOneEntryAndOneClient(t *testing.T) {
 func TestAWSPromptNamesTheClientCommand(t *testing.T) {
 	e := newAWSBroker(t)
 	e.f.SetDefaults(fake.Answer{}, fake.Answer{Allow: true})
-	tab := e.f.ITermTab(platform.ProcessRef{}, awsCLI("s3", "ls", "s3://bucket"), cliProc())
+	tab := e.f.ITermTab(platform.ProcessRef{}, fake.AWSProc("s3", "ls", "s3://bucket"), fake.NazarCLIProc())
 	if r := e.b.Handle(e.awsReq("dev", tab.Peer())); r.Decision != audit.Approved {
 		t.Fatal(r)
 	}
 	p := e.f.Shown()[0].Prompt
-	text := promptText(p)
+	text := testkit.PromptText(p)
 	if p.Title != `iTerm2 wants to use AWS credential "dev"` || !strings.Contains(text, "aws s3 ls") ||
 		!strings.Contains(text, "arn:aws:iam::123456789012:role/dev, 1h") {
 		t.Fatalf("prompt %q:\n%s", p.Title, text)
@@ -117,7 +111,7 @@ func TestAWSBlocksWarnAndAudit(t *testing.T) {
 	e := newAWSBroker(t)
 	e.f.SetDefaults(fake.Answer{Allow: true}, fake.Answer{Allow: true})
 	// Check 1: the program that ran nazar exited, so it can't be told.
-	tab := e.f.ITermTab(platform.ProcessRef{}, awsCLI("s3", "ls"), cliProc())
+	tab := e.f.ITermTab(platform.ProcessRef{}, fake.AWSProc("s3", "ls"), fake.NazarCLIProc())
 	e.f.Exit(tab.Procs[0])
 	r := e.b.Handle(e.awsReq("dev", tab.Peer()))
 	if r.Decision != audit.Blocked || r.Reason != policy.ReasonAWSCaller || e.calls.Load() != 0 || len(e.f.Shown()) != 0 {
@@ -131,7 +125,7 @@ func TestAWSBlocksWarnAndAudit(t *testing.T) {
 		strings.Contains(text, "nazar trust") || strings.Contains(text, "clients") {
 		t.Fatalf("warning %+v", w)
 	}
-	tab = e.f.ITermTab(platform.ProcessRef{}, awsCLI(), cliProc())
+	tab = e.f.ITermTab(platform.ProcessRef{}, fake.AWSProc(), fake.NazarCLIProc())
 	if r := e.b.Handle(e.awsReq("later", tab.Peer())); r.Decision != audit.Blocked || r.Reason != policy.ReasonAWSNotConnected || e.calls.Load() != 0 {
 		t.Fatalf("not connected: %+v", r)
 	}
@@ -145,8 +139,8 @@ func TestAWSBlocksWarnAndAudit(t *testing.T) {
 		App:  &fake.App{BundleID: "com.todesktop.230313mzl4w4u92", Name: "Cursor"}})
 	sh := e.f.Launch(cursor, fake.Proc{Path: "/bin/zsh", Args: []string{"-zsh"}, Code: fake.AppleCode("com.apple.zsh")})
 	cl := e.f.Launch(sh, fake.ClaudeProc())
-	a := e.f.Launch(cl, awsCLI("s3", "rm", "--recursive", "s3://bucket"))
-	r = e.b.Handle(e.awsReq("dev", e.f.Launch(a, cliProc())))
+	a := e.f.Launch(cl, fake.AWSProc("s3", "rm", "--recursive", "s3://bucket"))
+	r = e.b.Handle(e.awsReq("dev", e.f.Launch(a, fake.NazarCLIProc())))
 	if r.Decision != audit.Blocked || r.Reason != "no rule matched" {
 		t.Fatalf("no rule: %+v", r)
 	}
@@ -173,7 +167,7 @@ func TestAWSAnyProgramInTheTabAsks(t *testing.T) {
 	py := scriptProc("/usr/bin/python3", "com.apple.python3", "python3", "deploy.py")
 	tf := fake.Proc{Path: "/opt/homebrew/bin/terraform", Args: []string{"terraform", "plan"}, Code: platform.CodeIdentity{Signed: true, TeamID: "TFTEAM0001", SigningID: "terraform"}}
 	for _, p := range []fake.Proc{py, tf} {
-		tab := e.f.ITermTab(platform.ProcessRef{}, p, cliProc())
+		tab := e.f.ITermTab(platform.ProcessRef{}, p, fake.NazarCLIProc())
 		if r := e.b.Handle(e.awsReq("dev", tab.Peer())); r.Decision != audit.Approved || r.Outcome.Receiver == "" {
 			t.Fatalf("%s: %+v", p.Path, r)
 		}

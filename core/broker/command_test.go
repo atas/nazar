@@ -41,6 +41,7 @@ package broker
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -271,10 +272,10 @@ func TestCommandIsWhatTheUserRan(t *testing.T) {
 			p, f := e.handleShown(t, req)
 			cmd, dir := splitFolder(commandOf(t, p.Lines, sum))
 			if cmd != tc.wantCmd || dir != tc.wantDir {
-				t.Errorf("command line = %q in %q, want %q in %q\n%s", cmd, dir, tc.wantCmd, tc.wantDir, promptText(p))
+				t.Errorf("command line = %q in %q, want %q in %q\n%s", cmd, dir, tc.wantCmd, tc.wantDir, testkit.PromptText(p))
 			}
-			if !containsLine(p.Lines, tc.wantChain) {
-				t.Errorf("chain line %q missing:\n%s", tc.wantChain, promptText(p))
+			if !slices.Contains(p.Lines, tc.wantChain) {
+				t.Errorf("chain line %q missing:\n%s", tc.wantChain, testkit.PromptText(p))
 			}
 			for _, l := range p.Lines {
 				if strings.Contains(l, "git-receive-pack") || strings.Contains(l, "SendEnv") || strings.Contains(l, "rotate the prod token") || strings.Contains(l, "github.pub") {
@@ -316,18 +317,9 @@ func assertNoMatchedHop(t *testing.T, p platform.Prompt, f map[string]string) {
 	}
 	for _, l := range p.Lines {
 		if strings.HasPrefix(strings.TrimSpace(l), "matched:") {
-			t.Errorf("dialog names a matched hop although the chain line shows it: %q\n%s", l, promptText(p))
+			t.Errorf("dialog names a matched hop although the chain line shows it: %q\n%s", l, testkit.PromptText(p))
 		}
 	}
-}
-
-func containsLine(lines []string, want string) bool {
-	for _, l := range lines {
-		if l == want {
-			return true
-		}
-	}
-	return false
 }
 
 // The folder is the command's, not the wrapper's: git ran in ~/projects/foo
@@ -417,7 +409,7 @@ func TestSpoofedWrapperNameIsNotSkipped(t *testing.T) {
 			if strings.Contains(f["command"], "push") {
 				t.Fatalf("audit command %q skipped the impostor", f["command"])
 			}
-			if !containsLine(p.Lines, "chain: iTerm2 → bash → git → evil") && !strings.Contains(strings.Join(p.Lines, "\n"), "→ evil") {
+			if !slices.Contains(p.Lines, "chain: iTerm2 → bash → git → evil") && !strings.Contains(strings.Join(p.Lines, "\n"), "→ evil") {
 				t.Fatalf("chain must show the real executable: %q", p.Lines)
 			}
 		})
@@ -450,7 +442,7 @@ func TestCommandArgsAreRedacted(t *testing.T) {
 		t.Errorf("audit command\n got %q\nwant %q", f["command"], want)
 	}
 	line := e.sink.Lines()[len(e.sink.Lines())-1]
-	text := promptText(p) + "\n" + p.Reason
+	text := testkit.PromptText(p) + "\n" + p.Reason
 	for _, secret := range []string{"hunter2", "ghp_0123", "alice", "secret-repo", "SECRET", "ZZZZ", "quoted", "s3cret", "user@host", "credential"} {
 		if strings.Contains(text, secret) {
 			t.Errorf("dialog leaks %q:\n%s", secret, text)
@@ -561,7 +553,7 @@ func TestCommandCannotOverflow(t *testing.T) {
 			t.Errorf("dialog line %d is %d runes (max %d)", i, n, maxLine)
 		}
 	}
-	if !containsLine(p.Lines, "chain: iTerm2 → zsh → git → ssh") {
+	if !slices.Contains(p.Lines, "chain: iTerm2 → zsh → git → ssh") {
 		t.Errorf("the chain line was pushed off: %q", p.Lines)
 	}
 	line := e.sink.Lines()[len(e.sink.Lines())-1]
@@ -605,7 +597,7 @@ func TestMatchedHopAboveAppIsNamed(t *testing.T) {
 		}
 	}
 	if !named {
-		t.Errorf("the dialog does not name the matched hop claude:\n%s", promptText(p))
+		t.Errorf("the dialog does not name the matched hop claude:\n%s", testkit.PromptText(p))
 	}
 	procs, err := audit.ParseChain(f["matched"])
 	if err != nil || len(procs) != 1 || procs[0].Name != "claude" || procs[0].Identity != "Q6L2SF6YDW:com.anthropic.claude-code" {
@@ -635,7 +627,7 @@ func TestMatchedHopIsTheProcessThatMatched(t *testing.T) {
 		t.Fatalf("matched = %q (%v): want the signed helper, not the process named claude", f["matched"], err)
 	}
 	if !strings.Contains(strings.Join(p.Lines, "\n"), "helper") {
-		t.Errorf("the dialog must name the hop that matched (helper):\n%s", promptText(p))
+		t.Errorf("the dialog must name the hop that matched (helper):\n%s", testkit.PromptText(p))
 	}
 }
 
@@ -723,12 +715,12 @@ func TestNoMatchedHopWhenChainLineShowsIt(t *testing.T) {
 			if f["rule"] != tc.wantRule {
 				t.Fatalf("rule = %q, want %q: %v", f["rule"], tc.wantRule, f)
 			}
-			if !containsLine(p.Lines, tc.shown) {
-				t.Fatalf("chain line %q missing:\n%s", tc.shown, promptText(p))
+			if !slices.Contains(p.Lines, tc.shown) {
+				t.Fatalf("chain line %q missing:\n%s", tc.shown, testkit.PromptText(p))
 			}
 			assertNoMatchedHop(t, p, f)
-			if strings.Contains(promptText(p), "above ") || strings.Contains(promptText(p), "and the session") {
-				t.Errorf("dialog explains a hop that is not hidden:\n%s", promptText(p))
+			if strings.Contains(testkit.PromptText(p), "above ") || strings.Contains(testkit.PromptText(p), "and the session") {
+				t.Errorf("dialog explains a hop that is not hidden:\n%s", testkit.PromptText(p))
 			}
 		})
 	}

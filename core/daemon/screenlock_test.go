@@ -12,6 +12,7 @@ import (
 	"github.com/atas/nazar/core/control"
 	"github.com/atas/nazar/core/platform/fake"
 	"github.com/atas/nazar/internal/testkit"
+	"github.com/atas/nazar/internal/testutil"
 )
 
 // ScreenLocked ends every remembered approval, as a host that wants
@@ -41,7 +42,7 @@ func TestScreenLockedEndsApprovals(t *testing.T) {
 	pub, _ := ssh.ParsePublicKey(ks[0].Blob)
 	sign := func() {
 		t.Helper()
-		if _, err := ag.Sign(pub, sshsig()); err != nil {
+		if _, err := ag.Sign(pub, testutil.SSHSIG("git")); err != nil {
 			t.Fatal(err)
 		}
 	}

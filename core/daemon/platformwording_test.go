@@ -285,7 +285,7 @@ func startAdminOn(t *testing.T, linux bool) *adminEnv {
 	}
 	e.approved(t, "apiVersion: nazar/v1\nkind: Config\napps:\n  iterm: {app: com.googlecode.iterm2}\n")
 	e.f.SetDefaults(fake.Answer{Allow: true}, fake.Answer{})
-	e.asCLI(cliProc("k8s"))
+	e.asCLI(fake.NazarCLIProc("k8s"))
 	return &adminEnv{env: e, pin: pin, clusterPEM: clusterPEM}
 }
 
@@ -366,7 +366,7 @@ func TestAWSCAWording(t *testing.T) {
 			})
 			env.approved(t, "apiVersion: nazar/v1\nkind: Config\napps:\n  iterm: {app: com.googlecode.iterm2}\n")
 			env.f.SetDefaults(fake.Answer{Allow: true}, fake.Answer{})
-			env.asCLI(cliProc("aws"))
+			env.asCLI(fake.NazarCLIProc("aws"))
 			e = &awsAdmin{env: env}
 		} else {
 			e = startAWSAdmin(t)

@@ -17,6 +17,7 @@ import (
 	"github.com/atas/nazar/core/platform"
 	"github.com/atas/nazar/core/platform/fake"
 	"github.com/atas/nazar/internal/testkit"
+	"github.com/atas/nazar/internal/testutil"
 )
 
 // `nazar trust --app <bundle id>` (spec 4.2, 4.8, 6): pins the team of the
@@ -160,7 +161,7 @@ func (e *env) signAs(t *testing.T, peer platform.ProcessRef) error {
 		t.Fatal(err)
 	}
 	defer conn.Close()
-	_, err = agent.NewClient(conn).Sign(pub, sshsig())
+	_, err = agent.NewClient(conn).Sign(pub, testutil.SSHSIG("git"))
 	return err
 }
 

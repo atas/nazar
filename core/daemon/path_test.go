@@ -149,7 +149,7 @@ func TestConfigCheckWarnsAboutWritablePath(t *testing.T) {
 func TestPathRuleApprovedWhileItMatchedNothingWaitsForApproval(t *testing.T) {
 	e := startWith(t, withClock)
 	e.f.SetDefaults(fake.Answer{Allow: true}, fake.Answer{Allow: true})
-	e.asCLI(cliProc("ssh-key", "create"))
+	e.asCLI(fake.NazarCLIProc("ssh-key", "create"))
 	e.mustCreateKey(t, "github")
 	opt, cellar := brewTool(t)
 	body := "apiVersion: nazar/v1\nkind: Config\napps:\n  mytool: {path: " + opt + "}\nssh_agent:\n  keys:\n    github:\n      gate: block\n      rules:\n" +
@@ -183,7 +183,7 @@ func TestPathRuleApprovedWhileItMatchedNothingWaitsForApproval(t *testing.T) {
 	// The owner approves: the path: rule matches, with no prompt.
 	e.f.Advance(2 * time.Minute) // past the cooldown of the prompt refused at start
 	e.f.SetDefaults(fake.Answer{Allow: true}, fake.Answer{})
-	e.asCLI(cliProc("config", "apply"))
+	e.asCLI(fake.NazarCLIProc("config", "apply"))
 	if _, p := e.apply(t); p != nil && !strings.Contains(p.Message, "prompt is already open") {
 		t.Fatalf("apply: %+v", p)
 	}

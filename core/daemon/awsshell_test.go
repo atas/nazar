@@ -25,7 +25,7 @@ func TestAWSCredentialThroughAShellThatStays(t *testing.T) {
 	// identity check 1 accepts (on Linux every file has its hash).
 	sdk := fake.Proc{Path: "/usr/local/bin/terraform", Args: []string{"terraform", "plan"}, Cwd: "/home/u/infra",
 		Code: platform.CodeIdentity{Signed: true, AdHoc: true, CDHash: []byte{0x7f, 0x01}}}
-	cli := cliProc("aws", "credential", "dev")
+	cli := fake.NazarCLIProc("aws", "credential", "dev")
 	shell := func(path string, args ...string) fake.Proc {
 		return fake.Proc{Path: path, Args: args, Cwd: "/home/u/infra", Code: platform.CodeIdentity{Signed: true, AdHoc: true, CDHash: []byte{0x5a, 0x02}}}
 	}

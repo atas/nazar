@@ -75,11 +75,11 @@ func TestMatchedHopUsesDisplayName(t *testing.T) {
 		if f["rule"] != "1" {
 			t.Fatalf("want rule 1 (apps: claude), got %v", f)
 		}
-		if !strings.Contains(promptText(p), wantLine) {
-			t.Errorf("want %q in the dialog:\n%s", wantLine, promptText(p))
+		if !strings.Contains(testkit.PromptText(p), wantLine) {
+			t.Errorf("want %q in the dialog:\n%s", wantLine, testkit.PromptText(p))
 		}
-		if strings.Contains(promptText(p), "2.1.299") {
-			t.Errorf("the dialog shows the version-named file:\n%s", promptText(p))
+		if strings.Contains(testkit.PromptText(p), "2.1.299") {
+			t.Errorf("the dialog shows the version-named file:\n%s", testkit.PromptText(p))
 		}
 		procs, err := audit.ParseChain(f["matched"])
 		if err != nil || len(procs) != 1 || procs[0].Name != wantName || procs[0].Identity != "Q6L2SF6YDW:com.anthropic.claude-code" ||

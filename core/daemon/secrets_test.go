@@ -26,12 +26,6 @@ import (
 // length, never the value.
 const testValue = "nazar-m8-03-test-value-0d1f"
 
-var cliCode = platform.CodeIdentity{Signed: true, TeamID: "NAZARTEAM0", SigningID: "dev.nazar.cli", CDHash: []byte{0x9a}}
-
-func cliProc(args ...string) fake.Proc {
-	return fake.Proc{Path: "/Users/u/Library/nazar/nazar-agent.app/Contents/MacOS/nazar", Args: append([]string{"nazar"}, args...), Code: cliCode}
-}
-
 func scriptProc(args ...string) fake.Proc {
 	return fake.Proc{Path: "/bin/bash", Args: append([]string{"bash"}, args...), Cwd: "/Users/u/projects/foo", Code: fake.AppleCode("com.apple.bash")}
 }
@@ -49,7 +43,7 @@ func genuineCLI(f *fake.Fake) func(fd int) (platform.ProcessRef, error) {
 		if err != nil {
 			return platform.ProcessRef{}, err
 		}
-		if p.Code.Team() != cliCode.TeamID || p.Code.SigningID != cliCode.SigningID {
+		if p.Code.Team() != fake.NazarCLICode.TeamID || p.Code.SigningID != fake.NazarCLICode.SigningID {
 			return platform.ProcessRef{}, errors.New("not the nazar CLI")
 		}
 		return ref, nil
@@ -106,7 +100,7 @@ func (e *env) opened(t *testing.T, name string) string {
 func TestSecretAddWritesTheTerminalRuleOnOnePrompt(t *testing.T) {
 	e := startSecrets(t)
 	e.f.SetDefaults(fake.Answer{Allow: true}, fake.Answer{})
-	e.asCLI(fake.ClaudeProc(), cliProc("secret", "add", "GH_TOKEN"))
+	e.asCLI(fake.ClaudeProc(), fake.NazarCLIProc("secret", "add", "GH_TOKEN"))
 	s, p := e.addSecret(t, "GH_TOKEN", testValue)
 	if p != nil {
 		t.Fatal(p)
@@ -156,7 +150,7 @@ func TestSecretAddKeepsAnExistingEntry(t *testing.T) {
 	e := startSecrets(t)
 	const body = "apiVersion: nazar/v1\nkind: Config\nsecrets:\n  GH_TOKEN:\n    deliver: [helper]\n    gate: block\n"
 	e.approved(t, body)
-	e.asCLI(cliProc("secret", "add", "GH_TOKEN"))
+	e.asCLI(fake.NazarCLIProc("secret", "add", "GH_TOKEN"))
 	before := e.logins()
 	if _, p := e.addSecret(t, "GH_TOKEN", testValue); p != nil {
 		t.Fatal(p)
@@ -175,7 +169,7 @@ func TestSecretAddKeepsAnExistingEntry(t *testing.T) {
 func TestSecretAddWithoutATerminalBlocksEveryone(t *testing.T) {
 	e := startSecrets(t)
 	e.f.SetDefaults(fake.Answer{Allow: true}, fake.Answer{})
-	e.f.SetDefaultPeer(e.f.Launch(platform.ProcessRef{}, cliProc("secret", "add", "X")))
+	e.f.SetDefaultPeer(e.f.Launch(platform.ProcessRef{}, fake.NazarCLIProc("secret", "add", "X")))
 	s, p := e.addSecret(t, "X", testValue)
 	if p != nil || len(s.Rules) != 1 || s.Rules[0] != "fallback: gate=block" {
 		t.Fatalf("%+v %v", s, p)
@@ -190,7 +184,7 @@ func TestSecretAddWithoutATerminalBlocksEveryone(t *testing.T) {
 func TestSecretAddRefusals(t *testing.T) {
 	e := startSecrets(t)
 	e.f.SetDefaults(fake.Answer{Allow: true}, fake.Answer{})
-	e.asCLI(cliProc("secret", "add"))
+	e.asCLI(fake.NazarCLIProc("secret", "add"))
 	if _, p := e.addSecret(t, "gh_token", testValue); p != nil {
 		t.Fatal(p)
 	}
@@ -239,7 +233,7 @@ func TestSecretAddRefusals(t *testing.T) {
 func TestSecretValueNeverLeavesThroughAnythingButGet(t *testing.T) {
 	e := startSecrets(t)
 	e.f.SetDefaults(fake.Answer{Allow: true}, fake.Answer{})
-	e.asCLI(scriptProc("x.sh"), cliProc("secret", "add", "V"))
+	e.asCLI(scriptProc("x.sh"), fake.NazarCLIProc("secret", "add", "V"))
 	if _, p := e.addSecret(t, "V", testValue); p != nil {
 		t.Fatal(p)
 	}
@@ -251,7 +245,7 @@ func TestSecretValueNeverLeavesThroughAnythingButGet(t *testing.T) {
 	}
 	// An approved get from the genuine CLI: its reply is the one place the
 	// value goes; its audit line is searched like every other.
-	e.asCLI(scriptProc("x.sh"), cliProc("get", "V"))
+	e.asCLI(scriptProc("x.sh"), fake.NazarCLIProc("get", "V"))
 	e.f.ScriptAuth(fake.Answer{Allow: true})
 	var got control.SecretValue
 	if err := e.call(t, control.CmdSecretGet, map[string]string{"name": "V"}, control.KindSecretValue, &got); err != nil || got.ValueBase64 != b64(testValue) {
@@ -259,7 +253,7 @@ func TestSecretValueNeverLeavesThroughAnythingButGet(t *testing.T) {
 	}
 	e.f.SetDefaultPeer(e.f.Launch(platform.ProcessRef{}, fake.Proc{Path: "/tmp/fake-nazar", Code: fake.Unsigned}))
 	getErr := e.call(t, control.CmdSecretGet, map[string]string{"name": "V"}, control.KindSecretValue, &control.SecretValue{})
-	e.asCLI(cliProc("secret", "rm", "V"))
+	e.asCLI(fake.NazarCLIProc("secret", "rm", "V"))
 	e.f.ScriptAuth(fake.Answer{Allow: true})
 	var rm control.Secret
 	rmErr := e.call(t, control.CmdSecretDelete, map[string]string{"name": "V"}, control.KindSecret, &rm)
@@ -280,7 +274,7 @@ func TestSecretValueNeverLeavesThroughAnythingButGet(t *testing.T) {
 func TestSecretList(t *testing.T) {
 	e := startSecrets(t)
 	e.approved(t, "apiVersion: nazar/v1\nkind: Config\nsecrets:\n  WANTED: {gate: block}\n")
-	e.asCLI(cliProc("secret", "add"))
+	e.asCLI(fake.NazarCLIProc("secret", "add"))
 	if _, p := e.addSecret(t, "HAVE", testValue); p != nil {
 		t.Fatal(p)
 	}
@@ -319,7 +313,7 @@ func TestSecretRm(t *testing.T) {
 	if diff, p := e.apply(t); p != nil || !diff.Applied {
 		t.Fatalf("apply %+v %+v", diff, p)
 	}
-	e.asCLI(cliProc("secret", "add"))
+	e.asCLI(fake.NazarCLIProc("secret", "add"))
 	if _, p := e.addSecret(t, "GONE", testValue); p != nil {
 		t.Fatal(p)
 	}
@@ -383,7 +377,7 @@ secrets:
 func TestSecretGetAnswersOnlyTheGenuineCLI(t *testing.T) {
 	e := startSecrets(t)
 	e.approved(t, getConfig)
-	e.asCLI(cliProc("secret", "add", "NOTES"))
+	e.asCLI(fake.NazarCLIProc("secret", "add", "NOTES"))
 	if _, p := e.addSecret(t, "NOTES", testValue); p != nil {
 		t.Fatal(p)
 	}
@@ -394,7 +388,7 @@ func TestSecretGetAnswersOnlyTheGenuineCLI(t *testing.T) {
 		return v, control.AsProblem(err)
 	}
 
-	e.asCLI(scriptProc("deploy.sh"), cliProc("get", "NOTES"))
+	e.asCLI(scriptProc("deploy.sh"), fake.NazarCLIProc("get", "NOTES"))
 	v, p := get()
 	if p != nil || v.Name != "NOTES" || v.ValueBase64 != b64(testValue) {
 		t.Fatalf("the genuine CLI under a matching rule: %v (name %q, %d bytes)", p, v.Name, len(v.ValueBase64))
@@ -430,12 +424,12 @@ func TestSecretGetAnswersOnlyTheGenuineCLI(t *testing.T) {
 func TestSecretGetWithoutAPeerCheckReturnsNothing(t *testing.T) {
 	e := start(t)
 	e.approved(t, getConfig)
-	e.asCLI(cliProc("secret", "add", "NOTES"))
+	e.asCLI(fake.NazarCLIProc("secret", "add", "NOTES"))
 	if _, p := e.addSecret(t, "NOTES", testValue); p != nil {
 		t.Fatal(p)
 	}
 	e.f.SetDefaults(fake.Answer{}, fake.Answer{Allow: true})
-	e.asCLI(scriptProc("deploy.sh"), cliProc("get", "NOTES"))
+	e.asCLI(scriptProc("deploy.sh"), fake.NazarCLIProc("get", "NOTES"))
 	err := e.call(t, control.CmdSecretGet, map[string]string{"name": "NOTES"}, control.KindSecretValue, &control.SecretValue{})
 	if p := control.AsProblem(err); p.ExitCode() != control.ExitRefused || p.Message != "peer is not the nazar CLI" {
 		t.Fatalf("%+v", p)
@@ -448,7 +442,7 @@ func TestSecretGetWithoutAPeerCheckReturnsNothing(t *testing.T) {
 func TestSecretGetRefusals(t *testing.T) {
 	e := startSecrets(t)
 	e.approved(t, strings.Replace(getConfig, "  NOTES:\n", "  EMPTY: {gate: block}\n  NOTES:\n", 1))
-	e.asCLI(cliProc("secret", "add", "NOTES"))
+	e.asCLI(fake.NazarCLIProc("secret", "add", "NOTES"))
 	if _, p := e.addSecret(t, "NOTES", testValue); p != nil {
 		t.Fatal(p)
 	}
@@ -457,12 +451,12 @@ func TestSecretGetRefusals(t *testing.T) {
 		return control.AsProblem(e.call(t, control.CmdSecretGet, map[string]string{"name": name}, control.KindSecretValue, &control.SecretValue{}))
 	}
 	// python is not to: bash: blocked, exit 3.
-	e.asCLI(fake.Proc{Path: "/usr/bin/python3", Args: []string{"python3", "x.py"}, Code: fake.AppleCode("com.apple.python3")}, cliProc("get", "NOTES"))
+	e.asCLI(fake.Proc{Path: "/usr/bin/python3", Args: []string{"python3", "x.py"}, Code: fake.AppleCode("com.apple.python3")}, fake.NazarCLIProc("get", "NOTES"))
 	if p := get("NOTES"); p.ExitCode() != control.ExitRefused {
 		t.Fatalf("receiver outside to:: %+v", p)
 	}
 	n := e.f.CountShown(fake.KindConfirm)
-	e.asCLI(scriptProc("x.sh"), cliProc("get"))
+	e.asCLI(scriptProc("x.sh"), fake.NazarCLIProc("get"))
 	if p := get("EMPTY"); p.ExitCode() != control.ExitError || p.Message != `no secret named "EMPTY"` {
 		t.Fatalf("configured, not stored: %+v", p)
 	}
@@ -502,7 +496,7 @@ func TestConfiguredButNotStoredIsAWarning(t *testing.T) {
 	if st := e.status(t); !has(st.Problems) {
 		t.Fatalf("status %+v", st.Problems)
 	}
-	e.asCLI(cliProc("secret", "add"))
+	e.asCLI(fake.NazarCLIProc("secret", "add"))
 	if _, p := e.addSecret(t, "WANTED", testValue); p != nil {
 		t.Fatal(p)
 	}
@@ -547,7 +541,7 @@ func TestVaultHealthCoversSecrets(t *testing.T) {
 	if !ok || strings.Contains(foreign.Remedy, "nazar secret") || strings.Contains(foreign.Remedy, "security delete") {
 		t.Fatalf("a name nazar can't make gets no command: %+v (all: %+v)", foreign, st.Vault)
 	}
-	e.asCLI(cliProc("secret", "add"))
+	e.asCLI(fake.NazarCLIProc("secret", "add"))
 	before := e.logins()
 	for _, step := range strings.Split(strings.TrimPrefix(old.Remedy, secretCheckFirst), ", then ") {
 		if m := deleteStep.FindStringSubmatch(step); m != nil {
@@ -577,7 +571,7 @@ func TestVaultHealthCoversSecrets(t *testing.T) {
 func TestSecretGetSilentForAChildOfTheNamedApp(t *testing.T) {
 	e := startSecrets(t)
 	e.approved(t, strings.Replace(strings.Replace(getConfig, "        to: [{signed: {team: apple, id: com.apple.bash}}]\n", "", 1), "        scope: session\n        gate: dialog\n", "        gate: none\n", 1))
-	e.asCLI(cliProc("secret", "add", "NOTES"))
+	e.asCLI(fake.NazarCLIProc("secret", "add", "NOTES"))
 	if _, p := e.addSecret(t, "NOTES", testValue); p != nil {
 		t.Fatal(p)
 	}
@@ -589,13 +583,13 @@ func TestSecretGetSilentForAChildOfTheNamedApp(t *testing.T) {
 		return v, control.AsProblem(err)
 	}
 
-	e.asCLI(scriptProc("deploy.sh"), cliProc("get", "NOTES"))
+	e.asCLI(scriptProc("deploy.sh"), fake.NazarCLIProc("get", "NOTES"))
 	if v, p := get(); p != nil || v.ValueBase64 != b64(testValue) {
 		t.Fatalf("a child of the named app: %v (%d bytes)", p, len(v.ValueBase64))
 	}
 
 	other := e.f.Launch(platform.ProcessRef{}, fake.Proc{Path: "/Applications/Other.app/Contents/MacOS/Other", Code: platform.CodeIdentity{Signed: true, TeamID: "OTHERTEAM0", SigningID: "com.example.other"}, App: &fake.App{BundleID: "com.example.other", Name: "Other"}})
-	e.f.SetDefaultPeer(e.f.Launch(other, cliProc("get", "NOTES")))
+	e.f.SetDefaultPeer(e.f.Launch(other, fake.NazarCLIProc("get", "NOTES")))
 	if v, p := get(); p.ExitCode() != control.ExitRefused || v.ValueBase64 != "" {
 		t.Fatalf("a program outside the app: %+v (%d bytes)", p, len(v.ValueBase64))
 	}

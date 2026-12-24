@@ -20,7 +20,7 @@ import (
 func TestK8sLeftoverClientsLineKeepsTheRestWorking(t *testing.T) {
 	e := startK8s(t)
 	e.f.SetDefaults(fake.Answer{Allow: true}, fake.Answer{Allow: true})
-	e.asCLI(cliProc("ssh-key", "create"))
+	e.asCLI(fake.NazarCLIProc("ssh-key", "create"))
 	e.mustCreateKey(t, "github")
 	key := "ssh_agent:\n  keys:\n    github:\n      gate: block\n      rules:\n        - apps: [iterm]\n          scope: session\n          gate: dialog\n"
 	now := e.body + key
@@ -42,7 +42,7 @@ func TestK8sLeftoverClientsLineKeepsTheRestWorking(t *testing.T) {
 	}
 	// The context is refused, before any prompt, naming the fix.
 	shown := len(e.f.Shown())
-	e.asCLI(kubeProc("get", "pods"), credCLI("hydra"))
+	e.asCLI(fake.KubectlProc("get", "pods"), credCLI("hydra"))
 	c, p := e.credential(t, "hydra", e.ok(t))
 	if p == nil || p.Code != control.CodeRefused || !strings.Contains(p.Message, "clients: line") || c.ClientKeyData != "" || len(e.f.Shown()) != shown {
 		t.Fatalf("hydra must be off: %+v", p)

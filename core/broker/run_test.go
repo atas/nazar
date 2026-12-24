@@ -1,6 +1,7 @@
 package broker
 
 import (
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -42,7 +43,7 @@ func TestApprovalEndsWithTheRun(t *testing.T) {
 	if f["rule"] != "1" || f["scope"] != "session" || f["session"] != run {
 		t.Fatalf("audit %v, want rule 1 in the claude run %s", f, run)
 	}
-	if want := "Scope: this claude run, for github.com only"; !containsLine(p.Lines, want) {
+	if want := "Scope: this claude run, for github.com only"; !slices.Contains(p.Lines, want) {
 		t.Fatalf("dialog lines %q, want %q", p.Lines, want)
 	}
 	if l := e.cache.List(); len(l) != 1 || l[0].Key.ScopeID != "session:"+run || l[0].Scope != "session" {
@@ -59,7 +60,7 @@ func TestApprovalEndsWithTheRun(t *testing.T) {
 	}
 	git := e.req("github", again)
 	git.Op = approval.Op{ID: "sign:git", Text: "git commits and tags"}
-	if p, _ := e.handleShown(t, git); !containsLine(p.Lines, "Already approved for this claude run: github.com") {
+	if p, _ := e.handleShown(t, git); !slices.Contains(p.Lines, "Already approved for this claude run: github.com") {
 		t.Fatalf("dialog lines %q, want the run's earlier approval listed", p.Lines)
 	}
 	if len(e.cache.List()) != 2 {

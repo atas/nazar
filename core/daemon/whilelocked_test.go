@@ -136,7 +136,7 @@ func TestLegacyKeyIsListedOnlyWhenUnlocked(t *testing.T) {
 func TestSecretAddAccess(t *testing.T) {
 	e := startSecrets(t)
 	e.f.SetDefaults(fake.Answer{Allow: true}, fake.Answer{})
-	e.asCLI(cliProc("secret", "add", "BOT"))
+	e.asCLI(fake.NazarCLIProc("secret", "add", "BOT"))
 	if s, p := e.addSecret(t, "BOT", testValue); p != nil || !s.WhileLocked {
 		t.Fatalf("default secret: %+v %+v", s, p)
 	}
@@ -160,7 +160,7 @@ func TestSecretAddAccess(t *testing.T) {
 		}
 	}
 	e.f.SetLocked(true)
-	e.asCLI(cliProc("get", "GH"))
+	e.asCLI(fake.NazarCLIProc("get", "GH"))
 	p := control.AsProblem(e.call(t, control.CmdSecretGet, map[string]string{"name": "GH"}, control.KindSecretValue, &control.SecretValue{}))
 	const why = "secrets: the Mac is locked; GH opens only while it's unlocked"
 	if p == nil || p.ExitCode() != control.ExitError || !strings.Contains(p.Message, why) {
@@ -169,7 +169,7 @@ func TestSecretAddAccess(t *testing.T) {
 	if f := testkit.LastAudit(t, e.sink); f["reason"] != why || f["target"] != "secret:GH" {
 		t.Fatalf("audit %v", f)
 	}
-	e.asCLI(cliProc("get", "BOT"))
+	e.asCLI(fake.NazarCLIProc("get", "BOT"))
 	var v control.SecretValue
 	if err := e.call(t, control.CmdSecretGet, map[string]string{"name": "BOT"}, control.KindSecretValue, &v); err != nil || v.ValueBase64 != b64(testValue) {
 		t.Fatalf("locked get of a while-locked secret: %v", err)

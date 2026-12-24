@@ -248,7 +248,7 @@ func (r *runEnv) lastAudit(t *testing.T, want audit.Decision) map[string]string 
 func TestRunHandsTheValueToTheExecdInterpreterOnly(t *testing.T) {
 	r := startRun(t, nil)
 	r.ready(t, itermRule)
-	tab := r.f.ITermTab(platform.ProcessRef{}, cliProc("run", "--secret", "API_KEY", "--", "node", r.srv))
+	tab := r.f.ITermTab(platform.ProcessRef{}, fake.NazarCLIProc("run", "--secret", "API_KEY", "--", "node", r.srv))
 	r.f.SetDefaultPeer(tab.Peer())
 	cli := tab.Peer()
 	caller := []string{"HTTPS_PROXY=http://proxy:8080", "NODE_OPTIONS=--require /tmp/evil.cjs", "PATH=/tmp/x:/usr/bin", "HOME=/tmp/h", "FOO=bar", "LANG=en_US.UTF-8"}
@@ -315,7 +315,7 @@ func TestRunHandsTheValueToTheExecdInterpreterOnly(t *testing.T) {
 		t.Fatalf("%d dialogs", n)
 	}
 	// The session approval is remembered for this receiver: no dialog.
-	cli2 := r.f.Launch(tab.Shell, cliProc("run"))
+	cli2 := r.f.Launch(tab.Shell, fake.NazarCLIProc("run"))
 	r.f.SetDefaultPeer(cli2)
 	plan2, p := r.run(t, []string{"node", r.srv}, caller, nil)
 	if p != nil {
@@ -329,7 +329,7 @@ func TestRunHandsTheValueToTheExecdInterpreterOnly(t *testing.T) {
 		t.Fatalf("a remembered approval must not ask again: %d dialogs", n)
 	}
 	// Another envAllow value is another receiver (D5): asked again.
-	cli3 := r.f.Launch(tab.Shell, cliProc("run"))
+	cli3 := r.f.Launch(tab.Shell, fake.NazarCLIProc("run"))
 	r.f.SetDefaultPeer(cli3)
 	moved := slices.Clone(caller)
 	moved[0] = "HTTPS_PROXY=http://elsewhere:8080"
@@ -383,7 +383,7 @@ func TestRunRefusedAtExec(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			r := startRun(t, nil)
 			r.ready(t, itermRule)
-			cli := r.asCLI(cliProc("run"))
+			cli := r.asCLI(fake.NazarCLIProc("run"))
 			plan, p := r.run(t, []string{"node", r.srv}, nil, nil)
 			if p != nil {
 				t.Fatal(p)
@@ -412,7 +412,7 @@ func TestRunRefusedAtExec(t *testing.T) {
 func TestRunSecondExecIsRefused(t *testing.T) {
 	r := startRun(t, nil)
 	r.ready(t, itermRule)
-	cli := r.asCLI(cliProc("run"))
+	cli := r.asCLI(fake.NazarCLIProc("run"))
 	plan, p := r.run(t, []string{"node", r.srv}, nil, nil)
 	if p != nil {
 		t.Fatal(p)
@@ -431,7 +431,7 @@ func TestRunWithoutExecOrConnection(t *testing.T) {
 	r := startRun(t, func(_ *fake.Fake, o *Options) { o.RunExecTimeout, o.RunHandoverTimeout = time.Second, time.Second })
 	r.ready(t, itermRule)
 	// The CLI dies instead of exec'ing.
-	cli := r.asCLI(cliProc("run"))
+	cli := r.asCLI(fake.NazarCLIProc("run"))
 	if _, p := r.run(t, []string{"node", r.srv}, nil, nil); p != nil {
 		t.Fatal(p)
 	}
@@ -440,7 +440,7 @@ func TestRunWithoutExecOrConnection(t *testing.T) {
 		t.Fatalf("audit %v", f)
 	}
 	// It execs, and nobody connects before the deadline.
-	cli = r.asCLI(cliProc("run"))
+	cli = r.asCLI(fake.NazarCLIProc("run"))
 	plan, p := r.run(t, []string{"node", r.srv}, nil, nil)
 	if p != nil {
 		t.Fatal(p)
@@ -464,7 +464,7 @@ func TestRunWithoutExecOrConnection(t *testing.T) {
 func TestRunLauncherServesOnlyTheTargetsBin(t *testing.T) {
 	r := startRun(t, nil)
 	r.ready(t, itermRule)
-	cli := r.asCLI(cliProc("run"))
+	cli := r.asCLI(fake.NazarCLIProc("run"))
 	plan, p := r.run(t, []string{"npx", "-y", "@brave/brave-search-mcp-server"}, nil, nil)
 	if p != nil {
 		t.Fatal(p)
@@ -531,7 +531,7 @@ func TestRunRefusedBeforeAnyPrompt(t *testing.T) {
 			if tc.peer != nil {
 				tc.peer(r)
 			} else {
-				r.asCLI(cliProc("run"))
+				r.asCLI(fake.NazarCLIProc("run"))
 			}
 			argv := []string{"node", r.srv}
 			if tc.argv != nil {
@@ -554,7 +554,7 @@ func TestRunNeedsLateEnvInDeliver(t *testing.T) {
 	r.approved(t, strings.Replace(strings.Replace(r.config(itermRule), "    deliver: [late-env]\n    envAllow: [HTTPS_PROXY]\n", "    deliver: [stdout]\n", 1),
 		"        to: [srv, brave-mcp]\n", "", 1))
 	r.d.secrets.Add("API_KEY", []byte(testValue), platform.AccessWhenUnlocked)
-	r.asCLI(cliProc("run"))
+	r.asCLI(fake.NazarCLIProc("run"))
 	_, p := r.run(t, []string{"node", r.srv}, nil, nil)
 	if p == nil || p.Code != control.CodeRefused || !strings.Contains(p.Message, "delivery not allowed") || r.f.CountShown(fake.KindConfirm) != 0 {
 		t.Fatalf("problem %+v", p)
@@ -569,7 +569,7 @@ func TestRunSilentForAChildOfTheNamedApp(t *testing.T) {
 	r.ready(t, "      - apps: [iterm]\n        gate: none\n")
 	r.f.SetDefaults(fake.Answer{}, fake.Answer{}) // a prompt would be refused
 	logins, dialogs := r.f.CountShown(fake.KindAuthenticate), r.f.CountShown(fake.KindConfirm)
-	r.asCLI(cliProc("run", "--secret", "API_KEY", "--", "node", r.srv))
+	r.asCLI(fake.NazarCLIProc("run", "--secret", "API_KEY", "--", "node", r.srv))
 	plan, p := r.run(t, []string{"node", r.srv}, nil, nil)
 	if p != nil {
 		t.Fatal(p)

@@ -114,7 +114,7 @@ func startAdmin(t *testing.T) *adminEnv {
 	}
 	e.approved(t, kubectlApps)
 	e.f.SetDefaults(fake.Answer{Allow: true}, fake.Answer{})
-	e.asCLI(cliProc("k8s"))
+	e.asCLI(fake.NazarCLIProc("k8s"))
 	return &adminEnv{env: e, vault: lv, pin: pin, clusterPEM: clusterPEM}
 }
 
@@ -224,7 +224,7 @@ func TestK8sCACreateMintsForUserNazarWithNoGroups(t *testing.T) {
 	if _, p := e.caCreate(t, "hydra"); p != nil {
 		t.Fatal(p)
 	}
-	tab := e.f.ITermTab(platform.ProcessRef{}, kubeProc("get", "pods"), credCLI("hydra"))
+	tab := e.f.ITermTab(platform.ProcessRef{}, fake.KubectlProc("get", "pods"), credCLI("hydra"))
 	e.f.SetDefaultPeer(tab.Peer())
 	var cred control.K8sCredential
 	if err := e.call(t, control.CmdK8sCredential, map[string]string{"name": "hydra", "execInfo": execInfo(t, e.pin.Server, e.clusterPEM)}, control.KindK8sCredential, &cred); err != nil {
@@ -544,7 +544,7 @@ func TestK8sForget(t *testing.T) {
 	}
 	// A remembered approval for hydra: kubectl in an iTerm2 tab, the login
 	// rule ca create wrote, allowed.
-	tab := e.f.ITermTab(platform.ProcessRef{}, kubeProc("get", "pods"), credCLI("hydra"))
+	tab := e.f.ITermTab(platform.ProcessRef{}, fake.KubectlProc("get", "pods"), credCLI("hydra"))
 	e.f.SetDefaultPeer(tab.Peer())
 	info := execInfo(t, e.pin.Server, e.clusterPEM)
 	var cred control.K8sCredential
@@ -554,7 +554,7 @@ func TestK8sForget(t *testing.T) {
 	if n := len(e.d.cache.List()); n != 1 {
 		t.Fatalf("one remembered approval, got %d", n)
 	}
-	e.asCLI(cliProc("k8s", "forget", "hydra"))
+	e.asCLI(fake.NazarCLIProc("k8s", "forget", "hydra"))
 	logins := e.logins()
 	var c control.K8sContext
 	if err := e.call(t, control.CmdK8sForget, map[string]string{"name": "hydra", "kubeconfig": "/Users/dev/.kube/config"}, control.KindK8sContext, &c); err != nil {

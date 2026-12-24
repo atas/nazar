@@ -33,8 +33,8 @@ func teeProc() fake.Proc {
 // under shell whose stdout goes through tee, which writes to kubectl's
 // pipe: the CLI's parent is kubectl, as after two exec hops.
 func (e *k8sEnv) relayed(shell platform.ProcessRef, args ...string) platform.ProcessRef {
-	k := e.f.Launch(shell, kubeProc(args...))
-	cli := e.f.Launch(k, cliProc("k8s", "credential", "hydra"))
+	k := e.f.Launch(shell, fake.KubectlProc(args...))
+	cli := e.f.Launch(k, fake.NazarCLIProc("k8s", "credential", "hydra"))
 	tee := e.f.Launch(cli, teeProc())
 	e.f.SetStdout(cli, tee)
 	e.f.SetStdout(tee, k)
@@ -60,16 +60,16 @@ func TestK8sCredentialRefusesAnOutputThatDoesNotGoStraightToTheClient(t *testing
 	// Both gates allow: a refusal can only come from the stdout check.
 	e.f.SetDefaults(fake.Answer{Allow: true}, fake.Answer{Allow: true})
 	signs := e.f.SignCalls()
-	plain := cliProc("k8s", "credential", "hydra") // fd 1 no pipe anyone reads
+	plain := fake.NazarCLIProc("k8s", "credential", "hydra") // fd 1 no pipe anyone reads
 	for name, setup := range map[string]func(){
-		"not a pipe": func() { e.asCLI(kubeProc("get", "pods"), plain) },
+		"not a pipe": func() { e.asCLI(fake.KubectlProc("get", "pods"), plain) },
 		"a pipe the shell reads": func() {
-			tab := e.f.ITermTab(platform.ProcessRef{}, kubeProc("get", "pods"), plain)
+			tab := e.f.ITermTab(platform.ProcessRef{}, fake.KubectlProc("get", "pods"), plain)
 			e.f.SetStdout(tab.Peer(), tab.Shell)
 			e.f.SetDefaultPeer(tab.Peer())
 		},
 		"a pipe its own child reads": func() {
-			tab := e.f.ITermTab(platform.ProcessRef{}, kubeProc("get", "pods"), plain)
+			tab := e.f.ITermTab(platform.ProcessRef{}, fake.KubectlProc("get", "pods"), plain)
 			e.f.SetStdout(tab.Peer(), e.f.Launch(tab.Peer(), teeProc()))
 			e.f.SetDefaultPeer(tab.Peer())
 		},
@@ -79,7 +79,7 @@ func TestK8sCredentialRefusesAnOutputThatDoesNotGoStraightToTheClient(t *testing
 		// kubectl alone reads the pipe, but a background job the wrapper
 		// left can write to it too, around the reply.
 		"a pipe with a co-writer": func() {
-			cli := e.asCLI(kubeProc("get", "pods"), credCLI("hydra"))
+			cli := e.asCLI(fake.KubectlProc("get", "pods"), credCLI("hydra"))
 			e.f.Launch(cli, fake.Proc{Path: "/bin/sleep", Args: []string{"sleep", "1"}, Code: fake.AppleCode("com.apple.sleep")})
 			e.f.SetStdoutForeign(cli)
 		},
@@ -106,7 +106,7 @@ func TestK8sCredentialRefusesWhenTheStdoutCheckFails(t *testing.T) {
 				f.StdoutFunc = func(platform.ProcessRef, platform.ProcessRef) (bool, error) { return true, err }
 			})
 			e.f.SetDefaults(fake.Answer{Allow: true}, fake.Answer{Allow: true})
-			e.asCLI(kubeProc("get", "pods"), credCLI("hydra"))
+			e.asCLI(fake.KubectlProc("get", "pods"), credCLI("hydra"))
 			signs := e.f.SignCalls()
 			c, p := e.credential(t, "hydra", e.ok(t))
 			e.refusedForStdout(t, name, c, p)
@@ -131,7 +131,7 @@ func TestK8sCredentialAsksAboutTheCLIAndItsParent(t *testing.T) {
 		}
 	})
 	e.f.SetDefaults(fake.Answer{}, fake.Answer{Allow: true})
-	tab := e.f.ITermTab(platform.ProcessRef{}, kubeProc("get", "pods"), credCLI("hydra"))
+	tab := e.f.ITermTab(platform.ProcessRef{}, fake.KubectlProc("get", "pods"), credCLI("hydra"))
 	e.f.SetDefaultPeer(tab.Peer())
 	if _, p := e.credential(t, "hydra", e.ok(t)); p != nil {
 		t.Fatal(p)
@@ -154,7 +154,7 @@ func TestK8sCredentialAsksAboutTheCLIAndItsParent(t *testing.T) {
 func TestK8sCredentialSessionApprovalDoesNotCoverARelayedOutput(t *testing.T) {
 	e := startK8s(t)
 	e.f.SetDefaults(fake.Answer{}, fake.Answer{Allow: true})
-	tab := e.f.ITermTab(platform.ProcessRef{}, kubeProc("get", "pods"), credCLI("hydra"))
+	tab := e.f.ITermTab(platform.ProcessRef{}, fake.KubectlProc("get", "pods"), credCLI("hydra"))
 	e.f.SetDefaultPeer(tab.Peer())
 	if _, p := e.credential(t, "hydra", e.ok(t)); p != nil {
 		t.Fatal(p)
@@ -166,7 +166,7 @@ func TestK8sCredentialSessionApprovalDoesNotCoverARelayedOutput(t *testing.T) {
 	if e.f.SignCalls() != signs || len(e.f.Shown()) != shown {
 		t.Fatal("nothing signed, nothing asked")
 	}
-	k := e.f.Launch(tab.Shell, kubeProc("get", "pods"))
+	k := e.f.Launch(tab.Shell, fake.KubectlProc("get", "pods"))
 	e.f.SetDefaultPeer(e.f.Launch(k, credCLI("hydra")))
 	if c, p := e.credential(t, "hydra", e.ok(t)); p != nil || c.ClientKeyData == "" {
 		t.Fatalf("kubectl run straight: %+v", p)
@@ -181,7 +181,7 @@ func TestK8sCredentialSessionApprovalDoesNotCoverARelayedOutput(t *testing.T) {
 func TestK8sCredentialWithoutAStdoutCheckIsRefused(t *testing.T) {
 	e := startK8sWith(t, func(_ *fake.Fake, o *Options) { o.Pipes = nil })
 	e.f.SetDefaults(fake.Answer{Allow: true}, fake.Answer{Allow: true})
-	e.asCLI(kubeProc("get", "pods"), credCLI("hydra"))
+	e.asCLI(fake.KubectlProc("get", "pods"), credCLI("hydra"))
 	signs := e.f.SignCalls()
 	c, p := e.credential(t, "hydra", e.ok(t))
 	if p == nil || p.Code != control.CodeRefused || !strings.Contains(p.Message, "output") || c.ClientKeyData != "" {
@@ -202,7 +202,7 @@ func TestK8sCredentialWithNoParentIsCheckOnes(t *testing.T) {
 	e := startK8s(t)
 	e.f.SetDefaults(fake.Answer{Allow: true}, fake.Answer{Allow: true})
 	signs := e.f.SignCalls()
-	k := e.f.Launch(e.f.ITermTab(platform.ProcessRef{}).Shell, kubeProc("get", "pods"))
+	k := e.f.Launch(e.f.ITermTab(platform.ProcessRef{}).Shell, fake.KubectlProc("get", "pods"))
 	cli := e.f.Launch(k, credCLI("hydra"))
 	e.f.Exit(k)
 	e.f.SetDefaultPeer(cli)
@@ -232,7 +232,7 @@ func TestK8sCredentialChecksTheOutputAgainAtMint(t *testing.T) {
 		}
 	})
 	e.f.SetDefaults(fake.Answer{Allow: true}, fake.Answer{Allow: true})
-	e.asCLI(kubeProc("get", "pods"), credCLI("hydra"))
+	e.asCLI(fake.KubectlProc("get", "pods"), credCLI("hydra"))
 	signs := e.f.SignCalls()
 	c, p := e.credential(t, "hydra", e.ok(t))
 	if p == nil || !strings.Contains(p.Message, errStdoutNotPiped) || c.ClientKeyData != "" || c.ClientCertificateData != "" {

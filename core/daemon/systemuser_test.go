@@ -65,7 +65,7 @@ func TestControlAndConfigSizesAgree(t *testing.T) {
 
 func TestConfigReadReturnsTheFileAndItsHash(t *testing.T) {
 	e := startConfigOverControl(t)
-	e.asCLI(cliProc("config", "edit"))
+	e.asCLI(fake.NazarCLIProc("config", "edit"))
 	f, p := e.configRead(t)
 	if p != nil || f.Hash != "missing" || len(f.Data) != 0 {
 		t.Fatalf("no file: %+v %+v, want the hash missing and no data", f, p)
@@ -81,7 +81,7 @@ func TestConfigReadReturnsTheFileAndItsHash(t *testing.T) {
 // until the user approves it.
 func TestConfigWriteLooseningIsStagedUntilApproved(t *testing.T) {
 	e := startConfigOverControl(t)
-	e.asCLI(cliProc("config", "edit"))
+	e.asCLI(fake.NazarCLIProc("config", "edit"))
 	e.f.SetDefaults(fake.Answer{}, fake.Answer{}) // every prompt is denied
 	f, p := e.configWrite(t, rules, "missing")
 	if p != nil || f.Hash != contentHash([]byte(rules)) || len(f.Data) != 0 {
@@ -126,7 +126,7 @@ func TestConfigWriteLooseningIsStagedUntilApproved(t *testing.T) {
 func TestConfigWriteTighteningApplies(t *testing.T) {
 	e := startConfigOverControl(t)
 	e.approved(t, rules)
-	e.asCLI(cliProc("config", "edit"))
+	e.asCLI(fake.NazarCLIProc("config", "edit"))
 	before := e.logins()
 	f, p := e.configWrite(t, tighter, contentHash([]byte(rules)))
 	if p != nil || f.Hash != contentHash([]byte(tighter)) {
@@ -146,7 +146,7 @@ func TestConfigWriteTighteningApplies(t *testing.T) {
 func TestConfigWriteRefusesAStaleBase(t *testing.T) {
 	e := startConfigOverControl(t)
 	e.approved(t, rules)
-	e.asCLI(cliProc("config", "edit"))
+	e.asCLI(fake.NazarCLIProc("config", "edit"))
 	base, p := e.configRead(t)
 	if p != nil {
 		t.Fatal(p)
@@ -186,7 +186,7 @@ func TestConfigWriteRefusesAStaleBase(t *testing.T) {
 
 func TestConfigWriteChecksItsArguments(t *testing.T) {
 	e := startConfigOverControl(t)
-	e.asCLI(cliProc("config", "edit"))
+	e.asCLI(fake.NazarCLIProc("config", "edit"))
 	bad := func(args map[string]string) {
 		t.Helper()
 		var f control.ConfigFile
@@ -233,7 +233,7 @@ func TestConfigReadAndWriteRefuseAPeerThatIsNotTheCLI(t *testing.T) {
 	}
 	// A daemon with no CLI check answers them to nobody.
 	e2 := startWith(t, func(f *fake.Fake, o *Options) { o.ConfigOverControl = true })
-	e2.asCLI(cliProc("config", "edit"))
+	e2.asCLI(fake.NazarCLIProc("config", "edit"))
 	if _, p := e2.configRead(t); p == nil || p.Code != control.CodeRefused {
 		t.Fatalf("config.read with no VerifyCLI: %+v", p)
 	}
@@ -250,7 +250,7 @@ func TestConfigReadAndWriteAreUnknownByDefault(t *testing.T) {
 	e := startSecrets(t)
 	for _, cli := range []bool{true, false} {
 		if cli {
-			e.asCLI(cliProc("config", "edit"))
+			e.asCLI(fake.NazarCLIProc("config", "edit"))
 		}
 		var unknown control.ConfigFile
 		want := control.AsProblem(e.call(t, "no.such", nil, control.KindConfigFile, &unknown))
@@ -279,7 +279,7 @@ func TestConfigFileMode(t *testing.T) {
 	e := startWith(t, func(f *fake.Fake, o *Options) {
 		o.ConfigOverControl, o.VerifyCLI, o.ConfigFileMode = true, genuineCLI(f), 0o640
 	})
-	e.asCLI(cliProc("config", "edit"))
+	e.asCLI(fake.NazarCLIProc("config", "edit"))
 	mode := func(e *env) fs.FileMode {
 		t.Helper()
 		fi, err := os.Stat(layout.ConfigFile(e.home))
@@ -305,7 +305,7 @@ func TestConfigFileMode(t *testing.T) {
 	}
 
 	d := startConfigOverControl(t)
-	d.asCLI(cliProc("config", "edit"))
+	d.asCLI(fake.NazarCLIProc("config", "edit"))
 	if _, p := d.configWrite(t, rules, "missing"); p != nil {
 		t.Fatal(p)
 	}

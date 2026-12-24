@@ -4,11 +4,13 @@
 package testkit
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/atas/nazar/core/audit"
 	"github.com/atas/nazar/core/config"
 	"github.com/atas/nazar/core/match"
+	"github.com/atas/nazar/core/platform"
 	"github.com/atas/nazar/core/platform/fake"
 	"github.com/atas/nazar/core/trust"
 )
@@ -66,4 +68,10 @@ func PinnedEvaluator(t testing.TB) (*match.Evaluator, *trust.Store) {
 		t.Fatal(err)
 	}
 	return &match.Evaluator{Trust: st}, st
+}
+
+// PromptText is a prompt's title and lines as one text, for a test that
+// looks for words anywhere on it.
+func PromptText(p platform.Prompt) string {
+	return p.Title + "\n" + strings.Join(p.Lines, "\n")
 }

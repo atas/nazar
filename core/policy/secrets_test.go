@@ -48,22 +48,15 @@ secrets:
     gate: login
 `
 
-var nazarCLI = platform.CodeIdentity{Signed: true, TeamID: "NAZARTEAM0", SigningID: "dev.nazar.cli", CDHash: []byte{0x9a}}
-
-func fetchProc() fake.Proc {
-	return fake.Proc{Path: "/Library/Developer/CommandLineTools/usr/bin/git", Args: []string{"git", "fetch", "origin"}, Cwd: "/Users/u/projects/foo", Code: fake.AppleCode("com.apple.git")}
-}
-
-func transportProc() fake.Proc {
-	return fake.Proc{Path: "/Library/Developer/CommandLineTools/usr/libexec/git-core/git-remote-http", Args: []string{"git-remote-https", "origin", "https://github.com/atas/nazar.git"}, Cwd: "/Users/u/projects/foo", Code: fake.AppleCode("com.apple.git-remote-http")}
-}
-
 func scriptProc(path, id string, args ...string) fake.Proc {
 	return fake.Proc{Path: path, Args: args, Cwd: "/Users/u/projects/foo", Code: fake.AppleCode(id)}
 }
 
-func cliProc(args ...string) fake.Proc {
-	return fake.Proc{Path: "/Users/u/Library/nazar/nazar-agent.app/Contents/MacOS/nazar", Args: args, Code: nazarCLI}
+// helperCLI is the CLI as git's credential helper.
+func helperCLI() fake.Proc {
+	p := fake.NazarCLIProc()
+	p.Args = []string{"git-credential-nazar", "get"}
+	return p
 }
 
 // secret resolves the CLI at peer and evaluates name for d, with the CLI's
@@ -75,7 +68,7 @@ func (en *env) secret(name string, d config.Delivery, peer platform.ProcessRef) 
 
 func TestSecretRulesJudgeAppsOnTheAskerAndToOnTheReceiver(t *testing.T) {
 	en := newEnvSrc(t, secretSrc)
-	tab := en.f.ITermTab(platform.ProcessRef{}, fetchProc(), transportProc(), cliProc("git-credential-nazar", "get"))
+	tab := en.f.ITermTab(platform.ProcessRef{}, fake.GitFetchProc(), fake.GitTransportProc(), helperCLI())
 	out := en.secret("GH_TOKEN", config.DeliverHelper, tab.Peer())
 	if out.Target != "secret:GH_TOKEN" || out.Key != "GH_TOKEN" || out.RuleIndex != 2 || out.Policy.Gate != config.GateLogin || out.Reason != "rule 2 matched" {
 		t.Fatalf("iTerm2 → git → git-remote-https → nazar must get rule 2, got %+v", out)
@@ -88,7 +81,7 @@ func TestSecretRulesJudgeAppsOnTheAskerAndToOnTheReceiver(t *testing.T) {
 	}
 	// git credential fill typed in a shell: the CLI's parent is git, not
 	// the HTTPS transport, so to: misses (secrets design 6.1).
-	fill := en.f.ITermTab(tab.App, scriptProc("/Library/Developer/CommandLineTools/usr/bin/git", "com.apple.git", "git", "credential", "fill"), cliProc("git-credential-nazar", "get"))
+	fill := en.f.ITermTab(tab.App, scriptProc("/Library/Developer/CommandLineTools/usr/bin/git", "com.apple.git", "git", "credential", "fill"), helperCLI())
 	if out := en.secret("GH_TOKEN", config.DeliverHelper, fill.Peer()); out.RuleIndex != 0 || out.Reason != "to: mismatch" || out.Policy.Gate != config.GateBlock {
 		t.Fatalf("a receiver outside to: must fall through to the fallback, got %+v", out)
 	}
@@ -99,7 +92,7 @@ func TestSecretRulesJudgeAppsOnTheAskerAndToOnTheReceiver(t *testing.T) {
 		t.Fatalf("the CLI as receiver must miss to:, got %+v", out)
 	}
 	// Claude Code in the tab hits rule 1 (block) first.
-	cl := en.f.ITermTab(tab.App, fake.ClaudeProc(), fetchProc(), transportProc(), cliProc("git-credential-nazar", "get"))
+	cl := en.f.ITermTab(tab.App, fake.ClaudeProc(), fake.GitFetchProc(), fake.GitTransportProc(), helperCLI())
 	if out := en.secret("GH_TOKEN", config.DeliverHelper, cl.Peer()); out.RuleIndex != 1 || out.Policy.Gate != config.GateBlock {
 		t.Fatalf("claude must get rule 1 (block), got %+v", out)
 	}
@@ -107,7 +100,7 @@ func TestSecretRulesJudgeAppsOnTheAskerAndToOnTheReceiver(t *testing.T) {
 
 func TestSecretDeliveryNotAllowedIsBlockedBeforeAnyRule(t *testing.T) {
 	en := newEnvSrc(t, secretSrc)
-	tab := en.f.ITermTab(platform.ProcessRef{}, scriptProc("/bin/bash", "com.apple.bash", "bash", "deploy.sh"), cliProc("nazar", "get", "X"))
+	tab := en.f.ITermTab(platform.ProcessRef{}, scriptProc("/bin/bash", "com.apple.bash", "bash", "deploy.sh"), fake.NazarCLIProc("get", "X"))
 	for _, tc := range []struct {
 		name string
 		d    config.Delivery
@@ -132,7 +125,7 @@ func TestSecretDeliveryNotAllowedIsBlockedBeforeAnyRule(t *testing.T) {
 
 func TestSecretFallbackIsOwnPolicyThenDefaults(t *testing.T) {
 	en := newEnvSrc(t, secretSrc)
-	tab := en.f.ITermTab(platform.ProcessRef{}, cliProc("nazar", "get", "X"))
+	tab := en.f.ITermTab(platform.ProcessRef{}, fake.NazarCLIProc("get", "X"))
 	own := en.secret("OWN", config.DeliverStdout, tab.Peer())
 	if own.RuleIndex != 0 || !own.KeyGate || own.Policy.Gate != config.GateLogin || own.Reason != "no rule matched" || !strings.HasPrefix(own.RuleID, "fallback:") {
 		t.Fatalf("OWN: its own policy, got %+v", own)
@@ -148,9 +141,9 @@ func TestSecretFallbackIsOwnPolicyThenDefaults(t *testing.T) {
 // to:, and a receiver nazar cannot identify is never remembered.
 func TestSecretReceiverIsAlwaysPartOfTheApproval(t *testing.T) {
 	en := newEnvSrc(t, secretSrc)
-	a := en.f.ITermTab(platform.ProcessRef{}, scriptProc("/bin/bash", "com.apple.bash", "bash", "a.sh"), cliProc("nazar", "get", "NOTES"))
+	a := en.f.ITermTab(platform.ProcessRef{}, scriptProc("/bin/bash", "com.apple.bash", "bash", "a.sh"), fake.NazarCLIProc("get", "NOTES"))
 	py := en.f.Launch(a.Shell, scriptProc("/usr/bin/python3", "com.apple.python3", "python3", "b.py"))
-	b := en.f.Launch(py, cliProc("nazar", "get", "NOTES"))
+	b := en.f.Launch(py, fake.NazarCLIProc("get", "NOTES"))
 	oa, ob := en.secret("NOTES", config.DeliverStdout, a.Peer()), en.secret("NOTES", config.DeliverStdout, b)
 	if oa.RuleIndex != 1 || ob.RuleIndex != 1 || oa.Receiver == "" || ob.Receiver == "" || oa.Receiver == ob.Receiver || oa.ScopeID != ob.ScopeID {
 		t.Fatalf("one tab, two receivers, two approvals: %+v / %+v", oa, ob)
@@ -205,7 +198,7 @@ func TestSecretAppsNeverMatchTheCLIItself(t *testing.T) {
   OWN:
 `, 1)
 	en := newEnvSrc(t, src)
-	tab := en.f.ITermTab(platform.ProcessRef{}, scriptProc("/bin/bash", "com.apple.bash", "bash", "a.sh"), cliProc("nazar", "get", "X"))
+	tab := en.f.ITermTab(platform.ProcessRef{}, scriptProc("/bin/bash", "com.apple.bash", "bash", "a.sh"), fake.NazarCLIProc("get", "X"))
 	if out := en.secret("CLIRULE", config.DeliverHelper, tab.Peer()); out.RuleIndex != 0 || out.Policy.Gate != config.GateBlock {
 		t.Fatalf("a rule naming the nazar CLI must match nothing: %+v", out)
 	}
@@ -220,7 +213,7 @@ func TestSecretAppsNeverMatchTheCLIItself(t *testing.T) {
 func TestSecretNameMustMatchItsEntryExactly(t *testing.T) {
 	src := strings.Replace(secretSrc, "kind: Config\n", "kind: Config\ndefaults:\n  fallback: {scope: session, gate: dialog}\n", 1)
 	en := newEnvSrc(t, src)
-	tab := en.f.ITermTab(platform.ProcessRef{}, scriptProc("/bin/bash", "com.apple.bash", "bash", "a.sh"), cliProc("nazar", "get", "X"))
+	tab := en.f.ITermTab(platform.ProcessRef{}, scriptProc("/bin/bash", "com.apple.bash", "bash", "a.sh"), fake.NazarCLIProc("get", "X"))
 	for _, n := range []string{"gh_token", "Gh_Token", "notes", "", "a b", "../x"} {
 		out := en.secret(n, config.DeliverHelper, tab.Peer())
 		if out.Policy.Gate != config.GateBlock || out.Reason != ReasonName || !out.OneShot {
@@ -237,7 +230,7 @@ func TestSecretNameMustMatchItsEntryExactly(t *testing.T) {
 // such a request is one-shot.
 func TestReceiverThatIsTheAskerIsOneShot(t *testing.T) {
 	en := newEnvSrc(t, secretSrc)
-	tab := en.f.ITermTab(platform.ProcessRef{}, scriptProc("/bin/bash", "com.apple.bash", "bash", "a.sh"), cliProc("nazar", "get", "NOTES"))
+	tab := en.f.ITermTab(platform.ProcessRef{}, scriptProc("/bin/bash", "com.apple.bash", "bash", "a.sh"), fake.NazarCLIProc("get", "NOTES"))
 	c := en.r.Resolve(tab.Peer())
 	out := en.e.EvaluateSecret("NOTES", config.DeliverStdout, c, c)
 	if out.RuleIndex != 1 || out.Receiver != "" {

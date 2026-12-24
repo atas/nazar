@@ -97,7 +97,7 @@ func TestRunLoaderNotTheAgentsOwnIsRefused(t *testing.T) {
 				r.ready(t, itermRule)
 			}
 			tc.mod(t, r.loaders)
-			r.asCLI(cliProc("run"))
+			r.asCLI(fake.NazarCLIProc("run"))
 			_, p := r.run(t, argv, nil, nil)
 			if p == nil || p.Code != control.CodeRefused || !strings.Contains(p.Message, "its loaders are missing or were changed") {
 				t.Fatalf("problem %+v", p)
@@ -177,7 +177,7 @@ func TestRunLoaderChangedDuringTheRunIsNeverServed(t *testing.T) {
 			} else {
 				r.ready(t, itermRule)
 			}
-			cli := r.asCLI(cliProc("run"))
+			cli := r.asCLI(fake.NazarCLIProc("run"))
 			plan, p := r.run(t, argv, nil, nil)
 			if p != nil {
 				t.Fatal(p)
@@ -205,7 +205,7 @@ func TestRunLoaderChangedDuringTheRunIsNeverServed(t *testing.T) {
 func TestRunPythonPlanWritesNoBytecode(t *testing.T) {
 	r := startRun(t, nil)
 	argv := r.pyReady(t)
-	r.asCLI(cliProc("run"))
+	r.asCLI(fake.NazarCLIProc("run"))
 	plan, p := r.run(t, argv, []string{"PYTHONDONTWRITEBYTECODE=0"}, nil)
 	if p != nil {
 		t.Fatal(p)

@@ -29,16 +29,10 @@ import (
 // and mints a certificate from the context's CA. Nothing but the reply
 // carries the key or the certificate.
 
-var kubeCode = platform.CodeIdentity{Signed: true, TeamID: "KUBETEAM01", SigningID: "kubectl", CDHash: []byte{0x0c}}
-
-func kubeProc(args ...string) fake.Proc {
-	return fake.Proc{Path: "/usr/local/bin/kubectl", Args: append([]string{"kubectl"}, args...), Cwd: "/Users/u/projects/foo", Code: kubeCode}
-}
-
 // credCLI is the plugin as client-go runs it: its stdout a pipe whose
 // read end its parent holds (THREAT-MODEL 5.16).
 func credCLI(ctx string) fake.Proc {
-	p := cliProc("k8s", "credential", ctx)
+	p := fake.NazarCLIProc("k8s", "credential", ctx)
 	p.StdoutToParent = true
 	return p
 }
@@ -139,7 +133,7 @@ func (e *k8sEnv) caCert(t *testing.T) *x509.Certificate {
 func TestK8sCredentialMintsForTheIdentity(t *testing.T) {
 	e := startK8s(t)
 	e.f.SetDefaults(fake.Answer{}, fake.Answer{Allow: true})
-	tab := e.f.ITermTab(platform.ProcessRef{}, kubeProc("get", "pods"), credCLI("hydra"))
+	tab := e.f.ITermTab(platform.ProcessRef{}, fake.KubectlProc("get", "pods"), credCLI("hydra"))
 	e.f.SetDefaultPeer(tab.Peer())
 	before := time.Now()
 	c, p := e.credential(t, "hydra", e.ok(t))
@@ -175,7 +169,7 @@ func TestK8sCredentialMintsForTheIdentity(t *testing.T) {
 	}
 	// Another kubectl in the same tab: the session approval covers it, and
 	// it gets a certificate of its own.
-	k := e.f.Launch(tab.Shell, kubeProc("get", "svc"))
+	k := e.f.Launch(tab.Shell, fake.KubectlProc("get", "svc"))
 	e.f.SetDefaultPeer(e.f.Launch(k, credCLI("hydra")))
 	c2, p := e.credential(t, "hydra", e.ok(t))
 	if p != nil || c2.ClientKeyData == c.ClientKeyData {
@@ -185,7 +179,7 @@ func TestK8sCredentialMintsForTheIdentity(t *testing.T) {
 		t.Fatalf("audit %v", f)
 	}
 	// Another tab asks again.
-	e.asCLI(kubeProc("get", "svc"), credCLI("hydra"))
+	e.asCLI(fake.KubectlProc("get", "svc"), credCLI("hydra"))
 	if _, p := e.credential(t, "hydra", e.ok(t)); p != nil {
 		t.Fatal(p)
 	}
@@ -202,10 +196,10 @@ func TestK8sCredentialAnswersOnlyTheGenuineCLI(t *testing.T) {
 		"unsigned":         {Path: "/tmp/fake-nazar", Args: []string{"nazar", "k8s", "credential", "hydra"}},
 		"ad hoc":           {Path: "/tmp/fake-nazar", Args: []string{"nazar"}, Code: platform.CodeIdentity{Signed: true, AdHoc: true, SigningID: "dev.nazar.cli"}},
 		"another team":     {Path: "/tmp/fake-nazar", Args: []string{"nazar"}, Code: platform.CodeIdentity{Signed: true, TeamID: "EVILTEAM00", SigningID: "dev.nazar.cli"}},
-		"kubectl itself":   kubeProc("get", "pods"),
+		"kubectl itself":   fake.KubectlProc("get", "pods"),
 		"another nazarcmd": {Path: "/tmp/x", Code: platform.CodeIdentity{Signed: true, TeamID: "NAZARTEAM0", SigningID: "dev.nazar.agent"}},
 	} {
-		e.asCLI(kubeProc("get", "pods"), impostor)
+		e.asCLI(fake.KubectlProc("get", "pods"), impostor)
 		c, p := e.credential(t, "hydra", e.ok(t))
 		if p == nil || p.Code != control.CodeRefused || p.Message != errNotCLI || c.ClientKeyData != "" {
 			t.Fatalf("%s: %+v %+v", name, p, c)
@@ -218,7 +212,7 @@ func TestK8sCredentialAnswersOnlyTheGenuineCLI(t *testing.T) {
 		t.Fatalf("nothing signed, nothing asked: %d signs, %d prompts", e.f.SignCalls()-signs, len(e.f.Shown())-e.shown0)
 	}
 	// A name nobody configured is refused the same way, named safely.
-	e.asCLI(kubeProc(), fake.Proc{Path: "/tmp/fake-nazar"})
+	e.asCLI(fake.KubectlProc(), fake.Proc{Path: "/tmp/fake-nazar"})
 	if _, p := e.credential(t, "../../x\x1b", e.ok(t)); p == nil || p.Code != control.CodeRefused {
 		t.Fatalf("%+v", p)
 	}
@@ -262,7 +256,7 @@ func TestK8sCredentialGoesToAnyProgramInAnAllowedChain(t *testing.T) {
 func TestK8sCredentialRefusesOtherClusters(t *testing.T) {
 	e := startK8s(t)
 	e.f.SetDefaults(fake.Answer{Allow: true}, fake.Answer{Allow: true})
-	e.asCLI(kubeProc("get", "pods"), credCLI("hydra"))
+	e.asCLI(fake.KubectlProc("get", "pods"), credCLI("hydra"))
 	signs := e.f.SignCalls()
 	insecure, _ := json.Marshal(map[string]any{"apiVersion": k8s.ExecAPIVersion, "kind": "ExecCredential",
 		"spec": map[string]any{"cluster": map[string]any{"server": e.server, "certificate-authority-data": e.ca, "insecure-skip-tls-verify": true}}})
@@ -289,7 +283,7 @@ func TestK8sCredentialRefusesOtherClusters(t *testing.T) {
 func TestK8sCredentialUsageErrors(t *testing.T) {
 	e := startK8s(t)
 	e.f.SetDefaults(fake.Answer{Allow: true}, fake.Answer{Allow: true})
-	e.asCLI(kubeProc(), credCLI("hydra"))
+	e.asCLI(fake.KubectlProc(), credCLI("hydra"))
 	beta, _ := json.Marshal(map[string]any{"apiVersion": "client.authentication.k8s.io/v1beta1", "kind": "ExecCredential", "spec": map[string]any{}})
 	for name, args := range map[string][2]string{
 		"invalid name":    {"a/b", e.ok(t)},
@@ -343,7 +337,7 @@ func TestK8sCredentialChecksAgainAtMint(t *testing.T) {
 			e := startK8s(t)
 			hold := make(chan struct{})
 			e.f.ScriptConfirm(fake.Answer{Allow: true, Wait: hold})
-			e.asCLI(kubeProc("get", "pods"), credCLI("hydra"))
+			e.asCLI(fake.KubectlProc("get", "pods"), credCLI("hydra"))
 			var c control.K8sCredential
 			done := e.callInBackground(t, control.CmdK8sCredential, map[string]string{"name": "hydra", "execInfo": e.ok(t)}, control.KindK8sCredential, &c)
 			waitFor(t, func() bool { return e.f.CountShown(fake.KindConfirm) == 1 })
@@ -374,7 +368,7 @@ func TestK8sCredentialChecksAgainAtMint(t *testing.T) {
 func TestCredentialNeverLeavesThroughAnythingButTheReply(t *testing.T) {
 	e := startK8s(t)
 	e.f.SetDefaults(fake.Answer{}, fake.Answer{Allow: true})
-	e.asCLI(kubeProc("get", "pods"), credCLI("hydra"))
+	e.asCLI(fake.KubectlProc("get", "pods"), credCLI("hydra"))
 	c, p := e.credential(t, "hydra", e.ok(t))
 	if p != nil {
 		t.Fatal(p)
@@ -411,7 +405,7 @@ func TestCredentialNeverLeavesThroughAnythingButTheReply(t *testing.T) {
 	_ = e.call(t, control.CmdStatus, nil, control.KindStatus, &st)
 	stJSON, _ := json.Marshal(st)
 	// A refused request's Problem.
-	e.asCLI(kubeProc(), fake.Proc{Path: "/tmp/fake-nazar"})
+	e.asCLI(fake.KubectlProc(), fake.Proc{Path: "/tmp/fake-nazar"})
 	_, refused := e.credential(t, "hydra", e.ok(t))
 	hay := map[string]string{
 		"audit":   strings.Join(e.sink.Lines(), "\n"),
@@ -450,7 +444,7 @@ func TestK8sCredentialRefusesAnUnusableCA(t *testing.T) {
 	}
 	e.approved(t, k8sConfig(e.pin.Server, e.pin.CASHA256))
 	e.vault.lock("k8s-ca/hydra")
-	e.asCLI(kubeProc("get", "pods"), credCLI("hydra"))
+	e.asCLI(fake.KubectlProc("get", "pods"), credCLI("hydra"))
 	logins, shown := e.logins(), len(e.f.Shown())
 	var c control.K8sCredential
 	err := e.call(t, control.CmdK8sCredential, map[string]string{"name": "hydra", "execInfo": execInfo(t, e.pin.Server, e.clusterPEM)}, control.KindK8sCredential, &c)

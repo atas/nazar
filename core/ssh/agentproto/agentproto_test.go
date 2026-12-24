@@ -30,6 +30,8 @@ import (
 
 	"golang.org/x/crypto/ssh"
 	"golang.org/x/crypto/ssh/agent"
+
+	"github.com/atas/nazar/internal/testutil"
 )
 
 // wstr appends an SSH wire "string" (uint32 big-endian length + bytes).
@@ -741,24 +743,12 @@ func TestParsePayloadUserAuthRejectsMalformed(t *testing.T) {
 // ---------------------------------------------------------------------------
 // Payload classification: SSHSIG
 
-func sshsig(ns string) []byte {
-	return sshsigFull(ns, "sha512")
-}
-
-func sshsigFull(ns, hash string) []byte {
-	b := []byte("SSHSIG")
-	b = wstr(b, []byte(ns))
-	b = wstr(b, nil)
-	b = wstr(b, []byte(hash))
-	return wstr(b, bytes.Repeat([]byte{1}, 64))
-}
-
 func TestParsePayloadSSHSig(t *testing.T) {
-	p := ParsePayload(sshsig("git"))
+	p := ParsePayload(testutil.SSHSIG("git"))
 	if p.Kind != PayloadSSHSig || p.SSHSig.Namespace != "git" || Describe(p, "") != "sign a git commit/tag" {
 		t.Fatalf("%+v", p)
 	}
-	if got := Describe(ParsePayload(sshsig("file\x1b[31m")), ""); got != `sign data (namespace "file[31m")` {
+	if got := Describe(ParsePayload(testutil.SSHSIG("file\x1b[31m")), ""); got != `sign data (namespace "file[31m")` {
 		t.Fatalf("namespace not sanitised: %q", got)
 	}
 	if p := ParsePayload([]byte("SSHSIG\x00\x00")); p.Kind != PayloadUnknown {
@@ -770,7 +760,7 @@ func TestParsePayloadSSHSig(t *testing.T) {
 }
 
 func TestParsePayloadSSHSigFields(t *testing.T) {
-	data := sshsigFull("file", "sha256")
+	data := testutil.SSHSIGHash("file", "sha256")
 	p := ParsePayload(data)
 	if p.Kind != PayloadSSHSig || p.SSHSig == nil || p.UserAuth != nil {
 		t.Fatalf("%+v", p)
@@ -785,12 +775,12 @@ func TestParsePayloadSSHSigFields(t *testing.T) {
 
 func TestParsePayloadSSHSigRejectsMalformed(t *testing.T) {
 	cases := map[string][]byte{
-		"empty namespace": sshsig(""), // PROTOCOL.sshsig: namespace MUST NOT be empty
-		"trailing byte":   append(sshsig("git"), 0),
+		"empty namespace": testutil.SSHSIG(""), // PROTOCOL.sshsig: namespace MUST NOT be empty
+		"trailing byte":   append(testutil.SSHSIG("git"), 0),
 		"magic only":      []byte("SSHSIG"),
-		"lowercase magic": append([]byte("sshsig"), sshsig("git")[6:]...),
+		"lowercase magic": append([]byte("sshsig"), testutil.SSHSIG("git")[6:]...),
 		"hash length past end": func() []byte {
-			b := sshsig("git")
+			b := testutil.SSHSIG("git")
 			return b[:len(b)-1]
 		}(),
 	}
@@ -799,7 +789,7 @@ func TestParsePayloadSSHSigRejectsMalformed(t *testing.T) {
 			t.Errorf("%s: want unknown, got %+v", name, p)
 		}
 	}
-	full := sshsig("git")
+	full := testutil.SSHSIG("git")
 	for i := 0; i < len(full); i++ {
 		if p := ParsePayload(full[:i]); p.Kind != PayloadUnknown {
 			t.Errorf("prefix of %d bytes classified as %v", i, p.Kind)
@@ -811,7 +801,7 @@ func TestParsePayloadSSHSigRejectsMalformed(t *testing.T) {
 // look-alikes are shown verbatim (sanitised) so the user sees the difference.
 func TestOnlyExactGitNamespaceIsGit(t *testing.T) {
 	for _, ns := range []string{"Git", "git ", " git", "git\x00", "git\n", "gît", "git@example.com", "file"} {
-		p := ParsePayload(sshsig(ns))
+		p := ParsePayload(testutil.SSHSIG(ns))
 		if p.Kind != PayloadSSHSig {
 			t.Errorf("namespace %q: not classified as SSHSIG: %+v", ns, p)
 			continue
@@ -876,7 +866,7 @@ func TestDescribeSanitisesClientStrings(t *testing.T) {
 	for _, s := range hostile {
 		for _, data := range [][]byte{
 			userauthFull(sid, 50, s, MethodPublicKey, 1, []byte("pk"), nil),
-			sshsig(s),
+			testutil.SSHSIG(s),
 		} {
 			p := ParsePayload(data)
 			if p.Kind == PayloadUnknown {
@@ -997,7 +987,7 @@ func TestECDSASignatureFromDERRejectsMalformed(t *testing.T) {
 // Fuzzing: hostile input never panics and never yields half-parsed results.
 
 func FuzzParsePayload(f *testing.F) {
-	f.Add(sshsig("git"))
+	f.Add(testutil.SSHSIG("git"))
 	f.Add(userauth(bytes.Repeat([]byte{3}, 32), MethodPublicKey, []byte("pk"), nil))
 	f.Add([]byte("SSHSIG"))
 	f.Add([]byte{})
@@ -1123,7 +1113,7 @@ func TestHostileInputsStayCheap(t *testing.T) {
 		"0xff frame":                 bytes.Repeat([]byte{0xff}, frame),
 		"length 0xffffffff":          ff,
 		"sshsig length 0xffffffff":   append([]byte("SSHSIG"), ff...),
-		"sshsig frame namespace":     sshsigFull(string(fill[:frame-100]), "sha512"),
+		"sshsig frame namespace":     testutil.SSHSIGHash(string(fill[:frame-100]), "sha512"),
 		"userauth frame user":        userauthFull(hostileSessionID, 50, string(fill[:frame-200]), MethodPublicKey, 1, []byte("pk"), nil),
 		"userauth frame pubkey":      userauth(hostileSessionID, MethodPublicKey, fill[:frame-200], nil),
 		"userauth length 0xffffffff": append(wstr(nil, hostileSessionID), append([]byte{50}, ff...)...),

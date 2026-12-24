@@ -13,6 +13,7 @@ import (
 	"golang.org/x/crypto/ssh/agent"
 
 	"github.com/atas/nazar/core/audit"
+	"github.com/atas/nazar/internal/testutil"
 )
 
 // Spec 4.6: every request is logged: who asked, for what, and what
@@ -94,7 +95,7 @@ var refusals = []refusal{
 		}{e.signer.PublicKey().Marshal(), sid, ssh.Marshal(sig), false})); err == nil {
 			t.Fatal("forged bind accepted")
 		}
-		mustFail(t, c, e, sshsig("git"))
+		mustFail(t, c, e, testutil.SSHSIG("git"))
 	}},
 	{"userauth for another session", func(t *testing.T, e *env, c agent.ExtendedAgent, v byte) {
 		if err := e.bind(t, c, bytes.Repeat([]byte{v}, 32), false); err != nil {
@@ -176,7 +177,7 @@ func TestRefusalThenValidRequestAuditsOnceEach(t *testing.T) {
 	c, _ := e.client(t, e.peer)
 	mustFail(t, c, e, userauth(bytes.Repeat([]byte{3}, 32), otherClientKey(t).Marshal(), nil))
 	refusedAudited(t, e, 1)
-	if _, err := c.Sign(e.pub, sshsig("git")); err != nil {
+	if _, err := c.Sign(e.pub, testutil.SSHSIG("git")); err != nil {
 		t.Fatal(err)
 	}
 	lines := e.sink.Lines()

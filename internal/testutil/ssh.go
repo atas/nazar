@@ -2,6 +2,7 @@ package testutil
 
 import (
 	"bytes"
+	"encoding/binary"
 	"fmt"
 	"net"
 	"os"
@@ -157,4 +158,18 @@ func WantGoodGitSignature(t testing.TB, git func(args ...string) (string, int), 
 	if code != 0 || !strings.Contains(out, `Good "git" signature`) {
 		t.Fatalf("%s: %d\n%s", strings.Join(object, " "), code, out)
 	}
+}
+
+// SSHSIG is the blob ssh-keygen -Y sign has the agent sign for namespace
+// ns: an empty reserved field, sha512 and a made-up hash.
+func SSHSIG(ns string) []byte { return SSHSIGHash(ns, "sha512") }
+
+// SSHSIGHash is SSHSIG with the hash algorithm named.
+func SSHSIGHash(ns, hash string) []byte {
+	b := []byte("SSHSIG")
+	for _, s := range [][]byte{[]byte(ns), nil, []byte(hash), bytes.Repeat([]byte{1}, 64)} {
+		b = binary.BigEndian.AppendUint32(b, uint32(len(s)))
+		b = append(b, s...)
+	}
+	return b
 }

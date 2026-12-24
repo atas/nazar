@@ -1,10 +1,8 @@
 package daemon
 
 import (
-	"bytes"
 	"context"
 	"crypto/sha256"
-	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -543,15 +541,6 @@ func TestInvalidConfigKeepsLastApproved(t *testing.T) {
 	}
 }
 
-func sshsig() []byte {
-	b := []byte("SSHSIG")
-	for _, s := range [][]byte{[]byte("git"), nil, []byte("sha512"), bytes.Repeat([]byte{1}, 64)} {
-		b = binary.BigEndian.AppendUint32(b, uint32(len(s)))
-		b = append(b, s...)
-	}
-	return b
-}
-
 func TestAgentSignsThroughDaemonAndRevoke(t *testing.T) {
 	e := start(t)
 	e.f.SetDefaults(fake.Answer{Allow: true}, fake.Answer{Allow: true})
@@ -573,11 +562,11 @@ func TestAgentSignsThroughDaemonAndRevoke(t *testing.T) {
 		t.Fatalf("%v %v", ks, err)
 	}
 	pub, _ := ssh.ParsePublicKey(ks[0].Blob)
-	sig, err := ag.Sign(pub, sshsig())
+	sig, err := ag.Sign(pub, testutil.SSHSIG("git"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := pub.Verify(sshsig(), sig); err != nil {
+	if err := pub.Verify(testutil.SSHSIG("git"), sig); err != nil {
 		t.Fatal(err)
 	}
 	var st control.Status

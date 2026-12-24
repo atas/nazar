@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -177,23 +178,14 @@ func pinMismatch(t *testing.T, mod func(f *fake.Fake, o *Options)) []string {
 func TestLinuxPinMismatchNote(t *testing.T) {
 	linux := pinMismatch(t, onLinux)
 	want := "app com.googlecode.iterm2 has executable hash NEWTEAM000 but H7V7XYVQ7D is pinned; not matching; run nazar trust --app com.googlecode.iterm2 once you know why it changed"
-	if !containsLine(linux, want) {
+	if !slices.Contains(linux, want) {
 		t.Errorf("Linux notes %q, want %q", linux, want)
 	}
 	mac := pinMismatch(t, nil)
 	want = "app com.googlecode.iterm2 has team NEWTEAM000 but H7V7XYVQ7D is pinned; not matching"
-	if !containsLine(mac, want) {
+	if !slices.Contains(mac, want) {
 		t.Errorf("macOS notes %q, want exactly %q", mac, want)
 	}
-}
-
-func containsLine(lines []string, want string) bool {
-	for _, l := range lines {
-		if l == want {
-			return true
-		}
-	}
-	return false
 }
 
 type stubPipes struct {

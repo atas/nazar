@@ -39,7 +39,7 @@ func TestRunVolumeMountedDuringTheRunIsNeverServed(t *testing.T) {
 		r.ready(t, itermRule)
 		open := make(chan struct{})
 		r.f.SetDefaults(fake.Answer{}, fake.Answer{Allow: true, Wait: open})
-		cli := r.asCLI(cliProc("run"))
+		cli := r.asCLI(fake.NazarCLIProc("run"))
 		wait := r.runBehind(t, []string{"node", r.srv}, nil)
 		waitFor(t, func() bool { return r.f.CountShown(fake.KindConfirm) == 1 })
 		r.f.MountChange()
@@ -80,7 +80,7 @@ func TestRunVolumeMountedDuringTheRunIsNeverServed(t *testing.T) {
 	t.Run("a refusal before the prompt ends the watch too", func(t *testing.T) {
 		r := startRun(t, nil)
 		r.ready(t, itermRule)
-		r.asCLI(cliProc("run"))
+		r.asCLI(fake.NazarCLIProc("run"))
 		if _, p := r.run(t, []string{"node", "-e", "1"}, nil, nil); p == nil {
 			t.Fatal("a command line to: does not name was not refused")
 		}
@@ -102,7 +102,7 @@ func TestRunWithoutAMountWatchIsRefused(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			r := startRun(t, tc.mod)
 			r.ready(t, itermRule)
-			r.asCLI(cliProc("run"))
+			r.asCLI(fake.NazarCLIProc("run"))
 			_, p := r.run(t, []string{"node", r.srv}, nil, nil)
 			if p == nil || p.Code != control.CodeRefused || !strings.Contains(p.Message, tc.msg) {
 				t.Fatalf("problem %+v, want %q", p, tc.msg)
@@ -119,7 +119,7 @@ func TestRunWithoutAMountWatchIsRefused(t *testing.T) {
 // plan and a bin of the target below it, ready to connect.
 func (r *runEnv) npxRun(t *testing.T) (platform.ProcessRef, control.RunPlan, platform.ProcessRef) {
 	t.Helper()
-	cli := r.asCLI(cliProc("run"))
+	cli := r.asCLI(fake.NazarCLIProc("run"))
 	plan, p := r.run(t, []string{"npx", "-y", "@brave/brave-search-mcp-server"}, nil, nil)
 	if p != nil {
 		t.Fatal(p)

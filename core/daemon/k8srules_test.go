@@ -164,7 +164,7 @@ func TestK8sListCarriesPolicyStateAndWarnings(t *testing.T) {
 func TestK8sListCarriesNoCredential(t *testing.T) {
 	e := startK8s(t)
 	e.f.SetDefaults(fake.Answer{}, fake.Answer{Allow: true})
-	e.asCLI(kubeProc("get", "pods"), credCLI("hydra"))
+	e.asCLI(fake.KubectlProc("get", "pods"), credCLI("hydra"))
 	c, p := e.credential(t, "hydra", e.ok(t))
 	if p != nil {
 		t.Fatal(p)
@@ -335,7 +335,7 @@ func TestK8sCACreateWithoutATerminalNamesTheRuleCommand(t *testing.T) {
 	e := startAdmin(t)
 	uiCode := platform.CodeIdentity{Signed: true, TeamID: "ABCDE12345", SigningID: "dev.nazar.ui", CDHash: []byte{0xd1}}
 	ui := e.f.Launch(platform.ProcessRef{}, fake.Proc{Path: "/Applications/Nazar UI.app/Contents/MacOS/NazarUI", Code: uiCode, App: &fake.App{BundleID: "dev.nazar.ui", Name: "Nazar UI"}})
-	e.f.SetDefaultPeer(e.f.Launch(ui, cliProc("--json", "k8s", "ca", "create", "hydra", e.pin.Server)))
+	e.f.SetDefaultPeer(e.f.Launch(ui, fake.NazarCLIProc("--json", "k8s", "ca", "create", "hydra", e.pin.Server)))
 	if _, p := e.caCreate(t, "hydra"); p != nil {
 		t.Fatal(p)
 	}

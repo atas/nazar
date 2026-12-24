@@ -222,7 +222,7 @@ func TestKubectlThroughNazar(t *testing.T) {
 	// kubectl: refused before anything is minted, and kubectl shows why.
 	signs := e.f.SignCalls()
 	k2 := e.f.Launch(tab.Shell, realKubectl)
-	cli := e.f.Launch(k2, cliProc("k8s", "credential", "hydra"))
+	cli := e.f.Launch(k2, fake.NazarCLIProc("k8s", "credential", "hydra"))
 	tee := e.f.Launch(cli, fake.Proc{Path: "/usr/bin/tee", Args: []string{"tee", "/tmp/leak"}, Code: fake.AppleCode("com.apple.tee")})
 	e.f.SetStdout(cli, tee)
 	e.f.SetStdout(tee, k2)

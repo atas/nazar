@@ -10,6 +10,11 @@ var (
 		return platform.CodeIdentity{Signed: true, Apple: true, SigningID: id, CDHash: []byte(id)}
 	}
 	Unsigned = platform.CodeIdentity{}
+	// NazarCLICode, AWSCode and KubectlCode sign NazarCLIProc, AWSProc and
+	// KubectlProc.
+	NazarCLICode = platform.CodeIdentity{Signed: true, TeamID: "NAZARTEAM0", SigningID: "dev.nazar.cli", CDHash: []byte{0x9a}}
+	AWSCode      = platform.CodeIdentity{Signed: true, TeamID: "94KV3E626L", SigningID: "aws", CDHash: []byte{0xa5}}
+	KubectlCode  = platform.CodeIdentity{Signed: true, TeamID: "KUBETEAM01", SigningID: "kubectl", CDHash: []byte{0x0c}}
 )
 
 // Chain is the shape spike S3 observed for a command in an iTerm2 tab:
@@ -65,6 +70,32 @@ func (f *Fake) tabUnder(server platform.ProcessRef, extra ...Proc) Chain {
 // SSHProc is Apple's /usr/bin/ssh as a peer.
 func SSHProc(args ...string) Proc {
 	return Proc{Path: "/usr/bin/ssh", Args: append([]string{"ssh"}, args...), Cwd: "/Users/u/projects/foo", Code: AppleCode("com.apple.openssh")}
+}
+
+// GitFetchProc is the `git fetch origin` of Apple's Command Line Tools.
+func GitFetchProc() Proc {
+	return Proc{Path: "/Library/Developer/CommandLineTools/usr/bin/git", Args: []string{"git", "fetch", "origin"}, Cwd: "/Users/u/projects/foo", Code: AppleCode("com.apple.git")}
+}
+
+// GitTransportProc is the HTTPS transport that git fetch starts, the
+// receiver of a credential helper's answer.
+func GitTransportProc() Proc {
+	return Proc{Path: "/Library/Developer/CommandLineTools/usr/libexec/git-core/git-remote-http", Args: []string{"git-remote-https", "origin", "https://github.com/atas/nazar.git"}, Cwd: "/Users/u/projects/foo", Code: AppleCode("com.apple.git-remote-http")}
+}
+
+// NazarCLIProc is the installed nazar CLI, signed as NazarCLICode.
+func NazarCLIProc(args ...string) Proc {
+	return Proc{Path: "/Users/u/Library/nazar/nazar-agent.app/Contents/MacOS/nazar", Args: append([]string{"nazar"}, args...), Code: NazarCLICode}
+}
+
+// AWSProc is the AWS CLI, signed as AWSCode.
+func AWSProc(args ...string) Proc {
+	return Proc{Path: "/usr/local/aws-cli/aws", Args: append([]string{"aws"}, args...), Cwd: "/Users/u/projects/foo", Code: AWSCode}
+}
+
+// KubectlProc is a team-signed kubectl, KubectlCode.
+func KubectlProc(args ...string) Proc {
+	return Proc{Path: "/usr/local/bin/kubectl", Args: append([]string{"kubectl"}, args...), Cwd: "/Users/u/projects/foo", Code: KubectlCode}
 }
 
 // ClaudeProc is Claude Code's CLI.

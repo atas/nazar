@@ -148,7 +148,7 @@ func TestListIdentities(t *testing.T) {
 func TestSignGoesThroughBroker(t *testing.T) {
 	e := newEnv(t)
 	c, _ := e.client(t, e.peer)
-	data := sshsig("git")
+	data := testutil.SSHSIG("git")
 	sig, err := c.Sign(e.pub, data)
 	if err != nil {
 		t.Fatal(err)
@@ -169,12 +169,12 @@ func TestDeniedSignIsFailure(t *testing.T) {
 	e := newEnv(t)
 	e.f.SetDefaults(fake.Answer{}, fake.Answer{Allow: false})
 	c, _ := e.client(t, e.peer)
-	if _, err := c.Sign(e.pub, sshsig("git")); err == nil {
+	if _, err := c.Sign(e.pub, testutil.SSHSIG("git")); err == nil {
 		t.Fatal("denied request must fail")
 	}
 	unknown := e.f.Launch(platform.ProcessRef{}, fake.SSHProc("h"))
 	c2, _ := e.client(t, unknown)
-	if _, err := c2.Sign(e.pub, sshsig("git")); err == nil {
+	if _, err := c2.Sign(e.pub, testutil.SSHSIG("git")); err == nil {
 		t.Fatal("blocked request must fail")
 	}
 	if e.f.SignCalls() != 0 {
@@ -187,7 +187,7 @@ func TestUnknownKeyIsFailure(t *testing.T) {
 	c, _ := e.client(t, e.peer)
 	k, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	other, _ := ssh.NewPublicKey(&k.PublicKey)
-	if _, err := c.Sign(other, sshsig("git")); err == nil {
+	if _, err := c.Sign(other, testutil.SSHSIG("git")); err == nil {
 		t.Fatal("signing with a key nazar doesn't hold must fail")
 	}
 	if len(e.f.Shown()) != 0 {
@@ -275,14 +275,6 @@ func userauth(sid, pub []byte, hostKey ssh.PublicKey) []byte {
 func wireString(b, s []byte) []byte {
 	b = binary.BigEndian.AppendUint32(b, uint32(len(s)))
 	return append(b, s...)
-}
-
-func sshsig(ns string) []byte {
-	b := []byte("SSHSIG")
-	b = wireString(b, []byte(ns))
-	b = wireString(b, nil)
-	b = wireString(b, []byte("sha512"))
-	return wireString(b, bytes.Repeat([]byte{1}, 64))
 }
 
 func TestLoginNamesDestinationFromSessionBind(t *testing.T) {
@@ -585,7 +577,7 @@ func TestTooManyBinds(t *testing.T) {
 	if _, err := c.Sign(e.pub, userauth(bytes.Repeat([]byte{MaxBinds}, 32), e.pub.Marshal(), nil)); err == nil {
 		t.Fatal("sign after a bind refused for the limit must fail")
 	}
-	if _, err := c.Sign(e.pub, sshsig("git")); err == nil {
+	if _, err := c.Sign(e.pub, testutil.SSHSIG("git")); err == nil {
 		t.Fatal("SSHSIG after a bind refused for the limit must fail")
 	}
 	if len(e.f.Shown()) != 0 || e.f.SignCalls() != 0 {
@@ -622,7 +614,7 @@ func TestServeOverUnixSocket(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer conn.Close()
-	if _, err := agent.NewClient(conn).Sign(e.pub, sshsig("git")); err != nil {
+	if _, err := agent.NewClient(conn).Sign(e.pub, testutil.SSHSIG("git")); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -816,9 +808,9 @@ func TestRefusedBindFailsClosed(t *testing.T) {
 		"userauth bound session": userauth(bytes.Repeat([]byte{2}, 32), e.pub.Marshal(), nil),
 		"userauth other session": userauth(sid, e.pub.Marshal(), nil),
 		"userauth hostbound":     userauth(bytes.Repeat([]byte{2}, 32), e.pub.Marshal(), e.signer.PublicKey()),
-		"sshsig git":             sshsig("git"),
+		"sshsig git":             testutil.SSHSIG("git"),
 		"unrecognized payload":   []byte("hello"),
-		"sshsig other namespace": sshsig("file"),
+		"sshsig other namespace": testutil.SSHSIG("file"),
 	} {
 		if _, err := c.Sign(e.pub, data); err == nil {
 			t.Fatalf("%s: sign after a refused bind must fail", name)
@@ -949,7 +941,7 @@ func TestForwardedGitSigningPromptsEveryTime(t *testing.T) {
 		t.Fatal(err)
 	}
 	for i := 0; i < 3; i++ {
-		if _, err := c.Sign(e.pub, sshsig("git")); err != nil {
+		if _, err := c.Sign(e.pub, testutil.SSHSIG("git")); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -963,7 +955,7 @@ func TestUnforwardedApprovalIsRemembered(t *testing.T) {
 	e := newEnv(t)
 	c, _ := e.client(t, e.peer)
 	for i := 0; i < 3; i++ {
-		if _, err := c.Sign(e.pub, sshsig("git")); err != nil {
+		if _, err := c.Sign(e.pub, testutil.SSHSIG("git")); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -975,7 +967,7 @@ func TestUnforwardedApprovalIsRemembered(t *testing.T) {
 func TestOtherNamespaceShownVerbatimAndSanitised(t *testing.T) {
 	e := newEnv(t)
 	c, _ := e.client(t, e.peer)
-	if _, err := c.Sign(e.pub, sshsig("file")); err != nil {
+	if _, err := c.Sign(e.pub, testutil.SSHSIG("file")); err != nil {
 		t.Fatal(err)
 	}
 	got := e.f.Shown()[0].Prompt.Lines[0]
@@ -992,7 +984,7 @@ func TestOtherNamespaceShownVerbatimAndSanitised(t *testing.T) {
 		t.Fatalf("audit operation %q, want %q", f["operation"], "sign data namespace=file")
 	}
 	evil := "git\n\x1b[2Jlogin to github.com‮"
-	data := sshsig(evil)
+	data := testutil.SSHSIG(evil)
 	if _, err := c.Sign(e.pub, data); err != nil {
 		t.Fatal(err)
 	}
@@ -1078,7 +1070,7 @@ func TestConnectionUsableAfterDenial(t *testing.T) {
 	e := newEnv(t)
 	e.f.SetDefaults(fake.Answer{}, fake.Answer{Allow: false})
 	c, _ := e.client(t, e.peer)
-	if _, err := c.Sign(e.pub, sshsig("git")); err == nil {
+	if _, err := c.Sign(e.pub, testutil.SSHSIG("git")); err == nil {
 		t.Fatal("denied request must fail")
 	}
 	if ks, err := c.List(); err != nil || len(ks) != 1 {
@@ -1150,7 +1142,7 @@ func TestServeResolvesCallerFromSocketPeer(t *testing.T) {
 	if ks, err := c.List(); err != nil || len(ks) != 0 {
 		t.Fatalf("identities for a caller outside the rules: %v %v, want none", ks, err)
 	}
-	if _, err := c.Sign(e.pub, sshsig("git")); err == nil {
+	if _, err := c.Sign(e.pub, testutil.SSHSIG("git")); err == nil {
 		t.Fatal("a caller outside the rules must be blocked")
 	}
 	if len(e.f.Shown()) != 0 || e.f.SignCalls() != 0 {
@@ -1168,7 +1160,7 @@ func TestServeUnidentifiedPeerFailsClosed(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer conn.Close()
-	if _, err := agent.NewClient(conn).Sign(e.pub, sshsig("git")); err == nil {
+	if _, err := agent.NewClient(conn).Sign(e.pub, testutil.SSHSIG("git")); err == nil {
 		t.Fatal("an unidentified peer must not get a signature")
 	}
 	if e.f.SignCalls() != 0 {
@@ -1307,7 +1299,7 @@ func TestServeRunsPeerCheckBeforeResolving(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer conn.Close()
-	if _, err := agent.NewClient(conn).Sign(e.pub, sshsig("git")); err != nil {
+	if _, err := agent.NewClient(conn).Sign(e.pub, testutil.SSHSIG("git")); err != nil {
 		t.Fatalf("a same-user peer passing the check must be served: %v", err)
 	}
 	mu.Lock()
@@ -1411,7 +1403,7 @@ func TestHostileSignRequestDoesNotForgeLogLines(t *testing.T) {
 	}
 	// SSHSIG namespace with control characters is allowed through the
 	// broker (it is shown sanitised) and must not log raw either.
-	if _, err := c.Sign(e.pub, sshsig("x\n\x1b[2Jagent: forged")); err != nil {
+	if _, err := c.Sign(e.pub, testutil.SSHSIG("x\n\x1b[2Jagent: forged")); err != nil {
 		t.Fatal(err)
 	}
 	for _, l := range logs() {
@@ -1483,7 +1475,7 @@ func TestRebindingSessionUnderAnotherKeyIsRefused(t *testing.T) {
 			t.Fatalf("%s: sign for the re-bound session must fail", name)
 		}
 	}
-	if _, err := c.Sign(e.pub, sshsig("git")); err == nil {
+	if _, err := c.Sign(e.pub, testutil.SSHSIG("git")); err == nil {
 		t.Fatal("SSHSIG after a refused bind must fail")
 	}
 	quiet(t, e, logs, "agent: refusing session-bind: ")
@@ -1524,7 +1516,7 @@ func TestDuplicateSessionBindIsRefused(t *testing.T) {
 			if _, err := c.Sign(e.pub, userauth(bytes.Repeat([]byte{6}, 32), e.pub.Marshal(), e.signer.PublicKey())); err == nil {
 				t.Fatal("sign after a refused duplicate bind must fail")
 			}
-			if _, err := c.Sign(e.pub, sshsig("git")); err == nil {
+			if _, err := c.Sign(e.pub, testutil.SSHSIG("git")); err == nil {
 				t.Fatal("SSHSIG after a refused duplicate bind must fail")
 			}
 			quiet(t, e, logs, "agent: refusing session-bind: session ID already recorded")
@@ -1555,7 +1547,7 @@ func TestBindAfterAuthenticationBindIsRefused(t *testing.T) {
 					}
 				}
 			}
-			if _, err := c.Sign(e.pub, sshsig("git")); err == nil {
+			if _, err := c.Sign(e.pub, testutil.SSHSIG("git")); err == nil {
 				t.Fatal("SSHSIG after a refused bind must fail")
 			}
 			quiet(t, e, logs, "agent: refusing session-bind: the connection is already bound for authentication")
@@ -1582,7 +1574,7 @@ func TestUserauthOnForwardingHopIsRefused(t *testing.T) {
 		}
 	}
 	quiet(t, e, logs, "agent: refusing to sign with github: userauth on a forwarding hop")
-	if _, err := c.Sign(e.pub, sshsig("git")); err != nil {
+	if _, err := c.Sign(e.pub, testutil.SSHSIG("git")); err != nil {
 		t.Fatalf("git signing through the forwarded agent: %v", err)
 	}
 	sid := bytes.Repeat([]byte{2}, 32)
@@ -1835,8 +1827,8 @@ func TestLoginApprovalDoesNotCoverSigning(t *testing.T) {
 		op   string
 	}{
 		{"login", c, userauth(sid, e.pub.Marshal(), e.signer.PublicKey()), "login:" + ssh.FingerprintSHA256(e.signer.PublicKey())},
-		{"git", c, sshsig("git"), "sign:git"},
-		{"file", c, sshsig("file"), "sign:ns:file"},
+		{"git", c, testutil.SSHSIG("git"), "sign:git"},
+		{"file", c, testutil.SSHSIG("file"), "sign:ns:file"},
 		{"unbound login", unbound, userauth(bytes.Repeat([]byte{8}, 32), e.pub.Marshal(), nil), "login:unbound"},
 		{"raw data", c, []byte("not a payload"), "sign:data"},
 	}
@@ -1874,11 +1866,11 @@ func TestNamespaceIsNotAFixedKind(t *testing.T) {
 		first, then []byte
 		a, b        string
 	}{
-		{"namespace data, then raw data", sshsig("data"), raw, `data in namespace "data"`, "unrecognized data"},
-		{"raw data, then namespace data", raw, sshsig("data"), "unrecognized data", `data in namespace "data"`},
-		{"look-alike data, then raw data", sshsig("da​ta"), raw, `data in namespace "data"`, "unrecognized data"},
-		{"look-alike git, then git", sshsig("git\x00"), sshsig("git"), `data in namespace "git"`, "git commits and tags"},
-		{"git, then look-alike git", sshsig("git"), sshsig("git\x00"), "git commits and tags", `data in namespace "git"`},
+		{"namespace data, then raw data", testutil.SSHSIG("data"), raw, `data in namespace "data"`, "unrecognized data"},
+		{"raw data, then namespace data", raw, testutil.SSHSIG("data"), "unrecognized data", `data in namespace "data"`},
+		{"look-alike data, then raw data", testutil.SSHSIG("da​ta"), raw, `data in namespace "data"`, "unrecognized data"},
+		{"look-alike git, then git", testutil.SSHSIG("git\x00"), testutil.SSHSIG("git"), `data in namespace "git"`, "git commits and tags"},
+		{"git, then look-alike git", testutil.SSHSIG("git"), testutil.SSHSIG("git\x00"), "git commits and tags", `data in namespace "git"`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			e := newEnv(t)
@@ -1918,7 +1910,7 @@ func TestNamespaceKeyedExactly(t *testing.T) {
 			e := newEnv(t)
 			c, _ := e.client(t, e.peer)
 			for _, ns := range []string{tc.approved, tc.other, tc.approved, tc.other} {
-				if _, err := c.Sign(e.pub, sshsig(ns)); err != nil {
+				if _, err := c.Sign(e.pub, testutil.SSHSIG(ns)); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -2012,7 +2004,7 @@ func TestServeCheckPeerOption(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer conn2.Close()
-	if _, err := agent.NewClient(conn2).Sign(e2.pub, sshsig("git")); err != nil {
+	if _, err := agent.NewClient(conn2).Sign(e2.pub, testutil.SSHSIG("git")); err != nil {
 		t.Fatalf("a peer of the served uid must be served: %v", err)
 	}
 }
