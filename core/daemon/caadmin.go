@@ -29,7 +29,7 @@ import (
 // caKind describes one kind of entry that has a CA.
 type caKind struct {
 	item  itemKind // its CA records in the vault
-	cli   string   // "k8s", "aws": the command noun, the audit target's prefix and the certificate file's
+	cli   string   // "k8s", "aws": the command noun and the certificate file's prefix
 	store func(*Daemon) *certs.Store
 	// The store's sentinel errors.
 	errNotFound, errBroken, errUnreadable error
@@ -99,9 +99,6 @@ var awsKind = &caKind{
 	stdout: stdoutWords{refused: errAWSStdout, cantCheck: "this system can't check where the credential's output goes",
 		logf: "aws credential: the output can't be checked: %v", unknown: "can't tell who reads the credential's output; try again", through: true},
 }
-
-// target is the audit target of entry name.
-func (k *caKind) target(name string) string { return k.cli + ":" + name }
 
 // caFile is where an entry's CA certificate is written for the steps on
 // the other side (the cluster, AWS); nazar never reads it back.
@@ -194,7 +191,7 @@ type caSetup struct {
 // prompt config.yaml is re-read and nothing is made if it changed; a step
 // that fails undoes the ones before it.
 func (d *Daemon) createCA(k *caKind, s caSetup, peer *caller.Chain, out control.Emitter) error {
-	name, target, store := s.name, k.target(s.name), k.store(d)
+	name, target, store := s.name, k.entry(s.name).Target(), k.store(d)
 	op := "set up " + k.called
 	data, active, err := d.currentFile()
 	if err != nil {
@@ -371,7 +368,7 @@ func (d *Daemon) caNames(k *caKind, c *config.Config) ([]string, error) {
 // Removing the entry tightens. last is the prompt's line about the files
 // nazar-agent does not touch; reply is the answer once all is gone.
 func (d *Daemon) forgetCA(k *caKind, name, last string, reply func() any, peer *caller.Chain, out control.Emitter) error {
-	target, store := k.target(name), k.store(d)
+	target, store := k.entry(name).Target(), k.store(d)
 	op := "forget " + k.called
 	data, active, err := d.currentFile()
 	if err != nil {

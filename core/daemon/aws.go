@@ -67,7 +67,7 @@ func (d *Daemon) awsCredential(ctx context.Context, args map[string]string, peer
 	if !config.ValidAWSName(name) {
 		return control.NewProblem(control.CodeUsage, "invalid aws entry name %s", awsDisplay(name))
 	}
-	target := "aws:" + name
+	target := config.AWSRef(name).Target()
 	asked := d.stager.Active()
 	entry, ok := asked.AWS[name]
 	if !ok {
@@ -91,13 +91,13 @@ func (d *Daemon) awsCredential(ctx context.Context, args map[string]string, peer
 	// cached (fullCaller); Do checks again.
 	if fullCaller(peer) {
 		if reason := d.stdoutRefusal(awsKind, peer); reason != "" {
-			d.broker.Refuse(broker.Request{AWS: name, Chain: peer, Operation: op, Destination: entry.RoleArn}, reason)
+			d.broker.Refuse(broker.Request{Entry: config.AWSRef(name), Chain: peer, Operation: op, Destination: entry.RoleArn}, reason)
 			return control.NewProblem(control.CodeRefused, "refused: %s", reason)
 		}
 	}
 	var sess aws.Session
 	r := d.broker.Handle(broker.Request{
-		AWS: name, Chain: peer,
+		Entry: config.AWSRef(name), Chain: peer,
 		Summary:   fmt.Sprintf("the AWS credential for %s, %s", entry.RoleArn, shortDuration(entry.Duration)),
 		Operation: op, Destination: entry.RoleArn,
 		Do: func(ref platform.ApprovalRef) error {

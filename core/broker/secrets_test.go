@@ -54,7 +54,7 @@ func cliProc() fake.Proc {
 func (e *env) secretReq(name string, d config.Delivery, peer platform.ProcessRef) Request {
 	c := e.r.Resolve(peer)
 	return Request{
-		Secret: name, Delivery: d, Chain: c, Receiver: c.Parent(),
+		Entry: config.SecretEntry(name), Delivery: d, Chain: c, Receiver: c.Parent(),
 		Summary: "via " + string(d), Operation: "git credential fill",
 		Do: func(platform.ApprovalRef) error { e.calls.Add(1); return nil },
 	}
@@ -141,7 +141,7 @@ func TestRefuseTakesASecretRequest(t *testing.T) {
 	e := newEnvWith(t, secretCfg, 200*time.Millisecond)
 	tab := e.f.ITermTab(platform.ProcessRef{}, fetchProc(), transportProc(), cliProc())
 	c := e.r.Resolve(tab.Peer())
-	r := e.b.Refuse(Request{Secret: "GH_TOKEN", Delivery: config.DeliverHelper, Chain: c, Receiver: c.Parent()}, "peer is not the nazar CLI")
+	r := e.b.Refuse(Request{Entry: config.SecretEntry("GH_TOKEN"), Delivery: config.DeliverHelper, Chain: c, Receiver: c.Parent()}, "peer is not the nazar CLI")
 	if r.Decision != audit.Blocked || r.Outcome.Target != "secret:GH_TOKEN" || r.Outcome.Key != "GH_TOKEN" {
 		t.Fatalf("refuse: %+v", r)
 	}

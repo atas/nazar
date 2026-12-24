@@ -325,7 +325,7 @@ func (b *Broker) callerEvent(req Request, target string) audit.Event {
 		Target: target, Destination: req.Destination, Operation: req.Operation,
 		Session: c.Session.String(),
 	}
-	if req.Secret != "" {
+	if req.Entry.IsSecret() {
 		e.Delivery = string(req.Delivery)
 		e.EnvPassed = req.EnvPassed
 	}
@@ -422,12 +422,12 @@ func (b *Broker) warn(req Request, out policy.Outcome) {
 	// entry) is no rule's to allow either. Their rules are judged above that
 	// program, so a rule is drafted from there.
 	suggest := ""
-	if out.Reason != policy.ReasonDelivery && !(req.K8s != "" && k8sCheck(out.Reason)) && !(req.AWS != "" && awsCheck(out.Reason)) {
+	if e := req.Entry; out.Reason != policy.ReasonDelivery && !(e.IsK8s() && k8sCheck(out.Reason)) && !(e.IsAWS() && awsCheck(out.Reason)) {
 		lines = append(lines, "To allow it, add a rule to "+layout.ConfigFileTilde+".")
 		switch {
-		case req.K8s != "" || req.AWS != "":
+		case e.IsK8s() || e.IsAWS():
 			suggest = SuggestRule(c.Callers())
-		case req.Secret != "":
+		case e.IsSecret():
 			suggest = SuggestRule(c.Parent())
 		default:
 			suggest = SuggestRule(c)

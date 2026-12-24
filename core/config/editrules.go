@@ -82,6 +82,109 @@ func (e Entry) String() string {
 	return "ssh_agent.keys." + e.Name
 }
 
+// Target is e as the policy, the approvals and the audit log name it:
+// "ssh:<name>", "secret:<name>", "k8s:<name>" or "aws:<name>".
+func (e Entry) Target() string {
+	switch e.kind {
+	case entrySecret:
+		return "secret:" + e.Name
+	case entryK8s:
+		return "k8s:" + e.Name
+	case entryAWS:
+		return "aws:" + e.Name
+	}
+	return "ssh:" + e.Name
+}
+
+// Noun is what kind of entry e is, in a message: "SSH key", "secret",
+// "context" or "aws entry".
+func (e Entry) Noun() string {
+	switch e.kind {
+	case entrySecret:
+		return "secret"
+	case entryK8s:
+		return "context"
+	case entryAWS:
+		return "aws entry"
+	}
+	return "SSH key"
+}
+
+// ListCommand is the command that shows e's rules as config.yaml has them.
+func (e Entry) ListCommand() string {
+	switch e.kind {
+	case entrySecret:
+		return "nazar secret list"
+	case entryK8s:
+		return "nazar k8s list"
+	case entryAWS:
+		return "nazar aws list"
+	}
+	return "nazar ssh-key rules " + e.Name
+}
+
+// EntryPolicy is how c decides requests for one entry: its rules, its own
+// policy (nil when it has none) and the fallback for callers no rule
+// matches. OwnSource names the own policy as the fallback's source
+// ("key-gate", "secret-gate", "context-gate", "entry-gate"). Configured is
+// false when c has no entry for it: then only Fallback and OwnSource are
+// set.
+type EntryPolicy struct {
+	Configured bool
+	Rules      []Rule
+	Own        *Policy
+	Fallback   Policy
+	OwnSource  string
+}
+
+// EntryPolicy returns how c decides requests for e.
+func (c *Config) EntryPolicy(e Entry) EntryPolicy {
+	switch e.kind {
+	case entrySecret:
+		p := EntryPolicy{Fallback: c.SecretFallback(e.Name), OwnSource: "secret-gate"}
+		if s := c.Secrets[e.Name]; s != nil {
+			p.Configured, p.Rules, p.Own = true, s.Rules, s.Own
+		}
+		return p
+	case entryK8s:
+		p := EntryPolicy{Fallback: c.K8sFallback(e.Name), OwnSource: "context-gate"}
+		if k := c.K8s[e.Name]; k != nil {
+			p.Configured, p.Rules, p.Own = true, k.Rules, k.Own
+		}
+		return p
+	case entryAWS:
+		p := EntryPolicy{Fallback: c.AWSFallback(e.Name), OwnSource: "entry-gate"}
+		if a := c.AWS[e.Name]; a != nil {
+			p.Configured, p.Rules, p.Own = true, a.Rules, a.Own
+		}
+		return p
+	}
+	p := EntryPolicy{Fallback: c.Fallback(e.Name), OwnSource: "key-gate"}
+	if k := c.SSHAgent.Keys[e.Name]; k != nil {
+		p.Configured, p.Rules, p.Own = true, k.Rules, k.Own
+	}
+	return p
+}
+
+// Entries lists every entry of c: the keys, then the secrets, the k8s
+// contexts and the aws entries, each sorted by name.
+func (c *Config) Entries() []Entry {
+	var out []Entry
+	for _, n := range c.KeyNames() {
+		out = append(out, KeyEntry(n))
+	}
+	for _, n := range c.SecretNames() {
+		out = append(out, SecretEntry(n))
+	}
+	for _, n := range c.K8sNames() {
+		out = append(out, K8sEntry(n))
+	}
+	for _, n := range c.AWSNames() {
+		out = append(out, AWSRef(n))
+	}
+	return out
+}
+
 // valid reports whether e's name may name an entry of its section.
 func (e Entry) valid() error {
 	switch {

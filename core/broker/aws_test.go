@@ -7,6 +7,7 @@ import (
 
 	"github.com/atas/nazar/core/approval"
 	"github.com/atas/nazar/core/audit"
+	"github.com/atas/nazar/core/config"
 	"github.com/atas/nazar/core/platform"
 	"github.com/atas/nazar/core/platform/fake"
 	"github.com/atas/nazar/core/policy"
@@ -57,7 +58,7 @@ func newAWSBroker(t *testing.T) *env {
 
 func (e *env) awsReq(name string, peer platform.ProcessRef) Request {
 	return Request{
-		AWS: name, Chain: e.r.Resolve(peer),
+		Entry: config.AWSRef(name), Chain: e.r.Resolve(peer),
 		Summary: "the AWS credential for arn:aws:iam::123456789012:role/" + name + ", 1h", Operation: "aws credential session 0123",
 		Destination: "arn:aws:iam::123456789012:role/" + name,
 		Do:          func(platform.ApprovalRef) error { e.calls.Add(1); return nil },
@@ -154,7 +155,7 @@ func TestAWSBlocksWarnAndAudit(t *testing.T) {
 		t.Fatalf("the drafted rule must name the caller of aws (Claude Code): %q", last.SuggestedRule)
 	}
 	// Refuse (check 0, the stdout check) logs the aws target.
-	if r := e.b.Refuse(Request{AWS: "dev", Chain: e.r.Resolve(tab.Peer()), Operation: "aws credential"}, "not the nazar CLI"); r.Outcome.Target != "aws:dev" || r.Outcome.Key != "dev" {
+	if r := e.b.Refuse(Request{Entry: config.AWSRef("dev"), Chain: e.r.Resolve(tab.Peer()), Operation: "aws credential"}, "not the nazar CLI"); r.Outcome.Target != "aws:dev" || r.Outcome.Key != "dev" {
 		t.Fatalf("refuse: %+v", r)
 	}
 	if f := e.lastLine(t); f["target"] != "aws:dev" || f["decision"] != "blocked" {

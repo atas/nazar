@@ -354,7 +354,7 @@ func (d *Daemon) sshKeyCreate(args map[string]string, peer *caller.Chain, out co
 	}
 	access := createAccess(auth, onlyWhenUnlocked)
 	lines = append(lines, accessLine(access, d.traits), presenceLine(auth, d.traits))
-	target := "ssh:" + name
+	target := config.KeyEntry(name).Target()
 	cl, reason, err := d.askLogin("create key", "not created", target, platform.Prompt{
 		Title:  fmt.Sprintf("Create SSH key %q?", name),
 		Lines:  lines,
@@ -421,7 +421,7 @@ func (d *Daemon) sshKeyRecreate(name string, alwaysAsk, onlyWhenUnlocked bool, p
 		return control.NewProblem(control.CodeError, "an SSH key named %q already exists; delete it first (`nazar ssh-key delete %s`)", name, name)
 	}
 	access := createAccess(auth, onlyWhenUnlocked)
-	target := "ssh:" + name
+	target := config.KeyEntry(name).Target()
 	cl, err := d.claimLogin(target, "create key", "not created", peer)
 	if err != nil {
 		return err
@@ -478,7 +478,7 @@ func (d *Daemon) sshKeyDelete(name string, peer *caller.Chain, out control.Emitt
 	if info.Unreadable {
 		return control.NewProblem(control.CodeError, "SSH key %s can't be deleted by this nazar-agent: %s; nothing was changed. To fix it: %s", name, d.vault.unreadable(), d.vault.remedy(keyItem, name))
 	}
-	target := "ssh:" + name
+	target := config.KeyEntry(name).Target()
 	cl, reason, err := d.askLogin("delete key", "not deleted", target, platform.Prompt{
 		Title:  fmt.Sprintf("Delete SSH key %q?", name),
 		Lines:  []string{info.Fingerprint, d.deleted(fmt.Sprintf("The key is destroyed in %s. This can't be undone.", d.traits.Chip), "key")},
@@ -576,7 +576,7 @@ func (d *Daemon) revoke(args map[string]string, peer *caller.Chain, out control.
 	case args["all"] != "":
 		n = d.cache.RevokeAll("revoked")
 	case args["key"] != "":
-		n = d.cache.RevokeTarget("ssh:"+args["key"], "revoked")
+		n = d.cache.RevokeTarget(config.KeyEntry(args["key"]).Target(), "revoked")
 	case args["session"] != "":
 		n = d.cache.RevokeScope("session:"+args["session"], "revoked")
 	case args["app"] != "":

@@ -13,7 +13,6 @@
 package broker
 
 import (
-	"cmp"
 	"errors"
 	"fmt"
 	"slices"
@@ -29,9 +28,11 @@ import (
 	"github.com/atas/nazar/core/policy"
 )
 
-// Request is one use of a key or a secret.
+// Request is one use of a key, a secret or a credential.
 type Request struct {
-	Key         string        // ssh key name
+	// Entry is what is asked for: an ssh key (the zero Entry's kind), a
+	// secret, a k8s context's credential or an aws entry's.
+	Entry       config.Entry
 	Chain       *caller.Chain // resolved caller
 	Summary     string        // "login to github.com as git"
 	Destination string        // for the audit line
@@ -44,34 +45,26 @@ type Request struct {
 	// Op is what a remembered approval for this request would cover (spec
 	// 4.3, Milestone 7): its ID joins the approval key, its Text is shown.
 	// A request with no Op.ID is one-shot: nothing could tell its approval
-	// from another's, so none is remembered and none is used.
+	// from another's, so none is remembered and none is used. For anything
+	// but an ssh key the broker sets it itself (evaluate).
 	Op approval.Op
-	// Secret, when set, makes this a request for that secret (secrets
-	// design 5) rather than for an ssh key; Key is then unused. Delivery
-	// is the method it is asked for by, and Receiver the chain of the
-	// process that would receive the value (for helper and stdout the
-	// nazar CLI's parent, caller.Chain.Parent); nil when nazar could not
-	// tell, which only a rule without to: (or with to: any) matches and
-	// which is never remembered. The broker sets Op from Delivery itself (deliveryOp).
-	Secret   string
+	// For a secret (secrets design 5): Delivery is the method it is asked
+	// for by, and Receiver the chain of the process that would receive the
+	// value (for helper and stdout the nazar CLI's parent,
+	// caller.Chain.Parent); nil when nazar could not tell, which only a
+	// rule without to: (or with to: any) matches and which is never
+	// remembered.
 	Delivery config.Delivery
 	Receiver *caller.Chain
 	// EnvPassed names the envAllow variables the caller supplied to a
 	// late-env receiver, for the audit line; never values.
 	EnvPassed []string
-	// K8s, when set, makes this a request for that k8s context's
-	// credential (k8s design 2); Key and Secret are unused. Chain
-	// is the nazar CLI's chain: its parent is the client, the receiver.
-	// Cluster is the request's spec.cluster (nil: client-go sent none). The
-	// broker sets Op from the context itself (k8sOp).
-	K8s     string
+	// For a k8s context's credential (k8s design 2): Cluster is the
+	// request's spec.cluster (nil: client-go sent none). For it and for an
+	// aws entry's (aws design 6.1), Chain is the nazar CLI's chain: its
+	// parent is the client, the receiver. Nothing in an aws request but the
+	// name addresses it.
 	Cluster *cluster.Info
-	// AWS, when set, makes this a request for that aws entry's credential
-	// (aws design 6.1); Key, Secret and K8s are unused. Chain is the nazar
-	// CLI's chain: its parent is the client, the receiver. The broker sets
-	// Op from the entry itself (awsOp). There is no cluster: nothing in the
-	// request but the name addresses it.
-	AWS string
 	// Do performs the enclave operation once the request is allowed. ref is
 	// the approval to sign with (0 for dialog/none gates).
 	Do func(ref platform.ApprovalRef) error
@@ -87,48 +80,52 @@ type DeniedError struct{ Reason string }
 
 func (e *DeniedError) Error() string { return e.Reason }
 
-// target is the policy target of r: "secret:<name>" or "ssh:<key>".
-func (r Request) target() string {
-	if r.AWS != "" {
-		return "aws:" + r.AWS
-	}
-	if r.K8s != "" {
-		return "k8s:" + r.K8s
-	}
-	if r.Secret != "" {
-		return "secret:" + r.Secret
-	}
-	return "ssh:" + r.Key
-}
-
 // noun is how a dialog or warning names what r asks for.
 func (r Request) noun() string {
-	if r.AWS != "" {
-		return fmt.Sprintf("AWS credential %q", r.AWS)
+	switch e := r.Entry; {
+	case e.IsAWS():
+		return fmt.Sprintf("AWS credential %q", e.Name)
+	case e.IsK8s():
+		return fmt.Sprintf("Kubernetes credential %q", e.Name)
+	case e.IsSecret():
+		return fmt.Sprintf("secret %q", e.Name)
 	}
-	if r.K8s != "" {
-		return fmt.Sprintf("Kubernetes credential %q", r.K8s)
-	}
-	if r.Secret != "" {
-		return fmt.Sprintf("secret %q", r.Secret)
-	}
-	return fmt.Sprintf("key %q", r.Key)
+	return fmt.Sprintf("key %q", r.Entry.Name)
 }
 
 // receiverChain is the chain whose peer receives the result: the caller's
 // own (the socket peer) for an ssh key, Receiver for a secret (nil when
-// nazar could not tell).
+// nazar could not tell), the program that ran the nazar CLI for a
+// credential.
 func (r Request) receiverChain() *caller.Chain {
-	if r.K8s != "" || r.AWS != "" {
+	switch e := r.Entry; {
+	case e.IsK8s() || e.IsAWS():
 		if r.Chain == nil {
 			return nil
 		}
 		return r.Chain.Parent()
-	}
-	if r.Secret != "" {
+	case e.IsSecret():
 		return r.Receiver
 	}
 	return r.Chain
+}
+
+// evaluate is the policy's outcome for req. It also sets what a remembered
+// approval would cover for anything but an ssh key: that is the broker's
+// call, never the module's.
+func evaluate(eng *policy.Engine, req *Request) policy.Outcome {
+	switch e := req.Entry; {
+	case e.IsAWS():
+		req.Op = awsOp(e.Name)
+		return eng.EvaluateAWS(e.Name, req.Chain)
+	case e.IsK8s():
+		req.Op = k8sOp(e.Name)
+		return eng.EvaluateK8s(e.Name, req.Chain, req.Cluster)
+	case e.IsSecret():
+		req.Op = deliveryOp(req.Delivery)
+		return eng.EvaluateSecret(e.Name, req.Delivery, req.Chain, req.Receiver)
+	}
+	return eng.EvaluateSSH(req.Entry.Name, req.Chain)
 }
 
 // deliveryOp is what a remembered approval for a secret covers: one
@@ -233,19 +230,7 @@ func (b *Broker) Handle(req Request) (res Result) {
 		req.Chain = &caller.Chain{Unknown: true}
 	}
 	eng := b.o.Engine()
-	var out policy.Outcome
-	if req.AWS != "" {
-		out = eng.EvaluateAWS(req.AWS, req.Chain)
-		req.Op = awsOp(req.AWS) // the broker's call, never the module's
-	} else if req.K8s != "" {
-		out = eng.EvaluateK8s(req.K8s, req.Chain, req.Cluster)
-		req.Op = k8sOp(req.K8s) // the broker's call, never the module's
-	} else if req.Secret != "" {
-		out = eng.EvaluateSecret(req.Secret, req.Delivery, req.Chain, req.Receiver)
-		req.Op = deliveryOp(req.Delivery) // the broker's call, never the module's
-	} else {
-		out = eng.EvaluateSSH(req.Key, req.Chain)
-	}
+	out := evaluate(eng, &req)
 	if req.Forwarded {
 		// Spec 5: a forwarded connection never uses a remembered approval,
 		// and under gate none it gets a one-time dialog instead of being
@@ -431,11 +416,11 @@ func (b *Broker) Refuse(req Request, reason string) Result {
 	if req.Chain == nil {
 		req.Chain = &caller.Chain{Unknown: true}
 	}
-	target := req.target()
+	target := req.Entry.Target()
 	ev := b.callerEvent(req, target)
 	ev.Decision, ev.Reason, ev.Time = audit.Blocked, reason, b.o.Now()
 	b.o.Audit.Log(ev)
-	return Result{Decision: audit.Blocked, Reason: reason, Outcome: policy.Outcome{Target: target, Key: cmp.Or(req.AWS, req.K8s, req.Secret, req.Key)}}
+	return Result{Decision: audit.Blocked, Reason: reason, Outcome: policy.Outcome{Target: target, Key: req.Entry.Name}}
 }
 
 // opListKeys is the audit operation of a key withheld from a listing.
@@ -481,7 +466,7 @@ func (b *Broker) Offer(chain *caller.Chain, keys []string) []bool {
 		return offered
 	}
 	for _, i := range withheld {
-		req := Request{Key: keys[i], Chain: chain, Summary: "asked which keys it may use", Operation: opListKeys}
+		req := Request{Entry: config.KeyEntry(keys[i]), Chain: chain, Summary: "asked which keys it may use", Operation: opListKeys}
 		b.warn(req, outs[i])
 		ev := b.event(req, outs[i])
 		ev.Decision, ev.Reason, ev.Time = audit.Blocked, outs[i].Reason, b.o.Now()

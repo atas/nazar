@@ -47,7 +47,7 @@ func runEnv(t *testing.T) *env {
 func (e *env) runReq(peer platform.ProcessRef, digest byte, do func(platform.ApprovalRef) error) Request {
 	argv := []string{"npx", "-y", "@brave/brave-search-mcp-server"}
 	return Request{
-		Secret: "BRAVE_API_KEY", Delivery: config.DeliverLateEnv, Chain: e.r.Resolve(peer),
+		Entry: config.SecretEntry("BRAVE_API_KEY"), Delivery: config.DeliverLateEnv, Chain: e.r.Resolve(peer),
 		Receiver:  caller.Synthetic(platform.ProcessInfo{Path: npxReal, Args: argv, Cwd: "/", Code: platform.CodeIdentity{CDHash: []byte{digest}}}),
 		Summary:   "nazar run npx -y @brave/brave-search-mcp-server",
 		Operation: "nazar run", EnvPassed: []string{"HTTPS_PROXY"},

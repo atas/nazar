@@ -61,7 +61,7 @@ func (d *Daemon) refuseNotCLI(req control.Request, peer *caller.Chain) error {
 			recv = peer.Parent()
 		}
 	}
-	d.broker.Refuse(broker.Request{Secret: name, Delivery: dlv, Chain: peer, Receiver: recv, Operation: req.Command}, errNotCLI)
+	d.broker.Refuse(broker.Request{Entry: config.SecretEntry(name), Delivery: dlv, Chain: peer, Receiver: recv, Operation: req.Command}, errNotCLI)
 	return control.NewProblem(control.CodeRefused, errNotCLI)
 }
 
@@ -252,7 +252,7 @@ func (d *Daemon) secretAdd(args map[string]string, peer *caller.Chain, out contr
 		p = &configPreview{data: newData, pending: pv}
 		lines = append(lines, pv.Diff.PromptLines()...)
 	}
-	target := "secret:" + name
+	target := config.SecretEntry(name).Target()
 	cl, reason, err := d.askLogin("add secret", "not added", target, platform.Prompt{
 		Title:  fmt.Sprintf("Add secret %q?", name),
 		Lines:  lines,
@@ -323,7 +323,7 @@ func (d *Daemon) secretDelete(name string, peer *caller.Chain, out control.Emitt
 	if info.Unreadable {
 		return control.NewProblem(control.CodeError, "secret %s can't be deleted by this nazar-agent: %s; nothing was changed. To fix it: %s", name, d.vault.unreadable(), d.vault.remedy(secretItem, name))
 	}
-	target := "secret:" + name
+	target := config.SecretEntry(name).Target()
 	cl, reason, err := d.askLogin("delete secret", "not deleted", target, platform.Prompt{
 		Title:  fmt.Sprintf("Delete secret %q?", name),
 		Lines:  []string{d.deleted("This can't be undone;", "secret") + " config.yaml keeps its entry."},
@@ -356,7 +356,7 @@ func (d *Daemon) secretGet(name string, peer *caller.Chain, out control.Emitter)
 	}
 	peer = knownPeer(peer)
 	value, err := d.deliverValue(broker.Request{
-		Secret: name, Delivery: config.DeliverStdout, Chain: peer, Receiver: peer.Parent(),
+		Entry: config.SecretEntry(name), Delivery: config.DeliverStdout, Chain: peer, Receiver: peer.Parent(),
 		Summary: "nazar get " + name, Operation: "nazar get",
 	}, name)
 	defer clear(value)
@@ -372,14 +372,15 @@ func (d *Daemon) secretGet(name string, peer *caller.Chain, out control.Emitter)
 // and refused before any prompt; hint ends the reply for a missing one.
 func (d *Daemon) usableSecret(name, op, hint string, peer *caller.Chain) (secrets.Info, error) {
 	info, err := d.secrets.Get(name)
+	target := config.SecretEntry(name).Target()
 	switch {
 	case errors.Is(err, secrets.ErrNotFound):
-		d.logOp("secret:"+name, audit.Error, op+": no such secret", peer)
+		d.logOp(target, audit.Error, op+": no such secret", peer)
 		return info, control.NewProblem(control.CodeError, "no secret named %q%s", name, hint)
 	case err != nil:
 		return info, err
 	case info.Broken:
-		d.logOp("secret:"+name, audit.Error, op+": the secret's record is unusable", peer)
+		d.logOp(target, audit.Error, op+": the secret's record is unusable", peer)
 		return info, control.NewProblem(control.CodeError, "secret %s can't be used: %s; fix: %s", name, d.vault.reason(secretItem, info.Name, info.Unreadable, info.Problem), d.vault.remedy(secretItem, name))
 	}
 	return info, nil
@@ -571,7 +572,7 @@ func (d *Daemon) secretHelper(args map[string]string, peer *caller.Chain, out co
 	}
 	peer = knownPeer(peer)
 	value, err := d.deliverValue(broker.Request{
-		Secret: name, Delivery: config.DeliverHelper, Chain: peer, Receiver: d.gitReceiver(peer),
+		Entry: config.SecretEntry(name), Delivery: config.DeliverHelper, Chain: peer, Receiver: d.gitReceiver(peer),
 		Summary: "git credential for " + g.String(), Operation: "git credential", Destination: g.Host,
 	}, name)
 	defer clear(value)

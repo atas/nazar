@@ -28,18 +28,8 @@ func (d *Daemon) refuseCredentialNotCLI(k *caKind, req control.Request, peer *ca
 	if !k.item.valid(name) {
 		name = "(invalid name)"
 	}
-	d.broker.Refuse(k.request(name, broker.Request{Chain: peer, Operation: k.credOp}), errNotCLI)
+	d.broker.Refuse(broker.Request{Entry: k.entry(name), Chain: peer, Operation: k.credOp}, errNotCLI)
 	return control.NewProblem(control.CodeRefused, errNotCLI)
-}
-
-// request is r as a request for the credential of entry name.
-func (k *caKind) request(name string, r broker.Request) broker.Request {
-	if k == awsKind {
-		r.AWS = name
-	} else {
-		r.K8s = name
-	}
-	return r
 }
 
 // usableCA checks, before the broker, that entry name has a CA that can
@@ -47,7 +37,7 @@ func (k *caKind) request(name string, r broker.Request) broker.Request {
 // is refused, with makes (the commands that make one); one that can't be
 // used is an error with its fix.
 func (d *Daemon) usableCA(k *caKind, name, makes string, peer *caller.Chain) error {
-	target := k.target(name)
+	target := k.entry(name).Target()
 	switch _, err := k.store(d).Get(name); {
 	case errors.Is(err, k.errNotFound):
 		d.logOp(target, audit.Blocked, k.credOp+": the "+k.noun+" has no CA", peer)
@@ -88,7 +78,7 @@ func (d *Daemon) k8sCredential(args map[string]string, peer *caller.Chain, out c
 	if !config.ValidK8sContextName(name) {
 		return control.NewProblem(control.CodeUsage, "invalid k8s context name %s", cluster.Display(name))
 	}
-	target := "k8s:" + name
+	target := config.K8sEntry(name).Target()
 	asked := d.stager.Active() // what the request is checked and shown against
 	ctx, ok := asked.K8s[name]
 	if !ok {
@@ -116,14 +106,14 @@ func (d *Daemon) k8sCredential(args map[string]string, peer *caller.Chain, out c
 	// is cached (fullCaller); Do checks again.
 	if fullCaller(peer) {
 		if reason := d.stdoutRefusal(k8sKind, peer); reason != "" {
-			d.broker.Refuse(broker.Request{K8s: name, Cluster: got, Chain: peer, Operation: opK8sCredential, Destination: dest}, reason)
+			d.broker.Refuse(broker.Request{Entry: config.K8sEntry(name), Cluster: got, Chain: peer, Operation: opK8sCredential, Destination: dest}, reason)
 			return control.NewProblem(control.CodeRefused, "refused: %s", reason)
 		}
 	}
 	var cred k8s.Credential
 	defer func() { clear(cred.KeyPEM) }()
 	r := d.broker.Handle(broker.Request{
-		K8s: name, Cluster: got, Chain: peer,
+		Entry: config.K8sEntry(name), Cluster: got, Chain: peer,
 		Summary: "the Kubernetes credential for " + ctx.Cluster.Server, Operation: opK8sCredential, Destination: dest,
 		Do: func(ref platform.ApprovalRef) error {
 			// Security review: the context in force now must be the

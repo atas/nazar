@@ -75,47 +75,19 @@ func matcherInfos(ms []config.Matcher) []control.MatcherInfo {
 func entryRules(e config.Entry, c *config.Config, staged bool) control.SSHKeyRules {
 	r := control.SSHKeyRules{TypeMeta: control.Meta(control.KindSSHKeyRules), Name: e.Name, Staged: staged,
 		ConfigHash: contentHash(c.Raw), Rules: []control.RuleInfo{}, FallbackSource: "defaults.fallback"}
-	var rules []config.Rule
-	var own *config.Policy
-	ownSource := "key-gate"
-	switch {
-	case e.IsK8s():
-		r.Fallback, ownSource = policyInfo(c.K8sFallback(e.Name)), "context-gate"
-		k, ok := c.K8s[e.Name]
-		if !ok || k == nil {
-			return r
-		}
-		rules, own = k.Rules, k.Own
-	case e.IsAWS():
-		r.Fallback, ownSource = policyInfo(c.AWSFallback(e.Name)), "entry-gate"
-		a, ok := c.AWS[e.Name]
-		if !ok || a == nil {
-			return r
-		}
-		rules, own = a.Rules, a.Own
-	case e.IsSecret():
-		r.Fallback, ownSource = policyInfo(c.SecretFallback(e.Name)), "secret-gate"
-		s, ok := c.Secrets[e.Name]
-		if !ok || s == nil {
-			return r
-		}
-		rules, own = s.Rules, s.Own
-	default:
-		r.Fallback = policyInfo(c.Fallback(e.Name))
-		k, ok := c.SSHAgent.Keys[e.Name]
-		if !ok || k == nil {
-			return r
-		}
-		rules, own = k.Rules, k.Own
+	p := c.EntryPolicy(e)
+	r.Fallback = policyInfo(p.Fallback)
+	if !p.Configured {
+		return r
 	}
 	r.Configured = true
-	for _, rule := range rules {
+	for _, rule := range p.Rules {
 		r.Rules = append(r.Rules, control.RuleInfo{Index: rule.Index, Apps: matcherInfos(rule.Apps), To: matcherInfos(rule.To),
 			Policy: policyInfo(rule.Policy)})
 	}
-	if own != nil {
-		o := policyInfo(*own)
-		r.Own, r.FallbackSource = &o, ownSource
+	if p.Own != nil {
+		o := policyInfo(*p.Own)
+		r.Own, r.FallbackSource = &o, p.OwnSource
 	}
 	return r
 }
@@ -240,17 +212,12 @@ func ruleUses(c *config.Config) []ruleUse {
 			}
 		}
 	}
-	for _, n := range c.KeyNames() {
-		add(n, c.SSHAgent.Keys[n].Rules)
-	}
-	for _, n := range c.SecretNames() {
-		add("secret "+n, c.Secrets[n].Rules)
-	}
-	for _, n := range c.K8sNames() {
-		add("k8s "+n, c.K8s[n].Rules)
-	}
-	for _, n := range c.AWSNames() {
-		add("aws "+n, c.AWS[n].Rules)
+	for _, e := range c.Entries() {
+		owner := e.Name
+		if !e.IsKey() {
+			owner = strings.Replace(e.Target(), ":", " ", 1)
+		}
+		add(owner, c.EntryPolicy(e).Rules)
 	}
 	return out
 }
@@ -326,16 +293,7 @@ func (d *Daemon) configEdit(args map[string]string, peer *caller.Chain, out cont
 		return control.NewProblem(control.CodeError, "an approval prompt is open; answer it first, then edit again; nothing was changed")
 	}
 	if want, ok := args["ifHash"]; ok && want != contentHash(data) {
-		again := "nazar ssh-key rules " + e.Name
-		switch {
-		case e.IsSecret():
-			again = "nazar secret list"
-		case e.IsK8s():
-			again = "nazar k8s list"
-		case e.IsAWS():
-			again = "nazar aws list"
-		}
-		return control.NewProblem(control.CodeError, "config.yaml changed since it was read; read it again (`%s`)", again)
+		return control.NewProblem(control.CodeError, "config.yaml changed since it was read; read it again (`%s`)", e.ListCommand())
 	}
 	newData, err := edit(data)
 	if err != nil {
@@ -371,14 +329,18 @@ func (d *Daemon) configEdit(args map[string]string, peer *caller.Chain, out cont
 	}
 	res := control.ConfigEdit{TypeMeta: control.Meta(control.KindConfigEdit), Op: op, Path: d.o.ConfigPath,
 		Hash: contentHash(newData), Problems: []control.ConfigProblem{}}
-	what := fmt.Sprintf("config edit (%s %s)", op, e.Name)
+	named := e.Name // a key by its bare name, anything else by its target
+	if !e.IsKey() {
+		named = e.Target()
+	}
+	what := fmt.Sprintf("config edit (%s %s)", op, named)
 	switch {
 	case e.IsSecret():
-		res.Secret, what = e.Name, fmt.Sprintf("config edit (%s secret:%s)", op, e.Name)
+		res.Secret = e.Name
 	case e.IsK8s():
-		res.Context, what = e.Name, fmt.Sprintf("config edit (%s k8s:%s)", op, e.Name)
+		res.Context = e.Name
 	case e.IsAWS():
-		res.AWS, what = e.Name, fmt.Sprintf("config edit (%s aws:%s)", op, e.Name)
+		res.AWS = e.Name
 	default:
 		res.Key = e.Name
 	}
@@ -638,14 +600,7 @@ func editFor(args map[string]string) (config.Entry, func([]byte) ([]byte, error)
 		return edit(func(b []byte) ([]byte, error) { return config.RemoveRule(b, e, i) })
 	case control.EditKeySet:
 		if !e.IsKey() {
-			noun := "secret"
-			if e.IsK8s() {
-				noun = "context"
-			}
-			if e.IsAWS() {
-				noun = "aws entry"
-			}
-			return usage("key.set is for SSH keys; a %s's own gate stays what config.yaml says", noun)
+			return usage("key.set is for SSH keys; a %s's own gate stays what config.yaml says", e.Noun())
 		}
 		if hasApps || hasTo {
 			return usage("key.set changes scope, gate and expire only")

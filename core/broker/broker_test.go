@@ -118,7 +118,7 @@ func (e *env) reload(t *testing.T, src string) {
 
 func (e *env) req(key string, peer platform.ProcessRef) Request {
 	return Request{
-		Key: key, Chain: e.r.Resolve(peer), Summary: "login to github.com as git", Destination: "github.com",
+		Entry: config.KeyEntry(key), Chain: e.r.Resolve(peer), Summary: "login to github.com as git", Destination: "github.com",
 		Op: approval.Op{ID: "login:SHA256:gh", Text: "github.com"},
 		Do: func(platform.ApprovalRef) error { e.calls.Add(1); return nil },
 	}

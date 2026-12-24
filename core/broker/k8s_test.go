@@ -14,6 +14,7 @@ import (
 
 	"github.com/atas/nazar/core/approval"
 	"github.com/atas/nazar/core/audit"
+	"github.com/atas/nazar/core/config"
 	"github.com/atas/nazar/core/k8s/cluster"
 	"github.com/atas/nazar/core/platform"
 	"github.com/atas/nazar/core/platform/fake"
@@ -87,7 +88,7 @@ func newK8sBroker(t *testing.T) *k8sBroker {
 func (e *k8sBroker) k8sReq(name string, peer platform.ProcessRef) Request {
 	info := e.info
 	return Request{
-		K8s: name, Cluster: &info, Chain: e.r.Resolve(peer),
+		Entry: config.K8sEntry(name), Cluster: &info, Chain: e.r.Resolve(peer),
 		Summary: "kubectl get pods", Operation: "k8s credential", Destination: info.Server,
 		Do: func(platform.ApprovalRef) error { e.calls.Add(1); return nil },
 	}

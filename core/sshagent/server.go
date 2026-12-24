@@ -20,6 +20,7 @@ import (
 	"github.com/atas/nazar/core/approval"
 	"github.com/atas/nazar/core/broker"
 	"github.com/atas/nazar/core/caller"
+	"github.com/atas/nazar/core/config"
 	"github.com/atas/nazar/core/keys"
 	"github.com/atas/nazar/core/platform"
 	"github.com/atas/nazar/core/ssh/agentproto"
@@ -309,7 +310,7 @@ func (s *Server) sign(body []byte, chain *caller.Chain, st *conn) []byte {
 	refuse := func(why error) []byte {
 		s.logf("agent: refusing to sign with %s: %s", agentproto.Printable(key.Name, 64), why.Error())
 		s.Broker.Refuse(broker.Request{
-			Key: key.Name, Chain: chain, Operation: operation(p), Forwarded: st.forwarded(),
+			Entry: config.KeyEntry(key.Name), Chain: chain, Operation: operation(p), Forwarded: st.forwarded(),
 		}, why.Error())
 		return agentproto.Failure()
 	}
@@ -322,7 +323,7 @@ func (s *Server) sign(body []byte, chain *caller.Chain, st *conn) []byte {
 	}
 	var sig *ssh.Signature
 	res := s.Broker.Handle(broker.Request{
-		Key: key.Name, Chain: chain, Summary: agentproto.Describe(p, dest),
+		Entry: config.KeyEntry(key.Name), Chain: chain, Summary: agentproto.Describe(p, dest),
 		Destination: dest, Operation: operation(p), Op: covers(p, bound, dest), Forwarded: st.forwarded(),
 		Do: func(ref platform.ApprovalRef) error {
 			var err error

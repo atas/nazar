@@ -182,7 +182,7 @@ func (d *Daemon) runSocket() (string, error) {
 // runProblem turns a refusal before the gate into one blocked audit line
 // and the CLI's Problem.
 func (d *Daemon) runProblem(name string, peer *caller.Chain, code, msg string) error {
-	d.broker.Refuse(broker.Request{Secret: name, Delivery: config.DeliverLateEnv, Chain: peer, Operation: "nazar run"}, msg)
+	d.broker.Refuse(broker.Request{Entry: config.SecretEntry(name), Delivery: config.DeliverLateEnv, Chain: peer, Operation: "nazar run"}, msg)
 	if code == control.CodeUsage {
 		return control.NewProblem(code, "%s", msg)
 	}
@@ -273,7 +273,7 @@ func (d *Daemon) secretRun(args map[string]string, peer *caller.Chain, out contr
 	built := c.Hash
 	var emitted bool
 	r := d.broker.Handle(broker.Request{
-		Secret: name, Delivery: config.DeliverLateEnv, Chain: peer,
+		Entry: config.SecretEntry(name), Delivery: config.DeliverLateEnv, Chain: peer,
 		Receiver:  caller.Synthetic(res.Receiver(stableEnv)),
 		Summary:   "nazar run " + strings.Join(audit.RedactArgs(argv), " "),
 		Operation: "nazar run", EnvPassed: passed,
@@ -622,7 +622,7 @@ func (h *handover) serve(l *net.UnixListener, value []byte) error {
 // refusePeer is the audit line of a refused socket peer: the run's
 // secret, delivery and operation, the peer's chain.
 func (h *handover) refusePeer(chain *caller.Chain, reason string) {
-	h.d.broker.Refuse(broker.Request{Secret: h.name, Delivery: config.DeliverLateEnv, Chain: chain, Operation: "nazar run"}, reason)
+	h.d.broker.Refuse(broker.Request{Entry: config.SecretEntry(h.name), Delivery: config.DeliverLateEnv, Chain: chain, Operation: "nazar run"}, reason)
 }
 
 // peerOK decides whether c's peer is the run's target: for an interpreter
