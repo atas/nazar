@@ -1,7 +1,6 @@
 package daemon
 
 import (
-	"crypto/sha256"
 	"fmt"
 	"regexp"
 	"strconv"
@@ -45,19 +44,10 @@ func vaultWordsOf(tr platform.Traits, dir string) vaultWords {
 	return vaultWords{files: true, dir: dir}
 }
 
-// maxHexItemName is the longest item name the file vault files as its hex
-// (core/platform/linux/vault, maxHexName); a longer one is filed as its
-// sha256.
-const maxHexItemName = 116
-
-// itemFile is the file of a file-vault item, as the vault names it: the
-// name in hex, or its sha256 in hex when the name is too long for a file
-// name. Either way the path is a plain word whatever the item is called.
+// itemFile is the file of a file-vault item, as the vault names it
+// (layout.VaultItemFile): a plain word whatever the item is called.
 func (w vaultWords) itemFile(item string) string {
-	if len(item) > maxHexItemName {
-		return fmt.Sprintf("%s/%x.item", w.dir, sha256.Sum256([]byte(item)))
-	}
-	return fmt.Sprintf("%s/%x.item", w.dir, item)
+	return w.dir + "/" + layout.VaultItemFile(item)
 }
 
 // deleted is a delete prompt's line about what is lost. mac is the macOS

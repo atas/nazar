@@ -24,9 +24,7 @@ package vault
 
 import (
 	"bytes"
-	"crypto/sha256"
 	"encoding/binary"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -39,6 +37,7 @@ import (
 	"syscall"
 
 	"github.com/atas/nazar/core/atomicfile"
+	"github.com/atas/nazar/core/layout"
 	"github.com/atas/nazar/core/platform"
 	"github.com/atas/nazar/core/unixsock"
 )
@@ -46,11 +45,6 @@ import (
 var _ platform.Vault = (*Vault)(nil)
 
 const (
-	itemSuffix = ".item"
-	// maxHexName is the longest name filed as its hex: 232 hex digits and
-	// the suffix fit NAME_MAX. It never changes: another limit would file
-	// the items of long names under other names.
-	maxHexName = 116
 	// magic starts every item file, before the name and the value.
 	magic = "nzv1"
 )
@@ -76,11 +70,11 @@ func Open(dir string) (*Vault, error) {
 
 // Get returns a copy of the item, or platform.ErrNotFound.
 func (v *Vault) Get(name string) ([]byte, error) {
-	stem, err := stem(name)
+	file, err := itemFile(name)
 	if err != nil {
 		return nil, err
 	}
-	path := filepath.Join(v.dir, stem+itemSuffix)
+	path := filepath.Join(v.dir, file)
 	got, value, err := readItem(path)
 	if err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
@@ -96,7 +90,7 @@ func (v *Vault) Get(name string) ([]byte, error) {
 
 // Put stores a copy of value under name, replacing any previous item.
 func (v *Vault) Put(name string, value []byte) error {
-	stem, err := stem(name)
+	file, err := itemFile(name)
 	if err != nil {
 		return err
 	}
@@ -107,7 +101,7 @@ func (v *Vault) Put(name string, value []byte) error {
 		return err
 	}
 	defer dir.Close()
-	if err := atomicfile.Write(filepath.Join(v.dir, stem+itemSuffix), itemBytes(name, value), 0o600); err != nil {
+	if err := atomicfile.Write(filepath.Join(v.dir, file), itemBytes(name, value), 0o600); err != nil {
 		return fmt.Errorf("vault: %w", err)
 	}
 	if err := dir.Sync(); err != nil {
@@ -118,7 +112,7 @@ func (v *Vault) Put(name string, value []byte) error {
 
 // Delete removes the item, or returns platform.ErrNotFound.
 func (v *Vault) Delete(name string) error {
-	stem, err := stem(name)
+	file, err := itemFile(name)
 	if err != nil {
 		return err
 	}
@@ -129,7 +123,7 @@ func (v *Vault) Delete(name string) error {
 		return err
 	}
 	defer dir.Close()
-	if err := os.Remove(filepath.Join(v.dir, stem+itemSuffix)); err != nil {
+	if err := os.Remove(filepath.Join(v.dir, file)); err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
 			return platform.ErrNotFound
 		}
@@ -152,7 +146,7 @@ func (v *Vault) List(prefix string) ([]string, error) {
 	var out []string
 	for _, e := range ents {
 		n := e.Name()
-		if !e.Type().IsRegular() || strings.HasPrefix(n, ".") || !strings.HasSuffix(n, itemSuffix) {
+		if !e.Type().IsRegular() || strings.HasPrefix(n, ".") || !strings.HasSuffix(n, layout.VaultItemSuffix) {
 			continue
 		}
 		name, _, err := readItem(filepath.Join(v.dir, n))
@@ -184,17 +178,13 @@ func (v *Vault) lock() (*os.File, error) {
 	return dir, nil
 }
 
-// stem is the item's file name without its suffix: the name in hex, or
-// its sha256 in hex when the name is too long for a file name.
-func stem(name string) (string, error) {
+// itemFile is the item's file name (layout.VaultItemFile); no item has an
+// empty name.
+func itemFile(name string) (string, error) {
 	if name == "" {
 		return "", errors.New("vault: empty name")
 	}
-	if len(name) > maxHexName {
-		sum := sha256.Sum256([]byte(name))
-		return hex.EncodeToString(sum[:]), nil
-	}
-	return hex.EncodeToString([]byte(name)), nil
+	return layout.VaultItemFile(name), nil
 }
 
 // itemBytes is an item file: the header and the value.

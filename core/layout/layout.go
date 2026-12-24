@@ -28,6 +28,8 @@
 package layout
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"io/fs"
 	"os"
@@ -130,6 +132,26 @@ func SystemFor(uid int) System {
 
 // Vault is the file vault's folder. Only the agent's user enters it.
 func (s System) Vault() string { return filepath.Join(s.State, "vault") }
+
+// VaultItemSuffix ends the name of every item file of the file vault.
+const VaultItemSuffix = ".item"
+
+// vaultMaxHexName is the longest item name filed as its hex: 232 hex digits
+// and the suffix fit NAME_MAX. It never changes: another limit would file
+// the items of long names under other names.
+const vaultMaxHexName = 116
+
+// VaultItemFile is the name of the file the file vault keeps item name in:
+// the name in hex, or its sha256 in hex when the name is too long for a
+// file name, and the suffix. Either way it is a plain word whatever the
+// item is called.
+func VaultItemFile(name string) string {
+	if len(name) > vaultMaxHexName {
+		sum := sha256.Sum256([]byte(name))
+		return hex.EncodeToString(sum[:]) + VaultItemSuffix
+	}
+	return hex.EncodeToString([]byte(name)) + VaultItemSuffix
+}
 
 // ConfigFile is config.yaml.
 func (s System) ConfigFile() string { return filepath.Join(s.State, "config", "config.yaml") }
