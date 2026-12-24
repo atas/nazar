@@ -168,29 +168,19 @@ func lockDir(dir string, statOK func(*unix.Stat_t) bool) (unlock func(), err err
 // CheckPrivateDir fails unless dir is a real directory (not a symlink) owned
 // by the current user with mode bits 0700 or stricter.
 func CheckPrivateDir(dir string) error {
-	fi, err := os.Lstat(dir)
-	if err != nil {
-		return fmt.Errorf("unixsock: %w", err)
-	}
-	if !fi.IsDir() {
-		return fmt.Errorf("unixsock: %s is not a directory", dir)
-	}
-	st, ok := fi.Sys().(*syscall.Stat_t)
-	if !ok {
-		return fmt.Errorf("unixsock: cannot read owner of %s", dir)
-	}
-	if int(st.Uid) != os.Getuid() {
-		return fmt.Errorf("unixsock: %s is owned by uid %d, not %d", dir, st.Uid, os.Getuid())
-	}
-	if fi.Mode().Perm()&0o077 != 0 {
-		return fmt.Errorf("unixsock: %s has mode %o; want 0700", dir, fi.Mode().Perm())
-	}
-	return nil
+	return ownedDir(dir, 0o077, "want 0700")
 }
 
 // checkSharedDir fails unless dir is a real directory (not a symlink) owned
 // by the current user that neither its group nor others can write.
 func checkSharedDir(dir string) error {
+	return ownedDir(dir, 0o022, "its group or others can write it")
+}
+
+// ownedDir fails unless dir is a real directory (not a symlink) owned by
+// the current user with none of the mode bits in mask; complaint says what
+// is wrong with a mode that has one.
+func ownedDir(dir string, mask fs.FileMode, complaint string) error {
 	fi, err := os.Lstat(dir)
 	if err != nil {
 		return fmt.Errorf("unixsock: %w", err)
@@ -205,8 +195,8 @@ func checkSharedDir(dir string) error {
 	if int(st.Uid) != os.Getuid() {
 		return fmt.Errorf("unixsock: %s is owned by uid %d, not %d", dir, st.Uid, os.Getuid())
 	}
-	if fi.Mode().Perm()&0o022 != 0 {
-		return fmt.Errorf("unixsock: %s has mode %o; its group or others can write it", dir, fi.Mode().Perm())
+	if fi.Mode().Perm()&mask != 0 {
+		return fmt.Errorf("unixsock: %s has mode %o; %s", dir, fi.Mode().Perm(), complaint)
 	}
 	return nil
 }
@@ -246,16 +236,7 @@ func PeerUID(c *net.UnixConn) (int, error) {
 
 // RequireSameUser closes nothing; it returns an error unless the peer runs
 // as the current user.
-func RequireSameUser(c *net.UnixConn) error {
-	uid, err := PeerUID(c)
-	if err != nil {
-		return err
-	}
-	if uid != os.Getuid() {
-		return fmt.Errorf("unixsock: peer uid %d is not %d", uid, os.Getuid())
-	}
-	return nil
-}
+func RequireSameUser(c *net.UnixConn) error { return RequireUID(c, os.Getuid()) }
 
 // RequireUID closes nothing; it returns an error unless the peer runs as
 // uid. A peer whose uid can't be read is an error.
@@ -268,4 +249,54 @@ func RequireUID(c *net.UnixConn, uid int) error {
 		return fmt.Errorf("unixsock: peer uid %d is not %d", got, uid)
 	}
 	return nil
+}
+
+// CheckPeer runs the gate an accepted connection passes before a byte is
+// read: the first of checks that is set, else RequireSameUser, which
+// refuses a peer whose UID cannot be read. A server passes its test hook,
+// then its own check.
+func CheckPeer(c *net.UnixConn, checks ...func(*net.UnixConn) error) error {
+	for _, check := range checks {
+		if check != nil {
+			return check(c)
+		}
+	}
+	return RequireSameUser(c)
+}
+
+// acceptRetryMin and acceptRetryMax bound the back-off between retries of
+// a failed accept (fd exhaustion, an aborted connection, ...), as in
+// net/http.
+const (
+	acceptRetryMin = 5 * time.Millisecond
+	acceptRetryMax = time.Second
+)
+
+// AcceptLoop accepts connections on l and calls handle with each until l
+// is closed; that is the only way it returns, and it then returns nil.
+// handle must not block: it starts the connection's goroutine. Any other
+// accept error (EMFILE, ECONNABORTED, ...) is reported to onRetry with the
+// delay before the next try, and retried with back-off: the socket stays
+// bound while nobody accepts, so giving up would leave every later client
+// hanging on it instead of being answered.
+func AcceptLoop(l *net.UnixListener, onRetry func(err error, delay time.Duration), handle func(*net.UnixConn)) error {
+	var delay time.Duration
+	for {
+		c, err := l.AcceptUnix()
+		if err != nil {
+			if errors.Is(err, net.ErrClosed) {
+				return nil
+			}
+			if delay == 0 {
+				delay = acceptRetryMin
+			} else {
+				delay = min(delay*2, acceptRetryMax)
+			}
+			onRetry(err, delay)
+			time.Sleep(delay)
+			continue
+		}
+		delay = 0
+		handle(c)
+	}
 }

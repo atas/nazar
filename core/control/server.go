@@ -45,15 +45,6 @@ type Handler interface {
 	Serve(ctx context.Context, req Request, peer *caller.Chain, out Emitter)
 }
 
-const (
-	// acceptRetryMin and acceptRetryMax bound the back-off between retries
-	// of a failed accept (fd exhaustion, an aborted connection, ...), as in
-	// net/http. The listener stays bound, so giving up would leave every
-	// later `nazar` command hanging instead of being answered.
-	acceptRetryMin = 5 * time.Millisecond
-	acceptRetryMax = time.Second
-)
-
 // Server accepts control connections.
 type Server struct {
 	Handler Handler
@@ -142,14 +133,10 @@ func (s *Server) logf(format string, args ...any) {
 	}
 }
 
+// checkPeer runs the UID gate: peerCheck or CheckPeer when set, else
+// unixsock.RequireSameUser, which refuses a peer whose UID cannot be read.
 func (s *Server) checkPeer(c *net.UnixConn) error {
-	if s.peerCheck != nil {
-		return s.peerCheck(c)
-	}
-	if s.CheckPeer != nil {
-		return s.CheckPeer(c)
-	}
-	return unixsock.RequireSameUser(c)
+	return unixsock.CheckPeer(c, s.peerCheck, s.CheckPeer)
 }
 
 // Serve accepts connections until l is closed; that is the only way it
@@ -162,25 +149,9 @@ func (s *Server) checkPeer(c *net.UnixConn) error {
 // would hang on it. Peers running as another user are dropped before
 // anything is read. Serve must not run twice at once on one Server.
 func (s *Server) Serve(l *net.UnixListener) error {
-	var delay time.Duration
-	for {
-		c, err := l.AcceptUnix()
-		if err != nil {
-			if errors.Is(err, net.ErrClosed) {
-				s.closeConns()
-				s.wg.Wait()
-				return nil
-			}
-			if delay == 0 {
-				delay = acceptRetryMin
-			} else {
-				delay = min(delay*2, acceptRetryMax)
-			}
-			s.logf("control: accept: %v; retrying in %v", err, delay)
-			time.Sleep(delay)
-			continue
-		}
-		delay = 0
+	err := unixsock.AcceptLoop(l, func(err error, delay time.Duration) {
+		s.logf("control: accept: %v; retrying in %v", err, delay)
+	}, func(c *net.UnixConn) {
 		s.track(c)
 		go func() {
 			defer s.untrack(c)
@@ -202,7 +173,10 @@ func (s *Server) Serve(l *net.UnixListener) error {
 				return peer
 			})
 		}()
-	}
+	})
+	s.closeConns()
+	s.wg.Wait()
+	return err
 }
 
 // ServeConn reads one request from c and serves it with the given peer. It

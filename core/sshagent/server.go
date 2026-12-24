@@ -31,15 +31,6 @@ import (
 // MaxBinds bounds session-bind requests per connection (as OpenSSH does).
 const MaxBinds = 16
 
-const (
-	// acceptRetryMin and acceptRetryMax bound the back-off between retries
-	// of a failed accept (fd exhaustion, an aborted connection, ...), as in
-	// net/http and core/control. The listener stays bound, so giving up
-	// would leave every later ssh and git hanging instead of being answered.
-	acceptRetryMin = 5 * time.Millisecond
-	acceptRetryMax = time.Second
-)
-
 // Server is the agent. All fields are required except Logf and CheckPeer.
 type Server struct {
 	Keys       *keys.Registry
@@ -76,44 +67,22 @@ func errText(err error) string {
 // checkPeer runs the UID gate: peerCheck or CheckPeer when set, else
 // unixsock.RequireSameUser, which refuses a peer whose UID cannot be read.
 func (s *Server) checkPeer(c *net.UnixConn) error {
-	if s.peerCheck != nil {
-		return s.peerCheck(c)
-	}
-	if s.CheckPeer != nil {
-		return s.CheckPeer(c)
-	}
-	return unixsock.RequireSameUser(c)
+	return unixsock.CheckPeer(c, s.peerCheck, s.CheckPeer)
 }
 
 // Serve accepts connections until l is closed, each on its own goroutine;
 // that is the only way it returns, and it then returns nil. Any other
 // accept error (EMFILE, ECONNABORTED, ...) is logged and retried with
-// back-off, as core/control does: the socket stays bound while Serve is
-// not accepting, so giving up would leave every later ssh and git hanging
-// on REQUEST_IDENTITIES instead of failing, and the daemon (which runs
-// Serve on a goroutine and discards its result) would never notice. The
-// trigger is reachable from a forwarded peer, which can open as many agent
-// channels, hence local connections, as it likes.
+// back-off (unixsock.AcceptLoop), as core/control does: the socket stays
+// bound while Serve is not accepting, so giving up would leave every later
+// ssh and git hanging on REQUEST_IDENTITIES instead of failing, and the
+// daemon (which runs Serve on a goroutine and discards its result) would
+// never notice. The trigger is reachable from a forwarded peer, which can
+// open as many agent channels, hence local connections, as it likes.
 func (s *Server) Serve(l *net.UnixListener) error {
-	var delay time.Duration
-	for {
-		c, err := l.AcceptUnix()
-		if err != nil {
-			if errors.Is(err, net.ErrClosed) {
-				return nil
-			}
-			if delay == 0 {
-				delay = acceptRetryMin
-			} else {
-				delay = min(delay*2, acceptRetryMax)
-			}
-			s.logf("agent: accept: %s; retrying in %v", errText(err), delay)
-			time.Sleep(delay)
-			continue
-		}
-		delay = 0
-		go s.handle(c)
-	}
+	return unixsock.AcceptLoop(l, func(err error, delay time.Duration) {
+		s.logf("agent: accept: %s; retrying in %v", errText(err), delay)
+	}, func(c *net.UnixConn) { go s.handle(c) })
 }
 
 // handle serves one accepted connection: peers of another UID are dropped
