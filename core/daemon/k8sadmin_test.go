@@ -23,6 +23,7 @@ import (
 	"github.com/atas/nazar/core/platform/fake"
 	"github.com/atas/nazar/core/secrets/envpolicy"
 	"github.com/atas/nazar/internal/testkit"
+	"github.com/atas/nazar/internal/testutil"
 )
 
 // The k8s design: nazar k8s ca create (the CA and
@@ -106,7 +107,7 @@ func startAdmin(t *testing.T) *adminEnv {
 		adminOptions(f, o, "/Users/dev")
 		o.Vault = lv
 	})
-	clusterPEM := testkit.CAPEM(t, "hydra cluster CA")
+	clusterPEM := testutil.CertPEM(t, "hydra cluster CA", nil, true)
 	pin, err := cluster.PinOf(cluster.Info{Server: "https://hydra.example:16443", CAData: clusterPEM})
 	if err != nil {
 		t.Fatal(err)

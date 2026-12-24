@@ -13,6 +13,7 @@ import (
 	"github.com/atas/nazar/core/platform/fake"
 	"github.com/atas/nazar/core/policy"
 	"github.com/atas/nazar/internal/testkit"
+	"github.com/atas/nazar/internal/testutil"
 )
 
 // K8s design 2, 2.4: a request for a context's credential runs the
@@ -40,7 +41,7 @@ type k8sBroker struct {
 
 func newK8sBroker(t *testing.T) *k8sBroker {
 	t.Helper()
-	ca := testkit.CAPEM(t, "ca")
+	ca := testutil.CertPEM(t, "ca", nil, true)
 	info := cluster.Info{Server: "https://hydra.example:16443", CAData: ca}
 	pin, err := cluster.PinOf(info)
 	if err != nil {
@@ -154,7 +155,7 @@ func TestK8sBlocksWarnAndAudit(t *testing.T) {
 	// Check 2: a look-alike server.
 	tab = e.f.ITermTab(platform.ProcessRef{}, kubectl("get", "pods"), cred())
 	req := e.k8sReq("hydra", tab.Peer())
-	req.Cluster = &cluster.Info{Server: "https://10.0.0.9:16443", CAData: testkit.CAPEM(t, "ca")}
+	req.Cluster = &cluster.Info{Server: "https://10.0.0.9:16443", CAData: testutil.CertPEM(t, "ca", nil, true)}
 	r = e.b.Handle(req)
 	if r.Decision != audit.Blocked || !strings.HasPrefix(r.Reason, policy.ReasonCluster) || e.calls.Load() != 0 || len(e.f.Shown()) != 0 {
 		t.Fatalf("check 2: %+v", r)

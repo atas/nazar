@@ -25,6 +25,7 @@ import (
 	"github.com/atas/nazar/core/layout"
 	"github.com/atas/nazar/core/platform"
 	"github.com/atas/nazar/core/platform/fake"
+	"github.com/atas/nazar/internal/testutil"
 )
 
 // The Nazar window (macos/Sources/NazarUI, spec 6.1) runs this CLI and
@@ -174,7 +175,7 @@ func (w *uiWorld) addK8s(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	b64 := base64.StdEncoding.EncodeToString(testPEM(t, "cluster CA", nil, true))
+	b64 := base64.StdEncoding.EncodeToString(testutil.CertPEM(t, "cluster CA", nil, true))
 	kube := filepath.Join(w.h.home, ".kube", "config")
 	_ = os.MkdirAll(filepath.Dir(kube), 0o700)
 	if err := os.WriteFile(kube, []byte("apiVersion: v1\nkind: Config\nclusters:\n"+

@@ -1,19 +1,10 @@
 // Package testkit holds the helpers the daemon, broker, agent and policy
-// tests share: parsed configs, parsed audit lines, a throwaway CA and an
-// evaluator with iTerm2 pinned. Tests only. It imports neither core/daemon
+// tests share: parsed configs, parsed audit lines and an evaluator with iTerm2 pinned. Tests only. It imports neither core/daemon
 // nor core/broker, so their in-package tests can use it.
 package testkit
 
 import (
-	"crypto/ecdsa"
-	"crypto/elliptic"
-	"crypto/rand"
-	"crypto/x509"
-	"crypto/x509/pkix"
-	"encoding/pem"
-	"math/big"
 	"testing"
-	"time"
 
 	"github.com/atas/nazar/core/audit"
 	"github.com/atas/nazar/core/config"
@@ -59,23 +50,6 @@ func LastAudit(t testing.TB, sink *audit.MemorySink) map[string]string {
 		t.Fatal(err)
 	}
 	return f
-}
-
-// CAPEM is a fresh self-signed CA certificate with the common name cn, as
-// PEM.
-func CAPEM(t testing.TB, cn string) []byte {
-	t.Helper()
-	k, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	if err != nil {
-		t.Fatal(err)
-	}
-	tmpl := &x509.Certificate{SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: cn},
-		NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(time.Hour), IsCA: true, BasicConstraintsValid: true}
-	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &k.PublicKey, k)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})
 }
 
 // PinnedEvaluator is an evaluator over a fresh trust store, which it also

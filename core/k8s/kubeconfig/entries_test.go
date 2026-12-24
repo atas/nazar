@@ -11,6 +11,8 @@ import (
 	"time"
 
 	yaml "go.yaml.in/yaml/v3"
+
+	"github.com/atas/nazar/internal/testutil"
 )
 
 // The k8s design: `nazar k8s ca create` reads the public facts
@@ -102,7 +104,7 @@ clusters:
 	// Two clusters with the server and different CAs: never one of them.
 	p := filepath.Join(t.TempDir(), "config")
 	_ = os.WriteFile(p, []byte(strings.Replace(c.body, "    server: https://ABC.gr7.eu-west-1.eks.amazonaws.com\n    certificate-authority-data: "+b64(c.clusterCA),
-		"    server: https://hydra.example:16443\n    certificate-authority-data: "+b64(pemCert(t, "evil CA", nil, true)), 1)), 0o600)
+		"    server: https://hydra.example:16443\n    certificate-authority-data: "+b64(testutil.CertPEM(t, "evil CA", nil, true)), 1)), 0o600)
 	if cl, err := load(t, p).ClusterByServer("https://hydra.example:16443"); cl != nil || !errors.Is(err, ErrAmbiguous) {
 		t.Fatalf("ambiguous: %+v %v", cl, err)
 	}

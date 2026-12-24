@@ -103,7 +103,7 @@ func startK8sWith(t *testing.T, mod func(f *fake.Fake, o *Options)) *k8sEnv {
 			mod(f, o)
 		}
 	})
-	ke := &k8sEnv{env: e, server: "https://hydra.example:16443", ca: testkit.CAPEM(t, "hydra cluster CA"), logs: logs}
+	ke := &k8sEnv{env: e, server: "https://hydra.example:16443", ca: testutil.CertPEM(t, "hydra cluster CA", nil, true), logs: logs}
 	pin, err := cluster.PinOf(cluster.Info{Server: ke.server, CAData: ke.ca})
 	if err != nil {
 		t.Fatal(err)
@@ -268,7 +268,7 @@ func TestK8sCredentialRefusesOtherClusters(t *testing.T) {
 		"spec": map[string]any{"cluster": map[string]any{"server": e.server, "certificate-authority-data": e.ca, "insecure-skip-tls-verify": true}}})
 	noCluster, _ := json.Marshal(map[string]any{"apiVersion": k8s.ExecAPIVersion, "kind": "ExecCredential", "spec": map[string]any{"interactive": false}})
 	for name, tc := range map[string][2]string{
-		"look-alike CA": {execInfo(t, e.server, testkit.CAPEM(t, "look-alike")), "cluster mismatch: ca:"},
+		"look-alike CA": {execInfo(t, e.server, testutil.CertPEM(t, "look-alike", nil, true)), "cluster mismatch: ca:"},
 		"another host":  {execInfo(t, "https://10.0.0.9:16443", e.ca), "cluster mismatch: server:"},
 		"another port":  {execInfo(t, "https://hydra.example:6443", e.ca), "cluster mismatch: server:"},
 		"a path":        {execInfo(t, e.server+"/proxy", e.ca), "cluster mismatch: server:"},
@@ -322,7 +322,7 @@ func TestK8sCredentialChecksAgainAtMint(t *testing.T) {
 			return "apiVersion: nazar/v1\nkind: Config\napps:\n  iterm: {app: com.googlecode.iterm2}\n"
 		},
 		"re-pointed": func(e *k8sEnv) string {
-			pin, _ := cluster.PinOf(cluster.Info{Server: "https://hydra.example:16443", CAData: testkit.CAPEM(t, "new")})
+			pin, _ := cluster.PinOf(cluster.Info{Server: "https://hydra.example:16443", CAData: testutil.CertPEM(t, "new", nil, true)})
 			return k8sConfig(e.server, pin.CASHA256)
 		},
 		// Security review: any change to the context while the

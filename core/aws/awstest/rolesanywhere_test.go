@@ -18,6 +18,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/atas/nazar/internal/testutil"
 )
 
 // The fake must not share code with nazar's signer (aws design 11.2): it
@@ -34,7 +36,7 @@ func TestFakeIsIndependent(t *testing.T) {
 	}
 }
 
-// A CA and a leaf made here with the standard library, and a request
+// A CA and a leaf made here without nazar's signer, and a request
 // signed by the steps of the AWS guide, written out in this test.
 
 type ca struct {
@@ -45,16 +47,10 @@ type ca struct {
 
 func newCA(t *testing.T, cn string) ca {
 	t.Helper()
-	k, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	tmpl := &x509.Certificate{SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: cn},
+	c, k := testutil.SelfSigned(t, &x509.Certificate{Subject: pkix.Name{CommonName: cn},
 		NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(24 * time.Hour),
-		IsCA: true, BasicConstraintsValid: true, MaxPathLenZero: true, KeyUsage: x509.KeyUsageCertSign}
-	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &k.PublicKey, k)
-	if err != nil {
-		t.Fatal(err)
-	}
-	c, _ := x509.ParseCertificate(der)
-	return ca{c, k, CertPEM(der)}
+		IsCA: true, BasicConstraintsValid: true, MaxPathLenZero: true, KeyUsage: x509.KeyUsageCertSign})
+	return ca{c, k, CertPEM(c.Raw)}
 }
 
 func (c ca) leaf(t *testing.T, notBefore, notAfter time.Time) (*x509.Certificate, *ecdsa.PrivateKey) {

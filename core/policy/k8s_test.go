@@ -9,6 +9,7 @@ import (
 	"github.com/atas/nazar/core/platform"
 	"github.com/atas/nazar/core/platform/fake"
 	"github.com/atas/nazar/internal/testkit"
+	"github.com/atas/nazar/internal/testutil"
 )
 
 // K8s design 2: a request for a context's credential is decided
@@ -88,7 +89,7 @@ k8s:
 
 func newK8sEnv(t *testing.T) *k8sEnv {
 	t.Helper()
-	ca := testkit.CAPEM(t, "hydra cluster CA")
+	ca := testutil.CertPEM(t, "hydra cluster CA", nil, true)
 	info := cluster.Info{Server: "https://hydra.example:16443", CAData: ca}
 	pin, err := cluster.PinOf(info)
 	if err != nil {
@@ -129,7 +130,7 @@ func TestEvaluateK8sCheckOrder(t *testing.T) {
 	// A parent that can't be identified AND the wrong cluster: check 1
 	// speaks first.
 	tab := en.f.ITermTab(platform.ProcessRef{}, kubectlProc(), credProc("hydra"))
-	other := cluster.Info{Server: "https://10.0.0.9:16443", CAData: testkit.CAPEM(t, "evil")}
+	other := cluster.Info{Server: "https://10.0.0.9:16443", CAData: testutil.CertPEM(t, "evil", nil, true)}
 	pidOnly := *en.r.Resolve(tab.Peer())
 	pidOnly.Procs = append(pidOnly.Procs[:0:0], pidOnly.Procs...)
 	pidOnly.Procs[1].Ref.Generation = 0
@@ -241,7 +242,7 @@ func TestEvaluateK8sCluster(t *testing.T) {
 	}
 	for name, got := range map[string]cluster.Info{
 		"server":   {Server: "https://10.0.0.9:16443", CAData: en.ca},
-		"ca":       {Server: en.info.Server, CAData: testkit.CAPEM(t, "look-alike")},
+		"ca":       {Server: en.info.Server, CAData: testutil.CertPEM(t, "look-alike", nil, true)},
 		"no ca":    {Server: en.info.Server},
 		"tls name": {Server: en.info.Server, CAData: en.ca, TLSServerName: "hydra"},
 		"proxy":    {Server: en.info.Server, CAData: en.ca, ProxyURL: "http://proxy:3128"},

@@ -2,16 +2,9 @@ package main
 
 import (
 	"context"
-	"crypto/ecdsa"
-	"crypto/elliptic"
-	"crypto/rand"
-	"crypto/x509"
-	"crypto/x509/pkix"
 	"encoding/base64"
 	"encoding/json"
-	"encoding/pem"
 	"io/fs"
-	"math/big"
 	"os"
 	"path/filepath"
 	"strings"
@@ -21,6 +14,7 @@ import (
 	"github.com/atas/nazar/core/control"
 	"github.com/atas/nazar/core/k8s/cluster"
 	"github.com/atas/nazar/core/k8s/kubeconfig"
+	"github.com/atas/nazar/internal/testutil"
 )
 
 // k8s design: nazar k8s ca create sets a
@@ -28,21 +22,6 @@ import (
 // context and the cluster (never a user entry), nazar-agent makes the CA,
 // the config entry and the kubectl pin on one login prompt, and only then
 // does the CLI add its three kubeconfig entries; ca show, list, forget.
-
-func testPEM(t *testing.T, cn string, orgs []string, isCA bool) []byte {
-	t.Helper()
-	k, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	if err != nil {
-		t.Fatal(err)
-	}
-	tmpl := &x509.Certificate{SerialNumber: big.NewInt(3), Subject: pkix.Name{CommonName: cn, Organization: orgs},
-		NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(time.Hour), IsCA: isCA, BasicConstraintsValid: true}
-	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &k.PublicKey, k)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})
-}
 
 // The admin credential of the kubeconfig: nothing nazar prints, sends or
 // writes may carry any of it.
@@ -66,8 +45,8 @@ func kubeHarness(t *testing.T) *kubeWorld {
 	t.Helper()
 	h := newHarness(t)
 	dir := t.TempDir()
-	w := &kubeWorld{harness: h, kc: filepath.Join(dir, "config"), clusterCA: testPEM(t, "microk8s CA", nil, true),
-		adminCert: testPEM(t, "admin", []string{"system:masters"}, false)}
+	w := &kubeWorld{harness: h, kc: filepath.Join(dir, "config"), clusterCA: testutil.CertPEM(t, "microk8s CA", nil, true),
+		adminCert: testutil.CertPEM(t, "admin", []string{"system:masters"}, false)}
 	w.body = `apiVersion: v1
 kind: Config
 clusters:
@@ -116,7 +95,7 @@ func setUpReply(t *testing.T, name string) control.K8sContext {
 	return control.K8sContext{TypeMeta: control.Meta(control.KindK8sContext), Name: name, Configured: true, State: control.CAStateOK,
 		Identity: &control.K8sIdentity{User: "dev-nazar", Groups: []string{}},
 		CA: &control.K8sCA{TypeMeta: control.Meta(control.KindK8sCA), Name: name, Fingerprint: strings.Repeat("ab", 32), WhileLocked: true,
-			CertFile: "/Users/u/.nazar/keys/k8s-ca-" + name + ".crt", CertPEM: string(testPEM(t, "nazar k8s CA "+name, nil, true))}}
+			CertFile: "/Users/u/.nazar/keys/k8s-ca-" + name + ".crt", CertPEM: string(testutil.CertPEM(t, "nazar k8s CA "+name, nil, true))}}
 }
 
 // noCredential fails if s carries the kubeconfig's credential in any form.
@@ -337,7 +316,7 @@ func TestK8sCACreateRefusals(t *testing.T) {
 	t.Run("two clusters, two CAs", func(t *testing.T) {
 		w := kubeHarness(t)
 		w.body = strings.Replace(w.body, "users:\n", "- name: evil\n  cluster:\n    server: https://hydra.example:16443\n    certificate-authority-data: "+
-			base64.StdEncoding.EncodeToString(testPEM(t, "evil CA", nil, true))+"\nusers:\n", 1)
+			base64.StdEncoding.EncodeToString(testutil.CertPEM(t, "evil CA", nil, true))+"\nusers:\n", 1)
 		_ = os.WriteFile(w.kc, []byte(w.body), 0o600)
 		refused(t, w, control.ExitError, "several clusters with that server differ", create...)
 	})
@@ -460,7 +439,7 @@ func TestK8sCACreateAtATerminalWithACAFile(t *testing.T) {
 		_ = out.Emit(setUpReply(t, req.Args["name"]))
 	})
 	w.a.stdinTerminal = func() bool { return true }
-	other := testPEM(t, "node CA", nil, true)
+	other := testutil.CertPEM(t, "node CA", nil, true)
 	caFile := filepath.Join(t.TempDir(), "ca.crt")
 	// Text around the PEM block (a security review nit) never reaches the
 	// kubeconfig: the certificate is written re-encoded, alone.
@@ -635,7 +614,7 @@ func TestK8sCACreateMakesAKubeconfig(t *testing.T) {
 		_ = out.Emit(setUpReply(t, req.Args["name"]))
 	})
 	h.a.stdinTerminal = func() bool { return true }
-	ca := testPEM(t, "node CA", nil, true)
+	ca := testutil.CertPEM(t, "node CA", nil, true)
 	caFile := filepath.Join(t.TempDir(), "ca.crt")
 	_ = os.WriteFile(caFile, ca, 0o600)
 	h.a.stdin = strings.NewReader("lab\nhttps://10.0.0.5:16443\n" + caFile + "\n")
@@ -656,7 +635,7 @@ func TestK8sCACreateMakesAKubeconfig(t *testing.T) {
 
 func TestK8sCACommands(t *testing.T) {
 	h := newHarness(t)
-	caPEM := string(testPEM(t, "nazar k8s CA hydra", nil, true))
+	caPEM := string(testutil.CertPEM(t, "nazar k8s CA hydra", nil, true))
 	h.serve(t, func(_ context.Context, req control.Request, out control.Emitter) {
 		ca := control.K8sCA{TypeMeta: control.Meta(control.KindK8sCA), Name: req.Args["name"], Fingerprint: strings.Repeat("ab", 32),
 			CertFile: "/Users/u/.nazar/keys/k8s-ca-hydra.crt", Created: time.Unix(0, 0).UTC(), NotAfter: time.Unix(0, 0).UTC(), CertPEM: caPEM}
