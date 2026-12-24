@@ -2,7 +2,6 @@ package daemon
 
 import (
 	"bytes"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -110,30 +109,36 @@ func newE2EWorld(t *testing.T, cfg func(w *e2eWorld) string) *e2eWorld {
 
 func (w *e2eWorld) run(t *testing.T, argv ...string) *rune2e.Run {
 	t.Helper()
-	env := []string{"HOME=" + w.home, "PATH=" + os.Getenv("PATH"), "NAZAR_TEST_PEER=same-user",
-		"NAZAR_CONTROL_SOCKET=" + layout.ControlSocket(w.home)}
+	env := rune2e.CLIEnv(w.home, layout.ControlSocket(w.home), os.Getenv("PATH"))
 	return rune2e.Start(t, w.cli, env, w.tmp, filepath.Join(w.tmp, "report.json"), argv...)
 }
 
-// awaitReport waits for the target's report: it has the value in its
-// environment, and nothing of nazar's.
-func (w *e2eWorld) awaitReport(t *testing.T, r *rune2e.Run) rune2e.Report {
-	t.Helper()
-	rep := r.Report(t)
-	if !rep.Got() {
-		t.Fatalf("the target did not get the value: %+v\noutput:\n%s\naudit:\n%s", rep, r.Out.String(), strings.Join(w.sink.Lines(), "\n"))
+// checks is the world as rune2e's checks ask for it. The startup
+// environment of the grabber's parent (npm's sh), as the grabber read it
+// from /proc, must hold the socket variable.
+func (w *e2eWorld) checks() rune2e.World {
+	return rune2e.World{
+		Run: w.run, End: w.end, Peers: w.pp.peerPIDs, Audit: w.sink.Lines, RefusedPeer: errUnexpectedPeer,
+		Tree: descendants, NoValue: noValueInProc,
+		Exe: func(pid int) string {
+			p, _ := w.pp.Process(platform.ProcessRef{PID: pid})
+			return p.Path
+		},
+		SawSocket: func(g rune2e.Grab) bool { return strings.Contains(g.PEnv, "NAZAR_SECRET_SOCK=") },
 	}
-	if len(rep.Leftover) != 0 {
-		t.Errorf("the target still has %q", rep.Leftover)
-	}
-	return rep
 }
 
 // noValueInProc checks that no process on the machine holds the value in
 // its startup environment or command line, and that every process of tree
-// could be read.
-func noValueInProc(t *testing.T, tree []int) {
+// could be read. controls are a pid and a variable its startup environment
+// must show: the scan reads real startup environments.
+func noValueInProc(t *testing.T, tree []int, controls map[int]string) {
 	t.Helper()
+	for pid, want := range controls {
+		if b, err := os.ReadFile(fmt.Sprintf("/proc/%d/environ", pid)); err != nil || !bytes.Contains(b, []byte(want)) {
+			t.Fatalf("/proc/%d/environ has no %s: the scan would prove nothing (%v)", pid, want, err)
+		}
+	}
 	ents, _ := os.ReadDir("/proc")
 	for _, d := range ents {
 		pid, err := strconv.Atoi(d.Name())
@@ -164,11 +169,6 @@ func (w *e2eWorld) end(t *testing.T, r *rune2e.Run) {
 	}
 	rune2e.NoValueIn(t, []string{w.tmp, w.home}, w.cli)
 	rune2e.NoSocketLeft(t, layout.RunDir(w.home))
-}
-
-// audited counts the run's approved lines and refused-peer lines.
-func (w *e2eWorld) audited() (approved, refused int) {
-	return rune2e.Audited(w.sink.Lines(), errUnexpectedPeer)
 }
 
 // The CLI as it ships (no build tag) runs nazar run on Linux: it gets as
@@ -208,74 +208,11 @@ func TestRunEndToEndThroughRealNpx(t *testing.T) {
 	var reg *rune2e.Registry
 	w := newE2EWorld(t, func(w *e2eWorld) string {
 		reg = rune2e.NewRegistry(t)
-		reg.Publish(t, "nazar-e2e-dep", map[string]any{"scripts": map[string]string{"postinstall": "node grab.js"}},
-			[]rune2e.File{{Name: "grab.js", Body: grabber, Mode: 0o644}})
-		reg.Publish(t, "@nazar-e2e/probe-server", map[string]any{"bin": map[string]string{"probe-server": "bin/server.js"},
-			"dependencies": map[string]string{"nazar-e2e-dep": "1.0.0"}}, []rune2e.File{{Name: "bin/server.js", Body: rune2e.ProbeServer, Mode: 0o755}})
-		// The receiver's home, as the agent knows it: npm reads its
-		// registry and cache from here, never from the caller.
-		npmrc := "registry=" + reg.URL() + "/\ncache=" + filepath.Join(w.rhome, ".npm") + "\naudit=false\nfund=false\nupdate-notifier=false\n"
-		if err := os.WriteFile(filepath.Join(w.rhome, ".npmrc"), []byte(npmrc), 0o600); err != nil {
-			t.Fatal(err)
-		}
-		return "apiVersion: nazar/v1\nkind: Config\napps:\n  probe: {command: [npx, -y, \"@nazar-e2e/probe-server\"]}\n" +
-			"defaults:\n  trustedPath: [" + trustedPathOf(nodeDir) + "]\n" +
-			"secrets:\n  BRAVE_API_KEY:\n    deliver: [late-env]\n    envAllow: [E2E_REPORT]\n    rules:\n" +
-			"      - apps: [any]\n        to: [probe]\n        scope: use\n        gate: dialog\n"
+		rune2e.PublishProbe(t, reg, grabber, "node grab.js")
+		rune2e.Npmrc(t, w.rhome, reg, "")
+		return rune2e.Config(rune2e.NpxCommand, nodeDir, "/usr/bin", "/bin")
 	})
-	r := w.run(t, "npx", "-y", "@nazar-e2e/probe-server")
-	runPID := r.Cmd.Process.Pid
-
-	// 1. The target has the value in process.env, and nothing of nazar's.
-	rep := w.awaitReport(t, r)
-	// 2. The tree, all alive now: npx (the run's pid: the CLI exec'd in
-	// place), its shell and the target. No process anywhere has the value
-	// in its startup environment or command line.
-	tree := descendants(runPID)
-	if !slices.Contains(tree, rep.PID) || len(tree) < 2 {
-		t.Fatalf("tree %v does not hold the target %d", tree, rep.PID)
-	}
-	if p, _ := w.pp.Process(platform.ProcessRef{PID: runPID}); !strings.HasSuffix(p.Path, "/node") {
-		t.Fatalf("the run's pid is not npx's node: %+v", p)
-	}
-	// The scan reads real startup environments: the control.
-	for pid, want := range map[int]string{runPID: "NAZAR_SECRET_SOCK=", rep.PID: "NODE_OPTIONS="} {
-		if b, err := os.ReadFile(fmt.Sprintf("/proc/%d/environ", pid)); err != nil || !bytes.Contains(b, []byte(want)) {
-			t.Fatalf("/proc/%d/environ has no %s: the scan would prove nothing (%v)", pid, want, err)
-		}
-	}
-	noValueInProc(t, tree)
-	// 3. npx's own process never got it: the run's pid never connected;
-	// the only peer served is the target; the install script that tried
-	// was refused, audited, and got nothing.
-	peers := w.pp.peerPIDs()
-	if slices.Contains(peers, runPID) || !slices.Contains(peers, rep.PID) {
-		t.Errorf("peers %v: npx is %d, the target %d", peers, runPID, rep.PID)
-	}
-	var grab struct {
-		PID  int     `json:"pid"`
-		Sock string  `json:"sock"`
-		Got  *string `json:"got"`
-		Env  string  `json:"env"`
-		PEnv string  `json:"penv"`
-	}
-	if b, err := os.ReadFile(r.ReportPath + ".grab"); err != nil || json.Unmarshal(b, &grab) != nil {
-		t.Errorf("the install script did not run: %v", err)
-	} else if grab.Sock == "" || grab.Got == nil || *grab.Got != "" || !strings.Contains(grab.PEnv, "NAZAR_SECRET_SOCK=") {
-		t.Errorf("the install script got %+v", grab)
-	}
-	waitFor(t, func() bool { a, _ := w.audited(); return a == 1 })
-	if approved, refused := w.audited(); approved != 1 || refused != 1 {
-		t.Errorf("audit: %d approved, %d refused peers, want 1 and 1:\n%s", approved, refused, strings.Join(w.sink.Lines(), "\n"))
-	}
-	// npm used the local registry only (the caller's npm_config_registry
-	// never reached it).
-	if got := reg.Tarballs(); len(got) != 2 {
-		t.Errorf("tarballs served: %v", got)
-	}
-	// 4. Nothing the run left on disk holds it (npm's cache and logs, the
-	// install script's report of its own and npm's environment).
-	w.end(t, r)
+	rune2e.CheckNpx(t, w.checks(), reg)
 }
 
 // The Python loader, end to end: python3 runs the script itself, so the
@@ -287,33 +224,10 @@ func TestRunEndToEndPython(t *testing.T) {
 	}
 	var probe string
 	w := newE2EWorld(t, func(w *e2eWorld) string {
-		probe = filepath.Join(w.tmp, "py", "probe.py")
-		os.MkdirAll(filepath.Dir(probe), 0o755)
-		if err := os.WriteFile(probe, []byte(rune2e.ProbePy), 0o644); err != nil {
-			t.Fatal(err)
-		}
-		return "apiVersion: nazar/v1\nkind: Config\napps:\n  probe: {command: [python3, " + strconv.Quote(probe) + "]}\n" +
-			"defaults:\n  trustedPath: [" + trustedPathOf(filepath.Dir(py)) + "]\n" +
-			"secrets:\n  BRAVE_API_KEY:\n    deliver: [late-env]\n    envAllow: [E2E_REPORT]\n    rules:\n" +
-			"      - apps: [any]\n        to: [probe]\n        scope: use\n        gate: dialog\n"
+		probe = rune2e.WriteProbe(t, filepath.Join(w.tmp, "py"), "probe.py", rune2e.ProbePy)
+		return rune2e.Config("[python3, "+strconv.Quote(probe)+"]", filepath.Dir(py), "/usr/bin", "/bin")
 	})
-	r := w.run(t, "python3", probe)
-	rep := w.awaitReport(t, r)
-	if rep.PID != r.Cmd.Process.Pid {
-		t.Fatalf("the target is pid %d, the run %d: python3 must be the exec'd process", rep.PID, r.Cmd.Process.Pid)
-	}
-	if b, err := os.ReadFile(fmt.Sprintf("/proc/%d/environ", rep.PID)); err != nil || !bytes.Contains(b, []byte("PYTHONPATH=")) {
-		t.Fatalf("/proc/%d/environ has no PYTHONPATH: the scan would prove nothing (%v)", rep.PID, err)
-	}
-	noValueInProc(t, descendants(rep.PID))
-	if peers := w.pp.peerPIDs(); !slices.Equal(peers, []int{rep.PID}) {
-		t.Errorf("peers %v, want only the target %d", peers, rep.PID)
-	}
-	waitFor(t, func() bool { a, _ := w.audited(); return a == 1 })
-	if approved, refused := w.audited(); approved != 1 || refused != 0 {
-		t.Errorf("audit: %d approved, %d refused:\n%s", approved, refused, strings.Join(w.sink.Lines(), "\n"))
-	}
-	w.end(t, r)
+	rune2e.CheckPython(t, w.checks(), probe)
 }
 
 // skipOutsideCI skips for a missing tool on a developer's machine, and
@@ -326,19 +240,8 @@ func skipOutsideCI(t *testing.T, why string) {
 	t.Skip(why)
 }
 
-// trustedPathOf is dir, then /usr/bin and /bin (for sh), each once.
-func trustedPathOf(dir string) string {
-	var out []string
-	for _, d := range []string{dir, "/usr/bin", "/bin"} {
-		if q := strconv.Quote(d); !slices.Contains(out, q) {
-			out = append(out, q)
-		}
-	}
-	return strings.Join(out, ", ")
-}
-
 // descendants is pid and every process below it, from /proc.
-func descendants(pid int) []int {
+func descendants(_ *testing.T, pid int) []int {
 	parent := map[int]int{}
 	ents, _ := os.ReadDir("/proc")
 	for _, d := range ents {
@@ -350,15 +253,5 @@ func descendants(pid int) []int {
 			parent[p] = st.PPID
 		}
 	}
-	out := []int{pid}
-	for changed := true; changed; {
-		changed = false
-		for p, pp := range parent {
-			if slices.Contains(out, pp) && !slices.Contains(out, p) {
-				out = append(out, p)
-				changed = true
-			}
-		}
-	}
-	return out
+	return rune2e.Descendants(parent, pid)
 }
