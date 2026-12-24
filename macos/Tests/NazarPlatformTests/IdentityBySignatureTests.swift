@@ -23,19 +23,6 @@ func moved(_ id: AppIdentity, to path: String) -> AppIdentity {
     AppIdentity(path: Data((path + "\0").utf8), requirement: id.requirement)
 }
 
-/// Copies /usr/bin/true to `dir/name/tool` and signs it ad hoc with
-/// `identifier` (never a real identity): two copies signed alike are one
-/// signature (ad-hoc signing is deterministic), at two paths.
-func adHocTool(_ dir: URL, _ name: String, identifier: String) throws -> URL {
-    let folder = dir.appendingPathComponent(name)
-    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-    let tool = folder.appendingPathComponent("tool")
-    try? FileManager.default.removeItem(at: tool)
-    try FileManager.default.copyItem(at: URL(fileURLWithPath: "/usr/bin/true"), to: tool)
-    try adHocSign(tool.path, identifier: identifier)
-    return tool
-}
-
 /// The identity the vault records for the program at `url`.
 func identity(of url: URL) throws -> AppIdentity {
     var app: SecTrustedApplication?
@@ -115,8 +102,8 @@ func identity(of url: URL) throws -> AppIdentity {
         try requireKeychainDialogsOff()
         let dir = try tempDir("nz-ident")
         defer { try? FileManager.default.removeItem(at: dir) }
-        let a = try adHocTool(dir, "0.1.0", identifier: "dev.nazar.test.tool")
-        let b = try adHocTool(dir, "0.2.0", identifier: "dev.nazar.test.tool")
+        let a = try adHocTool(dir, "0.1.0/tool", identifier: "dev.nazar.test.tool")
+        let b = try adHocTool(dir, "0.2.0/tool", identifier: "dev.nazar.test.tool")
         let ida = try identity(of: a), idb = try identity(of: b)
         #expect(ida.path != idb.path, "the two copies are recorded under their own paths")
         #expect(ida == idb, "one signature at two paths is one program")

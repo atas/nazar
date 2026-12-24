@@ -8,6 +8,37 @@ import Testing
 // Helpers more than one suite of NazarPlatformTests uses; loadFactor,
 // tempDir, waitUntil, tool and adHocSign are NazarTestSupport's.
 
+/// Copies the system tool at `system` (/usr/bin/true unless given) to
+/// `dir/name` and signs the copy ad hoc with `identifier` (never a real
+/// identity): two copies signed alike are one signature (ad-hoc signing is
+/// deterministic), at two paths. A copy of an Apple platform binary that
+/// keeps Apple's signature is killed by the system when run.
+func adHocTool(_ dir: URL, _ name: String, of system: String = "/usr/bin/true", identifier: String) throws -> URL {
+    let tool = dir.appendingPathComponent(name)
+    try FileManager.default.createDirectory(at: tool.deletingLastPathComponent(), withIntermediateDirectories: true)
+    try? FileManager.default.removeItem(at: tool)
+    try FileManager.default.copyItem(at: URL(fileURLWithPath: system), to: tool)
+    try adHocSign(tool.path, identifier: identifier)
+    return tool
+}
+
+/// Starts a program (/bin/sleep 60 unless given) and kills it at the end
+/// of the test.
+final class Sleeper {
+    let process = Process()
+    init(_ executable: URL = URL(fileURLWithPath: "/bin/sleep"), arguments: [String] = ["60"]) throws {
+        process.executableURL = executable
+        process.arguments = arguments
+        try process.run()
+    }
+    var pid: Int32 { process.processIdentifier }
+    func kill() {
+        if process.isRunning { process.terminate() }
+        process.waitUntilExit()
+    }
+    deinit { kill() }
+}
+
 /// A /bin/sleep started with posix_spawn, so Foundation never reaps it:
 /// after SIGKILL it stays a zombie (exited, still in the process table)
 /// until reap(). Always reaped at the end of the test.
