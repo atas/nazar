@@ -17,12 +17,11 @@ import (
 // 8): prepared before nazar-agent's prompt, so an unwritable kubeconfig
 // fails before anything is approved; committed only after it.
 type Pending struct {
-	named     string // the path the user named (KUBECONFIG, ~/.kube/config)
-	target    string // that path, symlinks resolved
-	tmp       string
-	mode      os.FileMode
-	tightened bool
-	create    bool // a new file: linked into place, never over one
+	named  string // the path the user named (KUBECONFIG, ~/.kube/config)
+	target string // that path, symlinks resolved
+	tmp    string
+	mode   os.FileMode
+	create bool // a new file: linked into place, never over one
 }
 
 // PrepareChange prepares ch: Prepare for a file that exists, prepareNew for
@@ -58,10 +57,6 @@ func prepareNew(target string, data []byte) (*Pending, error) {
 // a crashed run left: a younger one may belong to a run still waiting on
 // its prompt.
 const staleAfter = time.Minute
-
-// Tightened reports whether Commit made the kubeconfig 0600 because it was
-// open to the group or others.
-func (p *Pending) Tightened() bool { return p.tightened }
 
 // TempPath is the temp file's path.
 func (p *Pending) TempPath() string { return p.tmp }
@@ -235,7 +230,7 @@ func (p *Pending) writeBackup(original []byte, now time.Time) (string, error) {
 func (p *Pending) replace() error {
 	mode := p.mode
 	if mode&0o077 != 0 {
-		mode, p.tightened = 0o600, true
+		mode = 0o600
 	}
 	if err := os.Chmod(p.tmp, mode); err != nil {
 		return err

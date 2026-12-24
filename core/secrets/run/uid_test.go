@@ -89,7 +89,7 @@ func TestPinAboveForAnotherUser(t *testing.T) {
 
 func pathsOf(t *testing.T, dir string) string {
 	t.Helper()
-	pins, err := PinAbove(filepath.Join(dir, "node"))
+	pins, err := (&Resolver{}).PinAbove(filepath.Join(dir, "node"))
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -17,6 +17,7 @@ import (
 	"github.com/atas/nazar/core/control"
 	"github.com/atas/nazar/core/k8s"
 	"github.com/atas/nazar/core/k8s/cluster"
+	"github.com/atas/nazar/core/k8s/k8stest"
 	"github.com/atas/nazar/core/platform"
 	"github.com/atas/nazar/core/platform/fake"
 	"github.com/atas/nazar/internal/testkit"
@@ -98,7 +99,7 @@ func startK8sWith(t *testing.T, mod func(f *fake.Fake, o *Options)) *k8sEnv {
 		}
 	})
 	ke := &k8sEnv{env: e, server: "https://hydra.example:16443", ca: testutil.CertPEM(t, "hydra cluster CA", nil, true), logs: logs}
-	pin, err := cluster.PinOf(cluster.Info{Server: ke.server, CAData: ke.ca})
+	pin, err := k8stest.PinOf(cluster.Info{Server: ke.server, CAData: ke.ca})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -316,7 +317,7 @@ func TestK8sCredentialChecksAgainAtMint(t *testing.T) {
 			return "apiVersion: nazar/v1\nkind: Config\napps:\n  iterm: {app: com.googlecode.iterm2}\n"
 		},
 		"re-pointed": func(e *k8sEnv) string {
-			pin, _ := cluster.PinOf(cluster.Info{Server: "https://hydra.example:16443", CAData: testutil.CertPEM(t, "new", nil, true)})
+			pin, _ := k8stest.PinOf(cluster.Info{Server: "https://hydra.example:16443", CAData: testutil.CertPEM(t, "new", nil, true)})
 			return k8sConfig(e.server, pin.CASHA256)
 		},
 		// Security review: any change to the context while the

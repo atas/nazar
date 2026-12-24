@@ -18,6 +18,7 @@ import (
 	"github.com/atas/nazar/core/control"
 	"github.com/atas/nazar/core/k8s"
 	"github.com/atas/nazar/core/k8s/cluster"
+	"github.com/atas/nazar/core/k8s/k8stest"
 	"github.com/atas/nazar/core/layout"
 	"github.com/atas/nazar/core/platform"
 	"github.com/atas/nazar/core/platform/fake"
@@ -108,7 +109,7 @@ func startAdmin(t *testing.T) *adminEnv {
 		o.Vault = lv
 	})
 	clusterPEM := testutil.CertPEM(t, "hydra cluster CA", nil, true)
-	pin, err := cluster.PinOf(cluster.Info{Server: "https://hydra.example:16443", CAData: clusterPEM})
+	pin, err := k8stest.PinOf(cluster.Info{Server: "https://hydra.example:16443", CAData: clusterPEM})
 	if err != nil {
 		t.Fatal(err)
 	}

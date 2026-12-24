@@ -390,8 +390,8 @@ func TestCommitLockAndMode(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := p.Commit([]byte(c.body), time.Now()); err != nil || p.Tightened() {
-		t.Fatalf("%v %v", err, p.Tightened())
+	if _, err := p.Commit([]byte(c.body), time.Now()); err != nil {
+		t.Fatal(err)
 	}
 	if fi, _ := os.Stat(c.path); fi.Mode().Perm() != 0o400 {
 		t.Fatalf("a stricter mode is kept: %v", fi.Mode())
@@ -401,8 +401,11 @@ func TestCommitLockAndMode(t *testing.T) {
 	}
 	_ = os.Chmod(c.path, 0o644)
 	p, _ = Prepare(c.path, []byte("again\n"))
-	if _, err := p.Commit([]byte("new\n"), time.Now()); err != nil || !p.Tightened() {
-		t.Fatalf("a world-readable kubeconfig is made 0600 and says so: %v", err)
+	if _, err := p.Commit([]byte("new\n"), time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if fi, _ := os.Stat(c.path); fi.Mode().Perm() != 0o600 {
+		t.Fatalf("a world-readable kubeconfig is made 0600: %v", fi.Mode())
 	}
 }
 

@@ -9,6 +9,7 @@ import (
 	"github.com/atas/nazar/core/audit"
 	"github.com/atas/nazar/core/config"
 	"github.com/atas/nazar/core/k8s/cluster"
+	"github.com/atas/nazar/core/k8s/k8stest"
 	"github.com/atas/nazar/core/platform"
 	"github.com/atas/nazar/core/platform/fake"
 	"github.com/atas/nazar/core/policy"
@@ -36,7 +37,7 @@ func newK8sBroker(t *testing.T) *k8sBroker {
 	t.Helper()
 	ca := testutil.CertPEM(t, "ca", nil, true)
 	info := cluster.Info{Server: "https://hydra.example:16443", CAData: ca}
-	pin, err := cluster.PinOf(info)
+	pin, err := k8stest.PinOf(info)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -346,8 +346,8 @@ func TestRunPythonPlan(t *testing.T) {
 	if envVal(plan.Env, "PYTHONPATH") != filepath.Join(r.loaders, "python") {
 		t.Fatalf("env %q", plan.Env)
 	}
-	for _, k := range envpolicy.Names(plan.Env) {
-		if k == "NODE_OPTIONS" || k == "NAZAR_TARGET" {
+	for _, kv := range plan.Env {
+		if k, _, _ := strings.Cut(kv, "="); k == "NODE_OPTIONS" || k == "NAZAR_TARGET" {
 			t.Fatalf("env %q", plan.Env)
 		}
 	}

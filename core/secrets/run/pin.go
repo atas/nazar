@@ -168,9 +168,7 @@ func onSystemVolume(f *os.File, path string) error {
 // write, or owns and so can make writable. Moving a folder changes its own
 // ctime, not that of anything in it, so the pins of a folder and its file
 // alone still match a tree put back after a swap above them.
-func PinAbove(path string) ([]File, error) { return (&Resolver{}).PinAbove(path) }
-
-// PinAbove is the package's PinAbove for the user r.UID.
+// The user is r.UID's.
 func (r *Resolver) PinAbove(path string) ([]File, error) {
 	var out []File
 	for d := filepath.Dir(path); d != filepath.Dir(d); d = filepath.Dir(d) {

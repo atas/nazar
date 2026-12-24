@@ -176,13 +176,3 @@ func Build(in Input) (env, passed []string) {
 	}
 	return append(env, in.Loader...), passed
 }
-
-// Names returns the names of env's NAME=VALUE entries, in order.
-func Names(env []string) []string {
-	out := make([]string, 0, len(env))
-	for _, kv := range env {
-		k, _, _ := strings.Cut(kv, "=")
-		out = append(out, k)
-	}
-	return out
-}

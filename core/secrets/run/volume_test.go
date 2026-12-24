@@ -52,7 +52,7 @@ func TestPinRefusesAVolumeYouMounted(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	above, err := PinAbove(folder.Path)
+	above, err := (&Resolver{}).PinAbove(folder.Path)
 	if err != nil || len(above) == 0 {
 		t.Fatalf("PinAbove: %v %v", above, err)
 	}
@@ -70,7 +70,7 @@ func TestPinRefusesAVolumeYouMounted(t *testing.T) {
 		}
 	}
 	set(dir, false) // a folder above the loader's
-	if _, err := PinAbove(folder.Path); err == nil {
+	if _, err := (&Resolver{}).PinAbove(folder.Path); err == nil {
 		t.Fatal("PinAbove through a volume you mounted must refuse")
 	}
 	set("", true)

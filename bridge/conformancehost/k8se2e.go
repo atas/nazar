@@ -105,7 +105,7 @@ func newK8sWorld(t *testing.T, b *cbridge.Bridge, kubectl string) *k8sWorld {
 	// to that server. Nothing is trusted with nazar trust.
 	w.srv = k8stest.Start(t, nil)
 	w.srv.TrustClientCA(w.createHydraCA(t, kubectl))
-	pin, err := cluster.PinOf(cluster.Info{Server: w.srv.URL, CAData: w.srv.CAPEM})
+	pin, err := k8stest.PinOf(cluster.Info{Server: w.srv.URL, CAData: w.srv.CAPEM})
 	if err != nil {
 		t.Fatal(err)
 	}

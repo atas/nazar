@@ -156,7 +156,7 @@ func TestPinAboveSeesAFolderAboveMovedAsideAndBack(t *testing.T) {
 	if err := os.Chmod(filepath.Join(base, "app"), 0o555); err != nil {
 		t.Fatal(err)
 	}
-	pins, err := PinAbove(dir)
+	pins, err := (&Resolver{}).PinAbove(dir)
 	if err != nil {
 		t.Fatal(err)
 	}

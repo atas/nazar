@@ -121,8 +121,8 @@ func TestBuildWithoutTmpDir(t *testing.T) {
 	if _, ok := lookup(env, "TMPDIR"); ok {
 		t.Fatalf("no TMPDIR when the host has none: %q", env)
 	}
-	if names := Names(env); slices.Contains(names, "") {
-		t.Fatalf("names = %q", names)
+	if slices.ContainsFunc(env, func(kv string) bool { return strings.HasPrefix(kv, "=") }) {
+		t.Fatalf("an entry without a name: %q", env)
 	}
 }
 

@@ -127,26 +127,6 @@ func CAHash(pemData []byte) (string, error) {
 	return hex.EncodeToString(h.Sum(nil)), nil
 }
 
-// PinOf is what import records for a cluster: refused when TLS is not
-// checked or there is no CA to pin (k8s design 5.2 step 5).
-func PinOf(i Info) (Pin, error) {
-	if i.Insecure {
-		return Pin{}, errors.New("insecure-skip-tls-verify is set: nazar cannot protect a cluster whose server certificate is not checked; add certificate-authority-data")
-	}
-	server, err := NormalizeServer(i.Server)
-	if err != nil {
-		return Pin{}, err
-	}
-	if len(i.CAData) == 0 {
-		return Pin{}, errors.New("the cluster has no certificate-authority-data: nazar pins the cluster's CA; add it to the kubeconfig")
-	}
-	ca, err := CAHash(i.CAData)
-	if err != nil {
-		return Pin{}, err
-	}
-	return Pin{Server: server, CASHA256: ca, TLSServerName: i.TLSServerName, ProxyURL: i.ProxyURL}, nil
-}
-
 // Match reports whether got is the recorded cluster: nil, or an error that
 // names what was expected and what came (got's values quoted and cut,
 // display.Quote). A cluster whose TLS is not checked never matches.

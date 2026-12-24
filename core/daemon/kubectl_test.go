@@ -158,7 +158,7 @@ func TestKubectlThroughNazar(t *testing.T) {
 		t.Fatal(err)
 	}
 	srv := k8stest.Start(t, ca.Cert)
-	pin, err := cluster.PinOf(cluster.Info{Server: srv.URL, CAData: srv.CAPEM})
+	pin, err := k8stest.PinOf(cluster.Info{Server: srv.URL, CAData: srv.CAPEM})
 	if err != nil {
 		t.Fatal(err)
 	}

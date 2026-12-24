@@ -1227,7 +1227,7 @@ func setUpHydra(w *world, srv *k8stest.Server, nazar func(args ...string) (strin
 		t.Fatal(err)
 	}
 	srv.TrustClientCA(caCert)
-	pin, err := cluster.PinOf(cluster.Info{Server: srv.URL, CAData: srv.CAPEM})
+	pin, err := k8stest.PinOf(cluster.Info{Server: srv.URL, CAData: srv.CAPEM})
 	if err != nil {
 		t.Fatal(err)
 	}
