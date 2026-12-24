@@ -146,20 +146,10 @@ func (a *app) printSecretList(l control.SecretList) {
 		case !s.WhileLocked:
 			state += ", " + onlyWhenUnlockedMark
 		}
-		rules := "not configured (blocked)"
-		if s.Configured {
-			n := 0
-			for _, r := range s.Rules {
-				if !strings.HasPrefix(r, "fallback:") {
-					n++
-				}
-			}
-			rules = fmt.Sprintf("%d", n)
-		}
-		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\n", term(s.Name), created, rules, state)
+		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\n", term(s.Name), created, ruleCount(s.Configured, s.Rules), state)
 	}
 	tw.Flush()
 	for _, s := range unusable {
-		fmt.Fprintf(a.stdout, "%s: %s\n  fix: %s\n", term(s.Name), term(s.UnusableReason), term(s.Remedy))
+		a.printUnusable(s.Name, s.UnusableReason, s.Remedy)
 	}
 }

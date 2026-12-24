@@ -4,6 +4,7 @@ import (
 	"flag"
 	"fmt"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"text/tabwriter"
 
@@ -137,16 +138,7 @@ func (a *app) printKeyList(l control.SSHKeyList) {
 				unusable = append(unusable, k)
 			}
 		}
-		rules := "not configured (blocked)"
-		if k.Configured {
-			n := 0
-			for _, r := range k.Rules {
-				if !strings.HasPrefix(r, "fallback:") {
-					n++
-				}
-			}
-			rules = fmt.Sprintf("%d", n)
-		}
+		rules := ruleCount(k.Configured, k.Rules)
 		if k.UserPresence {
 			rules += ", " + a.alwaysAskMark()
 		}
@@ -157,6 +149,27 @@ func (a *app) printKeyList(l control.SSHKeyList) {
 	}
 	tw.Flush()
 	for _, k := range unusable {
-		fmt.Fprintf(a.stdout, "%s: %s\n  fix: %s\n", term(k.Name), term(k.UnusableReason), term(k.Remedy))
+		a.printUnusable(k.Name, k.UnusableReason, k.Remedy)
 	}
+}
+
+// ruleCount is the RULES column of `ssh-key list` and `secret list`: how
+// many rules the entry has, or that config.yaml has no entry for it.
+func ruleCount(configured bool, rules []string) string {
+	if !configured {
+		return "not configured (blocked)"
+	}
+	n := 0
+	for _, r := range rules {
+		if !strings.HasPrefix(r, "fallback:") {
+			n++
+		}
+	}
+	return strconv.Itoa(n)
+}
+
+// printUnusable is the line under a list for an item nazar-agent can't
+// read: why, and the fix.
+func (a *app) printUnusable(name, reason, remedy string) {
+	fmt.Fprintf(a.stdout, "%s: %s\n  fix: %s\n", term(name), term(reason), term(remedy))
 }
