@@ -92,7 +92,7 @@ func (d *Daemon) awsObj(name string, c *config.Config) control.AWSEntry {
 		o.Rules = ruleLines(c, config.AWSRef(name))
 	}
 	st := d.caStatus(awsKind, name, o.Configured)
-	if st.state == control.AWSStateOK && !e.Connected() {
+	if st.state == control.CAStateOK && !e.Connected() {
 		// Configured and a CA, no ARNs yet.
 		st.state, st.remedy = control.AWSStateNotConnected, config.NotConnected(name)
 	}

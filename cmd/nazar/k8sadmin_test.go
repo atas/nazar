@@ -113,7 +113,7 @@ func (w *kubeWorld) caHash(t *testing.T) string {
 
 // setUpReply is nazar-agent's reply to ca create.
 func setUpReply(t *testing.T, name string) control.K8sContext {
-	return control.K8sContext{TypeMeta: control.Meta(control.KindK8sContext), Name: name, Configured: true, State: control.K8sStateOK,
+	return control.K8sContext{TypeMeta: control.Meta(control.KindK8sContext), Name: name, Configured: true, State: control.CAStateOK,
 		Identity: &control.K8sIdentity{User: "dev-nazar", Groups: []string{}},
 		CA: &control.K8sCA{TypeMeta: control.Meta(control.KindK8sCA), Name: name, Fingerprint: strings.Repeat("ab", 32), WhileLocked: true,
 			CertFile: "/Users/u/.nazar/keys/k8s-ca-" + name + ".crt", CertPEM: string(testPEM(t, "nazar k8s CA "+name, nil, true))}}
@@ -708,7 +708,7 @@ func TestK8sListAndForget(t *testing.T) {
 					Cluster:  &control.K8sCluster{Server: "https://hydra.example:16443/" + hostile, CASHA256: strings.Repeat("cd", 32)},
 					Rules:    []string{"1: x", "fallback: gate=block"}, Warnings: []string{"clients: no longer used; remove the line"},
 					CA: &control.K8sCA{TypeMeta: control.Meta(control.KindK8sCA), Name: "hydra", Fingerprint: strings.Repeat("ab", 32)}},
-				{TypeMeta: control.Meta(control.KindK8sContext), Name: "old", State: control.K8sStateNoEntry, Remedy: "nazar k8s forget old, then nazar k8s ca create old",
+				{TypeMeta: control.Meta(control.KindK8sContext), Name: "old", State: control.CAStateNoEntry, Remedy: "nazar k8s forget old, then nazar k8s ca create old",
 					CA: &control.K8sCA{TypeMeta: control.Meta(control.KindK8sCA), Name: "old", Fingerprint: strings.Repeat("ef", 32)}},
 				{TypeMeta: control.Meta(control.KindK8sContext), Name: "loose", CABroken: true, UnusableReason: "unreadable", Remedy: "security delete-generic-password -s dev.nazar -a k8s-ca/loose"},
 			}})

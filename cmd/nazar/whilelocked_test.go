@@ -122,9 +122,9 @@ func TestListsMarkOnlyWhenUnlocked(t *testing.T) {
 			}})
 		case control.CmdK8sList:
 			out.Emit(control.K8sContextList{TypeMeta: control.Meta(control.KindK8sContextList), Items: []control.K8sContext{
-				{TypeMeta: control.Meta(control.KindK8sContext), Name: "bot", State: control.K8sStateNoEntry, Remedy: "r",
+				{TypeMeta: control.Meta(control.KindK8sContext), Name: "bot", State: control.CAStateNoEntry, Remedy: "r",
 					CA: &control.K8sCA{TypeMeta: control.Meta(control.KindK8sCA), Name: "bot", Fingerprint: "aa", WhileLocked: true}},
-				{TypeMeta: control.Meta(control.KindK8sContext), Name: "hydra", State: control.K8sStateNoEntry, Remedy: "r",
+				{TypeMeta: control.Meta(control.KindK8sContext), Name: "hydra", State: control.CAStateNoEntry, Remedy: "r",
 					CA: &control.K8sCA{TypeMeta: control.Meta(control.KindK8sCA), Name: "hydra", Fingerprint: "bb"}},
 			}})
 		}

@@ -8,7 +8,7 @@ import (
 )
 
 // Sink receives formatted audit lines. The macOS implementation (Milestone 3)
-// writes os_log at .default level, subsystem Subsystem, category Category,
+// writes os_log at .default level, subsystem dev.nazar, category audit,
 // with every field marked public. Lines are at most MaxLine bytes, below
 // what the unified log stores before truncating a message. Implementations
 // must be safe for concurrent use.

@@ -71,7 +71,7 @@ func contractReply(_ context.Context, req control.Request, out control.Emitter) 
 		out.Emit(control.AWSCA{TypeMeta: control.Meta(control.KindAWSCA), Name: req.Args["name"], Fingerprint: "ab",
 			CertPEM: "-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----\n"})
 	case control.CmdAWSForget:
-		out.Emit(control.AWSEntry{TypeMeta: control.Meta(control.KindAWSEntry), Name: req.Args["name"], State: control.AWSStateAbsent, Rules: []string{}})
+		out.Emit(control.AWSEntry{TypeMeta: control.Meta(control.KindAWSEntry), Name: req.Args["name"], State: control.CAStateAbsent, Rules: []string{}})
 	case control.CmdAppsList:
 		out.Emit(control.AppList{TypeMeta: control.Meta(control.KindAppList), Items: []control.AppEntry{{Name: "iterm",
 			Matcher: control.MatcherInfo{Kind: "app", ID: "com.googlecode.iterm2", Ref: "iterm"}, UsedBy: []string{"github rule 1"}}}})

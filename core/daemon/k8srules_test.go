@@ -104,18 +104,18 @@ func TestK8sListCarriesPolicyStateAndWarnings(t *testing.T) {
 	}
 	// Warnings are the entry's own: hydra.prod's managed-cluster warning is
 	// not hydra's, though hydra prefixes its path; never null.
-	if a.State != control.K8sStateOK || a.Remedy != "" || a.Warnings == nil || len(a.Warnings) != 0 {
+	if a.State != control.CAStateOK || a.Remedy != "" || a.Warnings == nil || len(a.Warnings) != 0 {
 		t.Fatalf("hydra: state %q, remedy %q, warnings %q", a.State, a.Remedy, a.Warnings)
 	}
 	prod := l["hydra.prod"]
-	if w := strings.Join(prod.Warnings, "\n"); !strings.Contains(w, "managed clusters") || prod.State != control.K8sStateNoCA ||
+	if w := strings.Join(prod.Warnings, "\n"); !strings.Contains(w, "managed clusters") || prod.State != control.CAStateNoCA ||
 		prod.Remedy != "nazar k8s forget hydra.prod, then nazar k8s ca create hydra.prod" || prod.Policy == nil || len(prod.Policy.Rules) != 0 || prod.CA != nil {
 		t.Fatalf("hydra.prod: %+v", prod)
 	}
 	// A CA with no entry (an old ca create); no policy (no entry: every
 	// caller is refused, whatever defaults.fallback says).
 	lo := l["loose"]
-	if lo.State != control.K8sStateNoEntry || lo.Configured || lo.Policy != nil || lo.Warnings == nil || lo.CA == nil ||
+	if lo.State != control.CAStateNoEntry || lo.Configured || lo.Policy != nil || lo.Warnings == nil || lo.CA == nil ||
 		lo.Remedy != "nazar k8s forget loose, then nazar k8s ca create loose" {
 		t.Fatalf("loose: %+v", lo)
 	}
@@ -123,7 +123,7 @@ func TestK8sListCarriesPolicyStateAndWarnings(t *testing.T) {
 	// state and remedy, the very text nazar status prints for it.
 	e.vault.lock("k8s-ca/loose")
 	lo = e.k8sList(t)["loose"]
-	if lo.State != control.K8sStateCAUnusable || !lo.CABroken || lo.CA != nil || !strings.Contains(lo.Remedy, "security delete-generic-password -s dev.nazar -a k8s-ca/loose") {
+	if lo.State != control.CAStateCAUnusable || !lo.CABroken || lo.CA != nil || !strings.Contains(lo.Remedy, "security delete-generic-password -s dev.nazar -a k8s-ca/loose") {
 		t.Fatalf("unreadable CA: %+v", lo)
 	}
 	var st control.Status
@@ -202,7 +202,7 @@ func TestK8sListCarriesNoCredential(t *testing.T) {
 			}
 		}
 	}
-	if len(l.Items) != 1 || l.Items[0].State != control.K8sStateOK || l.Items[0].CA == nil || l.Items[0].CA.Fingerprint == "" {
+	if len(l.Items) != 1 || l.Items[0].State != control.CAStateOK || l.Items[0].CA == nil || l.Items[0].CA.Fingerprint == "" {
 		t.Fatalf("%+v", l.Items)
 	}
 }

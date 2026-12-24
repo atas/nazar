@@ -201,7 +201,7 @@ func TestK8sCACreateSetsUpOnOnePrompt(t *testing.T) {
 		t.Fatalf("no groups, no clients:\n%s", cfg)
 	}
 	// The reply: the context, its CA with the certificate for the steps.
-	if !c.Configured || c.State != control.K8sStateOK || c.Identity == nil || c.Identity.User != "dev-nazar" || len(c.Identity.Groups) != 0 ||
+	if !c.Configured || c.State != control.CAStateOK || c.Identity == nil || c.Identity.User != "dev-nazar" || len(c.Identity.Groups) != 0 ||
 		c.CA == nil || c.CA.CertPEM != string(stored.CertPEM()) || c.CA.CertFile != e.certFile("hydra") {
 		t.Fatalf("%+v", c)
 	}
@@ -505,7 +505,7 @@ func TestK8sListAndAdvice(t *testing.T) {
 	if a := got["hydra"]; !a.Configured || a.CA == nil || a.Credential != "ca-cert" || a.TTLCert != "15m0s" || len(a.Rules) != 2 {
 		t.Fatalf("hydra %+v", a)
 	}
-	if lo := got["loose"]; lo.Configured || lo.CA == nil || lo.State != control.K8sStateNoEntry || lo.Remedy != "nazar k8s forget loose, then nazar k8s ca create loose" {
+	if lo := got["loose"]; lo.Configured || lo.CA == nil || lo.State != control.CAStateNoEntry || lo.Remedy != "nazar k8s forget loose, then nazar k8s ca create loose" {
 		t.Fatalf("a CA without an entry: %+v", lo)
 	}
 	if n := got["nocas"]; !n.Configured || n.CA != nil || n.Remedy != "nazar k8s forget nocas, then nazar k8s ca create nocas" {

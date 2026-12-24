@@ -625,7 +625,7 @@ func TestAWSRulesAndForget(t *testing.T) {
 	if err := e.call(t, control.CmdAWSForget, map[string]string{"name": "dev"}, control.KindAWSEntry, &o); err != nil {
 		t.Fatal(err)
 	}
-	if o.State != control.AWSStateAbsent || strings.Contains(e.readConfig(t), "dev-nazar") {
+	if o.State != control.CAStateAbsent || strings.Contains(e.readConfig(t), "dev-nazar") {
 		t.Fatalf("%+v\n%s", o, e.readConfig(t))
 	}
 	if _, err := os.Stat(filepath.Join(layout.KeysDir(e.home), "aws-ca-dev.crt")); !os.IsNotExist(err) {

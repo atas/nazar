@@ -30,9 +30,6 @@ var spec = Event{
 // Constants and enumerations (spec 4.6, config audit.args)
 
 func TestConstants(t *testing.T) {
-	if Subsystem != "dev.nazar" || Category != "audit" {
-		t.Fatalf("subsystem/category = %q/%q, want dev.nazar/audit", Subsystem, Category)
-	}
 	want := map[Decision]string{Allowed: "allowed", Approved: "approved", Denied: "denied", Timeout: "timeout", Blocked: "blocked", Error: "error"}
 	for d, s := range want {
 		if string(d) != s {

@@ -319,16 +319,16 @@ func (d *Daemon) caStatus(k *caKind, name string, configured bool) caStatus {
 	switch {
 	case err == nil && configured:
 		co := d.caObj(k, ca)
-		return caStatus{ca: &co, state: control.K8sStateOK}
+		return caStatus{ca: &co, state: control.CAStateOK}
 	case err == nil:
 		co := d.caObj(k, ca)
-		return caStatus{ca: &co, state: control.K8sStateNoEntry, remedy: again}
+		return caStatus{ca: &co, state: control.CAStateNoEntry, remedy: again}
 	case errors.Is(err, k.errNotFound) && configured:
-		return caStatus{state: control.K8sStateNoCA, remedy: again}
+		return caStatus{state: control.CAStateNoCA, remedy: again}
 	case errors.Is(err, k.errNotFound):
-		return caStatus{state: control.K8sStateAbsent}
+		return caStatus{state: control.CAStateAbsent}
 	}
-	return caStatus{state: control.K8sStateCAUnusable, broken: true, reason: err.Error(), remedy: d.vault.fix(&k.item, name, errors.Is(err, k.errBroken))}
+	return caStatus{state: control.CAStateCAUnusable, broken: true, reason: err.Error(), remedy: d.vault.fix(&k.item, name, errors.Is(err, k.errBroken))}
 }
 
 // certPEM is the certificate of the CA of name, or "" when it can't be

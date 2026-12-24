@@ -93,7 +93,7 @@ type K8sContext struct {
 	Policy *SSHKeyRules `json:"policy,omitempty"`
 	// Warnings are the config warnings about this context's own entry.
 	Warnings []string `json:"warnings"`
-	// State is one of the K8sState values; Remedy says what fixes it.
+	// State is one of the CAState values; Remedy says what fixes it.
 	State string `json:"state"`
 	CA    *K8sCA `json:"ca"`
 	// CABroken: a CA record exists but can't be used; UnusableReason says
@@ -104,13 +104,14 @@ type K8sContext struct {
 	Remedy         string `json:"remedy,omitempty"`
 }
 
-// States of a context (K8sContext.State).
+// States of a k8s context (K8sContext.State) and of an aws entry
+// (AWSEntry.State).
 const (
-	K8sStateOK         = "ok"          // configured, its CA usable
-	K8sStateNoEntry    = "no-entry"    // a CA, no config entry: nazar k8s forget NAME, then nazar k8s ca create NAME
-	K8sStateNoCA       = "no-ca"       // configured, no CA: the same remedy
-	K8sStateCAUnusable = "ca-unusable" // a CA record this agent can't use (CABroken)
-	K8sStateAbsent     = "absent"      // neither: the reply of k8s forget
+	CAStateOK         = "ok"          // configured, its CA usable
+	CAStateNoEntry    = "no-entry"    // a CA, no config entry: nazar <k8s|aws> forget NAME, then nazar <k8s|aws> ca create NAME
+	CAStateNoCA       = "no-ca"       // configured, no CA: the same remedy
+	CAStateCAUnusable = "ca-unusable" // a CA record this agent can't use (CABroken)
+	CAStateAbsent     = "absent"      // neither: the reply of forget
 )
 
 // K8sContextList is the reply to k8s.list.
