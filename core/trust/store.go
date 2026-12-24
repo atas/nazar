@@ -142,18 +142,40 @@ func (s *Store) Pin(bundleID, team string) (string, error) {
 	if t, ok := s.s.Pins[bundleID]; ok {
 		return t, nil
 	}
-	if bundleID == "" {
-		return "", errors.New("trust: refusing to pin an empty bundle id")
+	if err := checkPin(bundleID, team); err != nil {
+		return "", err
 	}
-	if team == "" {
-		return "", errors.New("trust: refusing to pin an empty team")
-	}
-	s.s.Pins[bundleID] = team
-	if err := s.save(); err != nil {
-		delete(s.s.Pins, bundleID)
+	if err := s.set(bundleID, team); err != nil {
 		return "", err
 	}
 	return team, nil
+}
+
+// checkPin refuses an empty bundle id or team.
+func checkPin(bundleID, team string) error {
+	if bundleID == "" {
+		return errors.New("trust: refusing to pin an empty bundle id")
+	}
+	if team == "" {
+		return errors.New("trust: refusing to pin an empty team")
+	}
+	return nil
+}
+
+// set pins team for bundleID and saves; the caller holds s.mu. When the
+// save fails the pin is as it was before.
+func (s *Store) set(bundleID, team string) error {
+	old, had := s.s.Pins[bundleID]
+	s.s.Pins[bundleID] = team
+	err := s.save()
+	if err != nil {
+		if had {
+			s.s.Pins[bundleID] = old
+		} else {
+			delete(s.s.Pins, bundleID)
+		}
+	}
+	return err
 }
 
 // SetPin records team for bundleID, replacing any existing pin. Only
@@ -162,28 +184,15 @@ func (s *Store) Pin(bundleID, team string) (string, error) {
 // matching never writes. Empty values are refused. If the change can't be
 // persisted the previous pin (or its absence) is kept.
 func (s *Store) SetPin(bundleID, team string) error {
-	if bundleID == "" {
-		return errors.New("trust: refusing to pin an empty bundle id")
-	}
-	if team == "" {
-		return errors.New("trust: refusing to pin an empty team")
+	if err := checkPin(bundleID, team); err != nil {
+		return err
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if err := s.recover(); err != nil {
 		return err
 	}
-	old, had := s.s.Pins[bundleID]
-	s.s.Pins[bundleID] = team
-	if err := s.save(); err != nil {
-		if had {
-			s.s.Pins[bundleID] = old
-		} else {
-			delete(s.s.Pins, bundleID)
-		}
-		return err
-	}
-	return nil
+	return s.set(bundleID, team)
 }
 
 // Pins returns a copy of all pins, bundle ID → team.
