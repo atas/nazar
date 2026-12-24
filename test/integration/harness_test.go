@@ -66,8 +66,7 @@ func TestMain(m *testing.M) {
 	if err != nil {
 		panic(err)
 	}
-	_, here, _, _ := runtime.Caller(0)
-	root := filepath.Join(filepath.Dir(here), "..", "..")
+	root := testutil.RepoRoot()
 	repo = root
 	if err := testutil.BuildBinaries(root, dir,
 		testutil.Binary{Name: "nazar", Pkg: "./cmd/nazar", Tags: "nazartest"},

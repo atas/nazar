@@ -15,7 +15,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
-	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -1006,12 +1005,10 @@ func buildNazar(t *testing.T, dir string) string {
 	if testing.Short() {
 		t.Skip("builds the binary")
 	}
-	bin := filepath.Join(dir, "nazar")
-	goTool := filepath.Join(runtime.GOROOT(), "bin", "go")
-	if out, err := exec.Command(goTool, "build", "-o", bin, ".").CombinedOutput(); err != nil {
-		t.Fatalf("go build: %v\n%s", err, out)
+	if err := testutil.BuildBinaries(testutil.RepoRoot(), dir, testutil.Binary{Name: "nazar", Pkg: "./cmd/nazar"}); err != nil {
+		t.Fatal(err)
 	}
-	return bin
+	return filepath.Join(dir, "nazar")
 }
 
 // The real binary, invoked as nazar-sign-git (git's gpg.ssh.program) or as

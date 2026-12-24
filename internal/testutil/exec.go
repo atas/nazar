@@ -77,6 +77,12 @@ type Binary struct {
 	Name, Pkg, Tags string
 }
 
+// RepoRoot is the repository this package was compiled from.
+func RepoRoot() string {
+	_, here, _, _ := runtime.Caller(0)
+	return filepath.Join(filepath.Dir(here), "..", "..")
+}
+
 // BuildBinaries builds bins from the repository at repo into dir.
 func BuildBinaries(repo, dir string, bins ...Binary) error {
 	for _, b := range bins {
@@ -84,7 +90,7 @@ func BuildBinaries(repo, dir string, bins ...Binary) error {
 		if b.Tags != "" {
 			args = append(args, "-tags", b.Tags)
 		}
-		cmd := exec.Command("go", append(args, b.Pkg)...)
+		cmd := exec.Command(GoTool(), append(args, b.Pkg)...)
 		cmd.Dir = repo
 		if out, err := cmd.CombinedOutput(); err != nil {
 			return fmt.Errorf("build %s: %v\n%s", b.Name, err, out)

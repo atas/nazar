@@ -7,7 +7,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -62,8 +61,7 @@ func newE2EWorld(t *testing.T, cfg func(w *e2eWorld) string) *e2eWorld {
 	if testing.Short() {
 		t.Skip("end to end: builds the CLI and runs real interpreters")
 	}
-	_, here, _, _ := runtime.Caller(0)
-	repo := filepath.Join(filepath.Dir(here), "..", "..")
+	repo := testutil.RepoRoot()
 	tmp := testutil.RealShortDir(t)
 	w := &e2eWorld{tmp: tmp, cli: filepath.Join(tmp, "nazar"), rhome: filepath.Join(tmp, "home")}
 	// The nazartest build, for NAZAR_TEST_PEER: the agent here is the test
@@ -174,10 +172,9 @@ func TestShippedCLIRunsRun(t *testing.T) {
 	if testing.Short() {
 		t.Skip("end to end: builds the CLI")
 	}
-	_, here, _, _ := runtime.Caller(0)
 	dir := t.TempDir()
 	cli := filepath.Join(dir, "nazar")
-	if err := testutil.BuildBinaries(filepath.Join(filepath.Dir(here), "..", ".."), dir, testutil.Binary{Name: "nazar", Pkg: "./cmd/nazar"}); err != nil {
+	if err := testutil.BuildBinaries(testutil.RepoRoot(), dir, testutil.Binary{Name: "nazar", Pkg: "./cmd/nazar"}); err != nil {
 		t.Fatal(err)
 	}
 	run := exec.Command(cli, "run", "--secret", "API", "--", "/bin/true")

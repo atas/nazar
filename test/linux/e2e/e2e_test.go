@@ -38,7 +38,6 @@ import (
 	"os/exec"
 	"os/user"
 	"path/filepath"
-	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -201,9 +200,7 @@ func buildInstall(dir string) error {
 	if err := os.Mkdir(dir, 0o755); err != nil {
 		return err
 	}
-	_, here, _, _ := runtime.Caller(0)
-	repo := filepath.Join(filepath.Dir(here), "..", "..", "..")
-	if err := testutil.BuildBinaries(repo, dir,
+	if err := testutil.BuildBinaries(testutil.RepoRoot(), dir,
 		testutil.Binary{Name: "nazar", Pkg: "./cmd/nazar", Tags: "nazartest"},
 		testutil.Binary{Name: "nazar-agent", Pkg: "./cmd/nazar-agent", Tags: "nazartest"},
 		testutil.Binary{Name: "fakedialog", Pkg: "./internal/linuxtest/fakedialog"},

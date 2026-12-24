@@ -34,12 +34,10 @@ import (
 func buildTestCLI(t *testing.T) string {
 	t.Helper()
 	dir := t.TempDir()
-	bin := filepath.Join(dir, "nazar")
-	cmd := exec.Command("go", "build", "-tags", "nazartest", "-o", bin, "../../cmd/nazar")
-	if out, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("build the nazartest CLI: %v\n%s", err, out)
+	if err := testutil.BuildBinaries(testutil.RepoRoot(), dir, testutil.Binary{Name: "nazar", Pkg: "./cmd/nazar", Tags: "nazartest"}); err != nil {
+		t.Fatal(err)
 	}
-	return bin
+	return filepath.Join(dir, "nazar")
 }
 
 // decoy is a socket nobody may dial: where HOME, NAZAR_CONTROL_SOCKET and

@@ -41,9 +41,8 @@ func TestAgentWithoutTPMExplains(t *testing.T) {
 	}
 	dir := testutil.OpenDir(t) // the nazar user runs the binary from here
 	agent := filepath.Join(dir, "nazar-agent")
-	build := exec.Command("go", "build", "-o", agent, ".")
-	if out, err := build.CombinedOutput(); err != nil {
-		t.Fatalf("build the release nazar-agent: %v\n%s", err, out)
+	if err := testutil.BuildBinaries(testutil.RepoRoot(), dir, testutil.Binary{Name: "nazar-agent", Pkg: "./cmd/nazar-agent"}); err != nil {
+		t.Fatalf("the release nazar-agent: %v", err)
 	}
 
 	// A folder any user can write, offered as the state, run and lib

@@ -14,7 +14,6 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -24,28 +23,20 @@ import (
 
 	"github.com/atas/nazar/core/platform"
 	"github.com/atas/nazar/internal/linuxtest/answers"
-	"github.com/atas/nazar/internal/testutil"
 )
 
 // fakePath is the fakedialog binary, built once in TestMain.
 var fakePath string
 
 func TestMain(m *testing.M) {
-	dir, err := os.MkdirTemp("", "nzdlg")
+	path, remove, err := answers.BuildFakeDialog()
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
-	fakePath = filepath.Join(dir, "fakedialog")
-	build := exec.Command(testutil.GoTool(), "build", "-o", fakePath, "github.com/atas/nazar/internal/linuxtest/fakedialog")
-	build.Stderr = os.Stderr
-	if err := build.Run(); err != nil {
-		fmt.Fprintln(os.Stderr, "build fakedialog:", err)
-		os.RemoveAll(dir)
-		os.Exit(1)
-	}
+	fakePath = path
 	code := m.Run()
-	os.RemoveAll(dir)
+	remove()
 	os.Exit(code)
 }
 

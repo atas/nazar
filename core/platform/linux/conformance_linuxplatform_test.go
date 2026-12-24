@@ -90,21 +90,14 @@ func TestMain(m *testing.M) {
 		fmt.Fprintln(os.Stderr, "FAIL:", err)
 		os.Exit(1)
 	}
-	dir, err := os.MkdirTemp("", "nzconf")
+	path, remove, err := answers.BuildFakeDialog()
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
-	fakePath = filepath.Join(dir, "fakedialog")
-	build := exec.Command(testutil.GoTool(), "build", "-o", fakePath, "github.com/atas/nazar/internal/linuxtest/fakedialog")
-	build.Stderr = os.Stderr
-	if err := build.Run(); err != nil {
-		fmt.Fprintln(os.Stderr, "build fakedialog:", err)
-		os.RemoveAll(dir)
-		os.Exit(1)
-	}
+	fakePath = path
 	code := container.Require(m)
-	os.RemoveAll(dir)
+	remove()
 	os.Exit(code)
 }
 

@@ -16,6 +16,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/atas/nazar/internal/testutil"
 )
 
 // maxWait caps the wait a helper process may ask for.
@@ -24,6 +26,21 @@ const maxWait = 5 * time.Minute
 // grace is how much longer PopFrom waits for the reply than it asked the
 // server to wait, so an answer the server popped is not lost in flight.
 const grace = 5 * time.Second
+
+// BuildFakeDialog builds fakedialog, the program that pops a queue's
+// answers where zenity or kdialog would run, into a temporary folder of its
+// own. It returns the program's path and what removes the folder.
+func BuildFakeDialog() (path string, remove func(), err error) {
+	dir, err := os.MkdirTemp("", "nzdlg")
+	if err != nil {
+		return "", nil, err
+	}
+	if err := testutil.BuildBinaries(testutil.RepoRoot(), dir, testutil.Binary{Name: "fakedialog", Pkg: "./internal/linuxtest/fakedialog"}); err != nil {
+		os.RemoveAll(dir)
+		return "", nil, err
+	}
+	return filepath.Join(dir, "fakedialog"), func() { os.RemoveAll(dir) }, nil
+}
 
 // Queue holds the answers in order and serves them on a unix socket.
 type Queue struct {

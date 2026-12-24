@@ -33,8 +33,8 @@ func TestInstallWithRealLaunchd(t *testing.T) {
 	os.MkdirAll(macos, 0o755)
 	testutil.WriteFile(t, filepath.Join(macos, appExeName), "#!/bin/sh\nexec /bin/sleep 600\n", 0o755)
 	cli := filepath.Join(macos, "nazar")
-	if out, err := exec.Command("go", "build", "-o", cli, ".").CombinedOutput(); err != nil {
-		t.Fatalf("build: %v %s", err, out)
+	if err := testutil.BuildBinaries(testutil.RepoRoot(), macos, testutil.Binary{Name: "nazar", Pkg: "./cmd/nazar"}); err != nil {
+		t.Fatal(err)
 	}
 	env := []string{"HOME=" + home, "PATH=/usr/bin:/bin", "NAZAR_LAUNCH_LABEL=" + label}
 	run := func(args ...string) string {
