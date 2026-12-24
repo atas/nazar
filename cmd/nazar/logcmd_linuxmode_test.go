@@ -1,7 +1,6 @@
 package main
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -16,6 +15,7 @@ import (
 
 	"github.com/atas/nazar/core/audit"
 	"github.com/atas/nazar/core/control"
+	"github.com/atas/nazar/internal/testutil"
 )
 
 // logLine is one line of the audit file, written at.
@@ -227,29 +227,11 @@ func TestLinuxLogSummaryCantFollow(t *testing.T) {
 	}
 }
 
-// lockedBuffer is stdout for a command that runs beside its test.
-type lockedBuffer struct {
-	mu sync.Mutex
-	b  bytes.Buffer
-}
-
-func (l *lockedBuffer) Write(p []byte) (int, error) {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	return l.b.Write(p)
-}
-
-func (l *lockedBuffer) String() string {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	return l.b.String()
-}
-
 // following runs `nazar log --follow` until the test ends it. Each read of
 // the file holds gate, so a test can make several changes between two polls.
 type following struct {
 	t       *testing.T
-	out     lockedBuffer
+	out     testutil.SyncBuf
 	gate    sync.Mutex
 	started chan struct{}
 	done    chan int
@@ -283,15 +265,17 @@ func follow(t *testing.T, h *harness, args ...string) *following {
 // waitFor waits until the output holds s, and returns all of it.
 func (f *following) waitFor(s string) string {
 	f.t.Helper()
-	deadline := time.Now().Add(10 * time.Second)
-	for time.Now().Before(deadline) {
-		if out := f.out.String(); strings.Contains(out, s) {
-			return out
+	var out string
+	defer func() {
+		if !strings.Contains(out, s) {
+			f.t.Logf("the output:\n%s", out)
 		}
-		time.Sleep(10 * time.Millisecond)
-	}
-	f.t.Fatalf("no %q in:\n%s", s, f.out.String())
-	return ""
+	}()
+	testutil.WaitFor(f.t, 10*time.Second, fmt.Sprintf("%q in the output", s), func() bool {
+		out = f.out.String()
+		return strings.Contains(out, s)
+	})
+	return out
 }
 
 // stop interrupts the command, as ^C does, and returns its exit code. The
