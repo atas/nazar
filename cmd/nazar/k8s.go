@@ -63,28 +63,6 @@ func (a *app) entryArg(t ruleTarget, cmd string, args []string, flags func(fs *f
 	return pos[0], nil
 }
 
-// showCA is the end of `k8s ca show` and `aws ca show`: the reply ca, whose
-// certificate is certPEM, is printed by print when the certificate is one.
-func (a *app) showCA(cmd string, ca any, certPEM string, print func()) int {
-	if !plainCertPEM(certPEM) {
-		return a.errorf("%s: a malformed certificate came back", cmd)
-	}
-	return a.emit(ca, print)
-}
-
-// printCA and printCABroken are a CA's line in `k8s list` and `aws list`.
-func (a *app) printCA(fingerprint, certFile string, whileLocked bool) {
-	mark := ""
-	if !whileLocked {
-		mark = ", " + onlyWhenUnlockedMark
-	}
-	fmt.Fprintf(a.stdout, "  CA: SHA-256 %s, %s%s\n", term(fingerprint), term(certFile), mark)
-}
-
-func (a *app) printCABroken(reason, remedy string) {
-	fmt.Fprintf(a.stdout, "  CA unusable: %s\n  fix: %s\n", term(reason), term(remedy))
-}
-
 func (a *app) k8sCA(args []string) int {
 	if len(args) == 0 {
 		return a.usageError("k8s ca: expected create or show")
@@ -98,11 +76,7 @@ func (a *app) k8sCA(args []string) int {
 		if err != nil {
 			return a.fail(err)
 		}
-		var ca control.K8sCA
-		if err := a.call(control.CmdK8sCAShow, map[string]string{"name": name}, control.KindK8sCA, &ca); err != nil {
-			return a.fail(err)
-		}
-		return a.showCA("k8s ca show", ca, ca.CertPEM, func() {
+		return showCA(a, k8sTarget, control.CmdK8sCAShow, control.KindK8sCA, name, func(ca control.K8sCA) string { return ca.CertPEM }, func(ca control.K8sCA) {
 			if microk8s {
 				fmt.Fprint(a.stdout, microk8sSteps(name, ca.CertPEM))
 			} else {
@@ -111,12 +85,6 @@ func (a *app) k8sCA(args []string) int {
 		})
 	}
 	return a.usageError("k8s ca: unknown subcommand %q", args[0])
-}
-
-// plainCertPEM reports whether s is a PEM certificate and nothing a
-// terminal could take for a control sequence.
-func plainCertPEM(s string) bool {
-	return strings.HasPrefix(s, "-----BEGIN CERTIFICATE-----\n") && !strings.ContainsFunc(s, func(r rune) bool { return r != '\n' && (r < ' ' || r > '~') })
 }
 
 // microk8sCA is where microk8s keeps the cluster CA on the node.
@@ -269,7 +237,11 @@ func (a *app) k8sCACreate(args []string) int {
 		}
 		res.Added, res.Backup = true, backup
 	}
-	if err := a.checkSetupReply(ctx, name, *onlyWhenUnlocked); err != nil {
+	var ca control.K8sCA
+	if ctx.CA != nil {
+		ca = *ctx.CA
+	}
+	if err := a.checkCAReply(k8sTarget, name, ca.CertPEM, ctx.Identity != nil && config.ValidK8sSubject(ctx.Identity.User), ca.WhileLocked, *onlyWhenUnlocked); err != nil {
 		return a.fail(err)
 	}
 	return a.emit(res, func() { a.printK8sSetup(res, name, cur) })
@@ -326,27 +298,13 @@ func (a *app) setupEntries(ans setupAnswer) (e kubeconfig.Entries, caHash string
 	return e, caHash, nil
 }
 
-// checkSetupReply refuses a reply of nazar-agent's that the steps can't be
-// printed from, or a CA that is not locked as asked.
-func (a *app) checkSetupReply(ctx control.K8sContext, name string, onlyWhenUnlocked bool) error {
-	if ctx.CA == nil || !plainCertPEM(ctx.CA.CertPEM) || ctx.Identity == nil || !config.ValidK8sSubject(ctx.Identity.User) {
-		return control.NewProblem(control.CodeError, "k8s ca create: nazar-agent's reply has no usable CA certificate or identity; nazar k8s list shows the context")
-	}
-	if onlyWhenUnlocked && ctx.CA.WhileLocked {
-		return a.wrongAccess("the CA of "+name, "nazar k8s forget "+name)
-	}
-	return nil
-}
-
 // printK8sSetup is the human view of `k8s ca create`: what was made, then
 // the steps that make the cluster trust the CA. cur is the kubeconfig's
 // current context, the admin one those steps use.
 func (a *app) printK8sSetup(res control.K8sSetup, name, cur string) {
 	ctx := res.Context
 	user := ctx.Identity.User
-	fmt.Fprintf(a.stdout, "%s is set up: its CA is in %s (SHA-256 %s), config.yaml has k8s.contexts.%s.\n",
-		name, a.traits().Chip, term(ctx.CA.Fingerprint), name)
-	fmt.Fprintln(a.stdout, a.caLockedLine(ctx.CA.WhileLocked))
+	a.printCASetUp(k8sTarget, name, ctx.CA.Fingerprint, ctx.CA.WhileLocked)
 	if res.Added {
 		fmt.Fprintf(a.stdout, "Added the context %s and the cluster and user %s to %s.\n", name, kubeconfig.EntryName(name), term(res.Kubeconfig))
 	} else {
@@ -645,7 +603,7 @@ func (a *app) k8sForget(args []string) int {
 	}
 	rm.commit()
 	return a.emit(c, func() {
-		fmt.Fprintf(a.stdout, "nazar forgot %s: it has no CA and no config.yaml entry now.\n", name)
+		a.printForgot(name)
 		rm.print(a.stdout, name)
 	})
 }

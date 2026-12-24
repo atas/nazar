@@ -43,11 +43,8 @@ func (a *app) awsCA(args []string) int {
 		if err != nil {
 			return a.fail(err)
 		}
-		var ca control.AWSCA
-		if err := a.call(control.CmdAWSCAShow, map[string]string{"name": name}, control.KindAWSCA, &ca); err != nil {
-			return a.fail(err)
-		}
-		return a.showCA("aws ca show", ca, ca.CertPEM, func() { fmt.Fprint(a.stdout, ca.CertPEM) })
+		return showCA(a, awsTarget, control.CmdAWSCAShow, control.KindAWSCA, name, func(ca control.AWSCA) string { return ca.CertPEM },
+			func(ca control.AWSCA) { fmt.Fprint(a.stdout, ca.CertPEM) })
 	}
 	return a.usageError("aws ca: unknown subcommand %q", args[0])
 }
@@ -87,16 +84,15 @@ func (a *app) awsCACreate(args []string) int {
 	if err := a.call(control.CmdAWSCACreate, withOnlyWhenUnlocked(map[string]string{"name": name}, *onlyWhenUnlocked), control.KindAWSEntry, &e); err != nil {
 		return a.fail(err)
 	}
-	if e.CA == nil || !plainCertPEM(e.CA.CertPEM) || e.Identity == nil || !config.ValidAWSUser(e.Identity.User) || e.Name != name {
-		return a.errorf("aws ca create: nazar-agent's reply has no usable CA certificate or identity; nazar aws list shows the entry")
+	var ca control.AWSCA
+	if e.CA != nil {
+		ca = *e.CA
 	}
-	if *onlyWhenUnlocked && e.CA.WhileLocked {
-		return a.fail(a.wrongAccess("the CA of "+name, "nazar aws forget "+name))
+	if err := a.checkCAReply(awsTarget, name, ca.CertPEM, e.Identity != nil && config.ValidAWSUser(e.Identity.User) && e.Name == name, ca.WhileLocked, *onlyWhenUnlocked); err != nil {
+		return a.fail(err)
 	}
 	return a.emit(e, func() {
-		fmt.Fprintf(a.stdout, "%s is set up: its CA is in %s (SHA-256 %s), config.yaml has aws.%s.\n",
-			name, a.traits().Chip, term(e.CA.Fingerprint), name)
-		fmt.Fprintln(a.stdout, a.caLockedLine(e.CA.WhileLocked))
+		a.printCASetUp(awsTarget, name, e.CA.Fingerprint, e.CA.WhileLocked)
 		fmt.Fprint(a.stdout, awsSteps(name, term(e.CA.CertFile), e.Identity.User, credentialProcess(self, name), a.traits()))
 	})
 }
@@ -182,7 +178,7 @@ func (a *app) awsForget(args []string) int {
 		return a.fail(err)
 	}
 	return request(a, control.CmdAWSForget, control.KindAWSEntry, map[string]string{"name": name}, func(control.AWSEntry) {
-		fmt.Fprintf(a.stdout, "nazar forgot %s: it has no CA and no config.yaml entry now.\n", name)
+		a.printForgot(name)
 		fmt.Fprintf(a.stdout, "AWS still trusts the CA's certificate until you disable or delete the trust anchor nazar-%s (nothing can be issued under it any more):\n", name)
 		fmt.Fprintf(a.stdout, "  aws rolesanywhere disable-trust-anchor --trust-anchor-id <id>\n")
 		fmt.Fprintf(a.stdout, "Remove the credential_process line of [profile %s] from ~/.aws/config too.\n", name)

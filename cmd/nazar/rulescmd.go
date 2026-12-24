@@ -208,6 +208,9 @@ type ruleTarget struct {
 	noTo string
 	// arg is config.edit's arg that names the entry, when it is not noun.
 	arg string
+	// configPath is what comes before the entry's name in its config.yaml
+	// path ("k8s.contexts.", "aws."), for the targets that have a CA.
+	configPath string
 	// nameHint says what a name is made of, for an invalid one.
 	nameHint string
 	// log is the target's kind in the log: log --target <log>:<name>.
@@ -269,7 +272,7 @@ var (
 		},
 	}
 	k8sTarget = ruleTarget{
-		cmd: "k8s", noun: "context", valid: config.ValidK8sContextName, log: "k8s",
+		cmd: "k8s", noun: "context", valid: config.ValidK8sContextName, log: "k8s", configPath: "k8s.contexts.",
 		nameHint:     "letters, digits, . _ @ -",
 		noTo:         "k8s rules take no --to: the program that runs the plugin (kubectl, helm …) receives the credential",
 		example:      "hydra-nazar",
@@ -282,7 +285,7 @@ var (
 		},
 	}
 	awsTarget = ruleTarget{
-		cmd: "aws", noun: "entry", valid: config.ValidAWSName, log: "aws", arg: "aws",
+		cmd: "aws", noun: "entry", valid: config.ValidAWSName, log: "aws", arg: "aws", configPath: "aws.",
 		nameHint:     "letters, digits, . _ -",
 		noTo:         "aws rules take no --to: the program that runs credential_process receives the credential",
 		example:      "dev",
