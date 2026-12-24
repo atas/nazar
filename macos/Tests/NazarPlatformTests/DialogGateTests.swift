@@ -782,7 +782,7 @@ final class PanelRecorder {
     @Test func allowRefusesAccessibilityFocusAndKeys() throws {
         let rec = PanelRecorder()
         let p = panel(PromptSpec(title: "t"), rec)
-        let buttons = allButtons(p.panel.contentView!)
+        let buttons = ViewText.all(NSButton.self, under: p.panel.contentView!)
         #expect(buttons.map(\.title) == ["Deny", "Allow"])
         for b in buttons {
             #expect(b.keyEquivalent == "", "button \(b.title) key \(b.keyEquivalent.debugDescription)")
@@ -913,13 +913,6 @@ final class PanelRecorder {
         let pres: WindowPresenter = AppKitPresenter()
         let keys: KeySource = LocalKeyMonitor()
         _ = (si, pres, keys)
-    }
-
-    private func allButtons(_ v: NSView) -> [NSButton] {
-        var out: [NSButton] = []
-        if let b = v as? NSButton { out.append(b) }
-        for s in v.subviews { out += allButtons(s) }
-        return out
     }
 }
 

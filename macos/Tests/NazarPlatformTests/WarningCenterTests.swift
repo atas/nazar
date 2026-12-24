@@ -115,7 +115,7 @@ private let stuckUIQueue: DispatchQueue = {
         }
         // The only controls are those three buttons: no text field is
         // editable, so caller text never becomes an input.
-        for f in textFields(content) { #expect(!f.isEditable, "editable field \(f.stringValue)") }
+        for f in ViewText.all(NSTextField.self, under: content) { #expect(!f.isEditable, "editable field \(f.stringValue)") }
     }
 
     /// The window never blocks other work: it is a floating panel, not a
@@ -143,7 +143,7 @@ private let stuckUIQueue: DispatchQueue = {
         let (c, pr, pb, op) = center()
         c.showNow(blocked)
         let p = try #require(c.open.first?.panel)
-        let bs = buttons(try #require(p.panel.contentView))
+        let bs = ViewText.all(NSButton.self, under: try #require(p.panel.contentView))
         func press(_ title: String) throws {
             let b = try #require(bs.first { $0.title == title }, "no button \(title)")
             let action = try #require(b.action, "button \(title) has no action")
@@ -338,22 +338,6 @@ private let stuckUIQueue: DispatchQueue = {
         let pb: RuleClipboard.Type = SystemPasteboard.self
         let op: URLOpener.Type = WorkspaceOpener.self
         #expect(pb == SystemPasteboard.self && op == WorkspaceOpener.self)
-    }
-
-    // MARK: helpers
-
-    func textFields(_ v: NSView) -> [NSTextField] {
-        var out: [NSTextField] = []
-        if let t = v as? NSTextField { out.append(t) }
-        for s in v.subviews { out += textFields(s) }
-        return out
-    }
-
-    func buttons(_ v: NSView) -> [NSButton] {
-        var out: [NSButton] = []
-        if let b = v as? NSButton { out.append(b) }
-        for s in v.subviews { out += buttons(s) }
-        return out
     }
 }
 

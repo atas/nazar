@@ -382,13 +382,33 @@ public final class ConfirmPanel: NSObject, ConfirmView {
     public init(prompt: PromptSpec, presenter: WindowPresenter, actions: ConfirmActions) {
         self.presenter = presenter
         self.actions = actions
-        panel = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 520, height: 240), styleMask: [.titled],
-                        backing: .buffered, defer: true)
-        panel.title = "nazar 🧿"
-        panel.level = .modalPanel
-        panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
-        panel.hidesOnDeactivate = false
-        panel.isReleasedWhenClosed = false
+        panel = PanelLayout.panel(size: NSSize(width: 520, height: 240), style: [.titled], level: .modalPanel, title: "nazar 🧿")
+        status = NSTextField(labelWithString: "")
+        status.textColor = .secondaryLabelColor
+        // No key equivalents: neither Return, Space nor Escape presses a
+        // button (Esc reaches the gate through the key monitor).
+        deny = NSButton(title: "Deny", target: nil, action: nil)
+        deny.keyEquivalent = ""
+        allow = HardwareButton(title: "Allow", target: nil, action: nil)
+        allow.keyEquivalent = ""
+        allow.refusesFirstResponder = true
+        allow.isEnabled = false
+        let buttons = ConfirmPanel.buttons(deny, allow)
+        let stack = PanelLayout.stack(ConfirmPanel.rows(prompt) + [status, buttons])
+        panel.contentView = stack
+        buttons.trailingAnchor.constraint(equalTo: stack.trailingAnchor, constant: -20).isActive = true
+        super.init()
+        deny.target = self
+        deny.action = #selector(denyPressed)
+        allow.target = self
+        allow.action = #selector(allowPressed)
+        observeKey()
+        panel.center()
+    }
+
+    /// What the prompt says, top down: the unknown-app warning when nazar
+    /// could not tell who asks, the title, then the core's lines.
+    private static func rows(_ prompt: PromptSpec) -> [NSView] {
         var rows: [NSView] = []
         if prompt.unknown {
             let h = NSTextField(labelWithString: "⚠️ Unknown app: nazar could not tell which app is asking")
@@ -399,34 +419,20 @@ public final class ConfirmPanel: NSObject, ConfirmView {
         let title = NSTextField(wrappingLabelWithString: prompt.title)
         title.font = .boldSystemFont(ofSize: 14)
         rows.append(title)
-        rows.append(contentsOf: CodeBox.rows(prompt.lines, commandLine: prompt.commandLine))
-        status = NSTextField(labelWithString: "")
-        status.textColor = .secondaryLabelColor
-        rows.append(status)
-        // No key equivalents: neither Return, Space nor Escape presses a
-        // button (Esc reaches the gate through the key monitor).
-        deny = NSButton(title: "Deny", target: nil, action: nil)
-        deny.keyEquivalent = ""
-        allow = HardwareButton(title: "Allow", target: nil, action: nil)
-        allow.keyEquivalent = ""
-        allow.refusesFirstResponder = true
-        allow.isEnabled = false
+        return rows + CodeBox.rows(prompt.lines, commandLine: prompt.commandLine)
+    }
+
+    /// [Deny] [Allow], at the trailing edge.
+    private static func buttons(_ deny: NSButton, _ allow: NSButton) -> NSStackView {
         let buttons = NSStackView()
         buttons.orientation = .horizontal
         buttons.addView(deny, in: .trailing)
         buttons.addView(allow, in: .trailing)
-        rows.append(buttons)
-        let stack = NSStackView(views: rows)
-        stack.orientation = .vertical
-        stack.alignment = .leading
-        stack.edgeInsets = NSEdgeInsets(top: 16, left: 20, bottom: 16, right: 20)
-        panel.contentView = stack
-        buttons.trailingAnchor.constraint(equalTo: stack.trailingAnchor, constant: -20).isActive = true
-        super.init()
-        deny.target = self
-        deny.action = #selector(denyPressed)
-        allow.target = self
-        allow.action = #selector(allowPressed)
+        return buttons
+    }
+
+    /// Reports every change of key status: the panel's own, and the app's.
+    private func observeKey() {
         let nc = NotificationCenter.default
         observers = [
             nc.addObserver(forName: NSWindow.didBecomeKeyNotification, object: panel, queue: nil) { [weak self] _ in
@@ -442,7 +448,6 @@ public final class ConfirmPanel: NSObject, ConfirmView {
                 self?.reportKey(false)
             },
         ]
-        panel.center()
     }
 
     deinit { removeObservers() }

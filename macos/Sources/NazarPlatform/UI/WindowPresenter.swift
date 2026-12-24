@@ -25,17 +25,36 @@ public final class AppKitPresenter: WindowPresenter {
 /// view (tests, and checking by hand what is on screen). This
 /// reads the view objects directly, not the Accessibility tree.
 public enum ViewText {
-    public static func labels(_ v: NSView) -> [String] {
-        var out: [String] = []
-        if let t = v as? NSTextField { out.append(t.stringValue) }
-        for s in v.subviews { out += labels(s) }
-        return out
+    /// Every view of one type at or under v, in the order they are laid out.
+    public static func all<V: NSView>(_ type: V.Type, under v: NSView) -> [V] {
+        ((v as? V).map { [$0] } ?? []) + v.subviews.flatMap { all(type, under: $0) }
     }
 
-    public static func buttons(_ v: NSView) -> [String] {
-        var out: [String] = []
-        if let b = v as? NSButton { out.append(b.title) }
-        for s in v.subviews { out += buttons(s) }
-        return out
+    public static func labels(_ v: NSView) -> [String] { all(NSTextField.self, under: v).map(\.stringValue) }
+
+    public static func buttons(_ v: NSView) -> [String] { all(NSButton.self, under: v).map(\.title) }
+}
+
+/// What nazar's two panels (the dialog and the block warning) share: a
+/// panel that shows on every space and stays when the app is not active,
+/// and its rows in one padded column. Level, style and what the rows are
+/// stay each panel's own.
+enum PanelLayout {
+    static func panel(size: NSSize, style: NSWindow.StyleMask, level: NSWindow.Level, title: String) -> NSPanel {
+        let panel = NSPanel(contentRect: NSRect(origin: .zero, size: size), styleMask: style, backing: .buffered, defer: true)
+        panel.title = title
+        panel.level = level
+        panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
+        panel.hidesOnDeactivate = false
+        panel.isReleasedWhenClosed = false
+        return panel
+    }
+
+    static func stack(_ rows: [NSView]) -> NSStackView {
+        let stack = NSStackView(views: rows)
+        stack.orientation = .vertical
+        stack.alignment = .leading
+        stack.edgeInsets = NSEdgeInsets(top: 16, left: 20, bottom: 16, right: 20)
+        return stack
     }
 }
