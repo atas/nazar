@@ -760,54 +760,22 @@ func (d *Daemon) configCheck(out control.Emitter) error {
 // the one asking the moment the cooldown ends must leave a trace of who
 // it was (spec 4.6), and the per-content line of autoPrompt names nobody.
 //
-// want, when not empty, is the hash of the staged change the caller asks
-// about (the CLI sends the hash of the change its edit staged, or the one
-// `config check` showed it): the file is observed first, and when
-// what is staged then is not that change (another process rewrote
-// config.yaml after the edit) nothing is claimed or shown and the reply is
-// a plain error (exit 1, so the caller does not run apply again); the
-// rewrite is reported blocked like any content nobody asked about, never
-// put in front of the user in the prompt they expect for their own change.
-// A change already in force answers "nothing is staged".
-// Approve(want) then refuses a change made while the prompt is open.
-//
-// While an edit's loosening holds the background prompt (editHold), only
-// that change is asked about: `config apply` of any other content, with or
-// without a hash, is refused the same way (exit 1, nothing asked), or a
-// process that rewrote the file would run it at once and its prompt would
-// be the one the user is waiting for. The hold ends once the prompt for the
-// edit's change has been shown, whatever its outcome. An apply that showed
-// nothing (another prompt open, the cooldown, the vault, or the file
-// changing before the prompt came up) handled nothing and leaves it on
-// until its bound: a process can cause such an apply on purpose, and its
-// next rewrite would get the background prompt the user expects for the
-// edit. So does an apply refused because the file no longer holds the
-// edit's change, since something is rewriting the file. The hold is read
-// before the claim, and an edit can take it in between; approveStagedShown
-// reads it again once the prompt is claimed (errHeld), and that refusal is
-// this one too.
+// want and an edit's hold choose the change (stagedFor). The hold ends once
+// the prompt for the edit's change has been shown, whatever its outcome. An
+// apply that showed nothing (another prompt open, the cooldown, the vault,
+// or the file changing before the prompt came up) handled nothing and
+// leaves it on until its bound: a process can cause such an apply on
+// purpose, and its next rewrite would get the background prompt the user
+// expects for the edit. The hold is read before the claim, and an edit can
+// take it in between; approveStagedShown reads it again once the prompt is
+// claimed (errHeld), and that refusal is refuseHeld's too.
 func (d *Daemon) configApply(want string, peer *caller.Chain, out control.Emitter) error {
-	staged, held := d.syncConfig()
-	p, ok := d.stager.Pending()
-	why := "it changed again while an earlier change was waiting for your approval, so nazar did not ask about it, and does not ask about it on its own later."
-	if held != "" {
-		why = editHoldWhy
-	}
-	if want != "" && (!ok || p.Config.Hash != want) {
-		if !ok && d.stager.Active().Hash == want {
-			return out.Emit(control.ConfigDiff{TypeMeta: control.Meta(control.KindConfigDiff), Hash: want, Changes: []string{}})
-		}
-		d.logOp("config", audit.Blocked, "config apply: the staged change is not the one asked for", peer)
-		if ok && (staged || held != "") {
-			d.blockStaged(p.Config.Hash, why)
-		}
-		return control.NewProblem(control.CodeError, "config.yaml changed since the change you asked to approve was staged; nothing was asked and nothing applied; run `nazar config check` to see what it holds now")
-	}
-	if ok && held != "" && p.Config.Hash != held {
-		return d.refuseHeld(p.Config.Hash, peer)
-	}
-	if !ok {
-		return out.Emit(control.ConfigDiff{TypeMeta: control.Meta(control.KindConfigDiff), Hash: d.stager.Active().Hash, Changes: []string{}})
+	p, staged, nothing, err := d.stagedFor(want, peer)
+	switch {
+	case err != nil:
+		return err
+	case nothing != nil:
+		return out.Emit(*nothing)
 	}
 	// The opening prompt is recorded in the vault first, so a process killed
 	// with it on screen relaunches suppressed; no record, no prompt.
@@ -829,10 +797,75 @@ func (d *Daemon) configApply(want string, peer *caller.Chain, out control.Emitte
 	if shown { // a hold on this change (the edit's own) has been handled
 		d.releaseHold(p.Config.Hash)
 	}
-	switch {
-	case errors.Is(err, errHeld):
+	if errors.Is(err, errHeld) {
 		// The hold started after it was read above, before the claim.
 		return d.refuseHeld(p.Config.Hash, peer)
+	}
+	if err := applyProblem(err, shown, applied); err != nil {
+		return err
+	}
+	return out.Emit(diffObj(p, true))
+}
+
+// stagedFor observes the file and returns the staged change config apply
+// asks about; staged says this call was the first to observe it. nothing,
+// when set, is the reply for a file that stages no change.
+//
+// want, when not empty, is the hash of the staged change the caller asks
+// about (the CLI sends the hash of the change its edit staged, or the one
+// `config check` showed it): the file is observed first, and when
+// what is staged then is not that change (another process rewrote
+// config.yaml after the edit) nothing is claimed or shown and the reply is
+// a plain error (exit 1, so the caller does not run apply again); the
+// rewrite is reported blocked like any content nobody asked about, never
+// put in front of the user in the prompt they expect for their own change.
+// A change already in force answers "nothing is staged".
+// Approve(want) then refuses a change made while the prompt is open.
+//
+// While an edit's loosening holds the background prompt (editHold), only
+// that change is asked about: `config apply` of any other content, with or
+// without a hash, is refused the same way (exit 1, nothing asked), or a
+// process that rewrote the file would run it at once and its prompt would
+// be the one the user is waiting for. An apply refused because the file no
+// longer holds the edit's change leaves the hold on, since something is
+// rewriting the file.
+func (d *Daemon) stagedFor(want string, peer *caller.Chain) (p configstage.Pending, staged bool, nothing *control.ConfigDiff, err error) {
+	staged, held := d.syncConfig()
+	p, ok := d.stager.Pending()
+	why := "it changed again while an earlier change was waiting for your approval, so nazar did not ask about it, and does not ask about it on its own later."
+	if held != "" {
+		why = editHoldWhy
+	}
+	if want != "" && (!ok || p.Config.Hash != want) {
+		if !ok && d.stager.Active().Hash == want {
+			return p, staged, nothingStaged(want), nil
+		}
+		d.logOp("config", audit.Blocked, "config apply: the staged change is not the one asked for", peer)
+		if ok && (staged || held != "") {
+			d.blockStaged(p.Config.Hash, why)
+		}
+		return p, staged, nil, control.NewProblem(control.CodeError, "config.yaml changed since the change you asked to approve was staged; nothing was asked and nothing applied; run `nazar config check` to see what it holds now")
+	}
+	if ok && held != "" && p.Config.Hash != held {
+		return p, staged, nil, d.refuseHeld(p.Config.Hash, peer)
+	}
+	if !ok {
+		return p, staged, nothingStaged(d.stager.Active().Hash), nil
+	}
+	return p, staged, nil, nil
+}
+
+// nothingStaged is config apply's reply when no change is staged: the
+// config in force (hash) and no changes.
+func nothingStaged(hash string) *control.ConfigDiff {
+	return &control.ConfigDiff{TypeMeta: control.Meta(control.KindConfigDiff), Hash: hash, Changes: []string{}}
+}
+
+// applyProblem is config apply's error for the outcome of its prompt: err
+// from approveStagedShown, whether the prompt was shown, and whether the
+// change was applied. nil is a change in force.
+func applyProblem(err error, shown, applied bool) error {
+	switch {
 	case errors.Is(err, configstage.ErrBusy):
 		return control.NewProblem(control.CodeStaged, "an approval prompt for this change is already open")
 	case !shown && (errors.Is(err, configstage.ErrStale) || errors.Is(err, configstage.ErrNothingStaged)):
@@ -844,7 +877,7 @@ func (d *Daemon) configApply(want string, peer *caller.Chain, out control.Emitte
 	case !applied:
 		return control.NewProblem(control.CodeRefused, "the config change was not approved; it stays staged")
 	}
-	return out.Emit(diffObj(p, true))
+	return nil
 }
 
 // refuseHeld is configApply's refusal of a staged change (hash) other than
