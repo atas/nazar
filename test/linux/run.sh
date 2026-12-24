@@ -52,19 +52,20 @@ rm -f /run/dbus/pid
 dbus-daemon --system --fork
 /usr/lib/polkit-1/polkitd --no-debug >/tmp/polkitd.log 2>&1 &
 
+# polkit_up: polkitd has taken its name on the bus.
+polkit_up() {
+    dbus-send --system --print-reply --dest=org.freedesktop.DBus /org/freedesktop/DBus \
+        org.freedesktop.DBus.GetNameOwner string:org.freedesktop.PolicyKit1 >/dev/null 2>&1
+}
 for _ in $(seq 1 300); do
-    if dbus-send --system --print-reply --dest=org.freedesktop.DBus /org/freedesktop/DBus \
-        org.freedesktop.DBus.GetNameOwner string:org.freedesktop.PolicyKit1 >/dev/null 2>&1; then
-        break
-    fi
+    polkit_up && break
     sleep 0.1
 done
-if ! dbus-send --system --print-reply --dest=org.freedesktop.DBus /org/freedesktop/DBus \
-    org.freedesktop.DBus.GetNameOwner string:org.freedesktop.PolicyKit1 >/dev/null 2>&1; then
+polkit_up || {
     echo "run.sh: polkitd did not take org.freedesktop.PolicyKit1 within 30 s" >&2
     cat /tmp/polkitd.log >&2 || true
     exit 1
-fi
+}
 
 mkdir -p /run/nazar-test
 touch /run/nazar-test/ready

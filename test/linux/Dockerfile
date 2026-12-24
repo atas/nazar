@@ -30,7 +30,7 @@ RUN rm -f /etc/apt/sources.list.d/debian.sources; \
       > /etc/apt/apt.conf.d/99snapshot; \
     apt-get update; \
     DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
-      swtpm swtpm-tools dbus polkitd pkexec openssh-client openssh-server git procps file; \
+      swtpm swtpm-tools dbus polkitd pkexec openssh-client openssh-server git procps file sudo; \
     rm -rf /var/lib/apt/lists/*
 
 RUN arch="$(dpkg --print-architecture)"; \
@@ -52,11 +52,8 @@ RUN useradd -m -u 1000 -s /bin/bash nazartest; \
 # the system user nazar, with CAP_SYS_PTRACE and nothing else. The image has
 # no systemd to start it that way, so a root-owned launcher does what the
 # unit does, and sudo lets the test user run that launcher and the script
-# that makes a test's folders, and nothing else. sudo comes from the same
-# snapshot as the packages above.
-RUN apt-get update; \
-    DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends sudo; \
-    rm -rf /var/lib/apt/lists/*
+# that makes a test's folders, and nothing else. sudo is installed with the
+# packages above.
 RUN useradd --system --user-group --home-dir /var/lib/nazar --no-create-home --shell /usr/sbin/nologin nazar
 COPY as-agent.sh /usr/local/bin/nazar-test-as-agent
 COPY world.sh /usr/local/bin/nazar-test-world
