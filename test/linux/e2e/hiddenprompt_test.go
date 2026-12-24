@@ -4,15 +4,15 @@ package e2e
 
 import (
 	"bytes"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
-	"golang.org/x/sys/unix"
-
 	"github.com/atas/nazar/internal/linuxtest/pty"
+	"github.com/atas/nazar/internal/testutil"
 )
 
 // TestSecretAddAtTheHiddenPrompt: `nazar secret add` typed at a terminal
@@ -24,24 +24,7 @@ func TestSecretAddAtTheHiddenPrompt(t *testing.T) {
 	w := newWorld(t)
 
 	ptmx, pts := pty.Open(t)
-	before, err := unix.IoctlGetTermios(int(pts.Fd()), unix.TCGETS)
-	if err != nil {
-		t.Fatal(err)
-	}
-	// Whatever the terminal shows, collected until the test ends.
-	var shown bytes.Buffer
-	shownDone := make(chan struct{})
-	go func() {
-		defer close(shownDone)
-		buf := make([]byte, 4096)
-		for {
-			n, err := ptmx.Read(buf)
-			shown.Write(buf[:n])
-			if err != nil {
-				return
-			}
-		}
-	}()
+	before := pty.Termios(t, pts)
 
 	w.q.Push(true)
 	var out bytes.Buffer
@@ -49,44 +32,26 @@ func TestSecretAddAtTheHiddenPrompt(t *testing.T) {
 	cmd.Env = w.env()
 	cmd.Stdin = pts
 	cmd.Stdout, cmd.Stderr = &out, &out
-	if err := cmd.Start(); err != nil {
+	p, err := testutil.Start(cmd)
+	if err != nil {
 		t.Fatal(err)
 	}
-	done := make(chan error, 1)
-	go func() { done <- cmd.Wait() }()
-	defer func() { _ = cmd.Process.Kill() }()
+	defer p.Stop(os.Kill, 0)
 
-	for deadline := time.Now().Add(30 * time.Second); ; time.Sleep(5 * time.Millisecond) {
-		tio, err := unix.IoctlGetTermios(int(pts.Fd()), unix.TCGETS)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if tio.Lflag&unix.ECHO == 0 {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("echo never went off; output %q", out.String())
-		}
-	}
+	pty.EchoOff(t, pts)
 	if _, err := ptmx.WriteString(value + "\n"); err != nil {
 		t.Fatal(err)
 	}
-	select {
-	case err := <-done:
-		if err != nil {
-			t.Fatalf("secret add: %v\n%s", err, out.String())
-		}
-	case <-time.After(60 * time.Second):
-		t.Fatalf("secret add hung: %s", out.String())
+	if !p.ExitedWithin(60 * time.Second) {
+		t.Fatal("secret add hung")
+	}
+	if err := p.Err(); err != nil {
+		t.Fatalf("secret add: %v\n%s", err, out.String())
 	}
 	if !strings.Contains(out.String(), "value for TYPED (typing is hidden): ") || strings.Contains(out.String(), value) {
 		t.Fatalf("output %q", out.String())
 	}
-	after, err := unix.IoctlGetTermios(int(pts.Fd()), unix.TCGETS)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if *after != *before {
+	if *pty.Termios(t, pts) != *before {
 		t.Error("the terminal was not restored")
 	}
 
@@ -96,10 +61,7 @@ func TestSecretAddAtTheHiddenPrompt(t *testing.T) {
 		t.Fatalf("nazar get: exit %d, output %q", code, got)
 	}
 
-	pts.Close()
-	ptmx.Close()
-	<-shownDone
-	if strings.Contains(shown.String(), value) {
-		t.Errorf("the terminal showed the value: %q", shown.String())
+	if shown := pty.Shown(t, ptmx, pts); strings.Contains(shown, value) {
+		t.Errorf("the terminal showed the value: %q", shown)
 	}
 }

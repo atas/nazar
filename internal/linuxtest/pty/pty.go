@@ -1,13 +1,16 @@
 //go:build linux
 
-// Package pty opens a pseudo-terminal for one test. Test-only code;
-// nothing in it ships.
+// Package pty opens a pseudo-terminal for one test and reads what a
+// hidden prompt did to it. Test-only code; nothing in it ships.
 package pty
 
 import (
+	"bytes"
 	"fmt"
 	"os"
+	"strings"
 	"testing"
+	"time"
 
 	"golang.org/x/sys/unix"
 )
@@ -37,4 +40,61 @@ func Open(t testing.TB) (controller, terminal *os.File) {
 	}
 	t.Cleanup(func() { terminal.Close() })
 	return controller, terminal
+}
+
+// Termios is the terminal's settings now.
+func Termios(t testing.TB, terminal *os.File) *unix.Termios {
+	t.Helper()
+	tio, err := unix.IoctlGetTermios(int(terminal.Fd()), unix.TCGETS)
+	if err != nil {
+		t.Fatalf("TCGETS: %v", err)
+	}
+	return tio
+}
+
+// EchoOff waits until the terminal has echo off (the reader has started)
+// and returns its settings then.
+func EchoOff(t testing.TB, terminal *os.File) *unix.Termios {
+	t.Helper()
+	for deadline := time.Now().Add(30 * time.Second); ; {
+		tio := Termios(t, terminal)
+		if tio.Lflag&unix.ECHO == 0 {
+			return tio
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("echo never went off")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+}
+
+// Shown is everything the terminal showed up to now: a marker is written
+// from the program's side and the controller is read up to it, so an echo
+// of what was typed before, which the kernel puts out first, is in it.
+func Shown(t testing.TB, controller, terminal *os.File) string {
+	t.Helper()
+	const marker = "--end-of-output--"
+	if _, err := terminal.WriteString(marker); err != nil {
+		t.Fatal(err)
+	}
+	got := make(chan string, 1)
+	go func() {
+		var out []byte
+		buf := make([]byte, 4096)
+		for !bytes.Contains(out, []byte(marker)) {
+			n, err := controller.Read(buf)
+			out = append(out, buf[:n]...)
+			if err != nil {
+				break
+			}
+		}
+		got <- string(out)
+	}()
+	select {
+	case s := <-got:
+		return strings.ReplaceAll(s, marker, "")
+	case <-time.After(30 * time.Second):
+		t.Fatal("the terminal's output never reached the marker")
+		return ""
+	}
 }

@@ -17,6 +17,7 @@ import (
 
 	"github.com/atas/nazar/core/control"
 	"github.com/atas/nazar/internal/linuxtest/pty"
+	"github.com/atas/nazar/internal/testutil"
 )
 
 // TestIsTerminalOnlyForATerminal: /dev/null is a character device but not
@@ -82,57 +83,6 @@ func TestTermiosAnswer(t *testing.T) {
 	}
 }
 
-// echoOff waits until the terminal pts has echo off (the reader has
-// started) and returns its settings then.
-func echoOff(t *testing.T, pts *os.File) *unix.Termios {
-	t.Helper()
-	for deadline := time.Now().Add(30 * time.Second); ; {
-		tio, err := unix.IoctlGetTermios(int(pts.Fd()), unix.TCGETS)
-		if err != nil {
-			t.Fatalf("TCGETS: %v", err)
-		}
-		if tio.Lflag&unix.ECHO == 0 {
-			return tio
-		}
-		if time.Now().After(deadline) {
-			t.Fatal("echo never went off")
-		}
-		time.Sleep(5 * time.Millisecond)
-	}
-}
-
-// shown is everything the terminal pts showed up to now: a marker is
-// written from the program's side and the controlling side is read up to
-// it, so an echo of what was typed before, which the kernel puts out
-// first, is in it.
-func shown(t *testing.T, ptmx, pts *os.File) string {
-	t.Helper()
-	const marker = "--end-of-output--"
-	if _, err := pts.WriteString(marker); err != nil {
-		t.Fatal(err)
-	}
-	got := make(chan string, 1)
-	go func() {
-		var out []byte
-		buf := make([]byte, 4096)
-		for !bytes.Contains(out, []byte(marker)) {
-			n, err := ptmx.Read(buf)
-			out = append(out, buf[:n]...)
-			if err != nil {
-				break
-			}
-		}
-		got <- string(out)
-	}()
-	select {
-	case s := <-got:
-		return strings.ReplaceAll(s, marker, "")
-	case <-time.After(30 * time.Second):
-		t.Fatal("the terminal's output never reached the marker")
-		return ""
-	}
-}
-
 // waitingInput is what the terminal pts holds for the next read.
 func waitingInput(t *testing.T, pts *os.File) int {
 	t.Helper()
@@ -149,10 +99,7 @@ func waitingInput(t *testing.T, pts *os.File) int {
 func hiddenRead(t *testing.T, typed string) (line []byte, err error, out string, before, after *unix.Termios) {
 	t.Helper()
 	ptmx, pts := pty.Open(t)
-	before, e := unix.IoctlGetTermios(int(pts.Fd()), unix.TCGETS)
-	if e != nil {
-		t.Fatal(e)
-	}
+	before = pty.Termios(t, pts)
 	type result struct {
 		line []byte
 		err  error
@@ -162,7 +109,7 @@ func hiddenRead(t *testing.T, typed string) (line []byte, err error, out string,
 		l, e := readHiddenFrom(int(pts.Fd()))
 		done <- result{l, e}
 	}()
-	echoOff(t, pts)
+	pty.EchoOff(t, pts)
 	if _, e := ptmx.WriteString(typed); e != nil {
 		t.Fatal(e)
 	}
@@ -172,11 +119,7 @@ func hiddenRead(t *testing.T, typed string) (line []byte, err error, out string,
 	case <-time.After(30 * time.Second):
 		t.Fatal("the hidden read did not return")
 	}
-	after, e = unix.IoctlGetTermios(int(pts.Fd()), unix.TCGETS)
-	if e != nil {
-		t.Fatal(e)
-	}
-	return r.line, r.err, shown(t, ptmx, pts), before, after
+	return r.line, r.err, pty.Shown(t, ptmx, pts), before, pty.Termios(t, pts)
 }
 
 // TestHiddenLineOnLinux: a line typed at the prompt is read with echo off,
@@ -207,7 +150,7 @@ func TestHiddenLineRefusesOnLinux(t *testing.T) {
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			ptmx, pts := pty.Open(t)
-			before, _ := unix.IoctlGetTermios(int(pts.Fd()), unix.TCGETS)
+			before := pty.Termios(t, pts)
 			done := make(chan error, 1)
 			go func() {
 				l, err := readHiddenFrom(int(pts.Fd()))
@@ -216,7 +159,7 @@ func TestHiddenLineRefusesOnLinux(t *testing.T) {
 				}
 				done <- err
 			}()
-			echoOff(t, pts)
+			pty.EchoOff(t, pts)
 			if _, err := ptmx.WriteString(c.typed); err != nil {
 				t.Fatal(err)
 			}
@@ -234,14 +177,13 @@ func TestHiddenLineRefusesOnLinux(t *testing.T) {
 					t.Errorf("the message repeats the input: %v", err)
 				}
 			}
-			after, _ := unix.IoctlGetTermios(int(pts.Fd()), unix.TCGETS)
-			if *after != *before {
+			if *pty.Termios(t, pts) != *before {
 				t.Errorf("the terminal was not restored")
 			}
 			if n := waitingInput(t, pts); n != 0 {
 				t.Errorf("%d bytes left for the shell, want none", n)
 			}
-			out := shown(t, ptmx, pts)
+			out := pty.Shown(t, ptmx, pts)
 			for _, typed := range []string{"first-line", "second-line", "xxx", "pasted"} {
 				if strings.Contains(out, typed) {
 					t.Errorf("the terminal showed the input: %q", out)
@@ -276,16 +218,13 @@ func TestHiddenLineEmptyOnLinux(t *testing.T) {
 // startSecretAdd runs the real CLI's `secret add GH_TOKEN` with the pty as
 // stdin and, with ctty, as its controlling terminal (so Ctrl-C reaches it
 // as it does at a shell), and waits for its prompt with echo off.
-func startSecretAdd(t *testing.T, ctty bool) (cmd *exec.Cmd, ptmx, pts *os.File, before *unix.Termios, stderr *bytes.Buffer, done chan error) {
+func startSecretAdd(t *testing.T, ctty bool) (p *testutil.Proc, ptmx, pts *os.File, before *unix.Termios, stderr *bytes.Buffer) {
 	t.Helper()
 	cli := buildNazar(t, t.TempDir())
 	ptmx, pts = pty.Open(t)
-	before, err := unix.IoctlGetTermios(int(pts.Fd()), unix.TCGETS)
-	if err != nil {
-		t.Fatal(err)
-	}
+	before = pty.Termios(t, pts)
 	stderr = &bytes.Buffer{}
-	cmd = exec.Command(cli, "secret", "add", "GH_TOKEN")
+	cmd := exec.Command(cli, "secret", "add", "GH_TOKEN")
 	cmd.Stdin = pts
 	cmd.Stdout = stderr
 	cmd.Stderr = stderr
@@ -293,33 +232,22 @@ func startSecretAdd(t *testing.T, ctty bool) (cmd *exec.Cmd, ptmx, pts *os.File,
 	if ctty {
 		cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true, Setctty: true, Ctty: 0}
 	}
-	if err := cmd.Start(); err != nil {
+	p, err := testutil.Start(cmd)
+	if err != nil {
 		t.Fatal(err)
 	}
-	done = make(chan error, 1)
-	go func() { done <- cmd.Wait() }()
-	t.Cleanup(func() { _ = cmd.Process.Kill() })
-	echoOff(t, pts)
-	return cmd, ptmx, pts, before, stderr, done
+	t.Cleanup(func() { p.Stop(os.Kill, 0) })
+	pty.EchoOff(t, pts)
+	return p, ptmx, pts, before, stderr
 }
 
-func waitExit(t *testing.T, cmd *exec.Cmd, done chan error) int {
+// exitCode waits for the CLI to exit and returns its exit code.
+func exitCode(t *testing.T, p *testutil.Proc) int {
 	t.Helper()
-	select {
-	case err := <-done:
-		var exit *exec.ExitError
-		if errors.As(err, &exit) {
-			return exit.ExitCode()
-		}
-		if err != nil {
-			t.Fatal(err)
-		}
-		return 0
-	case <-time.After(30 * time.Second):
-		_ = cmd.Process.Kill()
+	if !p.ExitedWithin(30 * time.Second) {
 		t.Fatal("secret add did not exit")
-		return -1
 	}
+	return p.Cmd.ProcessState.ExitCode()
 }
 
 // TestSecretAddAtATerminalPrompts runs the real CLI with a pty as stdin,
@@ -328,11 +256,11 @@ func waitExit(t *testing.T, cmd *exec.Cmd, done chan error) int {
 // terminal is restored when it exits (here with no agent to send it to).
 func TestSecretAddAtATerminalPrompts(t *testing.T) {
 	const value = "typed-at-the-terminal"
-	cmd, ptmx, pts, before, stderr, done := startSecretAdd(t, false)
+	p, ptmx, pts, before, stderr := startSecretAdd(t, false)
 	if _, err := ptmx.WriteString(value + "\n"); err != nil {
 		t.Fatal(err)
 	}
-	code := waitExit(t, cmd, done)
+	code := exitCode(t, p)
 	if code == 0 || code == control.ExitUsage {
 		t.Fatalf("exit %d with no agent; stderr %q", code, stderr.String())
 	}
@@ -343,11 +271,10 @@ func TestSecretAddAtATerminalPrompts(t *testing.T) {
 	if strings.Contains(got, value) {
 		t.Errorf("stderr has the value: %q", got)
 	}
-	after, _ := unix.IoctlGetTermios(int(pts.Fd()), unix.TCGETS)
-	if *after != *before {
+	if *pty.Termios(t, pts) != *before {
 		t.Error("the terminal was not restored")
 	}
-	if out := shown(t, ptmx, pts); strings.Contains(out, value) {
+	if out := pty.Shown(t, ptmx, pts); strings.Contains(out, value) {
 		t.Errorf("the terminal showed the value: %q", out)
 	}
 }
@@ -370,7 +297,7 @@ func TestSecretAddInterruptedAtThePrompt(t *testing.T) {
 		{"SIGQUIT", func(t *testing.T, cmd *exec.Cmd, _ *os.File) { _ = cmd.Process.Signal(syscall.SIGQUIT) }},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			cmd, ptmx, pts, before, stderr, done := startSecretAdd(t, true)
+			p, ptmx, pts, before, stderr := startSecretAdd(t, true)
 			const partial = "half-typed"
 			if _, err := ptmx.WriteString(partial); err != nil {
 				t.Fatal(err)
@@ -378,12 +305,11 @@ func TestSecretAddInterruptedAtThePrompt(t *testing.T) {
 			// A partial line is not counted by TIOCINQ in canonical mode;
 			// give the kernel a moment to take it in.
 			time.Sleep(200 * time.Millisecond)
-			c.stop(t, cmd, ptmx)
-			if code := waitExit(t, cmd, done); code != 130 {
+			c.stop(t, p.Cmd, ptmx)
+			if code := exitCode(t, p); code != 130 {
 				t.Fatalf("exit %d, want 130; stderr %q", code, stderr.String())
 			}
-			after, _ := unix.IoctlGetTermios(int(pts.Fd()), unix.TCGETS)
-			if *after != *before {
+			if *pty.Termios(t, pts) != *before {
 				t.Error("the terminal was not restored")
 			}
 			// The shell's next line: only its own newline is waiting if
@@ -400,7 +326,7 @@ func TestSecretAddInterruptedAtThePrompt(t *testing.T) {
 			if n := waitingInput(t, pts); n != 1 {
 				t.Errorf("%d bytes waiting for the shell, want 1 (its newline): the typed bytes were kept", n)
 			}
-			if out := shown(t, ptmx, pts) + stderr.String(); strings.Contains(out, partial) {
+			if out := pty.Shown(t, ptmx, pts) + stderr.String(); strings.Contains(out, partial) {
 				t.Errorf("the typed bytes were shown: %q", out)
 			}
 		})
