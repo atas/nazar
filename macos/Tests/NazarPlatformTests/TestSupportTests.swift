@@ -145,7 +145,7 @@ final class RecordingBackend: EnclaveBackend, @unchecked Sendable {
     @Test func loginApprovalsReachTheKeyStore() throws {
         let login = ScriptedLoginEvaluator()
         let confirm = ScriptedConfirmer()
-        let p = SwiftPlatform.testPlatform(backend: SoftwareEnclaveBackend(), login: login, confirm: confirm)
+        let p = SwiftPlatform.testPlatform(backend: SoftwareEnclaveBackend(), login: login, dialog: confirm)
         let (h, _) = try p.enclave.createKey(purpose: 1, auth: 1, access: 0)
         #expect(throws: PlatformError.authRequired) { try p.enclave.sign(handle: h, data: Data("x".utf8), approval: 1) }
         login.push(true)
@@ -163,7 +163,7 @@ final class RecordingBackend: EnclaveBackend, @unchecked Sendable {
         let login = ScriptedLoginEvaluator()
         let confirm = ScriptedConfirmer()
         let w = RecordedWarnings()
-        let p = SwiftPlatform.testPlatform(backend: SoftwareEnclaveBackend(), login: login, confirm: confirm, warnings: w)
+        let p = SwiftPlatform.testPlatform(backend: SoftwareEnclaveBackend(), login: login, dialog: confirm, warnings: w)
         #expect(p.dialog === confirm)
         #expect(p.warnings === w)
         confirm.push(true)
@@ -172,7 +172,7 @@ final class RecordingBackend: EnclaveBackend, @unchecked Sendable {
         p.warnings.show(WarningSpec(id: "i", title: "t"))
         #expect(w.shown.map(\.id) == ["i"])
 
-        let d = SwiftPlatform.testPlatform(backend: SoftwareEnclaveBackend(), login: login, confirm: confirm)
+        let d = SwiftPlatform.testPlatform(backend: SoftwareEnclaveBackend(), login: login, dialog: confirm)
         #expect(d.warnings is RecordedWarnings)
     }
 
@@ -182,7 +182,7 @@ final class RecordingBackend: EnclaveBackend, @unchecked Sendable {
         let name = "dev.nazar.test.testplatform.\(UUID().uuidString)"
         #expect(name != ScreenLockWatcher.systemName)
         let p = SwiftPlatform.testPlatform(backend: SoftwareEnclaveBackend(), login: ScriptedLoginEvaluator(),
-                                           confirm: ScriptedConfirmer(), screenLockName: name)
+                                           dialog: ScriptedConfirmer(), screenLockName: name)
         let c = Counter()
         p.screenLocks.register { c.hit() }
         DistributedNotificationCenter.default().postNotificationName(Notification.Name(name), object: nil, userInfo: nil,

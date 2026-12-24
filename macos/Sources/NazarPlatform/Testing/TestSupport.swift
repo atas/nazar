@@ -63,17 +63,20 @@ public final class RecordedWarnings: WarningShower, @unchecked Sendable {
 }
 
 public extension SwiftPlatform {
-    /// Real callers, events and LaunchServices; the given enclave backend;
-    /// scripted login and dialog gates; recorded warnings. The screen-lock
-    /// watcher listens to a test notification name, never the system's.
-    static func testPlatform(backend: EnclaveBackend, login: ScriptedLoginEvaluator, confirm: ScriptedConfirmer,
-                             warnings: WarningShower = RecordedWarnings(),
+    /// Real callers, events and LaunchServices (unless others are given);
+    /// the given enclave backend; the given stand-ins for the login and
+    /// dialog gates; recorded warnings; no exec watcher unless one is given.
+    /// The screen-lock watcher listens to a test notification name, never
+    /// the system's.
+    static func testPlatform(backend: EnclaveBackend, login: LoginEvaluator, dialog: Confirmer,
+                             resolver: ProcessResolver = ProcessResolver(), installed: InstalledApps = InstalledApps(),
+                             execs: ExecWatcher? = nil, warnings: WarningShower = RecordedWarnings(),
                              screenLockName: String = "dev.nazar.test.screenIsLocked.\(UUID().uuidString)") -> SwiftPlatform {
         let approvals = ApprovalStore()
         return SwiftPlatform(enclave: EnclaveStore(backend: backend, approvals: approvals), approvals: approvals,
-                             login: LoginGate(evaluator: login, approvals: approvals), dialog: confirm,
-                             resolver: ProcessResolver(), installed: InstalledApps(), exits: ExitWatcher(),
-                             screenLocks: ScreenLockWatcher(name: screenLockName), warnings: warnings)
+                             login: LoginGate(evaluator: login, approvals: approvals), dialog: dialog,
+                             resolver: resolver, installed: installed, exits: ExitWatcher(),
+                             screenLocks: ScreenLockWatcher(name: screenLockName), warnings: warnings, execs: execs)
     }
 }
 

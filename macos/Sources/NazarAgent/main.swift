@@ -53,11 +53,8 @@ var homeBytes = Array(home.utf8)
 let started = homeBytes.withUnsafeMutableBufferPointer { NazarCoreStart(callbacks, $0.baseAddress, $0.count) }
 guard started == 0 else { fail("the core did not start (status \(started))") }
 
-signal(SIGTERM, SIG_IGN)
-let term = DispatchSource.makeSignalSource(signal: SIGTERM, queue: .main)
-term.setEventHandler {
+let term = Signals.onMain([SIGTERM]) {
     NazarCoreStop()
     exit(0)
 }
-term.resume()
 app.run()

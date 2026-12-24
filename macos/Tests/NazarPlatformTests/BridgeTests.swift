@@ -60,8 +60,8 @@ func call(_ d: Data, _ body: (UnsafePointer<UInt8>?, Int) -> Int32) -> Int32 {
         struct Parts {
             var backend: EnclaveBackend = SoftwareEnclaveBackend()
             var dialog: Confirmer?
-            var resolver: ProcessResolver?
-            var installed: InstalledApps?
+            var resolver = ProcessResolver()
+            var installed = InstalledApps()
             var vault: VaultStore?
             var audit: AuditWriter?
             /// platform.Exec: set, the runtime also reaches "Go"
@@ -87,12 +87,9 @@ func call(_ d: Data, _ body: (UnsafePointer<UInt8>?, Int) -> Int32) -> Int32 {
         let platform: SwiftPlatform
 
         init(_ parts: Parts = Parts()) {
-            let base = SwiftPlatform.testPlatform(backend: parts.backend, login: login, confirm: confirm, warnings: warnings,
-                                                  screenLockName: lockName)
-            platform = SwiftPlatform(enclave: base.enclave, approvals: base.approvals, login: base.login,
-                                     dialog: parts.dialog ?? base.dialog, resolver: parts.resolver ?? base.resolver,
-                                     installed: parts.installed ?? base.installed, exits: base.exits,
-                                     screenLocks: base.screenLocks, warnings: base.warnings, execs: parts.execs)
+            platform = SwiftPlatform.testPlatform(backend: parts.backend, login: login, dialog: parts.dialog ?? confirm,
+                                                  resolver: parts.resolver, installed: parts.installed, execs: parts.execs,
+                                                  warnings: warnings, screenLockName: lockName)
             var me: Env?
             var execFired: (@Sendable (UInt64, Data) -> Void)?
             if parts.execs != nil {
