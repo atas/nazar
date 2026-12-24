@@ -7,31 +7,13 @@
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 repo=$(dirname "$here")
-tmpdir=${TMPDIR:-/tmp}
-tmp=$(mktemp -d "${tmpdir%/}/nz-release.XXXXXX")
-trap 'rm -rf "$tmp"' EXIT
+# shellcheck source=scripts/testlib.sh
+. "$here/testlib.sh"
+test_tmp nz-release
+# shellcheck source=scripts/testbundle.sh
+. "$here/testbundle.sh"
 rel="$here/release.sh"
 
-failures=0
-passes=0
-pass() { passes=$((passes + 1)); echo "ok   $*"; }
-bad() { failures=$((failures + 1)); echo "FAIL $*"; }
-run() { rc=0; out=$("$@" 2>&1) || rc=$?; }
-expect_ok() { # expect_ok <name> <cmd...>
-    local name=$1
-    shift
-    run "$@"
-    if [ "$rc" -eq 0 ]; then pass "$name"; else bad "$name: rc=$rc $out"; fi
-}
-expect_fail() { # expect_fail <name> <message> <cmd...>
-    local name=$1 msg=$2
-    shift 2
-    run "$@"
-    if [ "$rc" -ne 0 ] && grep '^release: ' <<<"$out" | grep -qF -- "$msg"; then pass "$name"; else bad "$name: want \"$msg\", got rc=$rc $out"; fi
-}
-
-bin="$tmp/bin"
-mkdir -p "$bin"
 cat >"$bin/cli.c" <<'C'
 #include <stdio.h>
 #include <string.h>
@@ -43,40 +25,28 @@ C
 cat >"$bin/app.c" <<'C'
 int main(void) { return 0; }
 C
-cc -arch arm64 -o "$bin/app" "$bin/app.c"
-cc -arch arm64 -DVERSION='"1.2.3"' -o "$bin/cli" "$bin/cli.c"
-cc -arch arm64 -DVERSION='"1.2.3-dev"' -o "$bin/cli-dev" "$bin/cli.c"
+cc_program app "$bin/app.c"
+cc_program cli -DVERSION='"1.2.3"' "$bin/cli.c"
+cc_program cli-dev -DVERSION='"1.2.3-dev"' "$bin/cli.c"
 
-plist() { # plist <path> <id> <exe> <version>
-    cat >"$1" <<P
-<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0"><dict>
-<key>CFBundleIdentifier</key><string>$2</string>
-<key>CFBundleExecutable</key><string>$3</string>
-<key>CFBundlePackageType</key><string>APPL</string>
-<key>CFBundleShortVersionString</key><string>$4</string>
-</dict></plist>
-P
-}
 agent_bundle() { # agent_bundle <dir> <version> [cli]
     local a="$1/nazar-agent.app"
     rm -rf "$a"
     mkdir -p "$a/Contents/MacOS"
-    plist "$a/Contents/Info.plist" dev.nazar.agent nazar-agent "$2"
+    write_plist "$a/Contents/Info.plist" dev.nazar.agent nazar-agent "$2"
     cp "$bin/app" "$a/Contents/MacOS/nazar-agent"
     cp "${3:-$bin/cli}" "$a/Contents/MacOS/nazar"
-    codesign --force --sign - --options runtime --identifier dev.nazar.cli "$a/Contents/MacOS/nazar" 2>/dev/null
-    codesign --force --sign - --options runtime "$a" 2>/dev/null
+    sign_adhoc "$a/Contents/MacOS/nazar" --options runtime --identifier dev.nazar.cli
+    sign_adhoc "$a"
 }
 ui_bundle() { # ui_bundle <dir> <version>
     local u="$1/Nazar UI.app"
     rm -rf "$u"
     mkdir -p "$u/Contents/MacOS"
-    plist "$u/Contents/Info.plist" dev.nazar.ui NazarUI "$2"
+    write_plist "$u/Contents/Info.plist" dev.nazar.ui NazarUI "$2"
     plutil -insert NazarDevCLICDHash -string "$(printf '%040d' 7)" "$u/Contents/Info.plist"
     cp "$bin/app" "$u/Contents/MacOS/NazarUI"
-    codesign --force --sign - --options runtime "$u" 2>/dev/null
+    sign_adhoc "$u"
 }
 
 B="$tmp/built"
@@ -105,23 +75,23 @@ if plutil -extract NazarDevCLICDHash raw -o - "$B/Nazar UI.app/Contents/Info.pli
 else
     bad "prepare changed the built UI"
 fi
-expect_fail "prepare refuses a version that is not MAJOR.MINOR.PATCH" "version 1.2 is not MAJOR.MINOR.PATCH" "$rel" prepare 1.2 "$B/nazar-agent.app" "$B/Nazar UI.app" "$R"
-expect_fail "prepare refuses an agent of another version" "says version 1.2.3, not 1.2.4" "$rel" prepare 1.2.4 "$B/nazar-agent.app" "$B/Nazar UI.app" "$R"
+expect_fail "prepare refuses a version that is not MAJOR.MINOR.PATCH" "release: " "version 1.2 is not MAJOR.MINOR.PATCH" "$rel" prepare 1.2 "$B/nazar-agent.app" "$B/Nazar UI.app" "$R"
+expect_fail "prepare refuses an agent of another version" "release: " "says version 1.2.3, not 1.2.4" "$rel" prepare 1.2.4 "$B/nazar-agent.app" "$B/Nazar UI.app" "$R"
 ui_bundle "$tmp/oldui" 1.2.2
-expect_fail "prepare refuses a UI of another version" "Nazar UI.app says version 1.2.2, not 1.2.3" "$rel" prepare 1.2.3 "$B/nazar-agent.app" "$tmp/oldui/Nazar UI.app" "$R"
+expect_fail "prepare refuses a UI of another version" "release: " "Nazar UI.app says version 1.2.2, not 1.2.3" "$rel" prepare 1.2.3 "$B/nazar-agent.app" "$tmp/oldui/Nazar UI.app" "$R"
 agent_bundle "$tmp/devcli" 1.2.3 "$bin/cli-dev"
-expect_fail "prepare refuses a CLI that says another version" 'says "nazar 1.2.3-dev", not "nazar 1.2.3"' "$rel" prepare 1.2.3 "$tmp/devcli/nazar-agent.app" "$B/Nazar UI.app" "$R"
+expect_fail "prepare refuses a CLI that says another version" "release: " 'says "nazar 1.2.3-dev", not "nazar 1.2.3"' "$rel" prepare 1.2.3 "$tmp/devcli/nazar-agent.app" "$B/Nazar UI.app" "$R"
 
 # check-signed and zips refuse what is not signed for release.
-expect_fail "check-signed refuses an ad-hoc agent" "is not signed with a Developer ID Application certificate" "$rel" check-signed "$B/nazar-agent.app" dev.nazar.agent
-expect_fail "check-signed refuses the wrong identifier" "is not signed as dev.nazar.ui" "$rel" check-signed "$B/nazar-agent.app" dev.nazar.ui
+expect_fail "check-signed refuses an ad-hoc agent" "release: " "is not signed with a Developer ID Application certificate" "$rel" check-signed "$B/nazar-agent.app" dev.nazar.agent
+expect_fail "check-signed refuses the wrong identifier" "release: " "is not signed as dev.nazar.ui" "$rel" check-signed "$B/nazar-agent.app" dev.nazar.ui
 # The CLI inside the agent is a bare executable: checked the same way.
-expect_fail "check-signed refuses an ad-hoc CLI (a bare executable)" "is not signed with a Developer ID Application certificate" "$rel" check-signed "$B/nazar-agent.app/Contents/MacOS/nazar" dev.nazar.cli
-expect_fail "check-signed refuses a bare executable with the wrong identifier" "is not signed as dev.nazar.agent" "$rel" check-signed "$B/nazar-agent.app/Contents/MacOS/nazar" dev.nazar.agent
-expect_fail "check-signed refuses an unsigned folder" "is not signed" "$rel" check-signed "$tmp" dev.nazar.agent
+expect_fail "check-signed refuses an ad-hoc CLI (a bare executable)" "release: " "is not signed with a Developer ID Application certificate" "$rel" check-signed "$B/nazar-agent.app/Contents/MacOS/nazar" dev.nazar.cli
+expect_fail "check-signed refuses a bare executable with the wrong identifier" "release: " "is not signed as dev.nazar.agent" "$rel" check-signed "$B/nazar-agent.app/Contents/MacOS/nazar" dev.nazar.agent
+expect_fail "check-signed refuses an unsigned folder" "release: " "is not signed" "$rel" check-signed "$tmp" dev.nazar.agent
 agent_bundle "$R" 1.2.3
 ui_bundle "$R" 1.2.3
-expect_fail "zips refuses ad-hoc bundles" "is not signed with a Developer ID Application certificate" "$rel" zips 1.2.3 "$R"
+expect_fail "zips refuses ad-hoc bundles" "release: " "is not signed with a Developer ID Application certificate" "$rel" zips 1.2.3 "$R"
 if compgen -G "$R/*.zip" >/dev/null || [ -e "$R/Casks" ]; then bad "a refused zips wrote nothing"; else pass "a refused zips wrote nothing"; fi
 
 # check-signed past the signature checks, which no test build passes (it
@@ -169,7 +139,7 @@ expect_ok "check-signed accepts a notarized bare executable (Gatekeeper never as
 if [ -s "$tmp/spctl.log" ]; then bad "check-signed never asks Gatekeeper about a bare executable: $(cat "$tmp/spctl.log")"; else pass "check-signed never asks Gatekeeper about a bare executable"; fi
 expect_ok "check-signed accepts a notarized bundle" fake_check "$B/nazar-agent.app" dev.nazar.agent
 if grep -qxF "spctl --assess --type execute $B/nazar-agent.app" "$tmp/spctl.log"; then pass "check-signed asks Gatekeeper about a bundle"; else bad "check-signed asks Gatekeeper about a bundle: $(cat "$tmp/spctl.log")"; fi
-expect_fail "check-signed refuses a bundle Gatekeeper rejects" "is not accepted by Gatekeeper" fake_check "$B/nazar-agent.app" dev.nazar.agent FAKE_REJECT=1
+expect_fail "check-signed refuses a bundle Gatekeeper rejects" "release: " "is not accepted by Gatekeeper" fake_check "$B/nazar-agent.app" dev.nazar.agent FAKE_REJECT=1
 
 # zip: a ditto archive whose bundle keeps its signature.
 Z="$tmp/zips"
@@ -184,7 +154,7 @@ else
 fi
 cp -R "$B/nazar-agent.app" "$tmp/broken.app"
 printf x >>"$tmp/broken.app/Contents/MacOS/nazar-agent"
-expect_fail "zip refuses a bundle whose seal is broken" "codesign --verify failed" "$rel" zip "$tmp/broken.app" "$Z/broken.zip"
+expect_fail "zip refuses a bundle whose seal is broken" "release: " "codesign --verify failed" "$rel" zip "$tmp/broken.app" "$Z/broken.zip"
 
 # casks
 C="$tmp/tap"
@@ -306,13 +276,13 @@ for f in "$P/Casks/nazar.rb" "$P/Casks/nazar-ui.rb"; do
         bad "$(basename "$f"): unreleased cask: $(grep -n 'sha256\|version' "$f")"
     fi
 done
-expect_fail "casks refuses a bad version" "version v1.2.3 is not MAJOR.MINOR.PATCH" "$rel" casks v1.2.3 "$Z/nazar-1.2.3.zip" "$Z/nazar-ui-1.2.3.zip" "$C"
-expect_fail "casks refuses a missing zip" "no $Z/missing.zip" "$rel" casks 1.2.3 "$Z/missing.zip" "$Z/nazar-ui-1.2.3.zip" "$C"
-expect_fail "an unknown subcommand prints the usage" "usage: release.sh" "$rel" sign 1.2.3
+expect_fail "casks refuses a bad version" "release: " "version v1.2.3 is not MAJOR.MINOR.PATCH" "$rel" casks v1.2.3 "$Z/nazar-1.2.3.zip" "$Z/nazar-ui-1.2.3.zip" "$C"
+expect_fail "casks refuses a missing zip" "release: " "no $Z/missing.zip" "$rel" casks 1.2.3 "$Z/missing.zip" "$Z/nazar-ui-1.2.3.zip" "$C"
+expect_fail "an unknown subcommand prints the usage" "release: " "usage: release.sh" "$rel" sign 1.2.3
 
 # The postflight and uninstall commands are real CLI commands (the CLI's
 # own flag parser: --no-links exists for install, uninstall takes none).
-if grep -qF '"no-links"' "$repo/cmd/nazar/install.go"; then pass "nazar install has --no-links"; else bad "nazar install has --no-links"; fi
+check "nazar install has --no-links" grep -qF '"no-links"' "$repo/cmd/nazar/install.go"
 
 # The tooling never signs, notarizes or uploads; make's release targets
 # exist, sign nothing with a real identity and never start an app.
@@ -320,11 +290,10 @@ for never in 'codesign --sign' 'codesign --force' '--sign ' 'notarytool' 'gh rel
     lacks "release.sh never runs $never" -F -- "$never" "$rel"
 done
 for t in release-prepare release-zips; do
-    rc=0
-    recipe=$(env -u MAKEFLAGS -u MFLAGS -u MAKELEVEL make -n -C "$repo" "$t" 2>&1) || rc=$?
+    dry_make "$t"
     if [ "$rc" -ne 0 ]; then bad "make $t exists: $recipe"; continue; fi
     if grep -q 'Apple Development\|Developer ID\|notarytool' <<<"$recipe"; then bad "make $t never signs or notarizes with a real identity"; else pass "make $t never signs or notarizes with a real identity"; fi
-    if grep -qF 'scripts/release.sh' <<<"$recipe"; then pass "make $t runs scripts/release.sh"; else bad "make $t runs scripts/release.sh"; fi
+    check "make $t runs scripts/release.sh" grep -qF 'scripts/release.sh' <<<"$recipe"
 done
 
 # release-sign.sh (make release): every refusal comes before anything is
@@ -332,26 +301,25 @@ done
 # identities below are never used: each case is refused first, and only
 # NAZAR_SIGN_ID=- ever reaches codesign.
 sgn="$here/release-sign.sh"
-cdh() { /usr/bin/codesign -dvvv "$1" 2>&1 | sed -n 's/^CDHash=//p'; }
 clean_env() { env -u NAZAR_SIGN_ID -u NAZAR_NOTARY_PROFILE -u DRY_RUN "$@"; }
 devid='NAZAR_SIGN_ID=Developer ID Application: Example (ABCDE12345)'
 S="$tmp/sign"
 "$rel" prepare 1.2.3 "$B/nazar-agent.app" "$B/Nazar UI.app" "$S" >/dev/null
-cli_before=$(cdh "$S/nazar-agent.app/Contents/MacOS/nazar")
-agent_before=$(cdh "$S/nazar-agent.app")
-expect_fail "release-sign refuses a missing identity" "NAZAR_SIGN_ID is not set" clean_env "$sgn" 1.2.3 "$S"
-expect_fail "release-sign refuses an empty identity" "NAZAR_SIGN_ID is not set" clean_env NAZAR_SIGN_ID= DRY_RUN=1 "$sgn" 1.2.3 "$S"
-expect_fail "release-sign refuses a missing identity before the build (no folder)" "NAZAR_SIGN_ID is not set" clean_env "$sgn" 1.2.3
-expect_fail "release-sign refuses ad hoc for a release" "is never released: add DRY_RUN=1" clean_env NAZAR_SIGN_ID=- NAZAR_NOTARY_PROFILE=nazar "$sgn" 1.2.3 "$S"
-expect_fail "release-sign refuses an Apple Development identity" "must be a Developer ID Application identity" \
+cli_before=$(cdhash "$S/nazar-agent.app/Contents/MacOS/nazar")
+agent_before=$(cdhash "$S/nazar-agent.app")
+expect_fail "release-sign refuses a missing identity" "release: " "NAZAR_SIGN_ID is not set" clean_env "$sgn" 1.2.3 "$S"
+expect_fail "release-sign refuses an empty identity" "release: " "NAZAR_SIGN_ID is not set" clean_env NAZAR_SIGN_ID= DRY_RUN=1 "$sgn" 1.2.3 "$S"
+expect_fail "release-sign refuses a missing identity before the build (no folder)" "release: " "NAZAR_SIGN_ID is not set" clean_env "$sgn" 1.2.3
+expect_fail "release-sign refuses ad hoc for a release" "release: " "is never released: add DRY_RUN=1" clean_env NAZAR_SIGN_ID=- NAZAR_NOTARY_PROFILE=nazar "$sgn" 1.2.3 "$S"
+expect_fail "release-sign refuses an Apple Development identity" "release: " "must be a Developer ID Application identity" \
     clean_env 'NAZAR_SIGN_ID=Apple Development: Example (ABCDE12345)' NAZAR_NOTARY_PROFILE=nazar "$sgn" 1.2.3 "$S"
-expect_fail "release-sign refuses to notarize without a profile" "NAZAR_NOTARY_PROFILE is not set" clean_env "$devid" "$sgn" 1.2.3 "$S"
-expect_fail "release-sign refuses an empty profile" "NAZAR_NOTARY_PROFILE is not set" clean_env "$devid" NAZAR_NOTARY_PROFILE= DRY_RUN=0 "$sgn" 1.2.3 "$S"
-expect_fail "release-sign refuses no profile before the build (no folder)" "NAZAR_NOTARY_PROFILE is not set" clean_env "$devid" "$sgn" 1.2.3
-expect_fail "release-sign refuses a DRY_RUN that is not 0 or 1" "DRY_RUN must be 0 or 1" clean_env NAZAR_SIGN_ID=- DRY_RUN=yes "$sgn" 1.2.3 "$S"
-expect_fail "release-sign refuses a bad version" "version 1.2 is not MAJOR.MINOR.PATCH" clean_env NAZAR_SIGN_ID=- DRY_RUN=1 "$sgn" 1.2 "$S"
-expect_fail "release-sign refuses bundles of another version" "says version 1.2.3, not 1.2.4" clean_env NAZAR_SIGN_ID=- DRY_RUN=1 "$sgn" 1.2.4 "$S"
-expect_fail "release-sign refuses a UI that still pins a development CLI" "still pins a development CLI build" clean_env NAZAR_SIGN_ID=- DRY_RUN=1 "$sgn" 1.2.3 "$B"
+expect_fail "release-sign refuses to notarize without a profile" "release: " "NAZAR_NOTARY_PROFILE is not set" clean_env "$devid" "$sgn" 1.2.3 "$S"
+expect_fail "release-sign refuses an empty profile" "release: " "NAZAR_NOTARY_PROFILE is not set" clean_env "$devid" NAZAR_NOTARY_PROFILE= DRY_RUN=0 "$sgn" 1.2.3 "$S"
+expect_fail "release-sign refuses no profile before the build (no folder)" "release: " "NAZAR_NOTARY_PROFILE is not set" clean_env "$devid" "$sgn" 1.2.3
+expect_fail "release-sign refuses a DRY_RUN that is not 0 or 1" "release: " "DRY_RUN must be 0 or 1" clean_env NAZAR_SIGN_ID=- DRY_RUN=yes "$sgn" 1.2.3 "$S"
+expect_fail "release-sign refuses a bad version" "release: " "version 1.2 is not MAJOR.MINOR.PATCH" clean_env NAZAR_SIGN_ID=- DRY_RUN=1 "$sgn" 1.2 "$S"
+expect_fail "release-sign refuses bundles of another version" "release: " "says version 1.2.3, not 1.2.4" clean_env NAZAR_SIGN_ID=- DRY_RUN=1 "$sgn" 1.2.4 "$S"
+expect_fail "release-sign refuses a UI that still pins a development CLI" "release: " "still pins a development CLI build" clean_env NAZAR_SIGN_ID=- DRY_RUN=1 "$sgn" 1.2.3 "$B"
 # A release builds from the tag on a clean tree: the script run from a
 # copy in a repository of its own (no commit, no tag; git's global and
 # system config ignored, so nothing of the developer's is read).
@@ -359,12 +327,12 @@ G="$tmp/repo"
 mkdir -p "$G/scripts"
 cp "$sgn" "$rel" "$G/scripts/"
 GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 git -C "$G" init -q
-expect_fail "release-sign refuses a tree with uncommitted changes" "the tree has uncommitted changes" \
+expect_fail "release-sign refuses a tree with uncommitted changes" "release: " "the tree has uncommitted changes" \
     clean_env GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 "$devid" NAZAR_NOTARY_PROFILE=nazar "$G/scripts/release-sign.sh" 1.2.3 "$S"
 echo '*' >"$G/.git/info/exclude"
-expect_fail "release-sign refuses a HEAD not tagged vVERSION" "HEAD is not tagged v1.2.3" \
+expect_fail "release-sign refuses a HEAD not tagged vVERSION" "release: " "HEAD is not tagged v1.2.3" \
     clean_env GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 "$devid" NAZAR_NOTARY_PROFILE=nazar "$G/scripts/release-sign.sh" 1.2.3 "$S"
-if [ "$(cdh "$S/nazar-agent.app/Contents/MacOS/nazar")" = "$cli_before" ] && [ "$(cdh "$S/nazar-agent.app")" = "$agent_before" ] &&
+if [ "$(cdhash "$S/nazar-agent.app/Contents/MacOS/nazar")" = "$cli_before" ] && [ "$(cdhash "$S/nazar-agent.app")" = "$agent_before" ] &&
     ! compgen -G "$S/*.zip" >/dev/null && [ ! -e "$S/Casks" ]; then
     pass "a refused release-sign signed and wrote nothing"
 else
@@ -375,7 +343,7 @@ X="$tmp/extra"
 "$rel" prepare 1.2.3 "$B/nazar-agent.app" "$B/Nazar UI.app" "$X" >/dev/null
 mkdir -p "$X/nazar-agent.app/Contents/Resources"
 cp "$bin/app" "$X/nazar-agent.app/Contents/Resources/helper"
-expect_fail "release-sign refuses an unexpected Mach-O" "has unexpected code: Contents/Resources/helper" clean_env NAZAR_SIGN_ID=- DRY_RUN=1 "$sgn" 1.2.3 "$X"
+expect_fail "release-sign refuses an unexpected Mach-O" "release: " "has unexpected code: Contents/Resources/helper" clean_env NAZAR_SIGN_ID=- DRY_RUN=1 "$sgn" 1.2.3 "$X"
 
 # The dry run, end to end.
 expect_ok "release-sign DRY_RUN=1 signs ad hoc, zips and renders the casks" clean_env NAZAR_SIGN_ID=- DRY_RUN=1 "$sgn" 1.2.3 "$S"
@@ -415,7 +383,7 @@ sig_has "$tmp/dry/nazar-agent.app/Contents/MacOS/nazar" dev.nazar.cli
 sig_has "$tmp/dry/nazar-agent.app" dev.nazar.agent
 sig_has "$tmp/dry/Nazar UI.app" dev.nazar.ui
 # The dry run's bundles are ad hoc: what renders the tap refuses them.
-expect_fail "check-signed refuses the dry run's agent" "is not signed with a Developer ID Application certificate" "$rel" check-signed "$S/nazar-agent.app" dev.nazar.agent
+expect_fail "check-signed refuses the dry run's agent" "release: " "is not signed with a Developer ID Application certificate" "$rel" check-signed "$S/nazar-agent.app" dev.nazar.agent
 
 # release-sign.sh signs only as NAZAR_SIGN_ID and never uploads or pushes.
 lacks "release-sign.sh never uploads, pushes or runs security" -E 'gh release|git push|curl |security |--keychain ' "$sgn"
@@ -440,8 +408,7 @@ if [ "$rc" -ne 0 ] && grep -qF 'NAZAR_SIGN_ID is not set' <<<"$mout" && ! grep -
 else
     bad "make release refuses a missing identity before building: rc=$rc $mout"
 fi
-rc=0
-recipe=$(env -u MAKEFLAGS -u MFLAGS -u MAKELEVEL make -n -C "$repo" release-tap TAP=/nonexistent 2>&1) || rc=$?
+dry_make release-tap TAP=/nonexistent
 if [ "$rc" -eq 0 ] && [ "$(grep -c 'release.sh check-signed' <<<"$recipe")" -eq 3 ] &&
     [ "$(grep -n 'release.sh' <<<"$recipe" | tail -1 | grep -c 'release.sh casks')" -eq 1 ]; then
     pass "make release-tap checks all three signatures, then renders"
@@ -464,5 +431,4 @@ else
     bad "the release workflow runs only on a schedule or by hand, in the release environment: $trig"
 fi
 
-echo "release_test: $passes passed, $failures failed"
-[ "$failures" -eq 0 ]
+summary release_test

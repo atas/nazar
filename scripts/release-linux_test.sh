@@ -12,35 +12,11 @@ if [ "$(uname)" != Linux ]; then
     echo "release-linux_test: needs Linux; use make linux-run CMD=scripts/release-linux_test.sh" >&2
     exit 1
 fi
-tmpdir=${TMPDIR:-/tmp}
-tmp=$(mktemp -d "${tmpdir%/}/nz-release-linux.XXXXXX")
-trap 'rm -rf "$tmp"' EXIT
+# shellcheck source=scripts/testlib.sh
+. "$here/testlib.sh"
+test_tmp nz-release-linux
 rel="$here/release-linux.sh"
 V=1.2.3
-
-failures=0
-passes=0
-pass() { passes=$((passes + 1)); echo "ok   $*"; }
-bad() { failures=$((failures + 1)); echo "FAIL $*"; }
-run() { rc=0; out=$("$@" 2>&1) || rc=$?; }
-expect_fail() { # expect_fail <name> <message> <cmd...>
-    local name=$1 msg=$2
-    shift 2
-    run "$@"
-    if [ "$rc" -ne 0 ] && grep '^release-linux: ' <<<"$out" | grep -qF -- "$msg"; then
-        pass "$name"
-    else
-        bad "$name: want \"$msg\", got rc=$rc $out"
-    fi
-}
-check() { # check <name> <cmd...>
-    local name=$1
-    shift
-    if "$@"; then pass "$name"; else bad "$name"; fi
-}
-same() { # same <name> <want> <got>
-    if [ "$2" = "$3" ]; then pass "$1"; else bad "$1: want [$2], got [$3]"; fi
-}
 
 # ELF header fields, read by offset, so no test depends on `file`.
 elf() { od -An -tu"$3" -j"$2" -N"$3" "$1" | tr -d ' '; } # elf <file> <offset> <size>
@@ -96,7 +72,7 @@ for arch in amd64 arm64; do
         check "$arch $b is static" elf_static "$f"
         check "$arch $b is executable" test -x "$f"
         info=$(go version -m "$f")
-        if grep -qE '^[[:space:]]+build[[:space:]]+-tags=' <<<"$info"; then bad "$arch $b has no build tags"; else pass "$arch $b has no build tags"; fi
+        check_not "$arch $b has no build tags" grep -qE '^[[:space:]]+build[[:space:]]+-tags=' <<<"$info"
         check "$arch $b was built with CGO_ENABLED=0" grep -qE '^[[:space:]]+build[[:space:]]+CGO_ENABLED=0$' <<<"$info"
         check "$arch $b was built with -trimpath" grep -qE '^[[:space:]]+build[[:space:]]+-trimpath=true$' <<<"$info"
     done
@@ -122,7 +98,7 @@ same "SHA256SUMS names the three files, sorted" \
     "install.sh nazar-$V-linux-amd64.tar.gz nazar-$V-linux-arm64.tar.gz" \
     "$(awk '{print $2}' "$sums" | tr '\n' ' ' | sed 's/ $//')"
 if (cd "$out" && sha256sum --status --strict -c SHA256SUMS); then pass "SHA256SUMS verifies"; else bad "SHA256SUMS verifies"; fi
-if grep -qvE '^[0-9a-f]{64}  [^ ]+$' "$sums"; then bad "SHA256SUMS is in sha256sum format"; else pass "SHA256SUMS is in sha256sum format"; fi
+check_not "SHA256SUMS is in sha256sum format" grep -qvE '^[0-9a-f]{64}  [^ ]+$' "$sums"
 
 # Building twice gives the same bytes, so a rerun can't publish a different file.
 "$rel" tarballs "$V" "$tmp/again" >/dev/null
@@ -137,7 +113,7 @@ same "tarballs clears the folder first" \
 
 # A test build must never ship: the tag comes in through GOFLAGS, as it could
 # on a runner, and go version -m shows it.
-GOFLAGS=-tags=nazartest expect_fail "a -tags nazartest build is refused" "built with -tags" "$rel" tarballs "$V" "$tmp/tagged"
+GOFLAGS=-tags=nazartest expect_fail "a -tags nazartest build is refused" "release-linux: " "built with -tags" "$rel" tarballs "$V" "$tmp/tagged"
 same "a refused build leaves no tarball" "" "$(find "$tmp/tagged" -name '*.tar.gz' 2>/dev/null)"
 
 # A cgo build must never ship either. The script asks for CGO_ENABLED=0, so a
@@ -155,7 +131,7 @@ fi
 exec "$realgo" "\$@"
 SH
 chmod +x "$shim/go"
-PATH="$shim:$PATH" expect_fail "a CGO_ENABLED=1 build is refused" "CGO_ENABLED=1" "$rel" tarballs "$V" "$tmp/cgo"
+PATH="$shim:$PATH" expect_fail "a CGO_ENABLED=1 build is refused" "release-linux: " "CGO_ENABLED=1" "$rel" tarballs "$V" "$tmp/cgo"
 same "a refused cgo build leaves no tarball" "" "$(find "$tmp/cgo" -name '*.tar.gz' 2>/dev/null)"
 
 # A build for the wrong machine is refused too.
@@ -166,12 +142,12 @@ if [ "\$1" = build ]; then
 fi
 exec "$realgo" "\$@"
 SH
-PATH="$shim:$PATH" expect_fail "a build for another architecture is refused" "GOARCH" "$rel" tarballs "$V" "$tmp/wrongarch"
+PATH="$shim:$PATH" expect_fail "a build for another architecture is refused" "release-linux: " "GOARCH" "$rel" tarballs "$V" "$tmp/wrongarch"
 
-expect_fail "tarballs refuses a bad version" "is not MAJOR.MINOR.PATCH" "$rel" tarballs 1.2 "$tmp/bad"
-expect_fail "tarballs refuses a version with a path in it" "is not MAJOR.MINOR.PATCH" "$rel" tarballs ../1.2.3 "$tmp/bad"
-expect_fail "tarballs needs its arguments" "usage" "$rel" tarballs "$V"
-expect_fail "an unknown command is refused" "usage" "$rel" nope
+expect_fail "tarballs refuses a bad version" "release-linux: " "is not MAJOR.MINOR.PATCH" "$rel" tarballs 1.2 "$tmp/bad"
+expect_fail "tarballs refuses a version with a path in it" "release-linux: " "is not MAJOR.MINOR.PATCH" "$rel" tarballs ../1.2.3 "$tmp/bad"
+expect_fail "tarballs needs its arguments" "release-linux: " "usage" "$rel" tarballs "$V"
+expect_fail "an unknown command is refused" "release-linux: " "usage" "$rel" nope
 
 # --- formula ----------------------------------------------------------------
 tap="$tmp/tap"
@@ -224,16 +200,16 @@ if grep -A1 -F 'after every upgrade' "$rb" | grep -qF 'install --system'; then p
 if grep -qF 'log out' "$rb"; then bad "the caveats still say to log out"; else pass "the caveats do not say to log out"; fi
 # The sudo line runs a user-owned file as root (THREAT-MODEL 7.2): the caveats say to check it
 # against SHA256SUMS before following that line from anywhere but this install.
-if grep -qF "SHA256SUMS first" "$rb"; then pass "the caveats say to check the file before a later sudo line"; else bad "the caveats say to check the file before a later sudo line"; fi
-if grep -qF 'every upgrade' "$rb"; then pass "the caveats name every upgrade"; else bad "the caveats name every upgrade"; fi
+check "the caveats say to check the file before a later sudo line" grep -qF "SHA256SUMS first" "$rb"
+check "the caveats name every upgrade" grep -qF 'every upgrade' "$rb"
 
 grep -v "linux-arm64" "$sums" >"$tmp/nosum"
-expect_fail "formula refuses a SHA256SUMS without the arm64 tarball" "no valid sum" "$rel" formula "$V" "$tmp/nosum" "$tmp/tap2"
+expect_fail "formula refuses a SHA256SUMS without the arm64 tarball" "release-linux: " "no valid sum" "$rel" formula "$V" "$tmp/nosum" "$tmp/tap2"
 sed 's/^[0-9a-f]\{64\}/nothex/' "$sums" >"$tmp/badsum"
-expect_fail "formula refuses a sum that is not a sha256" "no valid sum" "$rel" formula "$V" "$tmp/badsum" "$tmp/tap2"
+expect_fail "formula refuses a sum that is not a sha256" "release-linux: " "no valid sum" "$rel" formula "$V" "$tmp/badsum" "$tmp/tap2"
 check "a refused formula writes nothing" test ! -e "$tmp/tap2/nazar-linux.rb"
-expect_fail "formula refuses a missing SHA256SUMS" "no $tmp/nofile" "$rel" formula "$V" "$tmp/nofile" "$tmp/tap2"
-expect_fail "formula refuses a bad version" "is not MAJOR.MINOR.PATCH" "$rel" formula 1.2 "$sums" "$tmp/tap2"
+expect_fail "formula refuses a missing SHA256SUMS" "release-linux: " "no $tmp/nofile" "$rel" formula "$V" "$tmp/nofile" "$tmp/tap2"
+expect_fail "formula refuses a bad version" "release-linux: " "is not MAJOR.MINOR.PATCH" "$rel" formula 1.2 "$sums" "$tmp/tap2"
 
 # --- release.yml ------------------------------------------------------------
 wf="$repo/.github/workflows/release.yml"
@@ -255,7 +231,7 @@ check "the linux job makes the tarballs" grep -qF 'scripts/release-linux.sh tarb
 # macOS runs after a timeout in linux too. A step that times out fails; what a
 # job-level timeout does to a job that needs it is not documented, so linux
 # has none and every one of its steps carries its own.
-if grep -qE '^        timeout-minutes:' <<<"$linux"; then bad "the linux job has no job-level timeout"; else pass "the linux job has no job-level timeout"; fi
+check_not "the linux job has no job-level timeout" grep -qE '^        timeout-minutes:' <<<"$linux"
 same "every step of the linux job has its own timeout" \
     "$(grep -cE '^            - ' <<<"$linux")" "$(grep -cE '^              timeout-minutes: [0-9]+$' <<<"$linux")"
 check "macOS runs after plan and linux" grep -qxF '        needs: [plan, linux]' <<<"$macos"
@@ -281,13 +257,13 @@ check "a failed Linux publish does not stop the casks" grep -qxE ' +continue-on-
 same "the Linux steps have 15 minutes between them" 15 \
     "$(($(grep -E 'timeout-minutes:' <<<"$get" | awk '{print $2}') + $(grep -E 'timeout-minutes:' <<<"$pub" | awk '{print $2}')))"
 check "the macOS job has 60 minutes and those 15" grep -qxF '        timeout-minutes: 75' <<<"$macos"
-if grep -qE '^ +if:' <<<"$upd"; then bad "the tap is pushed whatever Linux did"; else pass "the tap is pushed whatever Linux did"; fi
+check_not "the tap is pushed whatever Linux did" grep -qE '^ +if:' <<<"$upd"
 check "the run fails when Linux built and was not published" grep -qF "if: needs.linux.result == 'success' && steps.publish-linux.outcome != 'success'" <<<"$say"
 check "the notes name the Linux files" grep -qF 'Linux (preview, not yet verified on real hardware): nazar-$V-linux-amd64.tar.gz, nazar-$V-linux-arm64.tar.gz, SHA256SUMS, install.sh' <<<"$pub"
 check "the Linux publish checks each download" grep -qF 'releases/download/v$V/' <<<"$pub"
 check "the Linux publish renders the formula last" bash -c 'tail -1 <<<"$1" | grep -qF "scripts/release-linux.sh formula"' _ "$pub"
 # The macOS image has shasum; sha256sum is not promised there.
-if grep -qF 'sha256sum' <<<"$macos"; then bad "the macOS job uses shasum, as Publish does"; else pass "the macOS job uses shasum, as Publish does"; fi
+check_not "the macOS job uses shasum, as Publish does" grep -qF 'sha256sum' <<<"$macos"
 unpinned=$(grep -E '^ *(- )?uses:' "$wf" | grep -vE 'uses: [^@ ]+@[0-9a-f]{40} # v[0-9]' || true)
 same "every action is pinned to a full SHA with its version" "" "$unpinned"
 
@@ -351,7 +327,7 @@ rc=0
 errs=$(in_steps publish.sh 2>&1) || rc=$?
 if [ "$rc" -ne 0 ]; then pass "publish: a bad download fails the step"; else bad "publish: a bad download fails the step"; fi
 check "publish: a bad download is named" grep -qF "$tb: downloaded" <<<"$errs"
-if grep -q 'release edit' "$w/gh.log"; then bad "publish: a bad download adds no notes line"; else pass "publish: a bad download adds no notes line"; fi
+check_not "publish: a bad download adds no notes line" grep -q 'release edit' "$w/gh.log"
 check "publish: a bad download renders no formula" test ! -e "$w/build/tap-out/nazar-linux.rb"
 
 # Casks alone: no formula was rendered, and the push still happens.
@@ -386,5 +362,4 @@ same "update: both are in the tap, at the root, next to the tap's own formula" "
 check "update: no Formula/ folder was made" test ! -e "$w/tap/Formula"
 same "update: the one commit is nazar \$V" "nazar $V" "$(tap_subject)"
 
-echo "release-linux_test: $passes passed, $failures failed"
-[ "$failures" -eq 0 ]
+summary release-linux_test

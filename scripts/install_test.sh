@@ -10,24 +10,11 @@ if [ "$(uname)" != Linux ]; then
     echo "install_test: needs Linux; use make linux-run CMD=scripts/install_test.sh" >&2
     exit 1
 fi
-tmpdir=${TMPDIR:-/tmp}
-tmp=$(mktemp -d "${tmpdir%/}/nz-install.XXXXXX")
-trap 'rm -rf "$tmp"' EXIT
+# shellcheck source=scripts/testlib.sh
+. "$here/testlib.sh"
+test_tmp nz-install
 inst="$here/install.sh"
 V=1.2.3
-
-failures=0
-passes=0
-pass() { passes=$((passes + 1)); echo "ok   $*"; }
-bad() { failures=$((failures + 1)); echo "FAIL $*"; }
-check() { # check <name> <cmd...>
-    local name=$1
-    shift
-    if "$@"; then pass "$name"; else bad "$name"; fi
-}
-same() { # same <name> <want> <got>
-    if [ "$2" = "$3" ]; then pass "$1"; else bad "$1: want [$2], got [$3]"; fi
-}
 
 case $(uname -m) in
     x86_64) host=amd64 ;;
@@ -345,5 +332,4 @@ else
     pass "install.sh has no sudo command, only a line it prints"
 fi
 
-echo "install_test: $passes passed, $failures failed"
-[ "$failures" -eq 0 ]
+summary install_test
