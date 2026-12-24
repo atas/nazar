@@ -186,6 +186,8 @@ import (
 	"fmt"
 	"syscall"
 	"unsafe"
+
+	"github.com/atas/nazar/core/platform"
 )
 
 // AuditToken is a peer's audit_token_t.
@@ -250,6 +252,41 @@ func CheckPeer(tok AuditToken, requirement string) error {
 		return fmt.Errorf("codesign: peer (pid %d) does not satisfy %q (OSStatus %d)", tok.PID(), requirement, int32(st))
 	}
 	return nil
+}
+
+// CheckPeerFD reads the audit token of fd's peer once and holds the
+// process it names to requirement (PeerAuditToken, then CheckPeer). It
+// returns the token it checked.
+func CheckPeerFD(fd int, requirement string) (AuditToken, error) {
+	tok, err := PeerAuditToken(fd)
+	if err != nil {
+		return AuditToken{}, err
+	}
+	if err := CheckPeer(tok, requirement); err != nil {
+		return AuditToken{}, err
+	}
+	return tok, nil
+}
+
+// CLIVerifier is the agent's check of a value command's peer (secrets
+// design 7.3), the macOS twin of peertrust.CLIVerifier: the control peer
+// must be live code satisfying requirement (CLIRequirement), checked by
+// its audit token. The token is read once per check; the PID it names is
+// resolved through p to the live process's full ref, which the control
+// server compares with the peer of the caller chain it resolved: both name
+// the same process only when that process was alive throughout.
+func CLIVerifier(p platform.Platform, requirement string) func(fd int) (platform.ProcessRef, error) {
+	return func(fd int) (platform.ProcessRef, error) {
+		tok, err := CheckPeerFD(fd, requirement)
+		if err != nil {
+			return platform.ProcessRef{}, err
+		}
+		info, err := p.Process(platform.ProcessRef{PID: tok.PID()})
+		if err != nil {
+			return platform.ProcessRef{}, err
+		}
+		return info.Ref, nil
+	}
 }
 
 // SelfTeamID returns the team identifier of this process's own code

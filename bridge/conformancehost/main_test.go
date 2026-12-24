@@ -92,8 +92,7 @@ func TestSpawnGivesTheFullRefOfALiveChild(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	st := k.Proc.P_starttime
-	if want := uint64(st.Sec)*1_000_000 + uint64(st.Usec); ref.Generation != want {
+	if want := startMicros(k); ref.Generation != want {
 		t.Fatalf("generation %d, want the KERN_PROC_PID start time %d µs", ref.Generation, want)
 	}
 	if got := int(k.Eproc.Ppid); got != os.Getpid() {
@@ -117,8 +116,7 @@ func TestExitKillsAndReaps(t *testing.T) {
 	// KERN_PROC_PID, and the platform would see it as live.
 	if alive(ref.PID) {
 		if k, err := unix.SysctlKinfoProc("kern.proc.pid", ref.PID); err == nil {
-			st := k.Proc.P_starttime
-			if uint64(st.Sec)*1_000_000+uint64(st.Usec) == ref.Generation {
+			if startMicros(k) == ref.Generation {
 				t.Fatalf("PID %d still exists with the exited instance's start time after exit", ref.PID)
 			}
 		}

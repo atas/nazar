@@ -97,25 +97,6 @@ func (p *realProcs) ResponsibleFor(ref platform.ProcessRef) (platform.ProcessRef
 }
 func (p *realProcs) OnProcessExit(ref platform.ProcessRef, fn func()) { p.b.OnProcessExit(ref, fn) }
 
-// verifyCLI is nazar-agent's check of a value command's peer
-// (bridge/clipeer_darwin.go), with req pinning the bundle's CLI.
-func verifyCLI(p platform.Platform, req string) func(fd int) (platform.ProcessRef, error) {
-	return func(fd int) (platform.ProcessRef, error) {
-		tok, err := codesign.PeerAuditToken(fd)
-		if err != nil {
-			return platform.ProcessRef{}, err
-		}
-		if err := codesign.CheckPeer(tok, req); err != nil {
-			return platform.ProcessRef{}, err
-		}
-		info, err := p.Process(platform.ProcessRef{PID: tok.PID()})
-		if err != nil {
-			return platform.ProcessRef{}, err
-		}
-		return info.Ref, nil
-	}
-}
-
 var cdhashRE = regexp.MustCompile(`(?m)^CDHash=([0-9a-f]{40})$`)
 
 // e2eWorld is one test's daemon on realProcs, in this process, with the
@@ -212,7 +193,7 @@ func newE2EWorld(t *testing.T, b *cbridge.Bridge, ownLoaders bool, cfg func(w *e
 		Platform: w.rp, Vault: vault, AuditSink: w.sink, Home: w.home,
 		PollInterval: 50 * time.Millisecond, GateTimeout: func() time.Duration { return time.Minute },
 		Logf:      func(format string, args ...any) { fmt.Fprintf(&w.log, format+"\n", args...) },
-		VerifyCLI: verifyCLI(w.rp, req), Exec: ex, Mounts: mounts.New(), LoaderDir: w.loaders,
+		VerifyCLI: codesign.CLIVerifier(w.rp, req), Exec: ex, Mounts: mounts.New(), LoaderDir: w.loaders,
 		RunHost: func(int) (envpolicy.Host, error) {
 			return envpolicy.Host{Home: w.rhome, User: me.Username, TmpDir: tmp}, nil
 		},

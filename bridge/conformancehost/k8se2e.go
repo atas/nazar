@@ -127,7 +127,7 @@ func newK8sWorld(t *testing.T, b *cbridge.Bridge, kubectl string) *k8sWorld {
 		Platform: w.rp, Vault: fake.NewVault(), AuditSink: w.sink, Home: w.home,
 		PollInterval: 50 * time.Millisecond, GateTimeout: func() time.Duration { return time.Minute },
 		Logf:      func(format string, args ...any) { fmt.Fprintf(&w.log, format+"\n", args...) },
-		VerifyCLI: verifyCLI(w.rp, req), Pipes: ps,
+		VerifyCLI: codesign.CLIVerifier(w.rp, req), Pipes: ps,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -529,8 +529,7 @@ func testK8sRealKubectl(t *testing.T, b *cbridge.Bridge) {
 		}
 		gen := generation(t, pid)
 		t.Cleanup(func() { // launchd's child, not ours: killed only while it is still that process
-			if k, err := unix.SysctlKinfoProc("kern.proc.pid", pid); err == nil &&
-				uint64(k.Proc.P_starttime.Sec)*1_000_000+uint64(k.Proc.P_starttime.Usec) == gen {
+			if k, err := unix.SysctlKinfoProc("kern.proc.pid", pid); err == nil && startMicros(k) == gen {
 				syscall.Kill(pid, syscall.SIGKILL)
 			}
 		})

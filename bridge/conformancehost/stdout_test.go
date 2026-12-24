@@ -178,7 +178,7 @@ func TestStdoutHookSetsUpEachCase(t *testing.T) {
 		t.Cleanup(c.KillAll)
 		w, _ := c.Stdout(t, conformance.StdoutGone)
 		if k, err := unix.SysctlKinfoProc("kern.proc.pid", w.PID); err == nil && int(k.Proc.P_pid) == w.PID &&
-			uint64(k.Proc.P_starttime.Sec)*1_000_000+uint64(k.Proc.P_starttime.Usec) == w.Generation {
+			startMicros(k) == w.Generation {
 			t.Fatalf("writer %v still live", w)
 		}
 	})
