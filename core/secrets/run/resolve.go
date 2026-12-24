@@ -513,19 +513,13 @@ func skipsSite(opts []string) string {
 		case strings.HasPrefix(a, "--"):
 			continue
 		}
-	cluster:
-		for j, c := range a[1:] {
-			switch c {
-			case 'I', 'E', 'S':
-				return "-" + string(c)
-			case 'c', 'm':
-				return ""
-			case 'W', 'X':
-				if j == len(a)-2 {
-					i++ // the value is the next argument
-				}
-				break cluster
-			}
+		switch found, ended, next := config.ShortOptions(a, "IES"); {
+		case found != 0:
+			return "-" + string(found)
+		case ended:
+			return ""
+		case next:
+			i++ // the value is the next argument
 		}
 	}
 	return ""
