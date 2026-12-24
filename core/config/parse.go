@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/atas/nazar/core/layout"
 	"github.com/atas/nazar/core/secrets/envpolicy"
 	yaml "go.yaml.in/yaml/v3"
 )
@@ -373,10 +374,7 @@ func (p *parser) expand(s string) string {
 	if s == "~" {
 		return p.env.Home
 	}
-	if strings.HasPrefix(s, "~/") {
-		return filepath.Join(p.env.Home, s[2:])
-	}
-	return s
+	return layout.Untilde(p.env.Home, s)
 }
 
 func join(path, field string) string {

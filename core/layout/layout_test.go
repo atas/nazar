@@ -23,6 +23,20 @@ func TestTildeFormsAreTheFunctions(t *testing.T) {
 	}
 }
 
+func TestUntilde(t *testing.T) {
+	for path, want := range map[string]string{
+		"~/.ssh/id":  "/Users/u/.ssh/id",
+		"~":          "~",
+		"~other/key": "~other/key",
+		"/abs/~/x":   "/abs/~/x",
+		"rel":        "rel",
+	} {
+		if got := Untilde("/Users/u", path); got != want {
+			t.Errorf("Untilde(%q) = %q, want %q", path, got, want)
+		}
+	}
+}
+
 func TestPrepare(t *testing.T) {
 	home := fakeHome(t)
 	old := syscall.Umask(0)

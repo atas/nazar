@@ -157,6 +157,15 @@ func (s System) KnownHosts() string { return filepath.Join(s.Run, "known_hosts")
 // LoaderDir holds nazar run's loaders. Install writes them, root owns them.
 func (s System) LoaderDir() string { return filepath.Join(s.Lib, "loaders") }
 
+// Untilde expands a leading ~/ in path to home, as ssh, git and the shell
+// do. Every other path, "~" and "~user" included, is returned as it is.
+func Untilde(home, path string) string {
+	if rest, ok := strings.CutPrefix(path, "~/"); ok {
+		return filepath.Join(home, rest)
+	}
+	return path
+}
+
 // Tilde shortens path with ~ when it is home or lies under it. A sibling
 // that merely shares home as a string prefix (/Users/uevil) is left alone,
 // and so is every path when home is empty or the root.

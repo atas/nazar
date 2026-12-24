@@ -170,7 +170,7 @@ func (s *setup) sshHosts() {
 		viaEnv := agent == "" || agent == "SSH_AUTH_SOCK"
 		viaNazar := samePath(agent, s.sock) || (viaEnv && samePath(env, s.sock))
 		if !viaNazar && s.oldSock(agent) {
-			old.add("IdentityAgent "+s.short(agent), h, "nazar's old socket", "IdentityAgent "+s.short(s.sock))
+			old.add("IdentityAgent "+layout.Tilde(s.a.home(), agent), h, "nazar's old socket", "IdentityAgent "+layout.Tilde(s.a.home(), s.sock))
 			viaNazar = true
 		}
 		viaNazar = viaNazar || (viaEnv && s.oldSock(env) && !samePath(env, s.sock)) // otherAgent says it
@@ -258,9 +258,7 @@ func sshConfigHosts(path, home string) []string {
 					if !ok {
 						continue
 					}
-					if strings.HasPrefix(inc, "~/") {
-						inc = filepath.Join(home, inc[2:])
-					} else if !filepath.IsAbs(inc) {
+					if inc = layout.Untilde(home, inc); !filepath.IsAbs(inc) {
 						inc = filepath.Join(home, ".ssh", inc)
 					}
 					matches, _ := filepath.Glob(inc)
@@ -324,26 +322,17 @@ func samePath(a, b string) bool {
 	return err1 == nil && err2 == nil && os.SameFile(fa, fb)
 }
 
-// tilde expands a leading `~/` as ssh does for IdentityFile and git for
-// user.signingkey and gpg.ssh.program.
-func (s *setup) tilde(p string) string {
-	if strings.HasPrefix(p, "~/") {
-		return filepath.Join(s.a.home(), p[2:])
-	}
-	return p
-}
-
 // nazarKey reports whether an IdentityFile or user.signingkey value names
 // a key of nazar's (a file in ~/.nazar/keys, the folder nazar-agent
 // writes the public keys to), and which.
 func (s *setup) nazarKey(p string) (string, bool) {
-	return keyIn(s.tilde(p), layout.KeysDir(s.a.home()))
+	return keyIn(layout.Untilde(s.a.home(), p), layout.KeysDir(s.a.home()))
 }
 
 // oldKey is nazarKey for ~/.config/nazar/keys, the folder of the keys
 // before ~/.nazar/keys.
 func (s *setup) oldKey(p string) (string, bool) {
-	return keyIn(s.tilde(p), filepath.Join(layout.OldConfigDir(s.a.home()), "keys"))
+	return keyIn(layout.Untilde(s.a.home(), p), filepath.Join(layout.OldConfigDir(s.a.home()), "keys"))
 }
 
 func keyIn(p, dir string) (string, bool) {
@@ -357,16 +346,7 @@ func keyIn(p, dir string) (string, bool) {
 // oldSock reports whether p is ~/.nazar/agent.sock, the agent socket before
 // ~/.nazar/run.
 func (s *setup) oldSock(p string) bool {
-	return p != "" && filepath.Clean(s.tilde(p)) == filepath.Join(layout.Root(s.a.home()), "agent.sock")
-}
-
-// short writes a path in the home as ~/..., as the files status points at
-// spell it.
-func (s *setup) short(p string) string {
-	if rel, ok := strings.CutPrefix(p, s.a.home()+"/"); ok {
-		return "~/" + rel
-	}
-	return p
+	return p != "" && filepath.Clean(layout.Untilde(s.a.home(), p)) == filepath.Join(layout.Root(s.a.home()), "agent.sock")
 }
 
 // oldLines are the lines of ~/.ssh/config that name the old layout, each
@@ -420,7 +400,7 @@ func (s *setup) git() {
 	if v["gpg.format"] != "ssh" {
 		return
 	}
-	program := s.tilde(v["gpg.ssh.program"])
+	program := layout.Untilde(s.a.home(), v["gpg.ssh.program"])
 	key, keyIsNazar := s.nazarKey(v["user.signingkey"])
 	if n, ok := s.oldKey(v["user.signingkey"]); ok {
 		s.add(config.SevError, gitConfigPath, "user.signingkey `%s` is nazar's key %s at its old path; set it with `git config --global user.signingkey %s/%s.pub`", v["user.signingkey"], n, keysDirTilde, n)

@@ -22,6 +22,7 @@ import (
 	"github.com/atas/nazar/core/control"
 	"github.com/atas/nazar/core/k8s/cluster"
 	"github.com/atas/nazar/core/k8s/kubeconfig"
+	"github.com/atas/nazar/core/layout"
 )
 
 // k8s is `nazar k8s …` (k8s design 7, Milestone 12).
@@ -462,10 +463,7 @@ func (a *app) askServerCA(in *bufio.Reader, w io.Writer, set *kubeconfig.Set, cu
 		}
 		return src, def, nil
 	}
-	p := ans
-	if strings.HasPrefix(p, "~/") {
-		p = filepath.Join(a.home(), p[2:])
-	}
+	p := layout.Untilde(a.home(), ans)
 	data, err := readBounded(p, maxCAFile)
 	if err != nil {
 		return nil, nil, control.NewProblem(control.CodeError, "the CA file %s: %v", cluster.Display(p), err)
