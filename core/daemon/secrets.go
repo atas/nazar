@@ -34,10 +34,10 @@ const errNotCLI = "peer is not the nazar CLI"
 // blocked audit line with the caller's chain, no prompt, nothing opened.
 func (d *Daemon) refuseNotCLI(req control.Request, peer *caller.Chain) error {
 	if req.Command == control.CmdK8sCredential {
-		return d.refuseK8sNotCLI(req, peer)
+		return d.refuseCredentialNotCLI(k8sKind, req, peer)
 	}
 	if req.Command == control.CmdAWSCredential {
-		return d.refuseAWSNotCLI(req, peer)
+		return d.refuseCredentialNotCLI(awsKind, req, peer)
 	}
 	name := req.Args["name"]
 	dlv := config.DeliverStdout

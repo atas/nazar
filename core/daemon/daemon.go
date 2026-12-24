@@ -143,7 +143,7 @@ type Daemon struct {
 	eval     *match.Evaluator
 	keys     *keys.Registry
 	secrets  *secrets.Store
-	k8sCA    *k8s.CAStore // the k8s contexts' CAs
+	k8sCA    *certs.Store // the k8s contexts' CAs
 	awsCA    *certs.Store // the aws entries' CAs
 	cache    *approval.Cache
 	audit    *audit.Logger

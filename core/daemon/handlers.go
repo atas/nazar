@@ -64,7 +64,7 @@ func (d *Daemon) dispatch(ctx context.Context, req control.Request, peer *caller
 	case control.CmdK8sCACreate:
 		return d.k8sCACreate(req.Args, peer, out)
 	case control.CmdK8sCAShow:
-		return d.k8sCAShow(req.Args["name"], out)
+		return d.showCA(k8sKind, req.Args["name"], out)
 	case control.CmdK8sList:
 		return d.k8sList(out)
 	case control.CmdK8sForget:
@@ -522,8 +522,8 @@ func (d *Daemon) statusObj() control.Status {
 	st.Problems = append(problems(d.stager.LastProblems()), d.appProblems()...)
 	st.Problems = append(st.Problems, d.keyAdvice(d.stager.Active())...)
 	st.Problems = append(st.Problems, d.secretAdvice(d.stager.Active())...)
-	st.Problems = append(st.Problems, d.k8sAdvice(d.stager.Active())...)
-	st.Problems = append(st.Problems, d.awsAdvice(d.stager.Active())...)
+	st.Problems = append(st.Problems, d.caAdvice(k8sKind, d.stager.Active())...)
+	st.Problems = append(st.Problems, d.caAdvice(awsKind, d.stager.Active())...)
 	st.Vault = d.vaultProblems()
 	for _, e := range d.cache.List() {
 		st.Approvals = append(st.Approvals, approvalObj(e))
@@ -637,8 +637,8 @@ func (d *Daemon) fileProblems(c *config.Config, probs config.Problems) []control
 	all = append(all, d.keyAdvice(c)...)
 	if !probs.HasErrors() {
 		all = append(all, d.secretAdvice(c)...)
-		all = append(all, d.k8sAdvice(c)...)
-		all = append(all, d.awsAdvice(c)...)
+		all = append(all, d.caAdvice(k8sKind, c)...)
+		all = append(all, d.caAdvice(awsKind, c)...)
 		all = append(all, d.pathAdvice(c)...)
 	}
 	out := []control.ConfigProblem{}

@@ -53,7 +53,7 @@ func TestIssueProfile(t *testing.T) {
 		t.Fatal(err)
 	}
 	now := t0.Add(90 * time.Minute)
-	c, err := ca.Issue(p, identity("admin", "system:masters", "devs"), 15*time.Minute, now, 0)
+	c, err := Issue(ca, p, identity("admin", "system:masters", "devs"), 15*time.Minute, now, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -101,7 +101,7 @@ func TestIssueProfile(t *testing.T) {
 		t.Fatal("Platform.Sign must receive the TBS bytes")
 	}
 	// A second issue: a fresh key and serial.
-	c2, err := ca.Issue(p, identity("admin"), 15*time.Minute, now, 0)
+	c2, err := Issue(ca, p, identity("admin"), 15*time.Minute, now, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -118,7 +118,7 @@ func TestIssueLifetime(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, ttl := range []time.Duration{config.MinTTLCert, time.Hour} {
-		c, err := ca.Issue(p, identity("a"), ttl, t0, 0)
+		c, err := Issue(ca, p, identity("a"), ttl, t0, 0)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -127,13 +127,13 @@ func TestIssueLifetime(t *testing.T) {
 		}
 	}
 	for _, ttl := range []time.Duration{0, -time.Minute, 59 * time.Second, time.Hour + time.Second} {
-		if _, err := ca.Issue(p, identity("a"), ttl, t0, 0); err == nil {
+		if _, err := Issue(ca, p, identity("a"), ttl, t0, 0); err == nil {
 			t.Fatalf("ttl %v must be refused", ttl)
 		}
 	}
 	// Sub-second now: the certificate's whole seconds never pass now+ttl.
 	odd := t0.Add(1500 * time.Millisecond)
-	c, err := ca.Issue(p, identity("a"), 15*time.Minute, odd, 0)
+	c, err := Issue(ca, p, identity("a"), 15*time.Minute, odd, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -149,17 +149,17 @@ func TestIssueStopsAtTheCAEnd(t *testing.T) {
 		t.Fatal(err)
 	}
 	near := ca.Cert.NotAfter.Add(-5 * time.Minute)
-	c, err := ca.Issue(p, identity("a"), 15*time.Minute, near, 0)
+	c, err := Issue(ca, p, identity("a"), 15*time.Minute, near, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if cert, _ := parseCred(t, c); !cert.NotAfter.Equal(ca.Cert.NotAfter) {
 		t.Fatalf("a certificate never outlives its CA: %v vs %v", cert.NotAfter, ca.Cert.NotAfter)
 	}
-	if _, err := ca.Issue(p, identity("a"), 15*time.Minute, ca.Cert.NotAfter.Add(time.Second), 0); err == nil {
+	if _, err := Issue(ca, p, identity("a"), 15*time.Minute, ca.Cert.NotAfter.Add(time.Second), 0); err == nil {
 		t.Fatal("an expired CA must not issue")
 	}
-	if _, err := ca.Issue(p, identity("a"), 15*time.Minute, ca.Cert.NotBefore.Add(-time.Hour), 0); err == nil {
+	if _, err := Issue(ca, p, identity("a"), 15*time.Minute, ca.Cert.NotBefore.Add(-time.Hour), 0); err == nil {
 		t.Fatal("a CA not yet valid must not issue")
 	}
 }
@@ -171,7 +171,7 @@ func TestIssueRefusesBadIdentities(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, id := range []config.K8sIdentity{identity(""), identity("a b"), identity("a", "x\ny"), identity("a\x00")} {
-		if _, err := ca.Issue(p, id, 15*time.Minute, t0, 0); err == nil {
+		if _, err := Issue(ca, p, id, 15*time.Minute, t0, 0); err == nil {
 			t.Errorf("%+v must be refused", id)
 		}
 	}
@@ -183,7 +183,7 @@ func TestIssuePassesTheApprovalRef(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := ca.Issue(p, identity("a"), 15*time.Minute, t0, platform.ApprovalRef(42)); err != nil {
+	if _, err := Issue(ca, p, identity("a"), 15*time.Minute, t0, platform.ApprovalRef(42)); err != nil {
 		t.Fatal(err)
 	}
 	if p.refs[len(p.refs)-1] != 42 {
@@ -198,7 +198,7 @@ func TestIssueRefusesABadSignature(t *testing.T) {
 		t.Fatal(err)
 	}
 	p.wrongSig = true
-	if c, err := ca.Issue(p, identity("a"), 15*time.Minute, t0, 0); err == nil || c.CertPEM != nil || c.KeyPEM != nil {
+	if c, err := Issue(ca, p, identity("a"), 15*time.Minute, t0, 0); err == nil || c.CertPEM != nil || c.KeyPEM != nil {
 		t.Fatal("a signature that does not verify against the CA key mints nothing")
 	}
 	// An enclave error is returned as it is.
@@ -206,7 +206,7 @@ func TestIssueRefusesABadSignature(t *testing.T) {
 	if err := p.Fake.DeleteKey(ca.Handle); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := ca.Issue(p, identity("a"), 15*time.Minute, t0, 0); !errors.Is(err, platform.ErrNotFound) {
+	if _, err := Issue(ca, p, identity("a"), 15*time.Minute, t0, 0); !errors.Is(err, platform.ErrNotFound) {
 		t.Fatalf("a dead CA key: %v", err)
 	}
 }

@@ -190,7 +190,7 @@ func TestPinCertificateProfiles(t *testing.T) {
 		t.Fatalf("CA validity %v – %v", c.NotBefore, c.NotAfter)
 	}
 	now := t0.Add(90*time.Minute + 700*time.Millisecond)
-	cred, err := ca.Issue(p, identity("admin", "system:masters"), 15*time.Minute, now, 0)
+	cred, err := Issue(ca, p, identity("admin", "system:masters"), 15*time.Minute, now, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -302,7 +302,7 @@ func TestPinErrorTexts(t *testing.T) {
 		}
 		return der
 	}()
-	leafCred, err := hydra.Issue(p, identity("x"), 15*time.Minute, t0, 0)
+	leafCred, err := Issue(hydra, p, identity("x"), 15*time.Minute, t0, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -355,20 +355,20 @@ func TestPinErrorTexts(t *testing.T) {
 	}
 
 	// Issue.
-	_, err = hydra.Issue(p, identity("a"), 0, t0, 0)
+	_, err = Issue(hydra, p, identity("a"), 0, t0, 0)
 	add(err, "k8s: ttl_cert 0s is outside 1m0s..1h0m0s", nil)
-	_, err = hydra.Issue(p, identity("a"), 2*time.Hour, t0, 0)
+	_, err = Issue(hydra, p, identity("a"), 2*time.Hour, t0, 0)
 	add(err, "k8s: ttl_cert 2h0m0s is outside 1m0s..1h0m0s", nil)
-	_, err = hydra.Issue(p, identity("a b"), 15*time.Minute, t0, 0)
+	_, err = Issue(hydra, p, identity("a b"), 15*time.Minute, t0, 0)
 	add(err, "k8s: invalid identity user", nil)
-	_, err = hydra.Issue(p, identity("a", "x\ny"), 15*time.Minute, t0, 0)
+	_, err = Issue(hydra, p, identity("a", "x\ny"), 15*time.Minute, t0, 0)
 	add(err, "k8s: invalid identity group", nil)
-	_, err = hydra.Issue(p, identity("a"), 15*time.Minute, t0.AddDate(11, 0, 0), 0)
+	_, err = Issue(hydra, p, identity("a"), 15*time.Minute, t0.AddDate(11, 0, 0), 0)
 	add(err, "k8s: the CA of hydra is not valid now (valid 2026-10-17T23:59:00Z to 2036-10-18T00:00:00Z)", nil)
-	_, err = hydra.Issue(p, identity("a"), 15*time.Minute, t0.Add(-time.Hour), 0)
+	_, err = Issue(hydra, p, identity("a"), 15*time.Minute, t0.Add(-time.Hour), 0)
 	add(err, "k8s: the CA of hydra is not valid now (valid 2026-10-17T23:59:00Z to 2036-10-18T00:00:00Z)", nil)
 	p.SetLocked(true)
-	_, err = hydra.Issue(p, identity("a"), 15*time.Minute, t0, 0)
+	_, err = Issue(hydra, p, identity("a"), 15*time.Minute, t0, 0)
 	add(err, "k8s: the Mac is locked; the CA of hydra signs only while it's unlocked", platform.ErrLocked)
 	p.SetLocked(false)
 

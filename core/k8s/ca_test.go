@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/atas/nazar/core/certs"
 	"github.com/atas/nazar/core/platform"
 	"github.com/atas/nazar/core/platform/fake"
 )
@@ -100,7 +101,7 @@ func (p *spyPlatform) DeleteKey(handle []byte) error {
 	return p.Fake.DeleteKey(handle)
 }
 
-func newStore(t *testing.T) (*CAStore, *spyPlatform, *spyVault) {
+func newStore(t *testing.T) (*certs.Store, *spyPlatform, *spyVault) {
 	t.Helper()
 	p := newSpy(t)
 	v := &spyVault{Vault: fake.NewVault()}
@@ -248,7 +249,7 @@ func TestCAStoreBrokenAndUnreadableRecords(t *testing.T) {
 	// A leaf certificate (not a CA) with the right key.
 	leaf := record(t, v, "k8s-ca/hydra")
 	leaf["name"] = "leaf"
-	leafCred, err := hydra.Issue(p, identity("x"), 15*time.Minute, t0, 0)
+	leafCred, err := Issue(hydra, p, identity("x"), 15*time.Minute, t0, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -304,7 +305,7 @@ func TestCAStoreBrokenAndUnreadableRecords(t *testing.T) {
 	if _, err := s.Get("hydra"); err != nil {
 		t.Fatalf("hydra must survive the copy's delete: %v", err)
 	}
-	if _, err := hydra.Issue(p, identity("x"), 15*time.Minute, t0, 0); err != nil {
+	if _, err := Issue(hydra, p, identity("x"), 15*time.Minute, t0, 0); err != nil {
 		t.Fatalf("hydra's key must still sign: %v", err)
 	}
 }
@@ -329,7 +330,7 @@ func TestCAStoreDeleteKeepsASharedKey(t *testing.T) {
 	if len(p.deleted) != 0 {
 		t.Fatal("the key hydra uses must not be deleted")
 	}
-	if _, err := hydra.Issue(p, identity("x"), 15*time.Minute, t0, 0); err != nil {
+	if _, err := Issue(hydra, p, identity("x"), 15*time.Minute, t0, 0); err != nil {
 		t.Fatalf("hydra must still sign: %v", err)
 	}
 }
@@ -390,11 +391,11 @@ func TestIssueWhileLockedSaysSo(t *testing.T) {
 		t.Fatal(err)
 	}
 	p.SetLocked(true)
-	_, err = hydra.Issue(p, identity("admin"), 15*time.Minute, t0.Add(time.Hour), 0)
+	_, err = Issue(hydra, p, identity("admin"), 15*time.Minute, t0.Add(time.Hour), 0)
 	if !errors.Is(err, platform.ErrLocked) || err.Error() != "k8s: the Mac is locked; the CA of hydra signs only while it's unlocked" {
 		t.Fatalf("Issue while locked = %v", err)
 	}
-	if _, err := bot.Issue(p, identity("admin"), 15*time.Minute, t0.Add(time.Hour), 0); err != nil {
+	if _, err := Issue(bot, p, identity("admin"), 15*time.Minute, t0.Add(time.Hour), 0); err != nil {
 		t.Fatalf("after-first-unlock CA while locked: %v", err)
 	}
 }

@@ -31,8 +31,8 @@ type Credential struct {
 // signature and client auth only, not a CA. The certificate engine signs it
 // by Platform.Sign on the CA key with ref and checks it against the CA
 // before it is returned. ttl must be within config's ttl_cert range; the CA
-// must be valid at now.
-func (ca *CA) Issue(p platform.Platform, id config.K8sIdentity, ttl time.Duration, now time.Time, ref platform.ApprovalRef) (Credential, error) {
+// must be valid at now. ca must come from NewCAStore's store.
+func Issue(ca *certs.CA, p platform.Platform, id config.K8sIdentity, ttl time.Duration, now time.Time, ref platform.ApprovalRef) (Credential, error) {
 	if ttl < config.MinTTLCert || ttl > config.MaxTTLCert {
 		return Credential{}, fmt.Errorf("k8s: ttl_cert %s is outside %s..%s", ttl, config.MinTTLCert, config.MaxTTLCert)
 	}
@@ -45,7 +45,7 @@ func (ca *CA) Issue(p platform.Platform, id config.K8sIdentity, ttl time.Duratio
 		}
 	}
 	now = now.UTC()
-	leaf, err := ca.CA.Issue(p, certs.LeafSpec{
+	leaf, err := ca.Issue(p, certs.LeafSpec{
 		CN:        id.User,
 		O:         id.Groups,
 		NotBefore: now.Add(-backdate),
@@ -76,7 +76,7 @@ type IssueInput struct {
 // IssueCACert issues the credential of a ca-cert context (k8s design 4):
 // the context's CA from s, signed on p. A context of another kind is
 // refused.
-func IssueCACert(s *CAStore, p platform.Platform, in IssueInput) (Credential, error) {
+func IssueCACert(s *certs.Store, p platform.Platform, in IssueInput) (Credential, error) {
 	if in.Context == nil || in.Context.Credential != config.CredentialCACert {
 		return Credential{}, errors.New("k8s: not a ca-cert context")
 	}
@@ -84,5 +84,5 @@ func IssueCACert(s *CAStore, p platform.Platform, in IssueInput) (Credential, er
 	if err != nil {
 		return Credential{}, err
 	}
-	return ca.Issue(p, in.Context.Identity, in.Context.TTLCert, in.Now, in.Approval)
+	return Issue(ca, p, in.Context.Identity, in.Context.TTLCert, in.Now, in.Approval)
 }

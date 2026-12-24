@@ -11,7 +11,6 @@ import (
 	"github.com/atas/nazar/core/config"
 	"github.com/atas/nazar/core/configstage"
 	"github.com/atas/nazar/core/control"
-	"github.com/atas/nazar/core/k8s"
 	"github.com/atas/nazar/core/keys"
 	"github.com/atas/nazar/core/layout"
 	"github.com/atas/nazar/core/platform"
@@ -146,6 +145,49 @@ var plainWordRE = regexp.MustCompile(`^[A-Za-z0-9._/-]+$`)
 
 // plainWord reports whether s may go into a pasteable command unquoted.
 func plainWord(s string) bool { return plainWordRE.MatchString(s) }
+
+// itemKind is a kind of vault item nazar keeps one of per name (an SSH
+// key, a secret, a CA): what its problems and remedies say.
+type itemKind struct {
+	prefix string // the item is prefix+name
+	noun   string // what one is: "key", "secret", "CA"
+	valid  func(name string) bool
+	quote  func(item string) string // an item of a name nazar can't make, for reading
+	// checkRest closes the check that opens the remedy (checkFirst): the
+	// check that loses nothing comes first.
+	checkRest string
+	// steps is the remedy after the item was removed by hand: ", then …".
+	steps func(name string) string
+	// effect is what does not work while the item can't be used.
+	effect func(name string) string
+}
+
+// remedy is what fixes an item of kind k whose record can't be used, as
+// steps that each work after the one before: the check that loses nothing
+// (checkFirst), the item removed by hand (nazar-agent can't delete an item
+// of another signature, and an unreadable record has no handle nazar could
+// free), then k's own steps. The steps are joined with ", then ", never &&:
+// once the item is gone a step may find nothing to do, and that must not
+// stop the next.
+//
+// A name that is not valid for k is an item nazar did not make: any
+// same-user process (a sandboxed one too) can add one under nazar's
+// Keychain service, with any account. Such a name never goes into a nazar
+// command (nazar can't delete or create it): the only remedy is deleting
+// that one item. A command is printed only when its account is a plain
+// word (plainWord); any other account (a quote, !, $, a backtick, a
+// newline, a NUL, a bidi override, any non-ASCII byte) gets no command at
+// all, only the way to remove it by hand, the account shown Go-quoted.
+func (w vaultWords) remedy(k *itemKind, name string) string {
+	account := k.prefix + name
+	if !plainWord(account) {
+		return w.removeItemByHand(account)
+	}
+	if !k.valid(name) {
+		return w.deleteItem(account)
+	}
+	return w.checkFirst(k.checkRest, account) + w.deleteItem(account) + k.steps(name)
+}
 
 // keyRemedy is what fixes a key whose record can't be used, as steps that
 // each work after the one before, after keyCheckFirst: remove its Keychain item by hand
@@ -329,8 +371,8 @@ func (d *Daemon) vaultProblems() []control.VaultProblem {
 	}
 	out = append(out, d.keyProblems()...)
 	out = append(out, d.secretProblems()...)
-	out = append(out, d.k8sCAProblems()...)
-	out = append(out, d.awsCAProblems()...)
+	out = append(out, d.caProblems(k8sKind)...)
+	out = append(out, d.caProblems(awsKind)...)
 	if why := d.resolver.HelpersUnreadable(); why != "" {
 		effect := "tabs that outlive their app's restart (iTerm2's, under its old iTermServer) are unknown after nazar-agent restarts, until they are reopened"
 		if w.files {
@@ -338,33 +380,6 @@ func (d *Daemon) vaultProblems() []control.VaultProblem {
 		}
 		out = append(out, control.VaultProblem{Item: caller.HelpersVaultItem, Reason: w.unreadableReason(caller.HelpersVaultItem, why),
 			Effect: effect, Remedy: w.deleteItem(caller.HelpersVaultItem)})
-	}
-	return out
-}
-
-// k8sCAProblems lists the unusable k8s-ca/ items, with the reason and the
-// remedy `nazar k8s list` gives each.
-func (d *Daemon) k8sCAProblems() []control.VaultProblem {
-	list, err := d.k8sCA.List()
-	if err != nil {
-		d.o.Logf("k8s: %v", err)
-		return nil
-	}
-	var out []control.VaultProblem
-	for _, i := range list {
-		if !i.Broken {
-			continue
-		}
-		why := k8s.ErrBroken
-		if i.Unreadable {
-			why = k8s.ErrUnreadable
-		}
-		p := control.VaultProblem{Item: k8s.VaultPrefix + i.Name, Reason: i.Problem,
-			Effect: fmt.Sprintf("kubectl gets no credential for context %s", i.Name), Remedy: d.vault.k8sCAFix(i.Name, why)}
-		if !config.ValidK8sContextName(i.Name) {
-			p.Item, p.Effect = strconv.QuoteToASCII(p.Item), "none: nazar never uses it as a CA; it is listed so that it can be removed"
-		}
-		out = append(out, p)
 	}
 	return out
 }

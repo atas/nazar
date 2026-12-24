@@ -398,7 +398,7 @@ func keys(t *testing.T, newEnv func(t *testing.T) Env) {
 	})
 }
 
-// k8sCA makes a CA with k8s.CAStore on p, issues one client certificate,
+// k8sCA makes a CA with k8s.NewCAStore on p, issues one client certificate,
 // verifies both with the CA's public key alone (nothing of core/k8s), and
 // deletes the CA. The vault is in memory: the suite never writes a real
 // one. x509 hands Sign the TBS bytes, a few hundred: the longest message
@@ -426,7 +426,7 @@ func k8sCA(t *testing.T, p platform.Platform) {
 
 	id := config.K8sIdentity{User: "nazar-conformance", Groups: []string{"nazar:conformance"}}
 	now := time.Now()
-	cred, err := ca.Issue(p, id, config.MinTTLCert, now, 0)
+	cred, err := k8s.Issue(ca, p, id, config.MinTTLCert, now, 0)
 	if err != nil {
 		t.Fatalf("Issue: %v", err)
 	}
