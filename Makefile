@@ -155,7 +155,7 @@ integration-run: agent swift-build
 agent: archives
 	$(GO) build -ldflags "-X main.version=$(VERSION)" -o build/nazar ./cmd/nazar
 	codesign --force --sign - --options runtime --identifier dev.nazar.cli build/nazar
-	pin=$$(/usr/bin/codesign -dvvv build/nazar 2>&1 | sed -n 's/^CDHash=//p'); \
+	pin=$$(. scripts/bundlelib.sh; cdhash build/nazar); \
 	  [ -n "$$pin" ] || { echo "agent: no cdhash for build/nazar" >&2; exit 1; }; \
 	  $(GO) build -buildmode=c-archive -ldflags "-X main.devCLIPin=$$pin" -o build/libnazar-core.a ./bridge
 	$(SWIFT) build -c release $(SWIFTPKG) --product NazarAgent
@@ -184,7 +184,7 @@ ui: agent
 	cp macos/Resources/UI/Info.plist "$(UI_APP)/Contents/Info.plist"
 	cp macos/Resources/AppIcon.icns "$(UI_APP)/Contents/Resources/AppIcon.icns"
 	cp build/swift/release/NazarUIApp "$(UI_APP)/Contents/MacOS/NazarUI"
-	pin=$$(/usr/bin/codesign -dvvv $(AGENT)/Contents/MacOS/nazar 2>&1 | sed -n 's/^CDHash=//p'); \
+	pin=$$(. scripts/bundlelib.sh; cdhash $(AGENT)/Contents/MacOS/nazar); \
 	  [ -n "$$pin" ] && /usr/bin/plutil -insert NazarDevCLICDHash -string "$$pin" "$(UI_APP)/Contents/Info.plist"
 	codesign --force --sign - --options runtime "$(UI_APP)"
 	scripts/check-ui.sh "$(UI_APP)" $(AGENT)

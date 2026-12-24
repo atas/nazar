@@ -1,7 +1,8 @@
 # shellcheck shell=bash
 # bundlelib.sh: the checks check-agent.sh and check-ui.sh both make of a
 # built bundle. Sourced, never run. The script that sources it defines
-# fail (print its message and exit 1) and $plist (the bundle's Info.plist).
+# fail (print its message and exit 1) and $plist (the bundle's Info.plist);
+# cdhash needs neither, so the Makefile and testbundle.sh source it for that.
 
 # plist_key <key> <type>: the key's value, or nothing when the key is
 # missing or of another type.
@@ -14,7 +15,7 @@ regular_exe() { [ -f "$1" ] && [ ! -L "$1" ] && [ -x "$1" ]; }
 # only_files <dir> <names, an extended regex>: prints what else is in dir.
 only_files() { (cd "$1" && ls -A | grep -vxE "$2" || true); }
 
-# cdhash <path>: the code directory hash of a signed program.
+# cdhash <path>: the code directory hash of a signed program or bundle.
 cdhash() { /usr/bin/codesign -dvvv "$1" 2>&1 | sed -n 's/^CDHash=//p'; }
 
 # has_arm64 <executable>

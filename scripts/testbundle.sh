@@ -1,8 +1,12 @@
 # shellcheck shell=bash
 # testbundle.sh: the fixtures of the macOS suites that forge app bundles
 # (check-agent_test.sh, check-ui_test.sh, release_test.sh). Sourced after
-# testlib.sh and test_tmp. Programs are compiled, never run by these
-# helpers, and every signature is ad hoc.
+# testlib.sh and test_tmp, by a suite that has set $here to this folder.
+# Programs are compiled, never run by these helpers, and every signature is
+# ad hoc. cdhash is bundlelib.sh's.
+
+# shellcheck source=scripts/bundlelib.sh
+. "$here/bundlelib.sh"
 
 bin="$tmp/bin"
 mkdir -p "$bin"
@@ -49,6 +53,3 @@ sign_adhoc() {
     if [ $# -eq 0 ]; then set -- --options runtime; fi
     codesign --force --sign - "$@" "$path" 2>/dev/null
 }
-
-# cdhash <path>: the code directory hash of a signed program or bundle.
-cdhash() { codesign -dvvv "$1" 2>&1 | sed -n 's/^CDHash=//p'; }
