@@ -45,16 +45,40 @@ func (t *tree) flagComp(c *cobra.Command, name string, fn cobra.CompletionFunc) 
 	t.comps = append(t.comps, func() { _ = c.RegisterFlagCompletionFunc(name, fn) })
 }
 
-// fixed completes a flag's fixed values ("value\tdescription").
+// fixed completes a flag's fixed values ("value\tdescription"). A flag
+// whose value can't be completed (a duration, a hash) gets
+// cobra.NoFileCompletions.
 func fixed(values ...string) cobra.CompletionFunc {
+	return cobra.FixedCompletions(values, cobra.ShellCompDirectiveNoFileComp)
+}
+
+// dirValue completes a flag's value with folders.
+var dirValue = cobra.FixedCompletions(nil, cobra.ShellCompDirectiveFilterDirs)
+
+// namesOf completes a flag's value from target's names.
+func (t *tree) namesOf(target ruleTarget) cobra.CompletionFunc {
 	return func(*cobra.Command, []string, string) ([]cobra.Completion, cobra.ShellCompDirective) {
-		return values, cobra.ShellCompDirectiveNoFileComp
+		return t.a.names(target), cobra.ShellCompDirectiveNoFileComp
 	}
 }
 
-// noValue is a flag whose value can't be completed (a duration, a hash).
-func noValue(*cobra.Command, []string, string) ([]cobra.Completion, cobra.ShellCompDirective) {
-	return nil, cobra.ShellCompDirectiveNoFileComp
+// policyFlags declares --scope, --gate and --expire, as policyFlags of
+// rulescmd.go parses them (--no-expire is the caller's: its text differs).
+func (t *tree) policyFlags(c *cobra.Command, gateUsage string, gates []string) {
+	c.Flags().String("scope", "", scopeUsage)
+	c.Flags().String("gate", "", gateUsage)
+	c.Flags().String("expire", "", expireUsage)
+	t.flagComp(c, "scope", fixed(scopeValues...))
+	t.flagComp(c, "gate", fixed(gates...))
+	t.flagComp(c, "expire", cobra.NoFileCompletions)
+}
+
+// editFlags declares the two flags every edit takes, as editFlags of
+// rulescmd.go parses them.
+func (t *tree) editFlags(c *cobra.Command) {
+	c.Flags().Bool("allow-loosen-access", false, allowUsage)
+	c.Flags().String("if-hash", "", ifHashUsage)
+	t.flagComp(c, "if-hash", cobra.NoFileCompletions)
 }
 
 var (
@@ -152,11 +176,12 @@ nazar never edits a shell's startup file: add the line for your shell yourself.`
 // nameArg completes the first argument from target's names and nothing
 // after it.
 func (t *tree) nameArg(target ruleTarget) cobra.CompletionFunc {
-	return func(_ *cobra.Command, args []string, _ string) ([]cobra.Completion, cobra.ShellCompDirective) {
+	names := t.namesOf(target)
+	return func(c *cobra.Command, args []string, toComplete string) ([]cobra.Completion, cobra.ShellCompDirective) {
 		if len(args) > 0 {
 			return nil, cobra.ShellCompDirectiveNoFileComp
 		}
-		return t.a.names(target), cobra.ShellCompDirectiveNoFileComp
+		return names(c, args, toComplete)
 	}
 }
 
@@ -204,16 +229,9 @@ dialog or block (never none: it applies to every caller; add a rule with --apps 
 `+loosenHelp,
 		"  nazar ssh-key set github --gate block\n  nazar ssh-key set github --gate dialog --scope session --expire 8h --allow-loosen-access")
 	set.ValidArgsFunction = t.nameArg(keyTarget)
-	set.Flags().String("scope", "", scopeUsage)
-	set.Flags().String("gate", "", "callers no rule matches: `G` is login, dialog or block")
-	set.Flags().String("expire", "", expireUsage)
+	t.policyFlags(set, "callers no rule matches: `G` is login, dialog or block", a.linuxWords(keyGateValues))
 	set.Flags().Bool("no-expire", false, "remove the expire")
-	set.Flags().Bool("allow-loosen-access", false, allowUsage)
-	set.Flags().String("if-hash", "", ifHashUsage)
-	t.flagComp(set, "scope", fixed(scopeValues...))
-	t.flagComp(set, "gate", fixed(a.linuxWords(keyGateValues)...))
-	t.flagComp(set, "expire", noValue)
-	t.flagComp(set, "if-hash", noValue)
+	t.editFlags(set)
 
 	return newGroup("ssh-key", "Create, list and delete SSH keys, and edit who may use them", `
 Create, list and delete the SSH keys in the Secure Enclave, and edit who may use them.
@@ -249,12 +267,10 @@ func (t *tree) ruleCmd(target ruleTarget) *cobra.Command {
 		}
 		return nil, cobra.ShellCompDirectiveNoFileComp
 	}
-	policyFlags := func(c *cobra.Command, set bool) {
+	ruleFlags := func(c *cobra.Command, set bool) {
 		c.Flags().StringArray("apps", nil, "who asks: `M[,M]`, matchers as above")
 		c.Flags().StringArray("to", nil, "who receives the result: `M[,M]` (for a key, the process on the agent socket, normally ssh)")
-		c.Flags().String("scope", "", scopeUsage)
-		c.Flags().String("gate", "", gateUsage)
-		c.Flags().String("expire", "", expireUsage)
+		t.policyFlags(c, gateUsage, a.gateCompletions())
 		c.Flags().Bool("no-expire", false, "remove the rule's expire")
 		if set || noTo {
 			c.Flags().Bool("no-to", false, "remove the rule's to:, so any receiver matches")
@@ -268,9 +284,6 @@ func (t *tree) ruleCmd(target ruleTarget) *cobra.Command {
 		}
 		t.flagComp(c, "apps", a.completeMatchers)
 		t.flagComp(c, "to", a.completeMatchers)
-		t.flagComp(c, "scope", fixed(scopeValues...))
-		t.flagComp(c, "gate", fixed(a.gateCompletions()...))
-		t.flagComp(c, "expire", noValue)
 	}
 
 	add := newCmd("add <"+what+"> --apps M[,M]"+toMeta+" --gate G [--scope S] [--expire D] [--at N] [--allow-loosen-access]", "Add a rule for a "+what, `
@@ -281,7 +294,7 @@ puts the new rule at number N (default: after the others).
 `+matchers+extra+"\n"+loosen,
 		target.addExample)
 	add.ValidArgsFunction = t.nameArg(target)
-	policyFlags(add, false)
+	ruleFlags(add, false)
 	add.Flags().String("at", "", "put the rule at number `N` (first match wins; default: last)")
 	t.flagComp(add, "at", func(_ *cobra.Command, args []string, _ string) ([]cobra.Completion, cobra.ShellCompDirective) {
 		if len(args) == 0 {
@@ -296,7 +309,7 @@ the flags you give change.
 
 `+matchers+extra+"\n"+loosen, setExample)
 	set.ValidArgsFunction = ruleNumber
-	policyFlags(set, true)
+	ruleFlags(set, true)
 
 	remove := newCmd("remove <"+what+"> <n> [--allow-loosen-access]", "Remove rule n of a "+what, `
 Remove rule n of a `+what+` (numbered from 1, as `+target.rulesCommand+` shows them).
@@ -305,9 +318,7 @@ rule then matches), it is made only with --allow-loosen-access, as a rule add.`,
 	remove.ValidArgsFunction = ruleNumber
 
 	for _, c := range []*cobra.Command{add, set, remove} {
-		c.Flags().Bool("allow-loosen-access", false, allowUsage)
-		c.Flags().String("if-hash", "", ifHashUsage)
-		t.flagComp(c, "if-hash", noValue)
+		t.editFlags(c)
 	}
 	return newGroup("rule", "Add, change or remove a "+what+"'s rules", "Add, change or remove a "+what+"'s rules ("+cmdPath+" add|set|remove)."+extra,
 		add, set, remove)
@@ -364,9 +375,7 @@ Refused at the prompt or before it, nazar run exits 3 and nothing runs; refused 
 the program runs without the value and prints `+"`nazar: secret NAME not delivered: <why>`"+`.`, `
   nazar run --secret BRAVE_API_KEY -- npx -y @brave/brave-search-mcp-server`)
 	c.Flags().String("secret", "", "the secret to put in the program's environment, by `name`")
-	t.flagComp(c, "secret", func(*cobra.Command, []string, string) ([]cobra.Completion, cobra.ShellCompDirective) {
-		return t.a.names(secretTarget), cobra.ShellCompDirectiveNoFileComp
-	})
+	t.flagComp(c, "secret", t.namesOf(secretTarget))
 	c.ValidArgsFunction = func(cmd *cobra.Command, args []string, _ string) ([]cobra.Completion, cobra.ShellCompDirective) {
 		if cmd.Flags().ArgsLenAtDash() >= 0 {
 			return nil, cobra.ShellCompDirectiveDefault // the program's command line: the shell's own completion
@@ -484,10 +493,8 @@ selector; a bare revoke is refused. Revoking tightens access, so it applies at o
 	c.Flags().String("key", "", "the approvals of the key `name`")
 	c.Flags().String("session", "", "the approvals of the session `id` (nazar status shows it)")
 	c.Flags().String("app", "", "the approvals of the app `bundle-id`")
-	t.flagComp(c, "key", func(*cobra.Command, []string, string) ([]cobra.Completion, cobra.ShellCompDirective) {
-		return a.names(keyTarget), cobra.ShellCompDirectiveNoFileComp
-	})
-	t.flagComp(c, "session", noValue)
+	t.flagComp(c, "key", t.namesOf(keyTarget))
+	t.flagComp(c, "session", cobra.NoFileCompletions)
 	t.flagComp(c, "app", a.completeBundleIDs)
 	return c
 }
@@ -519,9 +526,6 @@ signing team (approving a config pins it the first time). It loosens access: Tou
 		"  nazar trust --app com.googlecode.iterm2")
 	c.Flags().String("app", "", "pin the installed app `bundle-id`")
 	t.flagComp(c, "app", t.a.completeBundleIDs)
-	c.ValidArgsFunction = func(*cobra.Command, []string, string) ([]cobra.Completion, cobra.ShellCompDirective) {
-		return nil, cobra.ShellCompDirectiveNoFileComp
-	}
 	return c
 }
 
@@ -535,7 +539,7 @@ func (t *tree) logCmd() *cobra.Command {
 		c.Flags().String("decision", "", "only entries with decision `D`: allowed, approved, denied, timeout, blocked or error")
 		t.flagComp(c, "since", fixed("1h", "24h", "7d"))
 		t.flagComp(c, "target", a.completeTargets)
-		t.flagComp(c, "caller", noValue)
+		t.flagComp(c, "caller", cobra.NoFileCompletions)
 		t.flagComp(c, "decision", fixed(decisionValues...))
 	}
 	summary := newCmd("summary [--since 7d]", "Count decisions and callers per target", `
@@ -591,10 +595,6 @@ nazar bundle. Keys, config and the Keychain items are kept.`, "  nazar uninstall
 	}
 	t.flagComp(c, "bin-dir", dirValue)
 	return c
-}
-
-func dirValue(*cobra.Command, []string, string) ([]cobra.Completion, cobra.ShellCompDirective) {
-	return nil, cobra.ShellCompDirectiveFilterDirs
 }
 
 func (t *tree) uiCmd() *cobra.Command {
