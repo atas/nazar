@@ -116,6 +116,13 @@ public enum Presentation {
     public static let alwaysAskLabel = "Ask for Touch ID on every use (enforced by the chip)"
     public static let alwaysAskHelp = "Strongest protection, for keys like production root logins. Can't be loosened later."
 
+    /// The last line of the New key sheet: what happens on Create. A key
+    /// that always asks takes only login rules with scope use.
+    public static func newKeyHelp(alwaysAsk: Bool) -> String {
+        "nazar asks for Touch ID / Watch / password once. The key starts blocked for every app; add rules on its page next"
+            + (alwaysAsk ? ", each with gate login and scope use." : ".")
+    }
+
     /// A rule as one line: "claude, iterm → signed:apple · session · dialog · 8h".
     public static func rule(_ r: RuleInfo) -> String {
         var s = r.apps.map(matcher).joined(separator: ", ")

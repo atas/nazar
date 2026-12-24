@@ -242,14 +242,10 @@ struct KeysTab: View {
         }
         .task { await model.refresh() }
         .sheet(isPresented: $creating) { NewKeySheet(model: model) }
-        .sheet(item: $editing) { e in RuleSheet(edit: e, namedApps: namedApps) }
-        .alert("Delete this key?", isPresented: isSet($confirmDelete)) {
-            Button("Delete", role: .destructive) {
-                if let k = confirmDelete { Task { await model.delete(k) } }
-            }
-            Button("Cancel", role: .cancel) {}
-        } message: {
-            Text("The key is destroyed in the Secure Enclave; nazar asks for Touch ID / Watch / password first. This can't be undone.")
+        .ruleSheet($editing, namedApps)
+        .confirmDestructive("Delete this key?", item: $confirmDelete, button: Text("Delete"),
+                            message: Text("The key is destroyed in the Secure Enclave; nazar asks for Touch ID / Watch / password first. This can't be undone.")) { k in
+            Task { await model.delete(k) }
         }
     }
 }
@@ -389,21 +385,10 @@ struct NewKeySheet: View {
                 }
             }
             HelpToggle(isOn: $alwaysAsk, label: Presentation.alwaysAskLabel, help: Presentation.alwaysAskHelp)
-            VStack(alignment: .leading, spacing: 2) {
-                // Forced on, and disabled, while "always ask" is on.
-                Toggle(isOn: Binding(get: { alwaysAsk || onlyWhenUnlocked }, set: { onlyWhenUnlocked = $0 })) {
-                    plain(Presentation.onlyWhenUnlockedLabel)
-                }
-                .disabled(alwaysAsk)
-                plain(alwaysAsk ? Presentation.onlyWhenUnlockedForced : Presentation.onlyWhenUnlockedHelp).sheetHelp()
-            }
-            if alwaysAsk {
-                Text("nazar asks for Touch ID / Watch / password once. The key starts blocked for every app; add rules on its page next, each with gate login and scope use.")
-                    .sheetHelp()
-            } else {
-                Text("nazar asks for Touch ID / Watch / password once. The key starts blocked for every app; add rules on its page next.")
-                    .sheetHelp()
-            }
+            // Forced on, and disabled, while "always ask" is on.
+            HelpToggle(isOn: $onlyWhenUnlocked, label: Presentation.onlyWhenUnlockedLabel,
+                       help: alwaysAsk ? Presentation.onlyWhenUnlockedForced : Presentation.onlyWhenUnlockedHelp, forced: alwaysAsk)
+            plain(Presentation.newKeyHelp(alwaysAsk: alwaysAsk)).sheetHelp()
         } footer: {
             Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
             Button("Create") {

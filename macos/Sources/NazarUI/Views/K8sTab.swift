@@ -40,14 +40,10 @@ struct K8sTab: View {
         }
         .task { await model.refresh() }
         .task(id: selection) { if let n = selection { await model.loadActivity(n) } }
-        .sheet(item: $editing) { e in RuleSheet(edit: e, namedApps: namedApps) }
-        .alert("Forget this context?", isPresented: isSet($confirmForget)) {
-            Button("Forget", role: .destructive) {
-                if let c = confirmForget { Task { await model.forget(c) } }
-            }
-            Button("Cancel", role: .cancel) {}
-        } message: {
-            plain(Presentation.forgetK8sMessage)
+        .ruleSheet($editing, namedApps)
+        .confirmDestructive("Forget this context?", item: $confirmForget, button: Text("Forget"),
+                            message: plain(Presentation.forgetK8sMessage)) { c in
+            Task { await model.forget(c) }
         }
     }
 }

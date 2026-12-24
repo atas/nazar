@@ -59,6 +59,26 @@ func isSet<T>(_ value: Binding<T?>) -> Binding<Bool> {
     Binding(get: { value.wrappedValue != nil }, set: { if !$0 { value.wrappedValue = nil } })
 }
 
+extension View {
+    /// The rule sheet of a tab: shown while editing is set.
+    func ruleSheet(_ editing: Binding<RuleEdit?>, _ namedApps: [String]) -> some View {
+        sheet(item: editing) { e in RuleSheet(edit: e, namedApps: namedApps) }
+    }
+
+    /// The alert before something that can't be undone, shown while item is
+    /// set: button runs action on the item, Cancel does nothing. The title
+    /// is a literal of the caller's (PresentationTests scans the calls).
+    func confirmDestructive<T>(_ title: LocalizedStringKey, item: Binding<T?>, button: Text, message: Text,
+                               action: @escaping (T) -> Void) -> some View {
+        alert(title, isPresented: isSet(item)) {
+            Button(role: .destructive) {
+                if let v = item.wrappedValue { action(v) }
+            } label: { button }
+            Button("Cancel", role: .cancel) {}
+        } message: { message }
+    }
+}
+
 /// A page's warnings, one line each.
 struct WarningLines: View {
     let warnings: [String]

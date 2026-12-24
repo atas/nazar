@@ -42,14 +42,10 @@ struct SecretsTab: View {
         .task { await model.refresh() }
         .task(id: selection) { if let n = selection { await model.loadActivity(n) } }
         .sheet(isPresented: $adding) { AddSecretSheet(model: model) { added($0) } }
-        .sheet(item: $editing) { e in RuleSheet(edit: e, namedApps: namedApps) }
-        .alert("Delete this secret?", isPresented: isSet($confirmDelete)) {
-            Button("Delete", role: .destructive) {
-                if let s = confirmDelete { Task { await model.delete(s) } }
-            }
-            Button("Cancel", role: .cancel) {}
-        } message: {
-            Text("The value is erased for good; nazar asks for Touch ID / Watch / password first. config.yaml keeps its entry. This can't be undone.")
+        .ruleSheet($editing, namedApps)
+        .confirmDestructive("Delete this secret?", item: $confirmDelete, button: Text("Delete"),
+                            message: Text("The value is erased for good; nazar asks for Touch ID / Watch / password first. config.yaml keeps its entry. This can't be undone.")) { s in
+            Task { await model.delete(s) }
         }
     }
 

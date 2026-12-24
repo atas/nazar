@@ -97,6 +97,10 @@ import Testing
         #expect(Presentation.keyBadge(k) == "")
         #expect(Presentation.alwaysAskLabel == "Ask for Touch ID on every use (enforced by the chip)")
         #expect(Presentation.alwaysAskHelp == "Strongest protection, for keys like production root logins. Can't be loosened later.")
+        #expect(Presentation.newKeyHelp(alwaysAsk: false)
+            == "nazar asks for Touch ID / Watch / password once. The key starts blocked for every app; add rules on its page next.")
+        #expect(Presentation.newKeyHelp(alwaysAsk: true)
+            == "nazar asks for Touch ID / Watch / password once. The key starts blocked for every app; add rules on its page next, each with gate login and scope use.")
     }
 
     /// A usable key or stored secret the chip refuses while the Mac is
@@ -528,7 +532,7 @@ import Testing
     /// (`action:`, `role:`, …); `Text(verbatim:` is counted (only plain()).
     static let textCalls = ["Text(", "Button(", "Label(", "TextField(", "SecureField(", "Toggle(", "Picker(", "Section(",
                             "Link(", "Menu(", "Tab(", "NavigationLink(", "GroupBox(", "LabeledContent(",
-                            ".alert(", ".confirmationDialog(", ".help(", ".navigationTitle("]
+                            ".alert(", ".confirmationDialog(", ".help(", ".navigationTitle(", ".confirmDestructive("]
     /// Ways around plain() that no view needs.
     static let neverInViews = ["AttributedString(markdown", "LocalizedStringKey(", "Text(attributed", ".init(verbatim:"]
 
@@ -629,6 +633,9 @@ import Testing
             "Button(\"Revoke \\(a.target)\") { }",
             "Label(\"\\(app.name)\", systemImage: \"lock\")",
             ".alert(\"Delete \\(k.name)?\", isPresented: $x) {",
+            ".confirmDestructive(\"Delete \\(k.name)?\", item: $x, button: Text(\"Delete\"), message: plain(m)) { _ in }",
+            ".confirmDestructive(title, item: $x, button: Text(\"Delete\"), message: plain(m)) { _ in }",
+            ".confirmDestructive(\"Delete this key?\", item: $x, button: Text(k.name), message: plain(m)) { _ in }",
             "TextField(\"\\(hint)\", text: $s)",
             "Text(\"say \\\"hi\\\" \\(name)\")",
             "Text(key.name)",
@@ -658,6 +665,7 @@ import Testing
             plain("fix: " + v.remedy).font(.caption)
             plain("\\(r.index). " + Presentation.rule(r))
             .alert("Delete this key?", isPresented: $confirm) {
+            .confirmDestructive("Delete this key?", item: $confirm, button: Text("Delete"), message: plain(m)) { k in
             TextField("Name", text: $name)
             Text("a // b")
             let t = plainText(x) // Text(x) in a comment

@@ -29,15 +29,18 @@ extension View {
     }
 }
 
-/// A toggle with its help text under it.
+/// A toggle with its help text under it. forced shows it on and disabled,
+/// whatever isOn says.
 struct HelpToggle: View {
     @Binding var isOn: Bool
     let label: String
     let help: String
+    var forced = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 2) {
-            Toggle(isOn: $isOn) { plain(label) }
+            Toggle(isOn: forced ? .constant(true) : $isOn) { plain(label) }
+                .disabled(forced)
             plain(help).sheetHelp()
         }
     }
