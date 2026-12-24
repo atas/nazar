@@ -466,100 +466,27 @@ func covers(a, b *config.Rule) bool {
 // config.Covers or CoversAll confirms it, so the result is never less
 // conservative than those.
 func firstCovering(a, b []slot) []int {
-	ids := map[string]int32{}
-	ac, bc := conds(ids, a), conds(ids, b)
+	// to: [any] is not an open to: here: see config.NewMatcherSets.
+	sets := config.NewMatcherSets(false)
+	conds := func(ss []slot) []config.MatcherSets {
+		out := make([]config.MatcherSets, len(ss))
+		for k, s := range ss {
+			out[k] = sets(s.rule)
+		}
+		return out
+	}
+	ac, bc := conds(a), conds(b)
 	out := make([]int, len(b))
 	for j := range b {
 		out[j] = -1
 		for i := range a {
-			if mightCover(ac[i], bc[j]) && covers(a[i].rule, b[j].rule) {
+			if ac[i].MightCover(bc[j]) && covers(a[i].rule, b[j].rule) {
 				out[j] = i
 				break
 			}
 		}
 	}
 	return out
-}
-
-// cond is a slot's condition with its matchers interned as atom ids.
-type cond struct {
-	all bool // fallback slot: every request
-	// toOpen: no to: at all. to: [any] (only in an approved config read
-	// the old way, config.ParseApproved) matches every receiver too, but on
-	// a key's rule it also ties each remembered approval to its receiver,
-	// so a rule with it never counts as covering one without: removing it
-	// is a change the proof can't show is safe, and waits for the gate.
-	appsAny, toOpen bool
-	apps, to        []int32
-}
-
-func conds(ids map[string]int32, ss []slot) []cond {
-	intern := func(ms []config.Matcher) []int32 {
-		out := make([]int32, 0, len(ms))
-		for _, m := range ms {
-			c := m.Canonical()
-			id, ok := ids[c]
-			if !ok {
-				id = int32(len(ids))
-				ids[c] = id
-			}
-			out = append(out, id)
-		}
-		return out
-	}
-	out := make([]cond, len(ss))
-	for k, s := range ss {
-		if s.rule == nil {
-			out[k] = cond{all: true}
-			continue
-		}
-		out[k] = cond{
-			appsAny: hasKind(s.rule.Apps, config.MatchAny),
-			toOpen:  len(s.rule.To) == 0,
-			apps:    intern(s.rule.Apps),
-			to:      intern(s.rule.To),
-		}
-	}
-	return out
-}
-
-// mightCover mirrors config.Covers and CoversAll on interned atoms.
-func mightCover(a, b cond) bool {
-	if a.all {
-		return true
-	}
-	if b.all {
-		return a.appsAny && a.toOpen
-	}
-	if !a.appsAny && (len(b.apps) == 0 || !subset(b.apps, a.apps)) {
-		return false
-	}
-	return a.toOpen || (len(b.to) > 0 && subset(b.to, a.to))
-}
-
-func subset(b, a []int32) bool {
-	for _, x := range b {
-		found := false
-		for _, y := range a {
-			if x == y {
-				found = true
-				break
-			}
-		}
-		if !found {
-			return false
-		}
-	}
-	return true
-}
-
-func hasKind(ms []config.Matcher, k config.MatcherKind) bool {
-	for _, m := range ms {
-		if m.Kind == k {
-			return true
-		}
-	}
-	return false
 }
 
 // describe lists what changed for one key or secret: its entry appearing

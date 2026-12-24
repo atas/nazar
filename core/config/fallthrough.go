@@ -70,23 +70,10 @@ func (k ftRule) catches(i ftRule) bool {
 // catches anything. One warning per later rule keeps the output (and the
 // work) bounded by the number of rules.
 func fallThroughs(rules []Rule, shadowed []int) []int {
-	ids := map[string]int32{}
-	intern := func(ms []Matcher) []int32 {
-		out := make([]int32, 0, len(ms))
-		for _, m := range ms {
-			c := m.Canonical()
-			id, ok := ids[c]
-			if !ok {
-				id = int32(len(ids))
-				ids[c] = id
-			}
-			out = append(out, id)
-		}
-		return out
-	}
+	in := interner{}
 	x := make([]ftRule, len(rules))
 	for k, r := range rules {
-		f := ftRule{strength: gateStrength(r.Policy.Gate), toOpen: len(r.To) == 0 || hasKind(r.To, MatchAny), apps: intern(r.Apps), to: intern(r.To)}
+		f := ftRule{strength: gateStrength(r.Policy.Gate), toOpen: len(r.To) == 0 || hasKind(r.To, MatchAny), apps: in.ids(r.Apps), to: in.ids(r.To)}
 		for _, m := range r.Apps {
 			switch m.Kind {
 			case MatchAny:

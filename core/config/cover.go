@@ -64,10 +64,73 @@ func shadowedBy(rules []Rule) []int {
 	return out
 }
 
+// interner gives each distinct matcher (by Canonical) a small id, so
+// comparing matchers costs integer compares where Canonical rebuilds a
+// string each call.
+type interner map[string]int32
+
+func (in interner) ids(ms []Matcher) []int32 {
+	out := make([]int32, 0, len(ms))
+	for _, m := range ms {
+		c := m.Canonical()
+		id, ok := in[c]
+		if !ok {
+			id = int32(len(in))
+			in[c] = id
+		}
+		out = append(out, id)
+	}
+	return out
+}
+
 // ruleSets is a rule's matchers as interned atom ids, for repeated checks.
 type ruleSets struct {
 	appsAny, toOpen bool
 	apps, to        []int32
+}
+
+// sets interns r. toOpen is no to: at all and, with toAnyOpen, to: [any]
+// too (only in an approved config read the old way, ParseApproved).
+func (in interner) sets(r Rule, toAnyOpen bool) ruleSets {
+	return ruleSets{appsAny: hasKind(r.Apps, MatchAny), toOpen: len(r.To) == 0 || (toAnyOpen && hasKind(r.To, MatchAny)),
+		apps: in.ids(r.Apps), to: in.ids(r.To)}
+}
+
+// MatcherSets is the condition of one slot of a rule list, a rule or the
+// fallback, with its matchers interned: MightCover on two of them from one
+// NewMatcherSets costs integer compares.
+type MatcherSets struct {
+	all bool // the fallback: every request
+	ruleSets
+}
+
+// NewMatcherSets returns what interns a rule (nil: the fallback, which
+// every request reaches); the sets it returns compare with each other
+// only. Without toAnyOpen a to: [any] does not count as an open to:: it
+// matches every receiver too, but on a key's rule it also ties each
+// remembered approval to its receiver, so a rule with it never counts as
+// covering one without (configstage: removing it is a change the proof
+// can't show is safe, and waits for the gate).
+func NewMatcherSets(toAnyOpen bool) func(r *Rule) MatcherSets {
+	in := interner{}
+	return func(r *Rule) MatcherSets {
+		if r == nil {
+			return MatcherSets{all: true}
+		}
+		return MatcherSets{ruleSets: in.sets(*r, toAnyOpen)}
+	}
+}
+
+// MightCover mirrors Covers and CoversAll on interned matchers: false
+// means a does not cover b.
+func (a MatcherSets) MightCover(b MatcherSets) bool {
+	if a.all {
+		return true
+	}
+	if b.all {
+		return a.appsAny && a.toOpen
+	}
+	return coversSets(a.ruleSets, b.ruleSets)
 }
 
 // coverIndex holds each rule's interned matchers plus ascending position
@@ -85,27 +148,14 @@ type coverIndex struct {
 }
 
 func newCoverIndex(rules []Rule) *coverIndex {
-	ids := map[string]int32{}
-	intern := func(ms []Matcher) []int32 {
-		out := make([]int32, 0, len(ms))
-		for _, m := range ms {
-			c := m.Canonical()
-			id, ok := ids[c]
-			if !ok {
-				id = int32(len(ids))
-				ids[c] = id
-			}
-			out = append(out, id)
-		}
-		return out
-	}
+	in := interner{}
 	x := &coverIndex{
 		sets:     make([]ruleSets, len(rules)),
 		postApps: map[int32][]int{}, postAppsOpen: map[int32][]int{},
 		postTo: map[int32][]int{}, postToAny: map[int32][]int{},
 	}
 	for k, r := range rules {
-		s := ruleSets{appsAny: hasKind(r.Apps, MatchAny), toOpen: len(r.To) == 0 || hasKind(r.To, MatchAny), apps: intern(r.Apps), to: intern(r.To)}
+		s := in.sets(r, true)
 		x.sets[k] = s
 		if s.appsAny && s.toOpen {
 			x.coverAll = append(x.coverAll, k)
