@@ -26,6 +26,8 @@ repo=$(dirname "$here")
 rel="$here/release.sh"
 fail() { echo "release: $*" >&2; exit 1; }
 say() { echo "release: $*"; }
+# shellcheck source=scripts/releaselib.sh
+. "$here/releaselib.sh"
 [ $# -eq 1 ] || [ $# -eq 2 ] || fail "usage: release-sign.sh VERSION [DIR]"
 version=$1 dir=${2:-}
 id=${NAZAR_SIGN_ID:-}
@@ -46,7 +48,7 @@ fi
 if [ "$dry" = 0 ] && [ -z "$profile" ]; then
     fail "NAZAR_NOTARY_PROFILE is not set: a release is notarized (xcrun notarytool store-credentials; docs/RELEASING.md)"
 fi
-[[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || fail "version $version is not MAJOR.MINOR.PATCH"
+check_version "$version"
 if [ "$dry" = 0 ]; then
     [ -z "$(git -C "$repo" status --porcelain 2>/dev/null)" ] || fail "the tree has uncommitted changes: release from the tag v$version"
     tags=$(git -C "$repo" tag --points-at HEAD 2>/dev/null || true)
@@ -57,12 +59,9 @@ if [ -z "$dir" ]; then
     exit 0
 fi
 [ -d "$agent" ] && [ -d "$ui" ] || fail "no $agent or $ui (run release.sh prepare first)"
-pv() { /usr/bin/plutil -extract CFBundleShortVersionString raw -o - "$1/Contents/Info.plist" 2>/dev/null || true; }
-[ "$(pv "$agent")" = "$version" ] || fail "$agent says version $(pv "$agent"), not $version"
-[ "$(pv "$ui")" = "$version" ] || fail "$ui says version $(pv "$ui"), not $version"
-if /usr/bin/plutil -extract NazarDevCLICDHash raw -o - "$ui/Contents/Info.plist" >/dev/null 2>&1; then
-    fail "$ui still pins a development CLI build (run release.sh prepare)"
-fi
+[ "$(plist_version "$agent")" = "$version" ] || fail "$agent says version $(plist_version "$agent"), not $version"
+[ "$(plist_version "$ui")" = "$version" ] || fail "$ui says version $(plist_version "$ui"), not $version"
+no_dev_pin "$ui"
 # The only code in the bundles is the three executables signed below: a
 # Mach-O anywhere else would ship unsigned or sealed as a plain file.
 macho() { # macho <bundle> <expected relative path...>
@@ -148,8 +147,8 @@ else
 fi
 echo
 say "for the casks (version $version):"
-echo "  nazar     sha256 $(/usr/bin/shasum -a 256 "$az" | cut -d' ' -f1)  $az"
-echo "  nazar-ui  sha256 $(/usr/bin/shasum -a 256 "$uz" | cut -d' ' -f1)  $uz"
+echo "  nazar     sha256 $(sha "$az")  $az"
+echo "  nazar-ui  sha256 $(sha "$uz")  $uz"
 if [ "$dry" = 1 ]; then
     say "DRY RUN: signed as $id and not notarized; never upload these zips or render them into the tap"
 else

@@ -22,11 +22,9 @@ set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 repo=$(dirname "$here")
 fail() { echo "release-linux: $*" >&2; exit 1; }
+# shellcheck source=scripts/releaselib.sh
+. "$here/releaselib.sh"
 usage="usage: release-linux.sh tarballs VERSION OUTDIR | formula VERSION SHA256SUMS TAPDIR"
-
-check_version() { # check_version <VERSION>
-    [[ "$1" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || fail "version $1 is not MAJOR.MINOR.PATCH"
-}
 
 # check_build <binary> <arch>: what go version -m says the binary was built
 # with. Reads the file only; the binary may be for another machine.

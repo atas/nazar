@@ -38,13 +38,10 @@ set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 repo=$(dirname "$here")
 fail() { echo "release: $*" >&2; exit 1; }
+# shellcheck source=scripts/releaselib.sh
+. "$here/releaselib.sh"
 agent_name=nazar-agent.app
 ui_name="Nazar UI.app"
-
-check_version() { # check_version <VERSION>
-    [[ "$1" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || fail "version $1 is not MAJOR.MINOR.PATCH"
-}
-plist_version() { /usr/bin/plutil -extract CFBundleShortVersionString raw -o - "$1/Contents/Info.plist" 2>/dev/null || true; }
 
 prepare() {
     local version=$1 agent=$2 ui=$3 out=$4
@@ -90,8 +87,6 @@ zip_bundle() {
     /usr/bin/shasum -a 256 "$out"
 }
 
-sha() { /usr/bin/shasum -a 256 "$1" | cut -d' ' -f1; }
-
 # shalit <zip|->: the sha256 stanza's value for a zip, or :no_check.
 shalit() {
     if [ "$1" = - ]; then echo ':no_check'; else echo "\"$(sha "$1")\""; fi
@@ -122,9 +117,7 @@ zips() {
     check_signed "$dir/$agent_name" dev.nazar.agent
     check_signed "$dir/$agent_name/Contents/MacOS/nazar" dev.nazar.cli
     check_signed "$dir/$ui_name" dev.nazar.ui
-    if /usr/bin/plutil -extract NazarDevCLICDHash raw -o - "$dir/$ui_name/Contents/Info.plist" >/dev/null 2>&1; then
-        fail "$dir/$ui_name still pins a development CLI build (run release.sh prepare)"
-    fi
+    no_dev_pin "$dir/$ui_name"
     zip_bundle "$dir/$agent_name" "$dir/nazar-$version.zip"
     zip_bundle "$dir/$ui_name" "$dir/nazar-ui-$version.zip"
     casks "$version" "$dir/nazar-$version.zip" "$dir/nazar-ui-$version.zip" "$dir"

@@ -314,7 +314,7 @@ expect_fail "release-sign refuses a UI that still pins a development CLI" "relea
 # system config ignored, so nothing of the developer's is read).
 G="$tmp/repo"
 mkdir -p "$G/scripts"
-cp "$sgn" "$rel" "$G/scripts/"
+cp "$sgn" "$rel" "$here/releaselib.sh" "$G/scripts/"
 GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 git -C "$G" init -q
 expect_fail "release-sign refuses a tree with uncommitted changes" "release: " "the tree has uncommitted changes" \
     clean_env GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 "$devid" NAZAR_NOTARY_PROFILE=nazar "$G/scripts/release-sign.sh" 1.2.3 "$S"
