@@ -655,6 +655,29 @@ func keyConfig(name, gate, scope string, paths ...string) string {
 		"ssh_agent:\n  keys:\n    " + name + ":\n      rules:\n        - apps: [" + strings.Join(names, ", ") + "]\n          gate: " + gate + "\n          scope: " + scope + "\n"
 }
 
+// probeConfig is a config that gives the secret API_KEY by late-env to
+// `python3 <script>` behind the dialog gate, asked on every use.
+func probeConfig(script string) string {
+	return "apiVersion: nazar/v1\nkind: Config\napps:\n  probe: {command: [python3, " + strconv.Quote(script) + "]}\n" +
+		"defaults:\n  trustedPath: [/usr/bin, /bin]\n" +
+		"secrets:\n  API_KEY:\n    deliver: [late-env]\n    envAllow: [E2E_REPORT]\n    rules:\n" +
+		"      - apps: [any]\n        to: [probe]\n        gate: dialog\n        scope: use\n"
+}
+
+// probeCommand is `nazar run --secret API_KEY -- python3 <script>` and
+// what follows it, the program first.
+func probeCommand(script string, extra ...string) []string {
+	return append([]string{filepath.Join(bin, "nazar"), "run", "--secret", "API_KEY", "--", "python3", script}, extra...)
+}
+
+// runProbe runs probeCommand as the user, the probe's report going to the
+// file report.
+func runProbe(w *world, report, script string, extra ...string) (string, int) {
+	w.t.Helper()
+	c := probeCommand(script, extra...)
+	return w.run("", []string{"E2E_REPORT=" + report}, c[0], c[1:]...)
+}
+
 // dialogs is how many windows fakedialog has stood for so far.
 func (w *world) dialogs() int {
 	return strings.Count(w.read(w.dialogLog), "\n")
@@ -1235,11 +1258,11 @@ func wantRelayRefused(w *world, srv *k8stest.Server) {
 	w.wantLog([]string{"--decision", "blocked", "--target", "k8s:hydra"}, "does not go straight")
 }
 
-// runProbe is the program nazar run starts: it reports whether it has the
+// probeScript is the program nazar run starts: it reports whether it has the
 // secret (by hash, never the value), and whether its own startup
 // environment or command line holds it, as any process of the user could
 // read them from /proc.
-const runProbe = `import hashlib, json, os
+const probeScript = `import hashlib, json, os
 v = os.environ.get("API_KEY")
 start = open("/proc/self/environ", "rb").read() + open("/proc/self/cmdline", "rb").read()
 rep = {"pid": os.getpid(), "hash": None if v is None else hashlib.sha256(v.encode()).hexdigest(),
@@ -1270,7 +1293,7 @@ func runWorld(t *testing.T, value string) (w *world, probe, report string) {
 	// script by its path (design 15.5).
 	dir := testutil.OpenDir(t)
 	probe, report = filepath.Join(dir, "probe.py"), filepath.Join(dir, "report.json")
-	if err := os.WriteFile(probe, []byte(runProbe), 0o644); err != nil {
+	if err := os.WriteFile(probe, []byte(probeScript), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	// fakedialog's log exists before any run, for the same reason.
@@ -1278,10 +1301,7 @@ func runWorld(t *testing.T, value string) (w *world, probe, report string) {
 		t.Fatal(err)
 	}
 	w.addSecret("API_KEY", value)
-	w.approveConfig("apiVersion: nazar/v1\nkind: Config\napps:\n  probe: {command: [python3, " + strconv.Quote(probe) + "]}\n" +
-		"defaults:\n  trustedPath: [/usr/bin, /bin]\n" +
-		"secrets:\n  API_KEY:\n    deliver: [late-env]\n    envAllow: [E2E_REPORT]\n    rules:\n" +
-		"      - apps: [any]\n        to: [probe]\n        gate: dialog\n        scope: use\n")
+	w.approveConfig(probeConfig(probe))
 	return w, probe, report
 }
 
@@ -1309,8 +1329,8 @@ func TestRunDeliversLateEnv(t *testing.T) {
 	const value = "nazar-e2e-run-value-51c9"
 	w, probe, report := runWorld(t, value)
 	w.q.Push(true)
-	out, code := w.run("", []string{"E2E_REPORT=" + report, "PYTHONPATH=/nonexistent", "LD_PRELOAD=/nonexistent.so"},
-		filepath.Join(bin, "nazar"), "run", "--secret", "API_KEY", "--", "python3", probe)
+	cmd := probeCommand(probe)
+	out, code := w.run("", []string{"E2E_REPORT=" + report, "PYTHONPATH=/nonexistent", "LD_PRELOAD=/nonexistent.so"}, cmd[0], cmd[1:]...)
 	if code != 0 || strings.Contains(out, "not delivered") {
 		t.Fatalf("nazar run: exit %d\n%s", code, out)
 	}
@@ -1371,7 +1391,7 @@ func TestRunDeliversLateEnv(t *testing.T) {
 	// prompt, exit 3, and python3 never starts.
 	os.Remove(report)
 	w.q.Push(true)
-	out, code = w.run("", []string{"E2E_REPORT=" + report}, filepath.Join(bin, "nazar"), "run", "--secret", "API_KEY", "--", "python3", probe, "extra")
+	out, code = runProbe(w, report, probe, "extra")
 	if code != 3 {
 		t.Fatalf("another command line: exit %d, want 3\n%s", code, out)
 	}
@@ -1393,8 +1413,8 @@ func TestRunFromASandboxRunsNothing(t *testing.T) {
 	const value = "nazar-e2e-run-value-93ab"
 	w, probe, report := runWorld(t, value)
 	w.q.Push(true)
-	out, code := w.run("", []string{"E2E_REPORT=" + report}, "/usr/bin/unshare", "--user", "--map-user="+strconv.Itoa(os.Getuid()), "--map-group="+strconv.Itoa(os.Getgid()), "--mount",
-		filepath.Join(bin, "nazar"), "run", "--secret", "API_KEY", "--", "python3", probe)
+	out, code := w.run("", []string{"E2E_REPORT=" + report}, "/usr/bin/unshare",
+		append([]string{"--user", "--map-user=" + strconv.Itoa(os.Getuid()), "--map-group=" + strconv.Itoa(os.Getgid()), "--mount"}, probeCommand(probe)...)...)
 	if code != 1 || !strings.Contains(out, "is not nazar-agent") {
 		t.Fatalf("nazar run in a sandbox: exit %d, want 1 and the agent check's words\n%s", code, out)
 	}

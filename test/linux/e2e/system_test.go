@@ -484,12 +484,9 @@ func TestRunRefusesAProgramTheAgentCannotReach(t *testing.T) {
 	if err := os.WriteFile(script, body, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	w.approveConfig("apiVersion: nazar/v1\nkind: Config\napps:\n  probe: {command: [python3, " + strconv.Quote(script) + "]}\n" +
-		"defaults:\n  trustedPath: [/usr/bin, /bin]\n" +
-		"secrets:\n  API_KEY:\n    deliver: [late-env]\n    envAllow: [E2E_REPORT]\n    rules:\n" +
-		"      - apps: [any]\n        to: [probe]\n        gate: dialog\n        scope: use\n")
+	w.approveConfig(probeConfig(script))
 	w.q.Push(true)
-	out, code := w.run("", []string{"E2E_REPORT=" + report}, filepath.Join(bin, "nazar"), "run", "--secret", "API_KEY", "--", "python3", script)
+	out, code := runProbe(w, report, script)
 	if code == 0 {
 		t.Fatalf("nazar run of a script the agent can't reach: exit 0\n%s", out)
 	}
@@ -510,7 +507,7 @@ func TestRunRefusesAProgramTheAgentCannotReach(t *testing.T) {
 		t.Fatal(err)
 	}
 	w.q.Push(true)
-	out, code = w.run("", []string{"E2E_REPORT=" + report}, filepath.Join(bin, "nazar"), "run", "--secret", "API_KEY", "--", "python3", script)
+	out, code = runProbe(w, report, script)
 	if rep, ran := readRunReport(t, report); code != 0 || !ran || rep.Hash == nil {
 		t.Fatalf("the same run with the folder open to pass through: exit %d, ran %v\n%s", code, ran, out)
 	}
