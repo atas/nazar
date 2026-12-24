@@ -388,7 +388,7 @@ func AuditChain(c *caller.Chain) []audit.Proc {
 }
 
 // warn shows the block warning (no allow button). The same caller hitting
-// the same target within WarnWindow updates one window with a counter; a
+// the same target within warnWindow updates one window with a counter; a
 // later attempt starts a new window with its own ID.
 func (b *Broker) warn(req Request, out policy.Outcome) {
 	c := req.Chain
@@ -423,13 +423,13 @@ func (b *Broker) warn(req Request, out policy.Outcome) {
 
 // countBlock counts one more block of key (the target and who asked) and
 // returns its warning's ID and how many times it has happened within
-// WarnWindow.
+// warnWindow.
 func (b *Broker) countBlock(key string) (id string, count int) {
 	now := b.o.Now()
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	for k, st := range b.warns {
-		if now.Sub(st.first) >= b.o.WarnWindow {
+		if now.Sub(st.first) >= warnWindow {
 			delete(b.warns, k)
 		}
 	}

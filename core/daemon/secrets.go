@@ -335,7 +335,7 @@ func (d *Daemon) secretGet(name string, peer *caller.Chain, out control.Emitter)
 	if !config.ValidSecretName(name) {
 		return control.NewProblem(control.CodeUsage, "invalid secret name %q", name)
 	}
-	if _, err := d.usableSecret(name, "nazar get", "", peer); err != nil {
+	if err := d.usableSecret(name, "nazar get", "", peer); err != nil {
 		return err
 	}
 	peer = knownPeer(peer)
@@ -350,24 +350,24 @@ func (d *Daemon) secretGet(name string, peer *caller.Chain, out control.Emitter)
 	return out.Emit(control.SecretValue{TypeMeta: control.Meta(control.KindSecretValue), Name: name, ValueBase64: base64.StdEncoding.EncodeToString(value)})
 }
 
-// usableSecret returns the stored secret name, for a command that
-// delivers it (op, as the audit log names it: "nazar get"). A name with
+// usableSecret is nil when a secret is stored under name and can be
+// used, for a command that delivers it (op, as the audit log names it: "nazar get"). A name with
 // nothing stored, or a record that can't be used, is audited as an error
 // and refused before any prompt; hint ends the reply for a missing one.
-func (d *Daemon) usableSecret(name, op, hint string, peer *caller.Chain) (secrets.Info, error) {
+func (d *Daemon) usableSecret(name, op, hint string, peer *caller.Chain) error {
 	info, err := d.secrets.Get(name)
 	target := config.SecretEntry(name).Target()
 	switch {
 	case errors.Is(err, secrets.ErrNotFound):
 		d.logOp(target, audit.Error, op+": no such secret", peer)
-		return info, control.NewProblem(control.CodeError, "no secret named %q%s", name, hint)
+		return control.NewProblem(control.CodeError, "no secret named %q%s", name, hint)
 	case err != nil:
-		return info, err
+		return err
 	case info.Broken:
 		d.logOp(target, audit.Error, op+": the secret's record is unusable", peer)
-		return info, control.NewProblem(control.CodeError, "secret %s can't be used: %s; fix: %s", name, d.vault.reason(secretItem, info.Name, info.Unreadable, info.Problem), d.vault.remedy(secretItem, name))
+		return control.NewProblem(control.CodeError, "secret %s can't be used: %s; fix: %s", name, d.vault.reason(secretItem, info.Name, info.Unreadable, info.Problem), d.vault.remedy(secretItem, name))
 	}
-	return info, nil
+	return nil
 }
 
 // knownPeer is peer, or the unknown chain when the control server resolved
@@ -551,7 +551,7 @@ func (d *Daemon) secretHelper(args map[string]string, peer *caller.Chain, out co
 		}
 	}
 	hint := fmt.Sprintf("; config.yaml names it for %s: nazar secret add %s stores it", g, name)
-	if _, err := d.usableSecret(name, "git credential", hint, peer); err != nil {
+	if err := d.usableSecret(name, "git credential", hint, peer); err != nil {
 		return err
 	}
 	peer = knownPeer(peer)

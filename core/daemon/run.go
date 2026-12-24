@@ -205,7 +205,7 @@ func (d *Daemon) secretRun(args map[string]string, peer *caller.Chain, out contr
 	if d.o.Exec == nil || d.o.Mounts == nil || d.o.LoaderDir == "" {
 		return d.runProblem(name, peer, control.CodeRefused, errRunUnavailable)
 	}
-	if _, err := d.usableSecret(name, "nazar run", "", peer); err != nil {
+	if err := d.usableSecret(name, "nazar run", "", peer); err != nil {
 		return err
 	}
 	// Every mount and unmount from here to the write is seen (D12): the

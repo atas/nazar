@@ -168,9 +168,10 @@ type Options struct {
 	Home     string // shown as ~ in prompts
 	// Timeout overrides defaults.timeout (tests).
 	Timeout func() time.Duration
-	// WarnWindow is how long repeated blocks update one warning (10 min).
-	WarnWindow time.Duration
 }
+
+// warnWindow is how long repeated blocks update one warning.
+const warnWindow = 10 * time.Minute
 
 // Broker is safe for concurrent use.
 type Broker struct {
@@ -199,9 +200,6 @@ type gateResult struct {
 
 // New returns a Broker over o.
 func New(o Options) *Broker {
-	if o.WarnWindow <= 0 {
-		o.WarnWindow = 10 * time.Minute
-	}
 	if o.Now == nil {
 		o.Now = time.Now
 	}
