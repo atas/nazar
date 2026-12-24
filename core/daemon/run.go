@@ -194,26 +194,9 @@ func (d *Daemon) runProblem(name string, peer *caller.Chain, code, msg string) e
 // is emitted the CLI execs, so nothing more is said on this connection and
 // the outcome is the audit line.
 func (d *Daemon) secretRun(args map[string]string, peer *caller.Chain, out control.Emitter) error {
-	if _, ok := args["cwd"]; ok {
-		return control.NewProblem(control.CodeUsage, "nazar run takes no cwd: the command always runs in /")
-	}
-	for k := range args {
-		if !runArgs[k] {
-			return control.NewProblem(control.CodeUsage, "secret.run: unknown argument %s", strconv.QuoteToASCII(k))
-		}
-	}
-	name := args["name"]
-	if !config.ValidSecretName(name) {
-		return control.NewProblem(control.CodeUsage, "invalid secret name %q", name)
-	}
-	var argv, callerEnv []string
-	if err := json.Unmarshal([]byte(args["argv"]), &argv); err != nil || len(argv) == 0 {
-		return control.NewProblem(control.CodeUsage, "secret.run: argv must be a non-empty list of strings")
-	}
-	if a := args["callerEnv"]; a != "" {
-		if err := json.Unmarshal([]byte(a), &callerEnv); err != nil {
-			return control.NewProblem(control.CodeUsage, "secret.run: callerEnv must be a list of strings")
-		}
+	name, argv, callerEnv, err := parseRunArgs(args)
+	if err != nil {
+		return err
 	}
 	peer = knownPeer(peer)
 	cli, ok := peer.Peer()
@@ -234,26 +217,91 @@ func (d *Daemon) secretRun(args map[string]string, peer *caller.Chain, out contr
 	}
 	defer unwatch()
 	c := d.stager.Active()
+	h, receiver, passed, err := d.planRun(c, name, argv, callerEnv, cli, peer)
+	if err != nil {
+		return err
+	}
+	h.mounted = mounted
+	built := c.Hash
+	var emitted bool
+	r := d.broker.Handle(broker.Request{
+		Entry: config.SecretEntry(name), Delivery: config.DeliverLateEnv, Chain: peer,
+		Receiver:  receiver,
+		Summary:   "nazar run " + strings.Join(audit.RedactArgs(argv), " "),
+		Operation: "nazar run", EnvPassed: passed,
+		Do: func(ref platform.ApprovalRef) error {
+			// A change applied while the prompt was open (a tightening
+			// applies at once) is not in the plan: run nothing.
+			if d.stager.Active().Hash != built {
+				return errors.New("config.yaml changed while the prompt was open; nothing was run")
+			}
+			return h.run(ref, func() error {
+				emitted = true
+				return out.Emit(h.plan)
+			})
+		},
+	})
+	if emitted {
+		return nil // the CLI has exec'd: the audit line is the outcome
+	}
+	return resultProblem(r)
+}
+
+// parseRunArgs checks secret.run's args and returns the secret's name, the
+// command and the caller's environment.
+func parseRunArgs(args map[string]string) (name string, argv, callerEnv []string, err error) {
+	if _, ok := args["cwd"]; ok {
+		return "", nil, nil, control.NewProblem(control.CodeUsage, "nazar run takes no cwd: the command always runs in /")
+	}
+	for k := range args {
+		if !runArgs[k] {
+			return "", nil, nil, control.NewProblem(control.CodeUsage, "secret.run: unknown argument %s", strconv.QuoteToASCII(k))
+		}
+	}
+	name = args["name"]
+	if !config.ValidSecretName(name) {
+		return "", nil, nil, control.NewProblem(control.CodeUsage, "invalid secret name %q", name)
+	}
+	if err := json.Unmarshal([]byte(args["argv"]), &argv); err != nil || len(argv) == 0 {
+		return "", nil, nil, control.NewProblem(control.CodeUsage, "secret.run: argv must be a non-empty list of strings")
+	}
+	if a := args["callerEnv"]; a != "" {
+		if err := json.Unmarshal([]byte(a), &callerEnv); err != nil {
+			return "", nil, nil, control.NewProblem(control.CodeUsage, "secret.run: callerEnv must be a list of strings")
+		}
+	}
+	return name, argv, callerEnv, nil
+}
+
+// planRun resolves argv under the config c and builds the run's handover
+// (all but its mount watch, which the caller started before any pin is
+// taken here), the chain of the program that would receive the secret and
+// the names of the envAllow variables the caller passed. Every refusal is
+// audited (runProblem).
+func (d *Daemon) planRun(c *config.Config, name string, argv, callerEnv []string, cli platform.ProcessInfo, peer *caller.Chain) (*handover, *caller.Chain, []string, error) {
+	fail := func(code, msg string) (*handover, *caller.Chain, []string, error) {
+		return nil, nil, nil, d.runProblem(name, peer, code, msg)
+	}
 	resolver := &run.Resolver{TrustedPath: c.Defaults.TrustedPath, CodeHash: d.o.Platform.CodeHash, ShimDirs: d.o.ShimDirs, UID: d.o.UID}
 	res, err := resolver.Resolve(argv)
 	if err != nil {
 		var rf *run.Refusal
 		if errors.As(err, &rf) && rf.Usage {
-			return d.runProblem(name, peer, control.CodeUsage, "nazar run: "+rf.Msg)
+			return fail(control.CodeUsage, "nazar run: "+rf.Msg)
 		}
-		return d.runProblem(name, peer, control.CodeRefused, "nazar run: "+err.Error())
+		return fail(control.CodeRefused, "nazar run: "+err.Error())
 	}
 	loader, pins, ok := d.loader(res.Family)
 	if !ok {
-		return d.runProblem(name, peer, control.CodeRefused, errRunUnavailable+": its loaders are missing or were changed")
+		return fail(control.CodeRefused, errRunUnavailable+": its loaders are missing or were changed")
 	}
 	host, err := d.o.RunHost(cli.UID)
 	if err != nil || !filepath.IsAbs(host.Home) || host.User == "" {
-		return d.runProblem(name, peer, control.CodeRefused, "nazar run: the home folder or user name of the receiver could not be read")
+		return fail(control.CodeRefused, "nazar run: the home folder or user name of the receiver could not be read")
 	}
 	sock, err := d.runSocket()
 	if err != nil {
-		return d.runProblem(name, peer, control.CodeRefused, "nazar run: "+err.Error())
+		return fail(control.CodeRefused, "nazar run: "+err.Error())
 	}
 	var allow []string
 	if s, ok := c.Secrets[name]; ok {
@@ -267,32 +315,10 @@ func (d *Daemon) secretRun(args map[string]string, peer *caller.Chain, out contr
 	env := append(slices.Clone(stableEnv), "NAZAR_SECRET_SOCK="+sock, "NAZAR_RUN_PID="+strconv.Itoa(cli.Ref.PID))
 	plan, err := runPlan(res, env)
 	if err != nil {
-		return d.runProblem(name, peer, control.CodeRefused, "nazar run: "+err.Error())
+		return fail(control.CodeRefused, "nazar run: "+err.Error())
 	}
-	h := &handover{d: d, name: name, res: res, resolver: resolver, plan: plan, cli: cli.Ref, sock: sock, loader: pins, mounted: mounted}
-	built := c.Hash
-	var emitted bool
-	r := d.broker.Handle(broker.Request{
-		Entry: config.SecretEntry(name), Delivery: config.DeliverLateEnv, Chain: peer,
-		Receiver:  caller.Synthetic(res.Receiver(stableEnv)),
-		Summary:   "nazar run " + strings.Join(audit.RedactArgs(argv), " "),
-		Operation: "nazar run", EnvPassed: passed,
-		Do: func(ref platform.ApprovalRef) error {
-			// A change applied while the prompt was open (a tightening
-			// applies at once) is not in the plan: run nothing.
-			if d.stager.Active().Hash != built {
-				return errors.New("config.yaml changed while the prompt was open; nothing was run")
-			}
-			return h.run(ref, func() error {
-				emitted = true
-				return out.Emit(plan)
-			})
-		},
-	})
-	if emitted {
-		return nil // the CLI has exec'd: the audit line is the outcome
-	}
-	return resultProblem(r)
+	h := &handover{d: d, name: name, res: res, resolver: resolver, plan: plan, cli: cli.Ref, sock: sock, loader: pins}
+	return h, caller.Synthetic(res.Receiver(stableEnv)), passed, nil
 }
 
 // runPlan is what the CLI execs: the image's realpath and the resolver's
@@ -540,28 +566,11 @@ func (h *handover) serve(l *net.UnixListener, value []byte) error {
 	done := make(chan struct{})
 	defer close(done)
 	conns := make(chan *net.UnixConn)
-	go func() {
-		for {
-			c, err := l.AcceptUnix()
-			if err != nil {
-				return
-			}
-			select {
-			case conns <- c:
-			case <-done:
-				c.Close()
-				return
-			}
-		}
-	}()
+	go acceptInto(l, conns, done)
 	t := time.NewTimer(d.o.RunHandoverTimeout)
 	defer t.Stop()
-	refused, unlogged := map[int]bool{}, 0
-	defer func() {
-		if unlogged > 0 {
-			h.refusePeer(nil, fmt.Sprintf("%s: %d more processes refused", errUnexpectedPeer, unlogged))
-		}
-	}()
+	refused := refusedPeers{h: h, seen: map[int]bool{}}
+	defer refused.flush()
 	for {
 		select {
 		case c := <-conns:
@@ -573,36 +582,12 @@ func (h *handover) serve(l *net.UnixListener, value []byte) error {
 				c.Close()
 				return err
 			}
-			ok, who := h.peerOK(c)
-			if !ok {
+			if ok, who := h.peerOK(c); !ok {
 				c.Close()
-				switch {
-				case refused[who.PID]:
-				case len(refused) >= runMaxPeerLines:
-					refused[who.PID] = true
-					unlogged++
-				default:
-					refused[who.PID] = true
-					var chain *caller.Chain
-					if !who.IsZero() {
-						chain = d.resolver.Resolve(who)
-					}
-					h.refusePeer(chain, errUnexpectedPeer)
-				}
+				refused.add(who)
 				continue
 			}
-			// The last things before the write (6.3.3 b, D12): a file
-			// swapped or a volume mounted while the interpreter started, or
-			// another exec while the peer was judged, is never served.
-			if err := h.recheck(); err != nil {
-				c.Close()
-				return err
-			}
-			if err := h.sameExec(); err != nil {
-				c.Close()
-				return err
-			}
-			err := h.write(c, value)
+			err := h.deliver(c, value)
 			c.Close()
 			return err
 		case <-h.exec:
@@ -617,6 +602,68 @@ func (h *handover) serve(l *net.UnixListener, value []byte) error {
 			return errors.New("nazar-agent stopped")
 		}
 	}
+}
+
+// acceptInto sends every connection l accepts to conns until l is closed;
+// one accepted after done is closed is closed unserved.
+func acceptInto(l *net.UnixListener, conns chan<- *net.UnixConn, done <-chan struct{}) {
+	for {
+		c, err := l.AcceptUnix()
+		if err != nil {
+			return
+		}
+		select {
+		case conns <- c:
+		case <-done:
+			c.Close()
+			return
+		}
+	}
+}
+
+// refusedPeers audits the socket peers a handover refused: once per pid,
+// for at most runMaxPeerLines pids, then (flush) once with the count of
+// the rest.
+type refusedPeers struct {
+	h        *handover
+	seen     map[int]bool
+	unlogged int
+}
+
+func (r *refusedPeers) add(who platform.ProcessRef) {
+	switch {
+	case r.seen[who.PID]:
+	case len(r.seen) >= runMaxPeerLines:
+		r.seen[who.PID] = true
+		r.unlogged++
+	default:
+		r.seen[who.PID] = true
+		var chain *caller.Chain
+		if !who.IsZero() {
+			chain = r.h.d.resolver.Resolve(who)
+		}
+		r.h.refusePeer(chain, errUnexpectedPeer)
+	}
+}
+
+func (r *refusedPeers) flush() {
+	if r.unlogged > 0 {
+		r.h.refusePeer(nil, fmt.Sprintf("%s: %d more processes refused", errUnexpectedPeer, r.unlogged))
+	}
+}
+
+// deliver writes value to c, the peer that passed, after the last checks
+// before the write (6.3.3 b, D12): a file swapped or a volume mounted while
+// the interpreter started, or another exec while the peer was judged, is
+// never served.
+func (h *handover) deliver(c *net.UnixConn, value []byte) error {
+	if err := h.recheck(); err != nil {
+		return err
+	}
+	if err := h.sameExec(); err != nil {
+		return err
+	}
+	return h.write(c, value)
 }
 
 // refusePeer is the audit line of a refused socket peer: the run's

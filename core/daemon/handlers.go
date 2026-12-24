@@ -844,36 +844,13 @@ func (d *Daemon) trustApp(bundleID string, peer *caller.Chain, out control.Emitt
 	approved := false
 	c, err := configstage.TrustApp(bundleID, d.trust, d.o.Platform, func(c configstage.PinChange) (bool, error) {
 		pin := d.traits.PinWord // "team" on macOS, "executable hash" on Linux
-		lines := []string{
-			"app: " + q(c.BundleID),
-			"installed at " + q(c.Path),
-		}
-		if d.traits.CodeSigning {
-			lines = append(lines, "signed by team "+q(c.Team))
-		} else {
-			lines = append(lines, pin+" "+q(c.Team))
-		}
-		if c.Old != "" && d.traits.CodeSigning {
-			lines = append(lines, "replaces the pinned team "+q(c.Old)+": the app's signer changed")
-		} else if c.Old != "" {
-			lines = append(lines, "replaces the pinned "+pin+" "+q(c.Old)+": the app's executable changed")
-		}
-		if d.traits.CodeSigning {
-			lines = append(lines, "app: matchers for this bundle id will match only this team from now on.")
-		} else {
-			lines = append(lines, "app: matchers for this app will match only this executable from now on.")
-		}
-		title := fmt.Sprintf("Trust %s %s as app %s?", pin, q(c.Team), q(c.BundleID))
-		if c.Old != "" {
-			title = fmt.Sprintf("Replace the pinned %s of app %s (%s → %s)?", pin, q(c.BundleID), q(c.Old), q(c.Team))
-		}
 		claim, err := d.claimLogin("app:"+c.BundleID, "trust --app", "not pinned", peer)
 		if err != nil {
 			return false, err
 		}
 		cl = claim
 		var dec audit.Decision
-		dec, reason = d.broker.Login(platform.Prompt{Title: title, Lines: lines, Reason: "trust app " + q(c.BundleID)})
+		dec, reason = d.broker.Login(d.trustPrompt(c))
 		d.logOp("app:"+c.BundleID, dec, fmt.Sprintf("trust --app: pin %s %s: %s", pin, q(c.Team), reason), peer)
 		approved = dec == audit.Approved
 		if !approved {
@@ -884,6 +861,50 @@ func (d *Daemon) trustApp(bundleID string, peer *caller.Chain, out control.Emitt
 	if err != nil && approved {
 		d.logOp("app:"+c.BundleID, audit.Error, "trust --app: approved, but the pin could not be written: "+err.Error(), peer)
 	}
+	if err != nil {
+		return d.trustProblem(bundleID, reason, err)
+	}
+	if cl != nil {
+		cl.end(true) // the pin is written (no claim: it already matched, no prompt)
+	}
+	return out.Emit(control.AppPin{TypeMeta: control.Meta(control.KindAppPin), BundleID: c.BundleID, Team: c.Team,
+		OldTeam: c.Old, Path: c.Path, Changed: c.Old != c.Team})
+}
+
+// trustPrompt is the login prompt for pinning c.
+func (d *Daemon) trustPrompt(c configstage.PinChange) platform.Prompt {
+	q := strconv.QuoteToASCII
+	pin := d.traits.PinWord // "team" on macOS, "executable hash" on Linux
+	lines := []string{
+		"app: " + q(c.BundleID),
+		"installed at " + q(c.Path),
+	}
+	if d.traits.CodeSigning {
+		lines = append(lines, "signed by team "+q(c.Team))
+	} else {
+		lines = append(lines, pin+" "+q(c.Team))
+	}
+	if c.Old != "" && d.traits.CodeSigning {
+		lines = append(lines, "replaces the pinned team "+q(c.Old)+": the app's signer changed")
+	} else if c.Old != "" {
+		lines = append(lines, "replaces the pinned "+pin+" "+q(c.Old)+": the app's executable changed")
+	}
+	if d.traits.CodeSigning {
+		lines = append(lines, "app: matchers for this bundle id will match only this team from now on.")
+	} else {
+		lines = append(lines, "app: matchers for this app will match only this executable from now on.")
+	}
+	title := fmt.Sprintf("Trust %s %s as app %s?", pin, q(c.Team), q(c.BundleID))
+	if c.Old != "" {
+		title = fmt.Sprintf("Replace the pinned %s of app %s (%s → %s)?", pin, q(c.BundleID), q(c.Old), q(c.Team))
+	}
+	return platform.Prompt{Title: title, Lines: lines, Reason: "trust app " + q(c.BundleID)}
+}
+
+// trustProblem is what trust --app answers when pinning bundleID failed
+// with err; reason is the login prompt's, when it was shown.
+func (d *Daemon) trustProblem(bundleID, reason string, err error) error {
+	q := strconv.QuoteToASCII
 	var refused *control.Problem
 	var notFound *platform.NotFoundError
 	switch {
@@ -904,14 +925,8 @@ func (d *Daemon) trustApp(bundleID string, peer *caller.Chain, out control.Emitt
 		return control.NewProblem(control.CodeError, "app %s can't be pinned: several installed apps have this app id, with different executables", q(bundleID))
 	case errors.Is(err, platform.ErrAmbiguous):
 		return control.NewProblem(control.CodeError, "app %s can't be pinned: several installed apps have this bundle id and they are signed by different teams", q(bundleID))
-	case err != nil:
-		return control.NewProblem(control.CodeError, "%v", err)
 	}
-	if cl != nil {
-		cl.end(true) // the pin is written (no claim: it already matched, no prompt)
-	}
-	return out.Emit(control.AppPin{TypeMeta: control.Meta(control.KindAppPin), BundleID: c.BundleID, Team: c.Team,
-		OldTeam: c.Old, Path: c.Path, Changed: c.Old != c.Team})
+	return control.NewProblem(control.CodeError, "%v", err)
 }
 
 // seconds spells a whole-second duration for a message ("1 second", "59
