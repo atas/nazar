@@ -296,7 +296,7 @@ func expireLE(n, o time.Duration) bool {
 // first-match slots. A change loosens when some request that reached an old
 // slot could reach a new slot with a weaker policy. Two slots are known to
 // be disjoint only when an earlier slot of the other config provably
-// (config.Covers) stops those requests first; every other pair is assumed
+// (config.MatcherSets.Covers) stops those requests first; every other pair is assumed
 // to overlap, because a matcher matches any process in the caller chain, so
 // a chain can satisfy several rules at once. Removing or reordering rules
 // can therefore loosen. Moving the agent socket and logging less in the
@@ -432,24 +432,12 @@ func sameSlots(os, ns []slot) bool {
 	return true
 }
 
-// covers reports whether every request reaching slot b's condition also
-// matches slot a's. A fallback slot (nil rule) matches every request.
-func covers(a, b *config.Rule) bool {
-	if a == nil {
-		return true
-	}
-	if b == nil {
-		return config.CoversAll(*a)
-	}
-	return config.Covers(*a, *b)
-}
-
 // firstCovering returns, for each slot j of b, the lowest index i such that
-// covers(a[i], b[j]), or -1. The interned matcher sets only filter the
-// candidates (two rule lists near config.MaxFileSize would otherwise spend
-// minutes rebuilding Canonical strings); an index is reported only when
-// config.Covers or CoversAll confirms it, so the result is never less
-// conservative than those.
+// every request reaching slot b[j]'s condition also matches slot a[i]'s
+// (config.MatcherSets.Covers; a fallback slot, nil rule, matches every
+// request), or -1. The matchers are interned once: two rule lists near
+// config.MaxFileSize would otherwise spend minutes rebuilding Canonical
+// strings.
 func firstCovering(a, b []slot) []int {
 	// to: [any] is not an open to: here: see config.NewMatcherSets.
 	sets := config.NewMatcherSets(false)
@@ -465,7 +453,7 @@ func firstCovering(a, b []slot) []int {
 	for j := range b {
 		out[j] = -1
 		for i := range a {
-			if ac[i].MightCover(bc[j]) && covers(a[i].rule, b[j].rule) {
+			if ac[i].Covers(bc[j]) {
 				out[j] = i
 				break
 			}

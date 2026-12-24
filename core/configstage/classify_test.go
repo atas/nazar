@@ -197,7 +197,7 @@ ssh_agent:
 			strings.Replace(base, "        - apps: [claude]\n", "        - apps: [claude]\n          to: [{signed: {team: EVILTEAM00}}]\n", 1), true, "ssh:github"},
 
 		// An `apps: any` rule shields the fallback only when it has no to:
-		// (config.CoversAll). With `to: ssh` a request from another
+		// (config.MatcherSets.Covers). With `to: ssh` a request from another
 		// receiver still reaches the fallback, so weakening the fallback
 		// behind such a rule loosens, in both directions: the rule in the
 		// old config must not hide the old fallback, and a new one must not

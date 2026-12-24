@@ -2,59 +2,11 @@ package config
 
 import "slices"
 
-// Covers reports whether every request rule b matches is also matched by
-// rule a, judged from the matchers alone (Canonical forms, so names don't
-// matter). It is conservative: false means "can't tell", never "definitely
-// not". Later tasks use it for shadowing warnings and tighten/loosen checks.
-func Covers(a, b Rule) bool {
-	return coversApps(a.Apps, b.Apps) && coversTo(a.To, b.To)
-}
-
-// CoversAll reports whether a matches every request (apps: any, no to:).
-func CoversAll(a Rule) bool {
-	return hasKind(a.Apps, MatchAny) && len(a.To) == 0
-}
-
-// coversApps: "any" covers every caller, unknown chains included (spec 4.2).
-// Otherwise every matcher of b must appear in a. A rule with no apps: matches
-// nothing, and nothing covers it (it can't exist after Parse).
-func coversApps(a, b []Matcher) bool {
-	if hasKind(a, MatchAny) {
-		return true
-	}
-	if len(b) == 0 {
-		return false
-	}
-	for _, m := range b {
-		if !contains(a, m) {
-			return false
-		}
-	}
-	return true
-}
-
-// coversTo: no to: (or to: any) accepts every receiver. A restricted a never
-// covers an unrestricted b.
-func coversTo(a, b []Matcher) bool {
-	if len(a) == 0 || hasKind(a, MatchAny) {
-		return true
-	}
-	if len(b) == 0 {
-		return false
-	}
-	for _, m := range b {
-		if !contains(a, m) {
-			return false
-		}
-	}
-	return true
-}
-
 // shadowedBy returns, for each rule, the Index of the first earlier rule that
-// Covers it, or 0. It is exactly Covers applied pairwise under first-match,
-// but with the matchers interned once and candidates found through posting
-// lists, so a file at MaxFileSize (about 22k rules) takes milliseconds where
-// the naive loop took over a minute (Canonical rebuilds strings each call).
+// covers it, or 0. It is exactly coversSets applied pairwise under
+// first-match, but with the matchers interned once and candidates found
+// through posting lists, so a file at MaxFileSize (about 22k rules) takes
+// milliseconds where a loop over Canonical strings took over a minute.
 func shadowedBy(rules []Rule) []int {
 	x := newCoverIndex(rules)
 	out := make([]int, len(rules))
@@ -99,7 +51,7 @@ func (in interner) sets(r Rule, toAnyOpen bool) ruleSets {
 }
 
 // MatcherSets is the condition of one slot of a rule list, a rule or the
-// fallback, with its matchers interned: MightCover on two of them from one
+// fallback, with its matchers interned: Covers on two of them from one
 // NewMatcherSets costs integer compares.
 type MatcherSets struct {
 	all bool // the fallback: every request
@@ -123,9 +75,12 @@ func NewMatcherSets(toAnyOpen bool) func(r *Rule) MatcherSets {
 	}
 }
 
-// MightCover mirrors Covers and CoversAll on interned matchers: false
-// means a does not cover b.
-func (a MatcherSets) MightCover(b MatcherSets) bool {
+// Covers reports whether every request b matches is also matched by a,
+// judged from the matchers alone (Canonical forms, so names don't matter).
+// It is conservative: false means "can't tell", never "definitely not".
+// The fallback covers everything, and only a rule with apps: any and an
+// open to: covers the fallback.
+func (a MatcherSets) Covers(b MatcherSets) bool {
 	if a.all {
 		return true
 	}
@@ -210,7 +165,12 @@ func (x *coverIndex) scan(list []int, j, best int, b ruleSets, member func(int) 
 	return best
 }
 
-// coversSets is Covers on interned rules: see coversApps and coversTo.
+// coversSets reports whether rule a matches every request rule b matches.
+// Apps: "any" covers every caller, unknown chains included (spec 4.2);
+// otherwise every matcher of b must appear in a, and a rule with no apps:
+// matches nothing, so nothing covers it (it can't exist after Parse). To:
+// an open to: accepts every receiver; a restricted a never covers an
+// unrestricted b.
 func coversSets(a, b ruleSets) bool {
 	if !a.appsAny && (len(b.apps) == 0 || !containsAll(a.apps, b.apps)) {
 		return false
@@ -238,9 +198,4 @@ func rarest(post map[int32][]int, atoms []int32) ([]int, int32) {
 
 func hasKind(ms []Matcher, k MatcherKind) bool {
 	return slices.ContainsFunc(ms, func(m Matcher) bool { return m.Kind == k })
-}
-
-func contains(ms []Matcher, m Matcher) bool {
-	want := m.Canonical()
-	return slices.ContainsFunc(ms, func(x Matcher) bool { return x.Canonical() == want })
 }

@@ -1,6 +1,9 @@
 package config
 
-import "testing"
+import (
+	"slices"
+	"testing"
+)
 
 var (
 	claude = Matcher{Kind: MatchSigned, Team: "Q6L2SF6YDW", ID: "com.anthropic.claude-code", Name: "claude"}
@@ -12,6 +15,41 @@ var (
 )
 
 func rule(apps []Matcher, to []Matcher) Rule { return Rule{Apps: apps, To: to} }
+
+// Covers is MatcherSets.Covers on two rules, with to: [any] an open to: as
+// config check reads it (shadowedBy).
+func Covers(a, b Rule) bool {
+	sets := NewMatcherSets(true)
+	return sets(&a).Covers(sets(&b))
+}
+
+// CoversAll reports whether a matches every request (apps: any, no to:):
+// whether it covers the fallback.
+func CoversAll(a Rule) bool {
+	sets := NewMatcherSets(false)
+	return sets(&a).Covers(sets(nil))
+}
+
+// coversByText is the rule cover on Canonical strings, written out: the
+// oracle shadowedBy is held to.
+func coversByText(a, b Rule) bool {
+	has := func(ms []Matcher, m Matcher) bool {
+		return slices.ContainsFunc(ms, func(x Matcher) bool { return x.Canonical() == m.Canonical() })
+	}
+	all := func(a, b []Matcher) bool {
+		if len(b) == 0 {
+			return false
+		}
+		for _, m := range b {
+			if !has(a, m) {
+				return false
+			}
+		}
+		return true
+	}
+	return (hasKind(a.Apps, MatchAny) || all(a.Apps, b.Apps)) &&
+		(len(a.To) == 0 || hasKind(a.To, MatchAny) || all(a.To, b.To))
+}
 
 func TestCovers(t *testing.T) {
 	cases := []struct {
@@ -130,8 +168,9 @@ func TestCanonicalIsUnambiguous(t *testing.T) {
 }
 
 // shadowedBy is what config check uses for "can never match" warnings; it
-// must agree with Covers applied pairwise under first-match, for every mix
-// of named, inline, any/unknown and to: matchers.
+// must agree with the cover on Canonical strings applied pairwise under
+// first-match, for every mix of named, inline, any/unknown and to:
+// matchers. So must Covers, pair by pair.
 func TestShadowedByMatchesCovers(t *testing.T) {
 	pool := []Matcher{claude, iterm, cursor, anyM, unkM, {Kind: MatchPath, Path: "/a"}, {Kind: MatchPath, Path: "/b"}}
 	toPool := []Matcher{sshTo, {Kind: MatchSigned, Team: "apple", ID: "com.apple.git"}, {Kind: MatchAny, Name: "any"}, {Kind: MatchPath, Path: "/c"}}
@@ -159,9 +198,11 @@ func TestShadowedByMatchesCovers(t *testing.T) {
 		for j := range rules {
 			want := 0
 			for i := 0; i < j; i++ {
-				if Covers(rules[i], rules[j]) {
+				if Covers(rules[i], rules[j]) != coversByText(rules[i], rules[j]) {
+					t.Fatalf("round %d: Covers(%d, %d) = %v, by text %v\nrules=%+v", round, i+1, j+1, Covers(rules[i], rules[j]), coversByText(rules[i], rules[j]), rules)
+				}
+				if want == 0 && coversByText(rules[i], rules[j]) {
 					want = rules[i].Index
-					break
 				}
 			}
 			if got[j] != want {
