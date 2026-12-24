@@ -110,7 +110,7 @@ func newE2EWorld(t *testing.T, b *cbridge.Bridge, ownLoaders bool, cfg func(w *e
 	if err != nil {
 		t.Fatalf("the bundle's CLI: %v", err)
 	}
-	w := &e2eWorld{daemonWorld: newDaemonWorld(t, b, "nze", cli), app: app, ownLoaders: ownLoaders}
+	w := &e2eWorld{daemonWorld: newDaemonWorld(t, b, cli), app: app, ownLoaders: ownLoaders}
 	w.rhome = filepath.Join(w.tmp, "rhome")
 	w.env = w.cliEnv("/usr/bin:/bin")
 	if w.loaders, err = filepath.EvalSymlinks(filepath.Join(app, "Contents", "Resources", "loaders")); err != nil {
@@ -120,15 +120,7 @@ func newE2EWorld(t *testing.T, b *cbridge.Bridge, ownLoaders bool, cfg func(w *e
 		// A copy of the bundle's two loaders, which the test may change, in
 		// a folder of its own: the agent pins the folders above them, and
 		// runs write their reports into tmp.
-		top, err := os.MkdirTemp("/tmp", "nzl")
-		if err != nil {
-			t.Fatal(err)
-		}
-		t.Cleanup(func() { os.RemoveAll(top) })
-		if top, err = filepath.EvalSymlinks(top); err != nil {
-			t.Fatal(err)
-		}
-		own := filepath.Join(top, "loaders")
+		own := filepath.Join(testutil.RealShortDir(t), "loaders")
 		rune2e.CopyLoaders(t, w.loaders, own)
 		w.loaders = own
 	}

@@ -94,7 +94,7 @@ func newK8sWorld(t *testing.T, b *cbridge.Bridge, kubectl string) *k8sWorld {
 	if ps == nil {
 		t.Fatal("no stdout check on macOS: every k8s credential would be refused")
 	}
-	w := &k8sWorld{daemonWorld: newDaemonWorld(t, b, "nzk", cli), pin: cdhashOf(t, cli)}
+	w := &k8sWorld{daemonWorld: newDaemonWorld(t, b, cli), pin: cdhashOf(t, cli)}
 	w.sock = layout.ControlSocket(w.home)
 	w.env = w.cliEnv()
 	w.start(t, func(o *daemon.Options) { o.Pipes = ps })

@@ -271,12 +271,7 @@ type children struct{ *proctest.Children }
 // of our end names the child (a socketpair would name this process, which
 // made both ends).
 func (c *children) peer() (int, int) {
-	dir, err := os.MkdirTemp("/tmp", "nzcf") // short: sun_path is 108 bytes
-	if err != nil {
-		c.T.Fatal(err)
-	}
-	c.T.Cleanup(func() { os.RemoveAll(dir) })
-	sock := filepath.Join(dir, "s")
+	sock := filepath.Join(testutil.ShortDir(c.T), "s") // short: sun_path is 108 bytes
 	l, err := net.Listen("unix", sock)
 	if err != nil {
 		c.T.Fatal(err)

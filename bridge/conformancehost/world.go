@@ -38,18 +38,11 @@ type daemonWorld struct {
 	env       []string // the environment nazar runs the CLI with
 }
 
-// newDaemonWorld makes the folders (prefix names the one in /tmp) and the
-// platform; start runs the daemon.
-func newDaemonWorld(t *testing.T, b *cbridge.Bridge, prefix, cli string) *daemonWorld {
+// newDaemonWorld makes the folders and the platform; start runs the
+// daemon.
+func newDaemonWorld(t *testing.T, b *cbridge.Bridge, cli string) *daemonWorld {
 	t.Helper()
-	tmp, err := os.MkdirTemp("/tmp", prefix) // short: sun_path is 104 bytes
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { os.RemoveAll(tmp) })
-	if tmp, err = filepath.EvalSymlinks(tmp); err != nil { // /private/tmp: the platform reports realpaths
-		t.Fatal(err)
-	}
+	tmp := testutil.RealShortDir(t) // short: sun_path is 104 bytes; /private/tmp: the platform reports realpaths
 	w := &daemonWorld{tmp: tmp, home: filepath.Join(tmp, "home"), cli: cli, sink: &audit.MemorySink{}}
 	if err := os.MkdirAll(w.home, 0o700); err != nil {
 		t.Fatal(err)
