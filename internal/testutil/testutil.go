@@ -61,16 +61,26 @@ func realDir(t testing.TB, dir string) string {
 	return real
 }
 
+// Poll asks cond every interval until it holds, and reports whether it did
+// within timeout. cond is asked at least once, and once more after the
+// timeout.
+func Poll(timeout, interval time.Duration, cond func() bool) bool {
+	deadline := time.Now().Add(timeout)
+	for !cond() {
+		if time.Now().After(deadline) {
+			return false
+		}
+		time.Sleep(interval)
+	}
+	return true
+}
+
 // WaitFor polls cond until it holds, and fails the test when it does not
 // within timeout.
 func WaitFor(t testing.TB, timeout time.Duration, what string, cond func() bool) {
 	t.Helper()
-	deadline := time.Now().Add(timeout)
-	for !cond() {
-		if time.Now().After(deadline) {
-			t.Fatalf("timed out waiting for %s", what)
-		}
-		time.Sleep(5 * time.Millisecond)
+	if !Poll(timeout, 5*time.Millisecond, cond) {
+		t.Fatalf("timed out waiting for %s", what)
 	}
 }
 

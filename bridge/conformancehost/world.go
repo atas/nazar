@@ -44,9 +44,7 @@ func newDaemonWorld(t *testing.T, b *cbridge.Bridge, cli string) *daemonWorld {
 	t.Helper()
 	tmp := testutil.RealShortDir(t) // short: sun_path is 104 bytes; /private/tmp: the platform reports realpaths
 	w := &daemonWorld{tmp: tmp, home: filepath.Join(tmp, "home"), cli: cli, sink: &audit.MemorySink{}}
-	if err := os.MkdirAll(w.home, 0o700); err != nil {
-		t.Fatal(err)
-	}
+	mkdir(t, w.home)
 	f := fake.New(time.Now())
 	f.SetDefaults(fake.Answer{Allow: true}, fake.Answer{Allow: true}) // login and dialog
 	w.rp = &realProcs{Fake: f, b: b}
@@ -114,9 +112,7 @@ func (w *daemonWorld) approve(t *testing.T, body string) {
 	}
 	before := check().ActiveHash
 	p := layout.ConfigFile(w.home)
-	if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
-		t.Fatal(err)
-	}
+	mkdir(t, filepath.Dir(p))
 	if err := os.WriteFile(p, []byte(body), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -133,12 +129,8 @@ func (w *daemonWorld) auditDump() string { return strings.Join(w.sink.Lines(), "
 
 func (w *daemonWorld) waitUntil(t *testing.T, what string, cond func() bool) {
 	t.Helper()
-	deadline := time.Now().Add(30 * time.Second)
-	for !cond() {
-		if time.Now().After(deadline) {
-			t.Fatalf("timed out waiting for %s\ndaemon log:\n%s\naudit:\n%s", what, w.log.String(), w.auditDump())
-		}
-		time.Sleep(50 * time.Millisecond)
+	if !testutil.Poll(30*time.Second, 50*time.Millisecond, cond) {
+		t.Fatalf("timed out waiting for %s\ndaemon log:\n%s\naudit:\n%s", what, w.log.String(), w.auditDump())
 	}
 }
 

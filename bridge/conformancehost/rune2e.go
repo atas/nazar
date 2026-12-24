@@ -124,9 +124,7 @@ func newE2EWorld(t *testing.T, b *cbridge.Bridge, ownLoaders bool, cfg func(w *e
 		rune2e.CopyLoaders(t, w.loaders, own)
 		w.loaders = own
 	}
-	if err := os.MkdirAll(w.rhome, 0o700); err != nil {
-		t.Fatal(err)
-	}
+	mkdir(t, w.rhome)
 	me := testutil.CurrentUser(t)
 	w.start(t, func(o *daemon.Options) {
 		if _, err := secrets.NewStore(w.rp, o.Vault, nil).Add(rune2e.Secret, []byte(rune2e.Value), platform.AccessWhenUnlocked); err != nil {

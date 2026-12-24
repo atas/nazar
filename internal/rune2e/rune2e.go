@@ -105,17 +105,19 @@ func Start(t testing.TB, cli string, env []string, dir, report string, argv ...s
 // Report waits for the target's report.
 func (r *Run) Report(t testing.TB) Report {
 	t.Helper()
-	deadline := time.Now().Add(90 * time.Second)
-	for {
-		var rep Report
-		if b, err := os.ReadFile(r.ReportPath); err == nil && json.Unmarshal(b, &rep) == nil {
-			return rep
+	var rep Report
+	if !testutil.Poll(90*time.Second, 50*time.Millisecond, func() bool {
+		var got Report
+		b, err := os.ReadFile(r.ReportPath)
+		if err != nil || json.Unmarshal(b, &got) != nil {
+			return false
 		}
-		if time.Now().After(deadline) {
-			t.Fatalf("the target never reported\noutput:\n%s", r.Out.String())
-		}
-		time.Sleep(50 * time.Millisecond)
+		rep = got
+		return true
+	}) {
+		t.Fatalf("the target never reported\noutput:\n%s", r.Out.String())
 	}
+	return rep
 }
 
 // Wait closes the run's stdin and returns its exit code.

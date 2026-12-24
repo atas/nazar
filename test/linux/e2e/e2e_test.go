@@ -580,12 +580,8 @@ func (w *world) read(path string) string {
 
 func (w *world) waitFor(what string, cond func() bool) {
 	w.t.Helper()
-	deadline := time.Now().Add(30 * time.Second)
-	for !cond() {
-		if time.Now().After(deadline) {
-			w.t.Fatalf("timed out waiting for %s\nnazar-agent log:\n%s", what, w.read(w.agentLog))
-		}
-		time.Sleep(50 * time.Millisecond)
+	if !testutil.Poll(30*time.Second, 50*time.Millisecond, cond) {
+		w.t.Fatalf("timed out waiting for %s\nnazar-agent log:\n%s", what, w.read(w.agentLog))
 	}
 }
 
@@ -896,18 +892,12 @@ func TestSecretToRecordedCLIOnly(t *testing.T) {
 
 	// A copy of the CLI with one more byte: not the recorded nazar. It
 	// refuses itself before sending anything, and no prompt is shown.
-	body, err := os.ReadFile(filepath.Join(bin, "nazar"))
-	if err != nil {
-		t.Fatal(err)
-	}
 	copyDir := filepath.Join(w.home, "copy")
 	if err := os.Mkdir(copyDir, 0o700); err != nil {
 		t.Fatal(err)
 	}
 	other := filepath.Join(copyDir, "nazar")
-	if err := os.WriteFile(other, append(body, '\n'), 0o755); err != nil {
-		t.Fatal(err)
-	}
+	testutil.CopyFile(t, filepath.Join(bin, "nazar"), other, '\n')
 	w.q.Push(true)
 	out, code := w.run("", nil, other, "get", "API")
 	if code == 0 || strings.Contains(out, value) || !strings.Contains(out, "not the nazar that nazar install recorded") {
@@ -921,7 +911,7 @@ func TestSecretToRecordedCLIOnly(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	var got []string
-	err = c.Do(ctx, control.NewRequest(control.CmdSecretGet, map[string]string{"name": "API"}), func(kind string, raw json.RawMessage) error {
+	err := c.Do(ctx, control.NewRequest(control.CmdSecretGet, map[string]string{"name": "API"}), func(kind string, raw json.RawMessage) error {
 		got = append(got, kind+" "+string(raw))
 		return nil
 	})
@@ -1008,14 +998,8 @@ func installTerminalApp(w *world) {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		w.t.Fatal(err)
 	}
-	bash, err := os.ReadFile("/bin/bash")
-	if err != nil {
-		w.t.Fatal(err)
-	}
 	exe := filepath.Join(dir, "e2eterm")
-	if err := os.WriteFile(exe, bash, 0o755); err != nil {
-		w.t.Fatal(err)
-	}
+	testutil.CopyFile(w.t, "/bin/bash", exe)
 	// The script the app runs: a shell that reads its commands from stdin
 	// (the session's root), then exit, so bash never execs over itself.
 	if err := os.WriteFile(filepath.Join(dir, "session.sh"), []byte("/bin/bash\nexit $?\n"), 0o644); err != nil {

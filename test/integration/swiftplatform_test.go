@@ -11,12 +11,14 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"syscall"
 	"testing"
 	"time"
 
 	"github.com/atas/nazar/core/layout"
+	"github.com/atas/nazar/internal/testutil"
 )
 
 // These tests run the real Go core on the real Swift platform
@@ -125,18 +127,12 @@ func unifiedLog(t *testing.T, subsystem string) []string {
 
 func waitForLog(t *testing.T, subsystem string, parts ...string) {
 	t.Helper()
-	deadline := time.Now().Add(30 * time.Second)
-	for {
-		msgs := unifiedLog(t, subsystem)
-		for _, m := range msgs {
-			if lineHas(m, parts) {
-				return
-			}
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("no audit entry with %q in the unified log; have:\n%s", parts, strings.Join(msgs, "\n"))
-		}
-		time.Sleep(time.Second)
+	var msgs []string
+	if !testutil.Poll(30*time.Second, time.Second, func() bool {
+		msgs = unifiedLog(t, subsystem)
+		return slices.ContainsFunc(msgs, func(m string) bool { return lineHas(m, parts) })
+	}) {
+		t.Fatalf("no audit entry with %q in the unified log; have:\n%s", parts, strings.Join(msgs, "\n"))
 	}
 }
 

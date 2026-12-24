@@ -300,16 +300,11 @@ func (w *k8sWorld) kubectlRefused(t *testing.T, kubectl, kc, reason string, warn
 	w.refused(t, before, errs, reason, warned)
 }
 
-func copyFile(t *testing.T, src, dst string) {
+// mkdir makes dir, and the folders above it that are missing, for the user
+// alone.
+func mkdir(t *testing.T, dir string) {
 	t.Helper()
-	b, err := os.ReadFile(src)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.MkdirAll(filepath.Dir(dst), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(dst, b, 0o755); err != nil {
+	if err := os.MkdirAll(dir, 0o700); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -351,10 +346,11 @@ func (w *k8sWorld) realKubectl(t *testing.T) {
 // (another cdhash) works with no nazar trust.
 func (w *k8sWorld) movedKubectl(t *testing.T) {
 	cp := filepath.Join(w.tmp, "copy", "kubectl")
-	copyFile(t, w.kubectl, cp)
+	mkdir(t, filepath.Dir(cp))
+	testutil.CopyFile(t, w.kubectl, cp)
 	w.minted(t, cp, w.plugin)
 	next := filepath.Join(filepath.Dir(cp), ".kubectl.next")
-	copyFile(t, cp, next)
+	testutil.CopyFile(t, cp, next)
 	signAdHoc(t, next, "dev.nazar.test.kubectl")
 	if cdhashOf(t, next) == cdhashOf(t, cp) {
 		t.Fatal("re-signing did not change the cdhash")
@@ -475,7 +471,8 @@ func (w *k8sWorld) relay(t *testing.T) {
 // build check 0 has not pinned.
 func (w *k8sWorld) otherBuild(t *testing.T) {
 	other := filepath.Join(w.tmp, "other", "nazar")
-	copyFile(t, w.cli, other)
+	mkdir(t, filepath.Dir(other))
+	testutil.CopyFile(t, w.cli, other)
 	signAdHoc(t, other, "dev.nazar.cli")
 	if cdhashOf(t, other) == w.pin {
 		t.Fatal("re-signing did not change the cdhash")
@@ -486,7 +483,8 @@ func (w *k8sWorld) otherBuild(t *testing.T) {
 // The pinned build anywhere is the same program (THREAT-MODEL 4.10).
 func (w *k8sWorld) movedCLI(t *testing.T) {
 	moved := filepath.Join(w.tmp, "moved", "nazar")
-	copyFile(t, w.cli, moved)
+	mkdir(t, filepath.Dir(moved))
+	testutil.CopyFile(t, w.cli, moved)
 	if cdhashOf(t, moved) != w.pin {
 		t.Fatal("the copy has another cdhash")
 	}
