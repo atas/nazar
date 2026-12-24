@@ -449,12 +449,7 @@ func (a *app) printEdit(r control.ConfigEdit) {
 		fmt.Fprintln(a.stdout, "config.yaml already says that; nothing changed")
 	case r.Staged != nil:
 		fmt.Fprintf(a.stdout, "%s updated; the change loosens access, so it needs your approval:\n", term(r.Path))
-		for _, c := range r.Staged.Changes {
-			fmt.Fprintf(a.stdout, "  %s\n", term(c))
-		}
-		for _, l := range r.Staged.Loosening {
-			fmt.Fprintf(a.stdout, "  loosens: %s\n", term(l))
-		}
+		a.printStaged(r.Staged.Changes, r.Staged.Loosening)
 	default:
 		fmt.Fprintf(a.stdout, "%s updated; the change is in force\n", term(r.Path))
 	}
@@ -556,8 +551,8 @@ func plainShellWord(w string) bool {
 // `config check`'s hash for no file; an edit always writes one) is refused
 // here and never sent back.
 func (a *app) approveEdit(hash string) int {
-	if !validConfigHash(hash) || hash == "missing" {
-		return a.fail(control.NewProblem(control.CodeError, "nazar-agent staged the change under an invalid hash; run `nazar config check`"))
+	if err := checkStagedHash(hash); err != nil {
+		return a.fail(err)
 	}
 	if !a.json {
 		fmt.Fprintf(a.stdout, "approve it with %s\n", a.approval())

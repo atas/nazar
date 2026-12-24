@@ -141,18 +141,13 @@ func (a *app) configApply() int {
 	}
 	var req map[string]string
 	if st.Staged != nil {
-		if !validConfigHash(st.Staged.Hash) || st.Staged.Hash == "missing" {
-			return a.fail(control.NewProblem(control.CodeError, "nazar-agent staged the change under an invalid hash; run `nazar config check`"))
+		if err := checkStagedHash(st.Staged.Hash); err != nil {
+			return a.fail(err)
 		}
 		req = map[string]string{"hash": st.Staged.Hash}
 		if !a.json {
 			fmt.Fprintf(a.stdout, "staged in config.yaml, waiting for your approval (%s):\n", a.approval())
-			for _, l := range st.Staged.Changes {
-				fmt.Fprintf(a.stdout, "  %s\n", term(l))
-			}
-			for _, l := range st.Staged.Loosening {
-				fmt.Fprintf(a.stdout, "  loosens: %s\n", term(l))
-			}
+			a.printStaged(st.Staged.Changes, st.Staged.Loosening)
 		}
 	}
 	var d control.ConfigDiff
@@ -171,12 +166,21 @@ func (a *app) configApply() int {
 	})
 }
 
-// validConfigHash reports whether h is a config content hash as Nazar.app
-// writes them: 64 lowercase hex digits, or "missing" (no file).
-func validConfigHash(h string) bool {
-	if h == "missing" {
-		return true
+// printStaged is the human view of a staged change: what changes, then
+// what of it loosens access.
+func (a *app) printStaged(changes, loosening []string) {
+	for _, c := range changes {
+		fmt.Fprintf(a.stdout, "  %s\n", term(c))
 	}
+	for _, l := range loosening {
+		fmt.Fprintf(a.stdout, "  loosens: %s\n", term(l))
+	}
+}
+
+// validConfigHash reports whether h is the content hash of a config file
+// as nazar-agent writes them: 64 lowercase hex digits. ("missing", its hash
+// for no file, is not one: a staged change always has a file.)
+func validConfigHash(h string) bool {
 	if len(h) != 64 {
 		return false
 	}
@@ -186,6 +190,15 @@ func validConfigHash(h string) bool {
 		}
 	}
 	return true
+}
+
+// checkStagedHash refuses a hash nazar-agent gave for a staged change that
+// is not a content hash: it is never sent back.
+func checkStagedHash(hash string) error {
+	if !validConfigHash(hash) {
+		return control.NewProblem(control.CodeError, "nazar-agent staged the change under an invalid hash; run `nazar config check`")
+	}
+	return nil
 }
 
 // configCheck validates the file locally (so it works without Nazar.app),
@@ -282,12 +295,7 @@ func (a *app) printConfigCheck(res control.ConfigCheck, running bool) {
 	}
 	if res.Staged != nil {
 		fmt.Fprintf(a.stdout, "staged, waiting for approval (%s):\n", a.approval())
-		for _, c := range res.Staged.Changes {
-			fmt.Fprintf(a.stdout, "  %s\n", term(c))
-		}
-		for _, l := range res.Staged.Loosening {
-			fmt.Fprintf(a.stdout, "  loosens: %s\n", term(l))
-		}
+		a.printStaged(res.Staged.Changes, res.Staged.Loosening)
 		fmt.Fprintln(a.stdout, "run `nazar config apply` to show the prompt again")
 	}
 	if !running {
