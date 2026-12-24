@@ -7,42 +7,9 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
-	"path/filepath"
 	"strings"
 	"testing"
 )
-
-// The mountinfo watch on this namespace with nothing mounted: no change
-// through file writes, a rename and a process; a change once stopped (fail
-// closed).
-func TestWatchWithNothingMounted(t *testing.T) {
-	m := New()
-	if m == nil {
-		t.Fatal("no mount watch on Linux: late-env would be refused")
-	}
-	changed, stop, err := m.WatchMounts()
-	if err != nil {
-		t.Fatal(err)
-	}
-	dir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(dir, "f"), []byte("x"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Rename(filepath.Join(dir, "f"), filepath.Join(dir, "g")); err != nil {
-		t.Fatal(err)
-	}
-	if err := exec.Command("true").Run(); err != nil {
-		t.Fatal(err)
-	}
-	if changed() {
-		t.Fatal("a change with nothing mounted (a volume the system mounted meanwhile fails this too: run again)")
-	}
-	stop()
-	stop()
-	if !changed() {
-		t.Fatal("changed after stop must be true")
-	}
-}
 
 // A real mount and a real unmount, each seen by every watch on and each
 // staying seen; a mount from before the watch is not one. An unprivileged

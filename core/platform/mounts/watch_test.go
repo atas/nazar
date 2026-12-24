@@ -1,4 +1,4 @@
-//go:build darwin
+//go:build darwin || linux
 
 package mounts
 
@@ -9,14 +9,16 @@ import (
 	"testing"
 )
 
-// The kqueue watch with nothing mounted: no change through file
-// writes, a rename and a process; a change once stopped (fail closed). The
-// mount itself is checked by the conformance suite in NazarConformanceHost
-// (make conformance), which attaches a disk image in a temp dir.
+// The watch on this process's own view (the kqueue on macOS, this mount
+// namespace's mountinfo on Linux) with nothing mounted: no change through
+// file writes, a rename and a process; a change once stopped (fail
+// closed). A mount itself is checked on macOS by the conformance suite in
+// NazarConformanceHost (make conformance), which attaches a disk image in
+// a temp dir, and on Linux by TestWatchSeesAMountAndAnUnmount.
 func TestWatchWithNothingMounted(t *testing.T) {
 	m := New()
 	if m == nil {
-		t.Fatal("no mount watch on macOS: late-env would be refused")
+		t.Fatal("no mount watch here: late-env would be refused")
 	}
 	changed, stop, err := m.WatchMounts()
 	if err != nil {
@@ -29,7 +31,7 @@ func TestWatchWithNothingMounted(t *testing.T) {
 	if err := os.Rename(filepath.Join(dir, "f"), filepath.Join(dir, "g")); err != nil {
 		t.Fatal(err)
 	}
-	if err := exec.Command("/usr/bin/true").Run(); err != nil {
+	if err := exec.Command("true").Run(); err != nil {
 		t.Fatal(err)
 	}
 	if changed() {
