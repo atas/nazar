@@ -347,25 +347,6 @@ func isLinuxCLILink(target string) bool {
 	return filepath.IsAbs(target) && filepath.Base(target) == cliExeName
 }
 
-// checkLinuxLinkSlot: path may be created or replaced only when nothing is
-// there or it is a link to a nazar CLI. Anything else is the user's and is
-// never touched.
-func checkLinuxLinkSlot(path, fix string) error {
-	fi, err := os.Lstat(path)
-	if errors.Is(err, fs.ErrNotExist) {
-		return nil
-	}
-	if err != nil {
-		return err
-	}
-	if fi.Mode()&fs.ModeSymlink != 0 {
-		if t, err := os.Readlink(path); err == nil && isLinuxCLILink(t) {
-			return nil
-		}
-	}
-	return control.NewProblem(control.CodeError, "%s exists and is not a nazar link; %s", path, fix)
-}
-
 // oldRoot says whether ~/.nazar at root is the per-user install's folder:
 // a real folder that holds that install's record, its vault or loaders, or
 // a real file or folder where the new layout has a link.
@@ -433,12 +414,8 @@ func (a *app) installLinux(args []string) int {
 	target := filepath.Join(sys.Lib, cliExeName)
 	var links []string
 	if !opts.noLinks {
-		for _, n := range linkNames {
-			l := filepath.Join(opts.binDir, n)
-			if err := checkLinuxLinkSlot(l, "move it away or use --bin-dir"); err != nil {
-				return a.fail(err)
-			}
-			links = append(links, l)
+		if links, err = claimLinks(opts.binDir, isLinuxCLILink, "move it away or use --bin-dir"); err != nil {
+			return a.fail(err)
 		}
 	}
 	root := layout.Root(a.home())
@@ -498,11 +475,8 @@ func (a *app) installLinux(args []string) int {
 			return a.fail(err)
 		}
 	}
-	for _, l := range links {
-		os.Remove(l) // checkLinuxLinkSlot allowed only a missing path or a nazar link
-		if err := os.Symlink(target, l); err != nil {
-			return a.fail(err)
-		}
+	if err := relink(links, target); err != nil {
+		return a.fail(err)
 	}
 	for _, call := range [][]string{{"daemon-reload"}, {"start", sessionService}} {
 		if err := a.systemctl(call...); err != nil {
@@ -620,15 +594,7 @@ func (a *app) uninstallLinux(args []string) int {
 		}
 	}
 	os.Remove(root) // goes only when it is empty
-	removed := []string{}
-	for _, n := range linkNames {
-		l := filepath.Join(opts.binDir, n)
-		if t, err := os.Readlink(l); err == nil && isLinuxCLILink(t) {
-			if os.Remove(l) == nil {
-				removed = append(removed, l)
-			}
-		}
-	}
+	removed := removeLinks(opts.binDir, isLinuxCLILink)
 	sys := a.system()
 	kept := []string{sys.State}
 	for _, p := range []string{root, root + ".v1"} {
@@ -900,13 +866,9 @@ func (a *app) installSystem() int {
 	}
 	sys := a.systemOf(who.uid)
 	target := filepath.Join(sys.Lib, cliExeName)
-	var links []string
-	for _, n := range linkNames {
-		l := filepath.Join(a.rooted(systemBinDir), n)
-		if err := checkLinuxLinkSlot(l, "move it away"); err != nil {
-			return a.fail(err)
-		}
-		links = append(links, l)
+	links, err := claimLinks(a.rooted(systemBinDir), isLinuxCLILink, "move it away")
+	if err != nil {
+		return a.fail(err)
 	}
 	wants := a.rooted(sessionWantsLink)
 	if fi, err := os.Lstat(wants); err == nil && fi.Mode()&fs.ModeSymlink == 0 {
@@ -978,11 +940,8 @@ func (a *app) installSystem() int {
 	if err := a.sysMkdirAll(a.rooted(systemBinDir)); err != nil {
 		return fail(err)
 	}
-	for _, l := range links {
-		os.Remove(l) // checkLinuxLinkSlot allowed only a missing path or a nazar link
-		if err := os.Symlink(target, l); err != nil {
-			return fail(err)
-		}
+	if err := relink(links, target); err != nil {
+		return fail(err)
 	}
 
 	// 3. The units, the autostart entry, the polkit action, the udev rule
@@ -1385,13 +1344,7 @@ func (a *app) uninstallSystem() int {
 			return a.fail(err)
 		}
 	}
-	links := []string{}
-	for _, n := range linkNames {
-		l := filepath.Join(a.rooted(systemBinDir), n)
-		if t, err := os.Readlink(l); err == nil && t == filepath.Join(lib, cliExeName) && os.Remove(l) == nil {
-			links = append(links, l)
-		}
-	}
+	links := removeLinks(a.rooted(systemBinDir), func(t string) bool { return t == filepath.Join(lib, cliExeName) })
 	if err := os.RemoveAll(lib); err != nil {
 		return a.fail(err)
 	}

@@ -188,12 +188,9 @@ func (a *app) install(args []string) int {
 	}
 	var links []string
 	if !noLinks {
-		for _, n := range linkNames {
-			l := filepath.Join(binDir, n)
-			if err := checkLinkSlot(l, loc.CLI); err != nil {
-				return a.fail(err)
-			}
-			links = append(links, l)
+		ours := func(t string) bool { return t == loc.CLI || isNazarCLI(t) }
+		if links, err = claimLinks(binDir, ours, "move it away or use --bin-dir"); err != nil {
+			return a.fail(err)
 		}
 	}
 	legacy := a.plistFor(a.legacyLabel())
@@ -224,10 +221,9 @@ func (a *app) install(args []string) int {
 		if t, err := os.Readlink(l); err == nil && t != loc.CLI && mig != nil {
 			mig.Links = append(mig.Links, l) // an old install's link, replaced
 		}
-		os.Remove(l) // checkLinkSlot allowed only a missing path or a nazar link
-		if err := os.Symlink(loc.CLI, l); err != nil {
-			return a.fail(err)
-		}
+	}
+	if err := relink(links, loc.CLI); err != nil {
+		return a.fail(err)
 	}
 	if err := a.restartAgent(domain, plist); err != nil {
 		return a.fail(control.NewProblem(control.CodeError, "LaunchAgent written to %s but not started: %v", plist, err))
@@ -328,7 +324,9 @@ func (a *app) migrate(domain, cli, binDir string, noLinks bool) (*Migration, err
 		m.Label, m.Plist = label, plist
 	}
 	if def := a.defaultBinDir(); noLinks || filepath.Clean(def) != filepath.Clean(binDir) {
-		m.Links = removeOldLinks(def, cli)
+		// Links into another bundle's CLI; the user's own files, foreign
+		// links and links to cli are left alone.
+		m.Links = removeLinks(def, func(t string) bool { return t != cli && isNazarCLI(t) })
 		if slices.Contains(m.Links, filepath.Join(def, signGitName)) {
 			m.SignGit = filepath.Join(binDir, signGitName)
 			if noLinks {
@@ -337,21 +335,6 @@ func (a *app) migrate(domain, cli, binDir string, noLinks bool) (*Migration, err
 		}
 	}
 	return m, nil
-}
-
-// removeOldLinks removes the nazar / nazar-sign-git links in dir whose
-// target is the CLI of a nazar bundle other than cli's, and returns them.
-// Anything else (the user's own files, foreign links, links to cli) is
-// left alone.
-func removeOldLinks(dir, cli string) []string {
-	var removed []string
-	for _, n := range linkNames {
-		l := filepath.Join(dir, n)
-		if t, err := os.Readlink(l); err == nil && t != cli && isNazarCLI(t) && os.Remove(l) == nil {
-			removed = append(removed, l)
-		}
-	}
-	return removed
 }
 
 // checkRemovable: the legacy plist path is missing, a file or a link
@@ -456,15 +439,7 @@ func (a *app) uninstall(args []string) int {
 		}
 		mig = &Migration{Label: a.legacyLabel(), Plist: legacy}
 	}
-	removed := []string{}
-	for _, n := range linkNames {
-		l := filepath.Join(binDir, n)
-		if t, err := os.Readlink(l); err == nil && isNazarCLI(t) {
-			if os.Remove(l) == nil {
-				removed = append(removed, l)
-			}
-		}
-	}
+	removed := removeLinks(binDir, isNazarCLI)
 	kept := []string{layout.Root(a.home()), "Keychain items of service dev.nazar"}
 	out := Installation{TypeMeta: control.Meta("Installation"), Label: a.launchLabel(), Plist: plist, Links: removed, Kept: kept, Migrated: mig, Uninstalled: true}
 	return a.emit(out, func() {
@@ -481,25 +456,6 @@ func (a *app) uninstall(args []string) int {
 func isNazarCLI(target string) bool {
 	l, ok := bundleOf(target)
 	return ok && filepath.Base(target) == cliExeName && l.CLI == target
-}
-
-// checkLinkSlot: path may be created or replaced only when nothing is
-// there, it already points at cli, or it is a link to another Nazar.app's
-// CLI (an older install). Anything else is the user's and is never touched.
-func checkLinkSlot(path, cli string) error {
-	fi, err := os.Lstat(path)
-	if errors.Is(err, fs.ErrNotExist) {
-		return nil
-	}
-	if err != nil {
-		return err
-	}
-	if fi.Mode()&fs.ModeSymlink != 0 {
-		if t, err := os.Readlink(path); err == nil && (t == cli || isNazarCLI(t)) {
-			return nil
-		}
-	}
-	return control.NewProblem(control.CodeError, "%s exists and is not a nazar link; move it away or use --bin-dir", path)
 }
 
 func onPath(path, dir string) bool {

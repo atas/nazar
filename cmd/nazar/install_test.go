@@ -736,7 +736,9 @@ func TestCheckLinkSlot(t *testing.T) {
 	dir := t.TempDir()
 	cli := "/Applications/Nazar.app/Contents/MacOS/nazar"
 	slot := filepath.Join(dir, "nazar")
-	if err := checkLinkSlot(slot, cli); err != nil {
+	ours := func(t string) bool { return t == cli || isNazarCLI(t) }
+	const fix = "move it away or use --bin-dir"
+	if err := checkLinkSlot(slot, ours, fix); err != nil {
 		t.Fatalf("missing slot: %v", err)
 	}
 	for target, ok := range map[string]bool{
@@ -749,18 +751,18 @@ func TestCheckLinkSlot(t *testing.T) {
 	} {
 		os.Remove(slot)
 		os.Symlink(target, slot)
-		if err := checkLinkSlot(slot, cli); (err == nil) != ok {
+		if err := checkLinkSlot(slot, ours, fix); (err == nil) != ok {
 			t.Errorf("link to %q: err %v, want ok=%v", target, err, ok)
 		}
 	}
 	os.Remove(slot)
 	os.WriteFile(slot, []byte("x"), 0o755)
-	if err := checkLinkSlot(slot, cli); err == nil || !strings.Contains(err.Error(), slot) {
+	if err := checkLinkSlot(slot, ours, fix); err == nil || !strings.Contains(err.Error(), slot) {
 		t.Fatalf("regular file: %v", err)
 	}
 	os.Remove(slot)
 	os.Mkdir(slot, 0o755)
-	if err := checkLinkSlot(slot, cli); err == nil {
+	if err := checkLinkSlot(slot, ours, fix); err == nil {
 		t.Fatal("directory accepted")
 	}
 	// A link to a directory that happens to be named like the CLI is still
@@ -769,7 +771,7 @@ func TestCheckLinkSlot(t *testing.T) {
 	real := filepath.Join(dir, "Nazar.app", "Contents", "MacOS")
 	os.MkdirAll(real, 0o755)
 	os.Symlink(real, slot)
-	if err := checkLinkSlot(slot, cli); err == nil {
+	if err := checkLinkSlot(slot, ours, fix); err == nil {
 		t.Fatal("link to a bundle's MacOS folder accepted")
 	}
 }
