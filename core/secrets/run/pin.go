@@ -14,10 +14,34 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// pin opens path, a realpath, without following a final symlink and
-// without blocking, and requires a regular file (6.3.7, "Reading
-// attacker-writable files safely"); lstat first, so no device node is ever
-// opened. With hash it reads at most MaxPinnedFileSize and records the
+// errNotRegular is openRegular's error for a symlink, a folder, a FIFO or
+// a device.
+var errNotRegular = errors.New("not a regular file")
+
+// openRegular opens path without following a final symlink and without
+// blocking (never a FIFO that would block the agent), and requires a
+// regular file (6.3.7, "Reading attacker-writable files safely").
+func openRegular(path string) (*os.File, os.FileInfo, error) {
+	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK|syscall.O_CLOEXEC, 0)
+	if errors.Is(err, syscall.ELOOP) {
+		return nil, nil, errNotRegular
+	}
+	if err != nil {
+		return nil, nil, err
+	}
+	fi, err := f.Stat()
+	if err == nil && !fi.Mode().IsRegular() {
+		err = errNotRegular
+	}
+	if err != nil {
+		f.Close()
+		return nil, nil, err
+	}
+	return f, fi, nil
+}
+
+// pin opens path, a realpath, as openRegular does; lstat first, so no
+// device node is ever opened. With hash it reads at most MaxPinnedFileSize and records the
 // SHA-256 (scripts and file elements); without, only the identity (the
 // image, pinned by its code identity). It returns the file's first bytes,
 // for the shebang.
@@ -27,20 +51,16 @@ func pin(path string, hash bool) (File, []byte, error) {
 	} else if !fi.Mode().IsRegular() {
 		return File{}, nil, refuse("%s is not a regular file", show(path))
 	}
-	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK|syscall.O_CLOEXEC, 0)
+	f, fi, err := openRegular(path)
+	if errors.Is(err, errNotRegular) {
+		return File{}, nil, refuse("%s is not a regular file", show(path))
+	}
 	if err != nil {
-		if errors.Is(err, syscall.ELOOP) {
-			return File{}, nil, refuse("%s is not a regular file", show(path))
-		}
 		return File{}, nil, refuseFile(path, err)
 	}
 	defer f.Close()
-	fi, err := f.Stat()
-	if err != nil {
-		return File{}, nil, refuseFile(path, err)
-	}
 	st, ok := fi.Sys().(*syscall.Stat_t)
-	if !fi.Mode().IsRegular() || !ok {
+	if !ok {
 		return File{}, nil, refuse("%s is not a regular file", show(path))
 	}
 	if err := onSystemVolume(f, path); err != nil {

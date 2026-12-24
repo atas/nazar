@@ -3,11 +3,9 @@ package run
 import (
 	"encoding/json"
 	"io"
-	"os"
 	"path/filepath"
 	"regexp"
 	"strings"
-	"syscall"
 )
 
 // npmName is a package spec nazar run can name a target for: an npm
@@ -53,32 +51,52 @@ func IsBinOf(main, pkg string) bool {
 	if err != nil {
 		return false
 	}
+	root := packageRoot(real, pkg)
+	if root == "" {
+		return false
+	}
+	for _, b := range binsOf(root, pkg) {
+		if p, err := filepath.EvalSymlinks(filepath.Join(root, b)); err == nil && p == real {
+			return true
+		}
+	}
+	return false
+}
+
+// packageRoot is the folder of package pkg that the realpath real lies in:
+// node_modules/<pkg> under the first node_modules of the path, with no
+// node_modules after it. "" when real is not there.
+func packageRoot(real, pkg string) string {
 	const nm = "/node_modules/"
 	i := strings.Index(real, nm)
 	if i < 0 || !strings.HasPrefix(real[i+len(nm):], pkg+"/") {
-		return false
+		return ""
 	}
 	root := real[:i+len(nm)+len(pkg)]
 	if strings.Contains(real[len(root):], nm) {
-		return false
+		return ""
 	}
-	// Opened as a pinned file is (pin): never a FIFO that would block the
-	// agent, never a symlink, a regular file of bounded size.
-	fd, err := syscall.Open(filepath.Join(root, "package.json"), syscall.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK|syscall.O_CLOEXEC, 0)
+	return root
+}
+
+// binsOf is the bins the package.json in root lists, when it names pkg;
+// none when it can't be read. It is opened as a pinned file is
+// (openRegular), and must be of bounded size.
+func binsOf(root, pkg string) []string {
+	f, fi, err := openRegular(filepath.Join(root, "package.json"))
 	if err != nil {
-		return false
+		return nil
 	}
-	f := os.NewFile(uintptr(fd), "package.json")
 	defer f.Close()
-	if fi, err := f.Stat(); err != nil || !fi.Mode().IsRegular() || fi.Size() > maxPackageJSON {
-		return false
+	if fi.Size() > maxPackageJSON {
+		return nil
 	}
 	var pj struct {
 		Name string          `json:"name"`
 		Bin  json.RawMessage `json:"bin"`
 	}
 	if err := json.NewDecoder(io.LimitReader(f, maxPackageJSON)).Decode(&pj); err != nil || pj.Name != pkg {
-		return false
+		return nil
 	}
 	var bins []string
 	var one string
@@ -93,10 +111,5 @@ func IsBinOf(main, pkg string) bool {
 			}
 		}
 	}
-	for _, b := range bins {
-		if p, err := filepath.EvalSymlinks(filepath.Join(root, b)); err == nil && p == real {
-			return true
-		}
-	}
-	return false
+	return bins
 }
