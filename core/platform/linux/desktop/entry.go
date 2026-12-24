@@ -497,7 +497,7 @@ var elfMagic = []byte{0x7f, 'E', 'L', 'F'}
 // /proc/<pid>/exe names that program, never the file. The error is the
 // open's or the read's: then nothing is known about the file.
 func isNative(path string) (bool, error) {
-	f, err := openRegular(path, 0)
+	f, _, err := procfs.OpenRegular(path, 0)
 	if err != nil {
 		return false, err
 	}
@@ -514,9 +514,10 @@ func isNative(path string) (bool, error) {
 
 // readEntryFile reads a desktop file of at most maxEntry bytes; a FIFO, a
 // device or anything but a regular file under a .desktop name is no entry
-// (openRegular).
+// (procfs.OpenRegular: the file is not opened until it is known to be a
+// regular file, and the file opened is the one checked).
 func readEntryFile(path string) ([]byte, bool) {
-	f, err := openRegular(path, maxEntry)
+	f, _, err := procfs.OpenRegular(path, maxEntry)
 	if err != nil {
 		return nil, false
 	}
@@ -526,22 +527,4 @@ func readEntryFile(path string) ([]byte, bool) {
 		return nil, false
 	}
 	return data, true
-}
-
-// errNotRegular: openRegular's path names something other than a regular
-// file, or one larger than it was asked to open.
-var errNotRegular = errors.New("not a regular file of the allowed size")
-
-// openRegular opens the regular file at path (through links) for reading
-// (procfs.OpenRegular: the file is not opened until it is known to be a
-// regular file, and the file opened is the one checked), or returns the
-// error: the open's (fs.ErrPermission for a file the agent may not read),
-// or errNotRegular when path names anything else or, with maxSize > 0, a
-// larger file.
-func openRegular(path string, maxSize int64) (*os.File, error) {
-	f, _, err := procfs.OpenRegular(path, maxSize)
-	if errors.Is(err, procfs.ErrNotRegular) {
-		return nil, errNotRegular
-	}
-	return f, err
 }
