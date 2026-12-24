@@ -1,0 +1,60 @@
+import SwiftUI
+
+/// The scaffold of the SSH keys, Secrets and Kubernetes tabs: every item
+/// on the left under a heading, with the actions that are about the list
+/// and why it could not be read; the selected item's page on the right,
+/// framed so it reads as that item's page, or empty() when none is
+/// selected. A tab supplies only its rows, buttons and page.
+struct ListDetailTab<Item: Identifiable, Row: View, Actions: View, Detail: View, Empty: View>: View where Item.ID == String {
+    let heading: String
+    let items: [Item]
+    @Binding var selection: String?
+    let error: String?
+    /// The page's title ("Key: github").
+    let title: (Item) -> String
+    @ViewBuilder let row: (Item) -> Row
+    @ViewBuilder let actions: () -> Actions
+    @ViewBuilder let detail: (Item) -> Detail
+    @ViewBuilder let empty: () -> Empty
+
+    var body: some View {
+        HSplitView {
+            VStack(alignment: .leading, spacing: 8) {
+                plain(heading).font(.headline)
+                List(selection: $selection) {
+                    ForEach(items) { item in
+                        VStack(alignment: .leading) { row(item) }
+                            .tag(item.id)
+                    }
+                }
+                actions()
+                if let e = error { plain(e).font(.caption).foregroundStyle(.red) }
+            }
+            .padding(.trailing, 8)
+            // The list stays narrow; the page takes the rest.
+            .frame(minWidth: 180, idealWidth: 220, maxWidth: 280)
+            VStack(alignment: .leading, spacing: 8) {
+                if let item = items.first(where: { $0.id == selection }) {
+                    GroupBox {
+                        detail(item)
+                            .padding(6)
+                            .frame(maxWidth: .infinity, alignment: .topLeading)
+                    } label: {
+                        plain(title(item)).font(.headline)
+                    }
+                } else {
+                    empty()
+                }
+                Spacer()
+            }
+            .padding(.leading)
+            .frame(minWidth: 480, maxWidth: .infinity, alignment: .topLeading)
+        }
+    }
+}
+
+/// Whether an optional is set, for an alert's isPresented: dismissing the
+/// alert clears it.
+func isSet<T>(_ value: Binding<T?>) -> Binding<Bool> {
+    Binding(get: { value.wrappedValue != nil }, set: { if !$0 { value.wrappedValue = nil } })
+}

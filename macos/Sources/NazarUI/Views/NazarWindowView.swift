@@ -197,55 +197,29 @@ struct KeysTab: View {
     @State private var confirmDelete: SSHKey?
 
     var body: some View {
-        HSplitView {
-            // Left: every key, and the actions that are about the list.
-            VStack(alignment: .leading, spacing: 8) {
-                Text("List of SSH keys").font(.headline)
-                List(selection: $selection) {
-                    ForEach(model.keys) { k in
-                        VStack(alignment: .leading) {
-                            plain(k.name).bold()
-                            let state = Presentation.keyState(k)
-                            if !state.isEmpty { plain(state).font(.caption) }
-                            let badge = Presentation.keyBadge(k)
-                            if !badge.isEmpty { plain(badge).font(.caption).foregroundStyle(.secondary) }
-                            let lock = Presentation.lockBadge(k)
-                            if !lock.isEmpty { plain(lock).font(.caption).foregroundStyle(.secondary) }
-                        }
-                        .tag(k.name)
-                    }
-                }
-                HStack {
-                    Button("New key…") { creating = true }
-                    Button("Refresh") { Task { await model.refresh() } }
-                }
-                if let e = model.error { plain(e).font(.caption).foregroundStyle(.red) }
+        ListDetailTab(heading: "List of SSH keys", items: model.keys, selection: $selection, error: model.error,
+                      title: { "Key: " + $0.name }) { k in
+            plain(k.name).bold()
+            let state = Presentation.keyState(k)
+            if !state.isEmpty { plain(state).font(.caption) }
+            let badge = Presentation.keyBadge(k)
+            if !badge.isEmpty { plain(badge).font(.caption).foregroundStyle(.secondary) }
+            let lock = Presentation.lockBadge(k)
+            if !lock.isEmpty { plain(lock).font(.caption).foregroundStyle(.secondary) }
+        } actions: {
+            HStack {
+                Button("New key…") { creating = true }
+                Button("Refresh") { Task { await model.refresh() } }
             }
-            .padding(.trailing, 8)
-            // The key list stays narrow; the details take the rest.
-            .frame(minWidth: 180, idealWidth: 220, maxWidth: 280)
-            // Right: the selected key, framed so it reads as that key's page.
-            VStack(alignment: .leading, spacing: 8) {
-                if let k = model.keys.first(where: { $0.name == selection }) {
-                    GroupBox {
-                        KeyDetail(key: k, model: model, editing: $editing, confirmDelete: $confirmDelete)
-                            .padding(6)
-                            .frame(maxWidth: .infinity, alignment: .topLeading)
-                    } label: {
-                        plain("Key: " + k.name).font(.headline)
-                    }
-                } else {
-                    Text("Select a key on the left").foregroundStyle(.secondary)
-                }
-                Spacer()
-            }
-            .padding(.leading)
-            .frame(minWidth: 480, maxWidth: .infinity, alignment: .topLeading)
+        } detail: { k in
+            KeyDetail(key: k, model: model, editing: $editing, confirmDelete: $confirmDelete)
+        } empty: {
+            Text("Select a key on the left").foregroundStyle(.secondary)
         }
         .task { await model.refresh() }
         .sheet(isPresented: $creating) { NewKeySheet(model: model) }
         .sheet(item: $editing) { e in RuleSheet(edit: e, namedApps: namedApps) }
-        .alert("Delete this key?", isPresented: Binding(get: { confirmDelete != nil }, set: { if !$0 { confirmDelete = nil } })) {
+        .alert("Delete this key?", isPresented: isSet($confirmDelete)) {
             Button("Delete", role: .destructive) {
                 if let k = confirmDelete { Task { await model.delete(k) } }
             }

@@ -22,53 +22,28 @@ struct SecretsTab: View {
     }
 
     var body: some View {
-        HSplitView {
-            // Left: every secret, and the actions that are about the list.
-            VStack(alignment: .leading, spacing: 8) {
-                Text("Secrets").font(.headline)
-                List(selection: $selection) {
-                    ForEach(model.secrets) { s in
-                        VStack(alignment: .leading) {
-                            plain(s.name).bold()
-                            let state = Presentation.secretState(s)
-                            if !state.isEmpty { plain(state).font(.caption) }
-                            let lock = Presentation.lockBadge(s)
-                            if !lock.isEmpty { plain(lock).font(.caption).foregroundStyle(.secondary) }
-                        }
-                        .tag(s.name)
-                    }
-                }
-                HStack {
-                    Button("Add secret…") { adding = true }.disabled(changes.busy)
-                    Button("Refresh") { Task { await model.refresh() } }
-                }
-                if let e = model.error { plain(e).font(.caption).foregroundStyle(.red) }
+        ListDetailTab(heading: "Secrets", items: model.secrets, selection: $selection, error: model.error,
+                      title: { "Secret: " + $0.name }) { s in
+            plain(s.name).bold()
+            let state = Presentation.secretState(s)
+            if !state.isEmpty { plain(state).font(.caption) }
+            let lock = Presentation.lockBadge(s)
+            if !lock.isEmpty { plain(lock).font(.caption).foregroundStyle(.secondary) }
+        } actions: {
+            HStack {
+                Button("Add secret…") { adding = true }.disabled(changes.busy)
+                Button("Refresh") { Task { await model.refresh() } }
             }
-            .padding(.trailing, 8)
-            .frame(minWidth: 180, idealWidth: 220, maxWidth: 280)
-            // Right: the selected secret's page.
-            VStack(alignment: .leading, spacing: 8) {
-                if let s = model.secrets.first(where: { $0.name == selection }) {
-                    GroupBox {
-                        SecretDetail(secret: s, model: model, editing: $editing, confirmDelete: $confirmDelete)
-                            .padding(6)
-                            .frame(maxWidth: .infinity, alignment: .topLeading)
-                    } label: {
-                        plain("Secret: " + s.name).font(.headline)
-                    }
-                } else {
-                    Text("Select a secret on the left").foregroundStyle(.secondary)
-                }
-                Spacer()
-            }
-            .padding(.leading)
-            .frame(minWidth: 480, maxWidth: .infinity, alignment: .topLeading)
+        } detail: { s in
+            SecretDetail(secret: s, model: model, editing: $editing, confirmDelete: $confirmDelete)
+        } empty: {
+            Text("Select a secret on the left").foregroundStyle(.secondary)
         }
         .task { await model.refresh() }
         .task(id: selection) { if let n = selection { await model.loadActivity(n) } }
         .sheet(isPresented: $adding) { AddSecretSheet(model: model) { added($0) } }
         .sheet(item: $editing) { e in RuleSheet(edit: e, namedApps: namedApps) }
-        .alert("Delete this secret?", isPresented: Binding(get: { confirmDelete != nil }, set: { if !$0 { confirmDelete = nil } })) {
+        .alert("Delete this secret?", isPresented: isSet($confirmDelete)) {
             Button("Delete", role: .destructive) {
                 if let s = confirmDelete { Task { await model.delete(s) } }
             }

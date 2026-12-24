@@ -21,49 +21,27 @@ struct K8sTab: View {
     }
 
     var body: some View {
-        HSplitView {
-            // Left: every context, and the actions that are about the list.
-            VStack(alignment: .leading, spacing: 8) {
-                Text("Contexts").font(.headline)
-                List(selection: $selection) {
-                    ForEach(model.contexts) { c in
-                        VStack(alignment: .leading) {
-                            plain(c.name).bold()
-                            let state = Presentation.k8sState(c)
-                            if !state.isEmpty { plain(state).font(.caption) }
-                        }
-                        .tag(c.name)
-                    }
-                }
-                Button("Refresh") { Task { await model.refresh() } }
-                if let e = model.error { plain(e).font(.caption).foregroundStyle(.red) }
+        ListDetailTab(heading: "Contexts", items: model.contexts, selection: $selection, error: model.error,
+                      title: { "Context: " + $0.name }) { c in
+            plain(c.name).bold()
+            let state = Presentation.k8sState(c)
+            if !state.isEmpty { plain(state).font(.caption) }
+        } actions: {
+            Button("Refresh") { Task { await model.refresh() } }
+        } detail: { c in
+            K8sDetail(context: c, model: model, editing: $editing, confirmForget: $confirmForget)
+        } empty: {
+            // No context at all: how to make one.
+            if model.contexts.isEmpty && model.error == nil {
+                K8sSetupSteps()
+            } else {
+                Text("Select a context on the left").foregroundStyle(.secondary)
             }
-            .padding(.trailing, 8)
-            .frame(minWidth: 180, idealWidth: 220, maxWidth: 280)
-            // Right: the selected context's page, or how to make one.
-            VStack(alignment: .leading, spacing: 8) {
-                if let c = model.contexts.first(where: { $0.name == selection }) {
-                    GroupBox {
-                        K8sDetail(context: c, model: model, editing: $editing, confirmForget: $confirmForget)
-                            .padding(6)
-                            .frame(maxWidth: .infinity, alignment: .topLeading)
-                    } label: {
-                        plain("Context: " + c.name).font(.headline)
-                    }
-                } else if model.contexts.isEmpty && model.error == nil {
-                    K8sSetupSteps()
-                } else {
-                    Text("Select a context on the left").foregroundStyle(.secondary)
-                }
-                Spacer()
-            }
-            .padding(.leading)
-            .frame(minWidth: 480, maxWidth: .infinity, alignment: .topLeading)
         }
         .task { await model.refresh() }
         .task(id: selection) { if let n = selection { await model.loadActivity(n) } }
         .sheet(item: $editing) { e in RuleSheet(edit: e, namedApps: namedApps) }
-        .alert("Forget this context?", isPresented: Binding(get: { confirmForget != nil }, set: { if !$0 { confirmForget = nil } })) {
+        .alert("Forget this context?", isPresented: isSet($confirmForget)) {
             Button("Forget", role: .destructive) {
                 if let c = confirmForget { Task { await model.forget(c) } }
             }
