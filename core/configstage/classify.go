@@ -76,6 +76,16 @@ func compare(d *Diff, target, noun string, inOld, inNew bool, os, ns []slot) {
 	d.Loosening = append(d.Loosening, loosenings(target, os, ns)...)
 }
 
+// compareEntry is compare for entry e, by its slots in each config. It
+// returns e's target, whether each config has the entry, and its new slots.
+func compareEntry(d *Diff, old, nw *config.Config, e config.Entry, noun string) (target string, inOld, inNew bool, ns []slot) {
+	target = e.Target()
+	inOld, inNew = old.EntryPolicy(e).Configured, nw.EntryPolicy(e).Configured
+	ns = entrySlots(nw, e)
+	compare(d, target, noun, inOld, inNew, entrySlots(old, e), ns)
+	return target, inOld, inNew, ns
+}
+
 // unconfigured is the pseudo-key standing for keys with no config entry.
 const unconfigured = "(keys without an entry)"
 
@@ -312,26 +322,14 @@ func expireLE(n, o time.Duration) bool {
 // not be checked, never as safe.
 func Classify(old, nw *config.Config) Diff {
 	var d Diff
-	for _, key := range append(union(old.KeyNames(), nw.KeyNames()), unconfigured) {
-		target := config.KeyEntry(key).Target()
-		var os, ns []slot
-		inOld, inNew := true, true
-		if key == unconfigured {
-			os = []slot{{pol: old.Defaults.Fallback, label: "defaults.fallback"}}
-			ns = []slot{{pol: nw.Defaults.Fallback, label: "defaults.fallback"}}
-		} else {
-			_, inOld = old.SSHAgent.Keys[key]
-			_, inNew = nw.SSHAgent.Keys[key]
-			os, ns = entrySlots(old, config.KeyEntry(key)), entrySlots(nw, config.KeyEntry(key))
-		}
-		compare(&d, target, "key", inOld, inNew, os, ns)
+	for _, key := range union(old.KeyNames(), nw.KeyNames()) {
+		compareEntry(&d, old, nw, config.KeyEntry(key), "key")
 	}
+	compare(&d, config.KeyEntry(unconfigured).Target(), "key", true, true,
+		[]slot{{pol: old.Defaults.Fallback, label: "defaults.fallback"}},
+		[]slot{{pol: nw.Defaults.Fallback, label: "defaults.fallback"}})
 	for _, name := range union(old.SecretNames(), nw.SecretNames()) {
-		target := config.SecretEntry(name).Target()
-		_, inOld := old.Secrets[name]
-		_, inNew := nw.Secrets[name]
-		os, ns := entrySlots(old, config.SecretEntry(name)), entrySlots(nw, config.SecretEntry(name))
-		compare(&d, target, "secret", inOld, inNew, os, ns)
+		target, inOld, inNew, ns := compareEntry(&d, old, nw, config.SecretEntry(name), "secret")
 		deliveries(&d, target, old.Deliver(name), nw.Deliver(name), inOld && inNew, delivers(ns))
 		helpers(&d, target, gitHelper(old, name), gitHelper(nw, name), inOld && inNew, delivers(ns))
 		envAllows(&d, target, envAllow(old, name), envAllow(nw, name))
