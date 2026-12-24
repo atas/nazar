@@ -1,0 +1,18 @@
+# nazar's session helper. It runs as you, in your desktop session, and shows
+# the agent's dialogs and notifications. It holds no key and no secret.
+# No Condition on the agent's socket: the socket is gone while the agent
+# restarts, and a unit whose condition fails is not started again. The
+# helper itself ends at once for a user nazar is not set up for, and waits
+# for the socket otherwise.
+[Unit]
+Description=nazar session helper (dialogs and notifications in your session)
+PartOf=graphical-session.target
+After=graphical-session.target
+
+[Service]
+ExecStart=/usr/lib/nazar/nazar-agent session
+Restart=on-failure
+RestartSec=2
+
+[Install]
+WantedBy=graphical-session.target

@@ -165,7 +165,6 @@ func newEnv(t *testing.T) conformance.Env {
 	fakenotify.Serve(t, connect(t, address))
 
 	p, err := linux.New(linux.Options{
-		Home:    t.TempDir(),
 		TPM:     tr,
 		Vault:   v,
 		Polkit:  system,

@@ -95,6 +95,16 @@ func (a *app) credentialClient() (*control.Client, error) {
 			return &control.Client{Socket: s, Verifier: control.SameUserVerifier{}}, nil
 		}
 	}
+	if a.linux {
+		// The agent's socket is found by this process's uid, and the
+		// record that says whom to trust is root's: neither $HOME nor
+		// any other variable chooses them.
+		v := a.verifier
+		if v == nil {
+			v = a.agentVerifier()
+		}
+		return &control.Client{Socket: a.system().ControlSocket(), Verifier: v}, nil
+	}
 	// accountHome is the user database's home (getpwuid), never $HOME.
 	home := ""
 	if a.accountHome != nil {
@@ -106,7 +116,7 @@ func (a *app) credentialClient() (*control.Client, error) {
 	home = filepath.Clean(home)
 	v := a.verifier
 	if v == nil {
-		v = a.agentVerifier(home)
+		v = a.agentVerifier()
 	}
 	return &control.Client{Socket: layout.ControlSocket(home), Verifier: v}, nil
 }

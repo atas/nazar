@@ -145,8 +145,11 @@ func fileSum(t *testing.T, path string) []byte {
 func newIndex(t *testing.T, p *procfs.Procs, dirs ...string) (*Index, *time.Time) {
 	t.Helper()
 	now := time.Now()
-	x := NewIndex(dirs, p)
+	x := NewIndex(dirs, p, os.Geteuid())
 	x.now = func() time.Time { return now }
+	// The test's folders are the test user's, under the temporary folder,
+	// which is not: the owner check holds them to this user, up to there.
+	x.owner, x.top = os.Geteuid(), mustReal(t, os.TempDir())
 	return x, &now
 }
 
@@ -169,11 +172,49 @@ func TestPinTeam(t *testing.T) {
 	}
 }
 
+// Only the system's folders: nothing under a home (design 15.3).
 func TestDefaultDataDirs(t *testing.T) {
-	got := DefaultDataDirs("/home/me")
-	want := []string{"/home/me/.local/share", "/usr/local/share", "/usr/share"}
+	got := DefaultDataDirs()
+	want := []string{"/usr/local/share", "/usr/share"}
 	if strings.Join(got, ",") != strings.Join(want, ",") {
 		t.Errorf("DefaultDataDirs = %q, want %q", got, want)
+	}
+}
+
+// An entry in the user's own data dir is no app under the default dirs:
+// a program running as the user can't give itself an id. With that folder
+// named explicitly the same entry is an app, so the folder is the only
+// reason.
+func TestUserEntryIsNoAppByDefault(t *testing.T) {
+	p := procfs.New()
+	home := t.TempDir()
+	user := filepath.Join(home, ".local", "share")
+	app := copySleep(t, home, "mine")
+	writeEntry(t, user, testID, entryFor(app))
+	// A Flatpak the user installed exports under the home too.
+	writeEntry(t, filepath.Join(user, "flatpak", "exports", "share"), "org.x.Flat", entryFor("flatpak run org.x.Flat"))
+	running := startRunning(t, app, app, "600")
+	chain := []platform.ProcessInfo{infoOf(t, p, running.Process.Pid)}
+
+	x, _ := newIndex(t, p, DefaultDataDirs()...)
+	if got, ok := x.AppFor(chain); ok {
+		t.Errorf("AppFor under the default dirs = %+v; a user's entry is no app", got)
+	}
+	if b, err := x.InstalledApp(testID); !errors.Is(err, platform.ErrNotFound) || !zeroBundle(b) {
+		t.Errorf("InstalledApp under the default dirs = %+v, %v; want ErrNotFound", b, err)
+	}
+	if apps := x.Apps(); slices.ContainsFunc(apps, func(a platform.AppInfo) bool { return a.BundleID == testID }) {
+		t.Errorf("Apps() under the default dirs lists the user's entry: %+v", apps)
+	}
+	for _, dir := range append(slices.Clone(x.dirs), x.exports...) {
+		if strings.HasPrefix(dir, home) || strings.Contains(dir, "/home/") || strings.Contains(dir, ".local") {
+			t.Errorf("the default index reads %s", dir)
+		}
+	}
+
+	withUser, _ := newIndex(t, p, append([]string{user}, DefaultDataDirs()...)...)
+	if got, ok := withUser.AppFor(chain); !ok || got.BundleID != testID {
+		t.Errorf("AppFor with the user's dir named = %+v, %v; want %s", got, ok, testID)
 	}
 }
 
@@ -776,20 +817,24 @@ func TestAppsOnlyThisUser(t *testing.T) {
 
 // TestFixedTables pins the real tables NewIndex uses.
 func TestFixedTables(t *testing.T) {
-	x := NewIndex(nil, procfs.New())
+	x := NewIndex(nil, procfs.New(), os.Geteuid()+7)
 	if want := map[string]string{"org.gnome.Terminal": "/usr/libexec/gnome-terminal-server"}; !maps.Equal(x.serverExes, want) {
 		t.Errorf("serverExes = %v, want %v", x.serverExes, want)
 	}
 	if want := []string{"/usr/local/bin", "/usr/bin", "/bin", "/usr/local/sbin", "/usr/sbin", "/snap/bin"}; !slices.Equal(x.bins, want) {
 		t.Errorf("binDirs = %v, want %v", x.bins, want)
 	}
-	if x.uid != os.Geteuid() {
-		t.Errorf("uid = %d, want %d", x.uid, os.Geteuid())
+	if x.uid != os.Geteuid()+7 {
+		t.Errorf("uid = %d, want the one NewIndex was given, %d", x.uid, os.Geteuid()+7)
+	}
+	// Entries are held to root, all the way up.
+	if x.owner != 0 || x.top != "" {
+		t.Errorf("owner, top = %d, %q; want root and every folder above", x.owner, x.top)
 	}
 	// The Flatpak and Snap export folders: each data dir's Flatpak
 	// installation, the system's, and snapd's.
-	x = NewIndex(DefaultDataDirs("/home/me"), procfs.New())
-	want := []string{"/home/me/.local/share/flatpak/exports/share", "/usr/local/share/flatpak/exports/share",
+	x = NewIndex(DefaultDataDirs(), procfs.New(), os.Geteuid())
+	want := []string{"/usr/local/share/flatpak/exports/share",
 		"/usr/share/flatpak/exports/share", "/var/lib/flatpak/exports/share", "/var/lib/snapd/desktop"}
 	if !slices.Equal(x.exports, want) {
 		t.Errorf("exports = %v, want %v", x.exports, want)
@@ -1827,5 +1872,136 @@ func TestParseEntry(t *testing.T) {
 	e, ok = parseEntry([]byte("[Desktop Entry]\nType=Application\nName=A\nExec=/a\n[Desktop Action b]\nName=B\nExec=/b\n"))
 	if !ok || e.Name != "A" || e.Exec != "/a" {
 		t.Errorf("parseEntry(with action) = %+v, %v", e, ok)
+	}
+}
+
+// TestEntryOthersCanWriteIsNoApp: a desktop file counts only while its
+// owner alone can write it and every folder above it. One that a group or
+// anyone can write, one under such a folder (a /usr/local a person owns or
+// Debian's staff group writes), one that is another user's and one reached
+// through a link in such a folder is no app, hides no entry of a later
+// folder, and InstalledApp says why. Putting the mode back makes it the
+// app again.
+func TestEntryOthersCanWriteIsNoApp(t *testing.T) {
+	p := procfs.New()
+	local, system, store := t.TempDir(), t.TempDir(), t.TempDir()
+	// A data dir two folders down, as /usr/local/share is.
+	localShare := filepath.Join(local, "share")
+	localApp := copySleep(t, local, "localapp")
+	systemApp := copySleep(t, system, "systemapp")
+	writeEntry(t, localShare, testID, entryFor(localApp))
+	writeEntry(t, localShare, "dev.nazar.OnlyLocal", entryFor(copySleep(t, local, "onlylocal")))
+	writeEntry(t, system, testID, entryFor(systemApp))
+	file := filepath.Join(localShare, "applications", testID+".desktop")
+	for _, path := range []string{local, system, store} {
+		if err := os.Chmod(path, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	x, now := newIndex(t, p, localShare, system)
+	running := startRunning(t, localApp, localApp, "600")
+	info := infoOf(t, p, running.Process.Pid)
+
+	trusted := func(when string) {
+		t.Helper()
+		*now = now.Add(rescanEvery)
+		if b, err := x.InstalledApp(testID); err != nil || b.Path != localApp {
+			t.Fatalf("%s: InstalledApp = %+v, %v; want %s", when, b, err, localApp)
+		}
+		if got, ok := x.AppFor([]platform.ProcessInfo{info}); !ok || got.BundleID != testID {
+			t.Fatalf("%s: AppFor = %+v, %v; want %s", when, got, ok, testID)
+		}
+		if _, err := x.InstalledApp("dev.nazar.OnlyLocal"); err != nil {
+			t.Fatalf("%s: InstalledApp(OnlyLocal) = %v", when, err)
+		}
+	}
+	// untrusted: the first folder's entry for testID does not count, so
+	// the id is the second folder's and a process of the first's program
+	// is no app. onlyLocal says whether OnlyLocal, in the same folder, is
+	// still an app.
+	untrusted := func(when string, onlyLocal bool) {
+		t.Helper()
+		*now = now.Add(rescanEvery)
+		if b, err := x.InstalledApp(testID); err != nil || b.Path != systemApp {
+			t.Errorf("%s: InstalledApp = %+v, %v; want the next folder's %s", when, b, err, systemApp)
+		}
+		if got, ok := x.AppFor([]platform.ProcessInfo{info}); ok {
+			t.Errorf("%s: AppFor = %+v, want no app for a program only that entry names", when, got)
+		}
+		_, err := x.InstalledApp("dev.nazar.OnlyLocal")
+		if onlyLocal {
+			if err != nil {
+				t.Errorf("%s: InstalledApp(OnlyLocal) = %v, want it still an app", when, err)
+			}
+			return
+		}
+		var nf *platform.NotFoundError
+		if !errors.As(err, &nf) || !strings.Contains(nf.Reason, "not root's alone to write") {
+			t.Errorf("%s: InstalledApp(OnlyLocal) = %v, want the reason", when, err)
+		}
+	}
+	chmod := func(path string, mode os.FileMode) {
+		t.Helper()
+		if err := os.Chmod(path, mode); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	trusted("as written")
+	for _, c := range []struct {
+		what string
+		path string
+		mode os.FileMode
+		back os.FileMode
+		only bool
+	}{
+		{"file writable by group", file, 0o664, 0o644, true},
+		{"file writable by anyone", file, 0o646, 0o644, true},
+		{"applications folder writable by group", filepath.Dir(file), 0o775, 0o755, false},
+		{"data dir writable by anyone", localShare, 0o757, 0o755, false},
+		{"folder above the data dir writable by group", local, 0o775, 0o755, false},
+		{"folder above the data dir sticky and writable by anyone", local, 0o777 | os.ModeSticky, 0o755, false},
+	} {
+		chmod(c.path, c.mode)
+		untrusted(c.what, c.only)
+		chmod(c.path, c.back)
+		trusted("after " + c.what)
+	}
+
+	// Another user's: the same files held to a uid that owns none of them.
+	other, _ := newIndex(t, p, localShare, system)
+	other.owner++
+	if b, err := other.InstalledApp(testID); !errors.Is(err, platform.ErrNotFound) {
+		t.Errorf("InstalledApp with every entry another user's = %+v, %v; want not found", b, err)
+	}
+	if got, ok := other.AppFor([]platform.ProcessInfo{info}); ok {
+		t.Errorf("AppFor with every entry another user's = %+v, want no app", got)
+	}
+
+	// A link in a folder others can write, to a folder that is in order:
+	// whoever can write there chose where the link leads.
+	if err := os.Rename(filepath.Join(localShare, "applications"), filepath.Join(store, "applications")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(store, "applications"), filepath.Join(localShare, "applications")); err != nil {
+		t.Fatal(err)
+	}
+	trusted("through a link")
+	chmod(localShare, 0o775)
+	untrusted("link in a folder writable by group", false)
+	chmod(localShare, 0o755)
+	trusted("after the link's folder")
+	// And a link, in a folder that is in order, to one that is not.
+	chmod(store, 0o775)
+	untrusted("link to a folder under one writable by group", false)
+	chmod(store, 0o755)
+	trusted("after the link's target")
+
+	// AnyOwner reads them all the same (tests and the nazartest build).
+	chmod(file, 0o666)
+	any, _ := newIndex(t, p, localShare, system)
+	any.AnyOwner()
+	if b, err := any.InstalledApp(testID); err != nil || b.Path != localApp {
+		t.Errorf("AnyOwner: InstalledApp = %+v, %v; want %s", b, err, localApp)
 	}
 }

@@ -100,7 +100,10 @@ if grep -qxF -- "$cmd1" <<<"$out"; then pass "prints the install --system line";
 if grep -qxF -- "$cmd2" <<<"$out"; then pass "prints the nazar install line"; else bad "prints the nazar install line: $out"; fi
 same "the system line comes first" "$cmd1
 $cmd2" "$(grep -E '^  (sudo|nazar) ' <<<"$out")"
-if grep -qF 'log out and back in' <<<"$out"; then pass "says to log out and back in"; else bad "says to log out and back in: $out"; fi
+# The agent runs as its own system user (design 15): the sudo line is also the upgrade, nobody
+# joins a group, so nobody has to log out.
+if grep -qF 'again after every upgrade' <<<"$out"; then pass "says the sudo line is run again after every upgrade"; else bad "says the sudo line is run again after every upgrade: $out"; fi
+if grep -qF 'log out' <<<"$out"; then bad "still says to log out: $out"; else pass "does not say to log out"; fi
 # The sudo line runs a user-owned file as root (THREAT-MODEL 7.2): the user is told to check it
 # against SHA256SUMS before following that line from anywhere but this install.
 if grep -qF 'check the file against SHA256SUMS first' <<<"$out"; then pass "says to check the file before a later sudo line"; else bad "says to check the file before a later sudo line: $out"; fi
@@ -114,6 +117,27 @@ go_inst "$V"
 same "installs again: exit 0" 0 "$rc"
 check "installing again replaces the folder" test ! -e "$dest/stale"
 same "nazar still runs" "nazar $V (Linux preview)" "$(HOME="$H" "$H/.local/bin/nazar" version)"
+
+# An upgrade is the sudo line alone. ~/.nazar/run is the link `nazar install`
+# made, so nazar is set up for this user already: the `nazar install` line is
+# not printed again. The link is never followed or changed.
+new_home
+mkdir "$H/.nazar"
+ln -s /run/nazar/nobody "$H/.nazar/run"
+go_inst "$V"
+same "an upgrade: exit 0" 0 "$rc"
+same "an upgrade prints the sudo line alone" "$cmd1" "$(grep -E '^  (sudo|nazar) ' <<<"$out")"
+if grep -qF 'finish the upgrade' <<<"$out"; then pass "an upgrade says so"; else bad "an upgrade says so: $out"; fi
+if grep -qF 'check the file against SHA256SUMS first' <<<"$out"; then pass "an upgrade says to check the file before a later sudo line"; else bad "an upgrade says to check the file before a later sudo line: $out"; fi
+if grep -qF 'log out' <<<"$out"; then bad "an upgrade says to log out: $out"; else pass "an upgrade does not say to log out"; fi
+same "an upgrade leaves ~/.nazar as it was" "run -> /run/nazar/nobody" "$(cd "$H/.nazar" && for f in * .[!.]*; do [ -L "$f" ] && echo "$f -> $(readlink "$f")"; done)"
+# An older install's ~/.nazar, a real run folder, is no upgrade of this kind:
+# both lines are printed, as for a first install.
+new_home
+mkdir -p "$H/.nazar/run"
+go_inst "$V"
+same "over an old ~/.nazar both lines are printed" "$cmd1
+$cmd2" "$(grep -E '^  (sudo|nazar) ' <<<"$out")"
 
 # The latest release, with no version named.
 new_home

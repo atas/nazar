@@ -22,7 +22,6 @@ import (
 	"github.com/atas/nazar/core/audit"
 	"github.com/atas/nazar/core/config"
 	"github.com/atas/nazar/core/control"
-	"github.com/atas/nazar/core/layout"
 )
 
 // logPredicate is fixed: user filters are applied by nazar after parsing,
@@ -186,9 +185,9 @@ func (a *app) log(args []string) int {
 		ctx, stop := commandContext(*follow)
 		defer stop()
 		if *follow {
-			err = a.followAuditFile(ctx, layout.AuditLog(a.home()), entry)
+			err = a.followAuditFile(ctx, a.system().AuditLog(), entry)
 		} else {
-			err = a.readAuditLog(layout.AuditLog(a.home()), time.Now().Add(-d), entry)
+			err = a.readAuditLog(a.system().AuditLog(), time.Now().Add(-d), entry)
 		}
 		if err != nil {
 			return a.fail(control.NewProblem(control.CodeError, "reading the audit log: %v", err))

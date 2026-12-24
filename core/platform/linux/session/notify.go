@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"sync"
 
 	"github.com/godbus/dbus/v5"
 
@@ -66,60 +67,95 @@ func render(w platform.Warning) warning {
 	return warning{id: w.ID, summary: summary, body: strings.Join(lines, "\n")}
 }
 
+// Notifier shows warnings as desktop notifications on one connection to
+// the notification server (the session bus). It needs no logind, so the
+// session helper, which runs as the user, uses it on its own; a Session
+// has one for its ShowWarning. Every method may be called from any
+// goroutine.
+type Notifier struct {
+	conn *dbus.Conn
+
+	mu sync.Mutex
+	// One goroutine sends the warnings in order.
+	pending   []warning
+	notifying bool
+	closed    bool
+	ids       map[string]uint32 // Warning.ID to the server's notification id
+}
+
+// NewNotifier makes a Notifier on conn, a connection to the bus the
+// notification server is on. nil: every warning is dropped. The connection
+// stays the caller's to close.
+func NewNotifier(conn *dbus.Conn) *Notifier {
+	return &Notifier{conn: conn, ids: map[string]uint32{}}
+}
+
 // ShowWarning shows or updates the block warning as a desktop notification
 // (org.freedesktop.Notifications.Notify). It queues the call to the
-// session's one notifying goroutine and returns at once, whatever the
+// notifier's one sending goroutine and returns at once, whatever the
 // server does; a warning with the same ID replaces the notification the
 // server gave for the last one. A call that fails (no connection, no
 // server, a server that does not answer) is dropped. While the server is
 // slow, a warning still waiting to be sent is replaced by a newer one with
 // the same ID (the user sees the latest count, not every step), and the
 // queue holds at most maxPending warnings: past that the oldest goes.
-func (s *Session) ShowWarning(w platform.Warning) {
-	if s.notify == nil {
+func (n *Notifier) ShowWarning(w platform.Warning) {
+	if n == nil || n.conn == nil {
 		return
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.closed {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	if n.closed {
 		return
 	}
 	r := render(w)
 	queued := false
-	for i := range s.pending {
-		if s.pending[i].id == r.id {
-			s.pending[i] = r
+	for i := range n.pending {
+		if n.pending[i].id == r.id {
+			n.pending[i] = r
 			queued = true
 			break
 		}
 	}
 	if !queued {
-		if len(s.pending) >= maxPending {
-			s.pending = s.pending[1:]
+		if len(n.pending) >= maxPending {
+			n.pending = n.pending[1:]
 		}
-		s.pending = append(s.pending, r)
+		n.pending = append(n.pending, r)
 	}
-	if !s.notifying {
-		s.notifying = true
-		go s.sendWarnings()
+	if !n.notifying {
+		n.notifying = true
+		go n.sendWarnings()
 	}
+}
+
+// Close drops the warnings not yet sent; later ones are dropped too. The
+// connection stays open. Close twice is fine.
+func (n *Notifier) Close() {
+	if n == nil {
+		return
+	}
+	n.mu.Lock()
+	n.closed = true
+	n.pending = nil
+	n.mu.Unlock()
 }
 
 // sendWarnings sends the queued warnings in order until the queue is
 // empty, then exits; the next ShowWarning starts it again.
-func (s *Session) sendWarnings() {
+func (n *Notifier) sendWarnings() {
 	for {
-		s.mu.Lock()
-		if len(s.pending) == 0 || s.closed {
-			s.pending = nil
-			s.notifying = false
-			s.mu.Unlock()
+		n.mu.Lock()
+		if len(n.pending) == 0 || n.closed {
+			n.pending = nil
+			n.notifying = false
+			n.mu.Unlock()
 			return
 		}
-		w := s.pending[0]
-		s.pending = s.pending[1:]
-		replaces := s.ids[w.id]
-		s.mu.Unlock()
+		w := n.pending[0]
+		n.pending = n.pending[1:]
+		replaces := n.ids[w.id]
+		n.mu.Unlock()
 
 		// The body carries text the blocked program chose (its command
 		// line), so a server that reads markup gets it escaped. A server
@@ -128,22 +164,22 @@ func (s *Session) sendWarnings() {
 		// name may change over the agent's life (a notification daemon
 		// restarted or swapped), and the answer is never kept. Unknown (the
 		// server did not say): escape, as the plan's wording has it.
-		if s.bodyMarkup() {
+		if n.bodyMarkup() {
 			w.body = escapeBody.Replace(w.body)
 		}
 
-		id, err := s.sendNotify(w, replaces)
+		id, err := n.sendNotify(w, replaces)
 		if err != nil {
 			continue
 		}
-		s.mu.Lock()
-		if !s.closed {
-			if _, known := s.ids[w.id]; !known && len(s.ids) >= maxIDs {
-				s.ids = map[string]uint32{}
+		n.mu.Lock()
+		if !n.closed {
+			if _, known := n.ids[w.id]; !known && len(n.ids) >= maxIDs {
+				n.ids = map[string]uint32{}
 			}
-			s.ids[w.id] = id
+			n.ids[w.id] = id
 		}
-		s.mu.Unlock()
+		n.mu.Unlock()
 	}
 }
 
@@ -151,26 +187,30 @@ func (s *Session) sendWarnings() {
 // callTimeout) and reports whether it reads markup in the body. A server
 // that does not answer counts as reading markup: the body is then escaped,
 // the safe side.
-func (s *Session) bodyMarkup() bool {
+func (n *Notifier) bodyMarkup() bool {
 	ctx, cancel := context.WithTimeout(context.Background(), callTimeout)
 	defer cancel()
 	var caps []string
-	if err := s.notify.Object(notifyName, notifyPath).CallWithContext(ctx, notifyIface+".GetCapabilities", 0).Store(&caps); err != nil {
+	if err := n.conn.Object(notifyName, notifyPath).CallWithContext(ctx, notifyIface+".GetCapabilities", 0).Store(&caps); err != nil {
 		return true
 	}
 	return slices.Contains(caps, bodyMarkup)
 }
 
 // sendNotify is one Notify call, bounded by callTimeout.
-func (s *Session) sendNotify(w warning, replaces uint32) (uint32, error) {
+func (n *Notifier) sendNotify(w warning, replaces uint32) (uint32, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), callTimeout)
 	defer cancel()
 	hints := map[string]dbus.Variant{"urgency": dbus.MakeVariant(urgencyNormal)}
 	var id uint32
-	err := s.notify.Object(notifyName, notifyPath).CallWithContext(ctx, notifyIface+".Notify", 0,
+	err := n.conn.Object(notifyName, notifyPath).CallWithContext(ctx, notifyIface+".Notify", 0,
 		appName, replaces, appIcon, w.summary, w.body, []string{}, hints, expireDefault).Store(&id)
 	if err != nil {
 		return 0, err
 	}
 	return id, nil
 }
+
+// ShowWarning shows or updates the block warning through the session's
+// Notifier; with no connection to the notification server it is dropped.
+func (s *Session) ShowWarning(w platform.Warning) { s.notifier.ShowWarning(w) }

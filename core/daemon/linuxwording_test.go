@@ -9,6 +9,7 @@ import (
 	"github.com/atas/nazar/core/caller"
 	"github.com/atas/nazar/core/config"
 	"github.com/atas/nazar/core/control"
+	"github.com/atas/nazar/core/layout"
 	"github.com/atas/nazar/core/platform"
 	"github.com/atas/nazar/core/platform/fake"
 )
@@ -246,24 +247,51 @@ func TestLinuxDeletePromptPromisesNothing(t *testing.T) {
 	if got := (&Daemon{traits: platform.MacTraits}).deleted(mac, "key"); got != mac {
 		t.Errorf("macOS: %q", got)
 	}
-	got := (&Daemon{traits: platform.LinuxTraits}).deleted(mac, "key")
-	if strings.Contains(got, "destroyed") || strings.Contains(got, "undone") || !strings.Contains(got, "backup") || !strings.Contains(got, "~/.nazar/vault") {
+	got := (&Daemon{traits: platform.LinuxTraits, vault: fileWords}).deleted(mac, "key")
+	if strings.Contains(got, "destroyed") || strings.Contains(got, "undone") || !strings.Contains(got, "backup") || !strings.Contains(got, "A copy of "+fileWords.dir+" made earlier") {
 		t.Errorf("Linux: %q", got)
+	}
+}
+
+// The vault is the nazar system user's folder under /var/lib/nazar (design
+// 15.2), not ~/.nazar/vault, which the per-user agent had: a message that
+// names an item's file names it there, and a command that removes one is a
+// sudo command, because the person can't enter that folder.
+func TestFileVaultWordsNameTheSystemVault(t *testing.T) {
+	w := vaultWordsOf(platform.LinuxTraits, layout.SystemFor(1000).Vault())
+	const dir = "/var/lib/nazar/1000/vault"
+	if got, want := w.deleteItem("ssh-key/github"), "sudo rm "+dir+"/7373682d6b65792f676974687562.item"; got != want {
+		t.Errorf("deleteItem: %q, want %q", got, want)
+	}
+	for name, got := range map[string]string{
+		"keyRemedy": w.keyRemedy("github"), "secretRemedy": w.secretRemedy("API"), "k8s": w.k8sCARemedy("hydra"), "aws": w.awsCARemedy("dev"),
+		"unreadable": w.unreadableReason("ssh-key/github", "boom"), "cantRecord": w.cantRecord(), "byHand": w.removeItemByHand("ssh-key/a b"),
+	} {
+		if strings.Contains(got, "~/.nazar/vault") || strings.Contains(got, "you own") || strings.Contains(got, "of yours") || !strings.Contains(got, dir) {
+			t.Errorf("%s names the per-user vault, or not %s: %q", name, dir, got)
+		}
+		if strings.Contains(got, "rm "+dir) && !strings.Contains(got, "sudo rm "+dir) {
+			t.Errorf("%s removes a file of the nazar user without sudo: %q", name, got)
+		}
+	}
+	if vaultWordsOf(platform.MacTraits, dir) != keychainWords {
+		t.Error("macOS words take a vault folder")
 	}
 }
 
 // The remedy names the file the vault really uses: hex of the name, or
 // the sha256 of a name too long for a file name (vault.stem).
 func TestItemFileMatchesTheVaultsName(t *testing.T) {
-	if got := itemFile("ab"); got != "~/.nazar/vault/6162.item" {
+	itemFile, dir := fileWords.itemFile, fileWords.dir+"/"
+	if got := itemFile("ab"); got != dir+"6162.item" {
 		t.Errorf("short name: %q", got)
 	}
 	atLimit, over := strings.Repeat("a", 116), strings.Repeat("a", 117)
-	if got := itemFile(atLimit); got != "~/.nazar/vault/"+strings.Repeat("61", 116)+".item" {
+	if got := itemFile(atLimit); got != dir+strings.Repeat("61", 116)+".item" {
 		t.Errorf("116 bytes is still hex: %q", got)
 	}
 	// sha256 of 117 "a"s, in hex.
-	if got := itemFile(over); len(got) != len("~/.nazar/vault/")+64+len(".item") {
+	if got := itemFile(over); len(got) != len(dir)+64+len(".item") {
 		t.Errorf("a long name is filed by its sha256: %q", got)
 	}
 }

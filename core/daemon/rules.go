@@ -411,7 +411,7 @@ func (d *Daemon) configEdit(args map[string]string, peer *caller.Chain, out cont
 		d.logOp("config", audit.Blocked, what+": refused: it loosens access and --allow-loosen-access was not given; nothing was changed", peer)
 		return p
 	}
-	if err := writeFileAtomic(d.o.ConfigPath, newData); err != nil {
+	if err := d.writeConfig(newData); err != nil {
 		return err
 	}
 	res.Changed = true

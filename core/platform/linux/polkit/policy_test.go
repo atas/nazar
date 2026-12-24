@@ -24,9 +24,10 @@ import (
 // one action, ours, whose message is the request's own text and whose
 // three defaults all ask the user to authenticate as themselves. No
 // default is ever `yes`: that would approve without a prompt. The action
-// names its owner, the user, because polkitd takes a message detail only
-// from root or an owner; the packaging file carries a placeholder that
-// `nazar install --system` (and the test image) fill in.
+// names one owner, the nazar system user the agent runs as, because polkitd
+// takes a message detail only from root or an owner. The file goes on the
+// machine as it is. The test image adds its test user for the platform
+// tests, which ask polkit as that user.
 type policyConfig struct {
 	Actions []struct {
 		ID       string `xml:"id,attr"`
@@ -90,35 +91,11 @@ func TestPolicyFile(t *testing.T) {
 	if !ok {
 		t.Fatalf("no %s annotation: polkitd refuses the prompt text from a caller that is not an owner", OwnerAnnotation)
 	}
-	if owner != OwnerPlaceholder {
-		t.Errorf("owner = %q, want the placeholder %q (the installer fills it in)", owner, OwnerPlaceholder)
+	if owner != Owner {
+		t.Errorf("owner = %q, want %q alone: an owner may pass the prompt's text", owner, Owner)
 	}
-	if n := strings.Count(string(data), OwnerPlaceholder); n != 1 {
-		t.Errorf("the placeholder appears %d times, want 1", n)
-	}
-}
-
-// The file with the placeholder filled in, as the installer and the test
-// image (test/linux/run.sh) write it, names the user as the owner.
-func TestPolicyFileWithOwner(t *testing.T) {
-	data, err := os.ReadFile(policyFile(t))
-	if err != nil {
-		t.Fatal(err)
-	}
-	const owner = "unix-user:nazartest"
-	filled := strings.ReplaceAll(string(data), OwnerPlaceholder, owner)
-	var cfg policyConfig
-	if err := xml.Unmarshal([]byte(filled), &cfg); err != nil {
-		t.Fatalf("parse: %v", err)
-	}
-	if len(cfg.Actions) != 1 {
-		t.Fatalf("%d actions, want 1", len(cfg.Actions))
-	}
-	if got, _ := cfg.owner(); got != owner {
-		t.Errorf("owner = %q, want %q", got, owner)
-	}
-	if strings.Contains(filled, OwnerPlaceholder) {
-		t.Error("the placeholder is still there")
+	if n := strings.Count(string(data), "unix-"); n != 1 {
+		t.Errorf("the file names %d identities, want 1", n)
 	}
 }
 
@@ -275,7 +252,7 @@ func TestPromptTextHasNoMarkup(t *testing.T) {
 // Check needs a timeout: nothing else would end a check that polkit never
 // answers.
 func TestNoTimeoutIsAnError(t *testing.T) {
-	auth := New(nil, func() (Subject, error) { t.Fatal("the subject was resolved"); return Subject{}, nil })
+	auth := New(nil, 1000, func() (Subject, error) { t.Fatal("the subject was resolved"); return Subject{}, nil })
 	for _, d := range []time.Duration{0, -time.Second} {
 		if err := auth.Check(platform.Prompt{Title: "t", Timeout: d}); !errors.Is(err, errNoTimeout) {
 			t.Fatalf("Check with Timeout %v = %v, want errNoTimeout", d, err)
@@ -289,7 +266,7 @@ func TestRootIsRefused(t *testing.T) {
 	defer func(f func() (int, int)) { processUIDs = f }(processUIDs)
 	for _, ids := range [][2]int{{0, 0}, {0, 1000}, {1000, 0}} {
 		processUIDs = func() (int, int) { return ids[0], ids[1] }
-		auth := New(nil, func() (Subject, error) { t.Fatal("the subject was resolved"); return Subject{}, nil })
+		auth := New(nil, 1000, func() (Subject, error) { t.Fatal("the subject was resolved"); return Subject{}, nil })
 		if err := auth.Check(platform.Prompt{Title: "t", Timeout: time.Minute}); !errors.Is(err, errRoot) {
 			t.Fatalf("Check with uid %d, euid %d = %v, want errRoot", ids[0], ids[1], err)
 		}
@@ -310,7 +287,7 @@ func TestForeignSubjectIsRefused(t *testing.T) {
 		"odd session":  {Kind: "unix-session", Details: map[string]dbus.Variant{"session-id": dbus.MakeVariant(uint32(2))}},
 		"other kind":   {Kind: "system-bus-name", Details: map[string]dbus.Variant{"name": dbus.MakeVariant(":1.1")}},
 	} {
-		auth := New(nil, func() (Subject, error) { return s, nil })
+		auth := New(nil, 1000, func() (Subject, error) { return s, nil })
 		err := auth.Check(platform.Prompt{Title: "t", Timeout: time.Minute})
 		if err == nil || errors.Is(err, platform.ErrDenied) {
 			t.Errorf("%s: Check = %v, want an error other than ErrDenied", name, err)
@@ -318,4 +295,30 @@ func TestForeignSubjectIsRefused(t *testing.T) {
 			t.Errorf("%s: Check = %v, want a subject error", name, err)
 		}
 	}
+}
+
+// The subject must belong to the user the Authority was made for, not to
+// the user the agent runs as. An agent that runs as a system user (uid 990
+// here) and serves uid 1000 is refused a subject of its own uid and of any
+// third user, before polkit is asked: the Authority has no connection, so
+// a D-Bus call would panic.
+func TestSubjectMustBeTheServedUsers(t *testing.T) {
+	defer func(f func() (int, int)) { processUIDs = f }(processUIDs)
+	processUIDs = func() (int, int) { return 990, 990 }
+	for name, uid := range map[string]int{"the agent's own": 990, "a third user's": 1001, "root's": 0} {
+		auth := New(nil, 1000, func() (Subject, error) { return ProcessSubject(1, 0, uid), nil })
+		err := auth.Check(platform.Prompt{Title: "t", Timeout: time.Minute})
+		if err == nil || errors.Is(err, platform.ErrDenied) || !strings.HasPrefix(err.Error(), "polkit: subject: ") {
+			t.Errorf("%s: Check = %v, want a subject error", name, err)
+		}
+	}
+	// The served user's subject is the one that gets past the check: it is
+	// the D-Bus call, on no connection, that then panics.
+	auth := New(nil, 1000, func() (Subject, error) { return ProcessSubject(1, 0, 1000), nil })
+	defer func() {
+		if recover() == nil {
+			t.Error("a subject of the served user was refused before polkit was asked")
+		}
+	}()
+	auth.Check(platform.Prompt{Title: "t", Timeout: time.Minute})
 }

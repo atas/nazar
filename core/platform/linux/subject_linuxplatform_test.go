@@ -23,6 +23,7 @@ import (
 	"github.com/atas/nazar/core/platform/linux/vault"
 	"github.com/atas/nazar/internal/linuxtest/dbustest"
 	"github.com/atas/nazar/internal/linuxtest/fakelogind"
+	"github.com/atas/nazar/internal/linuxtest/fakenotify"
 	"github.com/atas/nazar/internal/linuxtest/swtpm"
 )
 
@@ -138,7 +139,6 @@ func defaultSubjectPlatform(t *testing.T) (*Platform, *fakelogind.Logind, <-chan
 		t.Fatalf("vault: %v", err)
 	}
 	p, err := New(Options{
-		Home:   t.TempDir(),
 		TPM:    tr,
 		Vault:  v,
 		Polkit: connect(),
@@ -196,5 +196,37 @@ func TestDefaultSubjectNoGraphicalSessionFailsClosed(t *testing.T) {
 	}
 	if len(asked) != 0 {
 		t.Fatalf("polkit was asked %d times, want 0", len(asked))
+	}
+}
+
+// A Platform made with a Screen sends its warnings there and never to the
+// notification server, though it was given a connection to one: an agent
+// outside the user's session must not notify on whatever bus it has.
+func TestScreenReplacesTheNotificationServer(t *testing.T) {
+	connect := subjectBus(t)
+	uid := os.Getuid()
+	fakelogind.Serve(t, connect(), uid)
+	srv := fakenotify.Serve(t, connect())
+	tr, err := linuxudstpm.Open(swtpm.Start(t))
+	if err != nil {
+		t.Fatalf("open swtpm: %v", err)
+	}
+	v, err := vault.Open(filepath.Join(t.TempDir(), "vault"))
+	if err != nil {
+		t.Fatalf("vault: %v", err)
+	}
+	screen := &fakeScreen{}
+	p, err := New(Options{TPM: tr, Vault: v, Logind: connect(), Notify: connect(), Screen: screen, UID: uid})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	t.Cleanup(func() { p.Close() })
+	p.ShowWarning(platform.Warning{ID: "w", Title: "blocked"})
+	if len(screen.warnings) != 1 {
+		t.Fatalf("the Screen was shown %d warnings, want 1", len(screen.warnings))
+	}
+	time.Sleep(300 * time.Millisecond)
+	if calls := srv.Calls(); len(calls) != 0 {
+		t.Fatalf("the notification server got %d calls, want none", len(calls))
 	}
 }

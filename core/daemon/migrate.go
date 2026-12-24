@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"bytes"
+	"io/fs"
 	"os"
 	"path/filepath"
 
@@ -36,7 +37,7 @@ func (d *Daemon) migrateConfig() {
 		return
 	}
 	bak := d.o.ConfigPath + ".bak"
-	if err := writeBackup(bak, data); err != nil {
+	if err := writeBackup(bak, data, d.o.ConfigFileMode); err != nil {
 		d.o.Logf("config: not rewritten in today's form: the backup %s can't be written: %v", bak, err)
 		return
 	}
@@ -45,7 +46,7 @@ func (d *Daemon) migrateConfig() {
 	if now, err := d.readConfig(); err != nil || !bytes.Equal(now, data) {
 		return
 	}
-	if err := writeFileAtomic(d.o.ConfigPath, out); err != nil {
+	if err := d.writeConfig(out); err != nil {
 		d.o.Logf("config: not rewritten in today's form: %v", err)
 		return
 	}
@@ -53,9 +54,14 @@ func (d *Daemon) migrateConfig() {
 	d.logOp("config", audit.Allowed, "config.yaml rewritten in today's form, the same rules; the old file is config.yaml.bak", nil)
 }
 
-// writeBackup replaces path with data, mode 0600: a fresh file renamed
-// over it, so a link planted at path is replaced, never written through.
-func writeBackup(path string, data []byte) error {
+// writeBackup replaces path with data, mode 0600 (or fixed, when it is
+// not 0): a fresh file renamed over it, so a link planted at path is
+// replaced, never written through.
+func writeBackup(path string, data []byte, fixed fs.FileMode) error {
+	mode := fs.FileMode(0o600)
+	if fixed != 0 {
+		mode = fixed.Perm()
+	}
 	tmp, err := os.CreateTemp(filepath.Dir(path), ".config-bak-*")
 	if err != nil {
 		return err
@@ -63,7 +69,7 @@ func writeBackup(path string, data []byte) error {
 	name := tmp.Name()
 	_, err = tmp.Write(data)
 	if err == nil {
-		err = tmp.Chmod(0o600)
+		err = tmp.Chmod(mode)
 	}
 	if err == nil {
 		err = tmp.Sync()

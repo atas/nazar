@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 )
 
@@ -14,49 +15,63 @@ const (
 )
 
 func TestFile(t *testing.T) {
-	if got, want := File("/home/u"), "/home/u/.nazar/install.json"; got != want {
+	if got, want := File("/usr/lib/nazar"), "/usr/lib/nazar/install.json"; got != want {
 		t.Fatalf("File = %q, want %q", got, want)
+	}
+	if got := System(); got.Path != "/usr/lib/nazar" || got.Owner != 0 {
+		t.Fatalf("System = %+v, want /usr/lib/nazar owned by root", got)
 	}
 }
 
-// Write makes ~/.nazar 0700 when it is missing, writes the record 0600,
-// and Read gives it back; a second Write replaces it and leaves no
-// temporary file behind.
+// own is a folder of this test's user, with that user as the required
+// owner: what root and /usr/lib/nazar are in production.
+func own(t *testing.T) Dir {
+	t.Helper()
+	dir := t.TempDir()
+	if err := os.Chmod(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	return Dir{Path: dir, Owner: os.Getuid()}
+}
+
+func goodRecord() Record {
+	return Record{CLI: Binary{Path: "/usr/lib/nazar/nazar", SHA256: hashA}, Agent: Binary{Path: "/usr/lib/nazar/nazar-agent", SHA256: hashB}, AgentUID: 995}
+}
+
+// Write puts the record in the folder, 0644 whatever the umask, and Read
+// gives it back; a second Write replaces it and leaves no temporary file
+// behind.
 func TestRecordRoundTrip(t *testing.T) {
-	home := t.TempDir()
-	r := Record{CLI: Binary{Path: "/usr/local/bin/nazar", SHA256: hashA}, Agent: Binary{Path: "/usr/local/bin/nazar-agent", SHA256: hashB}}
-	if err := Write(home, r); err != nil {
-		t.Fatal(err)
-	}
-	dir, err := os.Stat(filepath.Join(home, ".nazar"))
+	d := own(t)
+	r := goodRecord()
+	old := syscall.Umask(0o077)
+	err := Write(d.Path, r)
+	syscall.Umask(old)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !dir.IsDir() || dir.Mode().Perm() != 0o700 {
-		t.Fatalf("~/.nazar mode %v, want a 0700 folder", dir.Mode())
-	}
-	fi, err := os.Stat(File(home))
+	fi, err := os.Stat(File(d.Path))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if fi.Mode().Perm() != 0o600 {
-		t.Fatalf("record mode %v, want 0600", fi.Mode().Perm())
+	if fi.Mode().Perm() != 0o644 {
+		t.Fatalf("record mode %v, want 0644", fi.Mode().Perm())
 	}
-	got, err := Read(home)
+	got, err := Read(d)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if got != r {
 		t.Fatalf("Read = %+v, want %+v", got, r)
 	}
-	r2 := Record{CLI: Binary{Path: "/opt/nazar/bin/nazar", SHA256: hashB}, Agent: Binary{Path: "/opt/nazar/bin/nazar-agent", SHA256: hashA}}
-	if err := Write(home, r2); err != nil {
+	r2 := Record{CLI: Binary{Path: "/opt/nazar/bin/nazar", SHA256: hashB}, Agent: Binary{Path: "/opt/nazar/bin/nazar-agent", SHA256: hashA}, AgentUID: 120}
+	if err := Write(d.Path, r2); err != nil {
 		t.Fatal(err)
 	}
-	if got, err := Read(home); err != nil || got != r2 {
+	if got, err := Read(d); err != nil || got != r2 {
 		t.Fatalf("after the second Write: %+v, %v", got, err)
 	}
-	entries, err := os.ReadDir(filepath.Join(home, ".nazar"))
+	entries, err := os.ReadDir(d.Path)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -65,81 +80,159 @@ func TestRecordRoundTrip(t *testing.T) {
 		for _, e := range entries {
 			names = append(names, e.Name())
 		}
-		t.Fatalf("~/.nazar holds %v, want install.json alone", names)
+		t.Fatalf("the folder holds %v, want install.json alone", names)
+	}
+	// Write makes no folder: install does.
+	if err := Write(filepath.Join(d.Path, "absent"), r); err == nil {
+		t.Fatal("Write made a folder")
 	}
 }
 
-// Without a record, Read is ErrNotInstalled: with no ~/.nazar at all, and
+// Without a record, Read is ErrNotInstalled: with no folder at all, and
 // with the folder but no file.
 func TestReadMissing(t *testing.T) {
-	home := t.TempDir()
-	if _, err := Read(home); !errors.Is(err, ErrNotInstalled) {
-		t.Fatalf("no ~/.nazar: %v, want ErrNotInstalled", err)
+	d := own(t)
+	if _, err := Read(Dir{Path: filepath.Join(d.Path, "absent"), Owner: d.Owner}); !errors.Is(err, ErrNotInstalled) {
+		t.Fatalf("no folder: %v, want ErrNotInstalled", err)
 	}
-	if err := os.Mkdir(filepath.Join(home, ".nazar"), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := Read(home); !errors.Is(err, ErrNotInstalled) {
+	if _, err := Read(d); !errors.Is(err, ErrNotInstalled) {
 		t.Fatalf("no file: %v, want ErrNotInstalled", err)
-	}
-	if !strings.Contains(ErrNotInstalled.Error(), "run nazar install") {
-		t.Fatalf("ErrNotInstalled %q does not say what to do", ErrNotInstalled)
 	}
 }
 
-// A record that is not two SHA-256 hashes is an error that names the file
-// and the fix, never a record that could pass a check; and Write refuses
-// to make one.
+// A record that is not two SHA-256 hashes and a uid is an error that names
+// the file, never a record that could pass a check; and Write refuses to
+// make one.
 func TestDamagedRecord(t *testing.T) {
 	for name, body := range map[string]string{
-		"not json":   "{",
-		"empty":      "{}",
-		"short hash": `{"cli":{"path":"/a","sha256":"abc"},"agent":{"path":"/b","sha256":"` + hashB + `"}}`,
-		"upper hex":  `{"cli":{"path":"/a","sha256":"` + strings.ToUpper(hashA) + `"},"agent":{"path":"/b","sha256":"` + hashB + `"}}`,
-		"not hex":    `{"cli":{"path":"/a","sha256":"` + hashA + `"},"agent":{"path":"/b","sha256":"` + strings.Repeat("zz", 32) + `"}}`,
+		"not json":     "{",
+		"empty":        "{}",
+		"short hash":   `{"cli":{"path":"/a","sha256":"abc"},"agent":{"path":"/b","sha256":"` + hashB + `"},"agentUID":995}`,
+		"upper hex":    `{"cli":{"path":"/a","sha256":"` + strings.ToUpper(hashA) + `"},"agent":{"path":"/b","sha256":"` + hashB + `"},"agentUID":995}`,
+		"not hex":      `{"cli":{"path":"/a","sha256":"` + hashA + `"},"agent":{"path":"/b","sha256":"` + strings.Repeat("zz", 32) + `"},"agentUID":995}`,
+		"negative uid": `{"cli":{"path":"/a","sha256":"` + hashA + `"},"agent":{"path":"/b","sha256":"` + hashB + `"},"agentUID":-1}`,
+		"uid a string": `{"cli":{"path":"/a","sha256":"` + hashA + `"},"agent":{"path":"/b","sha256":"` + hashB + `"},"agentUID":"995"}`,
 	} {
 		t.Run(name, func(t *testing.T) {
-			home := t.TempDir()
-			if err := os.Mkdir(filepath.Join(home, ".nazar"), 0o700); err != nil {
+			d := own(t)
+			if err := os.WriteFile(File(d.Path), []byte(body), 0o644); err != nil {
 				t.Fatal(err)
 			}
-			if err := os.WriteFile(File(home), []byte(body), 0o600); err != nil {
-				t.Fatal(err)
-			}
-			r, err := Read(home)
+			r, err := Read(d)
 			if err == nil || errors.Is(err, ErrNotInstalled) {
 				t.Fatalf("Read = %+v, %v; want an error that is not ErrNotInstalled", r, err)
 			}
 			if r != (Record{}) {
 				t.Fatalf("a damaged record came back as %+v", r)
 			}
-			if !strings.Contains(err.Error(), File(home)) || !strings.Contains(err.Error(), "run nazar install") {
-				t.Fatalf("error %q names neither the file nor the fix", err)
+			if !strings.Contains(err.Error(), File(d.Path)) {
+				t.Fatalf("error %q does not name the file", err)
 			}
 		})
 	}
-	if err := Write(t.TempDir(), Record{CLI: Binary{SHA256: "abc"}, Agent: Binary{SHA256: hashB}}); err == nil {
+	d := own(t)
+	if err := Write(d.Path, Record{CLI: Binary{SHA256: "abc"}, Agent: Binary{SHA256: hashB}}); err == nil {
 		t.Fatal("Write accepted a record that is not a hash")
+	}
+	if err := Write(d.Path, Record{CLI: Binary{SHA256: hashA}, Agent: Binary{SHA256: hashB}, AgentUID: -1}); err == nil {
+		t.Fatal("Write accepted a negative uid")
 	}
 }
 
-// The record is never read through a link: a user's own link in ~/.nazar
-// would make the check about some other file.
+// The record is never read through a link: the check would be about some
+// other file.
 func TestReadRefusesLink(t *testing.T) {
-	home := t.TempDir()
-	if err := os.Mkdir(filepath.Join(home, ".nazar"), 0o700); err != nil {
+	d := own(t)
+	if err := Write(d.Path, goodRecord()); err != nil {
 		t.Fatal(err)
 	}
-	real := filepath.Join(home, "elsewhere.json")
-	if err := os.WriteFile(real, []byte(`{"cli":{"sha256":"`+hashA+`"},"agent":{"sha256":"`+hashB+`"}}`), 0o600); err != nil {
+	real := filepath.Join(d.Path, "elsewhere.json")
+	if err := os.Rename(File(d.Path), real); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Symlink(real, File(home)); err != nil {
+	if err := os.Symlink(real, File(d.Path)); err != nil {
 		t.Fatal(err)
 	}
-	if r, err := Read(home); err == nil || errors.Is(err, ErrNotInstalled) {
+	if r, err := Read(d); err == nil || errors.Is(err, ErrNotInstalled) {
 		t.Fatalf("Read through a link = %+v, %v", r, err)
 	}
+	// The folder through a link.
+	d2 := own(t)
+	if err := Write(d2.Path, goodRecord()); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(t.TempDir(), "lib")
+	if err := os.Symlink(d2.Path, link); err != nil {
+		t.Fatal(err)
+	}
+	if r, err := Read(Dir{Path: link, Owner: d2.Owner}); err == nil || errors.Is(err, ErrNotInstalled) {
+		t.Fatalf("Read in a folder that is a link = %+v, %v", r, err)
+	}
+}
+
+// The record counts only when the required owner owns the file and its
+// folder and nobody else can write either. Without these checks a program
+// running as the user could write the record that says which programs to
+// trust.
+func TestReadRefusesAnotherOwnerOrWritable(t *testing.T) {
+	t.Run("another owner", func(t *testing.T) {
+		d := own(t)
+		if err := Write(d.Path, goodRecord()); err != nil {
+			t.Fatal(err)
+		}
+		r, err := Read(Dir{Path: d.Path, Owner: os.Getuid() + 1})
+		if err == nil || errors.Is(err, ErrNotInstalled) || r != (Record{}) || !strings.Contains(err.Error(), "owned by uid") {
+			t.Fatalf("Read = %+v, %v; want a refusal naming the owner", r, err)
+		}
+	})
+	for _, mode := range []os.FileMode{0o664, 0o646, 0o666} {
+		t.Run("file "+mode.String(), func(t *testing.T) {
+			d := own(t)
+			if err := Write(d.Path, goodRecord()); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Chmod(File(d.Path), mode); err != nil {
+				t.Fatal(err)
+			}
+			r, err := Read(d)
+			if err == nil || errors.Is(err, ErrNotInstalled) || r != (Record{}) || !strings.Contains(err.Error(), "writable by others") {
+				t.Fatalf("Read = %+v, %v; want a refusal", r, err)
+			}
+		})
+	}
+	for _, mode := range []os.FileMode{0o775, 0o757, 0o1777} {
+		t.Run("folder "+mode.String(), func(t *testing.T) {
+			d := own(t)
+			if err := Write(d.Path, goodRecord()); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Chmod(d.Path, mode); err != nil {
+				t.Fatal(err)
+			}
+			r, err := Read(d)
+			if err == nil || errors.Is(err, ErrNotInstalled) || r != (Record{}) || !strings.Contains(err.Error(), "writable by others") {
+				t.Fatalf("Read = %+v, %v; want a refusal", r, err)
+			}
+		})
+	}
+	t.Run("not a regular file", func(t *testing.T) {
+		d := own(t)
+		if err := os.Mkdir(File(d.Path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if r, err := Read(d); err == nil || errors.Is(err, ErrNotInstalled) {
+			t.Fatalf("Read of a folder = %+v, %v", r, err)
+		}
+		if err := os.Remove(File(d.Path)); err != nil {
+			t.Fatal(err)
+		}
+		if err := syscall.Mkfifo(File(d.Path), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if r, err := Read(d); err == nil || errors.Is(err, ErrNotInstalled) {
+			t.Fatalf("Read of a fifo = %+v, %v", r, err)
+		}
+	})
 }
 
 // HashFile is the lower-case hex SHA-256 of the file's bytes, and an error

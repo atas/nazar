@@ -15,7 +15,10 @@
 // platform.ErrDenied. polkit approves root without asking, and an owner
 // of the action may ask about subjects of other users, so Check also
 // refuses, before polkit is asked, to run as root and to ask about a
-// subject that is not this user.
+// subject that is not the user the Authority was made for. That user need
+// not be the one the agent runs as: an agent that runs as a system user
+// owns the action and asks about the session of the user it serves
+// (design 15.4).
 package polkit
 
 import (
@@ -42,14 +45,11 @@ const (
 	PromptDetail = "nazar.prompt"
 	// OwnerAnnotation is the action annotation that names who may pass
 	// details to CheckAuthorization besides root: polkitd refuses the
-	// prompt text from anyone else. nazar's action owns it to the user
-	// (`unix-user:<name>`, space-separated when several users install).
+	// prompt text from anyone else.
 	OwnerAnnotation = "org.freedesktop.policykit.owner"
-	// OwnerPlaceholder stands for the owners in the packaging file.
-	// `nazar install --system` replaces it with the installing user and
-	// refuses to install the file with it left in; the test image fills
-	// in its test user.
-	OwnerPlaceholder = "@NAZAR_OWNERS@"
+	// Owner is the action's one owner in the packaging file: the system
+	// user the agent runs as (design 15.4). No person owns it.
+	Owner = "unix-user:nazar"
 
 	busName      = "org.freedesktop.PolicyKit1"
 	objectPath   = dbus.ObjectPath("/org/freedesktop/PolicyKit1/Authority")
@@ -125,18 +125,21 @@ func ProcessSubject(pid int, startTicks uint64, uid int) Subject {
 	}}
 }
 
-// Authority asks polkit on the system bus for one subject.
+// Authority asks polkit on the system bus about one user's subject.
 type Authority struct {
 	conn    *dbus.Conn
+	uid     int
 	subject func() (Subject, error)
 	serial  atomic.Uint64
 }
 
-// New makes an Authority on the system bus connection. subject names who
-// is asking, resolved on every Check (a session may not exist yet when
-// the agent starts).
-func New(system *dbus.Conn, subject func() (Subject, error)) *Authority {
-	return &Authority{conn: system, subject: subject}
+// New makes an Authority on the system bus connection for the user uid:
+// the user who must authenticate, which is the user the agent serves.
+// subject names who is asked about, resolved on every Check (a session
+// may not exist yet when the agent starts). Check refuses a subject that
+// is not that user's.
+func New(system *dbus.Conn, uid int, subject func() (Subject, error)) *Authority {
+	return &Authority{conn: system, uid: uid, subject: subject}
 }
 
 // PromptText is what the agent shows: the title, then each line, joined
@@ -229,10 +232,12 @@ func notShown(n int) string {
 	return fmt.Sprintf("(%d lines not shown)", n)
 }
 
-// requireOwnUser refuses a subject that is root, which polkit approves
-// without asking, or another user, which an owner of the action may ask
-// about: a nil from polkit would not mean that this user authenticated.
-func (a *Authority) requireOwnUser(s Subject, uid int) error {
+// requireUser refuses a subject that is root, which polkit approves
+// without asking, or a user other than the Authority's, which an owner of
+// the action may ask about: a nil from polkit would not mean that this
+// user authenticated. A session's user is logind's answer; a process
+// subject carries its uid.
+func (a *Authority) requireUser(s Subject) error {
 	subjectUID, err := a.subjectUID(s)
 	if err != nil {
 		return err
@@ -240,8 +245,8 @@ func (a *Authority) requireOwnUser(s Subject, uid int) error {
 	switch {
 	case subjectUID == 0:
 		return errors.New("a root subject, which polkit approves without asking")
-	case subjectUID != uid:
-		return fmt.Errorf("subject uid %d is not this user (uid %d)", subjectUID, uid)
+	case subjectUID != a.uid:
+		return fmt.Errorf("subject uid %d is not this user (uid %d)", subjectUID, a.uid)
 	}
 	return nil
 }
@@ -300,22 +305,22 @@ type authorization struct {
 // refused, dismissed the prompt or did not answer within p.Timeout (the
 // check is cancelled at polkit, which closes the agent's prompt). Any
 // other outcome is an error: no agent to ask, no subject, polkit down, no
-// timeout, running as root, a subject that is root or another user. Check
+// timeout, running as root, a subject that is root or not the Authority's
+// user. Check
 // returns within p.Timeout plus cancelGrace and logindTimeout, whatever
 // polkit and logind do.
 func (a *Authority) Check(p platform.Prompt) error {
 	if p.Timeout <= 0 {
 		return errNoTimeout
 	}
-	realUID, uid := processUIDs()
-	if realUID == 0 || uid == 0 {
+	if realUID, uid := processUIDs(); realUID == 0 || uid == 0 {
 		return errRoot
 	}
 	subject, err := a.subject()
 	if err != nil {
 		return fmt.Errorf("polkit: subject: %w", err)
 	}
-	if err := a.requireOwnUser(subject, uid); err != nil {
+	if err := a.requireUser(subject); err != nil {
 		return fmt.Errorf("polkit: subject: %w", err)
 	}
 	// Unique per connection, which is what polkit keys cancellations by.

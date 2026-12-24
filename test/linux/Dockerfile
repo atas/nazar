@@ -1,7 +1,8 @@
 # nazar's Linux test image: the Go toolchain, a software TPM (swtpm), D-Bus
 # and polkitd, OpenSSH, git and kubectl. `make linux` and `make linux-run`
 # build it and run run.sh, which copies the read-only source to /work and
-# runs the tests as the unprivileged user nazartest. Nothing here talks to
+# runs the tests as the unprivileged user nazartest. The end-to-end tests
+# run nazar-agent as a second user, nazar, through a root-owned launcher. Nothing here talks to
 # the host's TPM, polkit or buses: the container has none of them.
 #
 # Everything is pinned: the base image by digest (the multi-arch index of
@@ -46,6 +47,27 @@ RUN arch="$(dpkg --print-architecture)"; \
 # fixture), which answers polkit's prompt the way a person would.
 RUN useradd -m -u 1000 -s /bin/bash nazartest; \
     echo 'nazartest:nazar-test-password' | chpasswd
+
+# The two-user setup of the system agent (design 15.9). nazar-agent runs as
+# the system user nazar, with CAP_SYS_PTRACE and nothing else. The image has
+# no systemd to start it that way, so a root-owned launcher does what the
+# unit does, and sudo lets the test user run that launcher and the script
+# that makes a test's folders, and nothing else. sudo comes from the same
+# snapshot as the packages above.
+RUN apt-get update; \
+    DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends sudo; \
+    rm -rf /var/lib/apt/lists/*
+RUN useradd --system --user-group --home-dir /var/lib/nazar --no-create-home --shell /usr/sbin/nologin nazar
+COPY as-agent.sh /usr/local/bin/nazar-test-as-agent
+COPY world.sh /usr/local/bin/nazar-test-world
+RUN chown root:root /usr/local/bin/nazar-test-as-agent /usr/local/bin/nazar-test-world; \
+    chmod 0755 /usr/local/bin/nazar-test-as-agent /usr/local/bin/nazar-test-world; \
+    printf '%s\n' \
+      'Defaults:nazartest !use_pty' \
+      'nazartest ALL=(root) NOPASSWD: /usr/local/bin/nazar-test-as-agent, /usr/local/bin/nazar-test-world' \
+      > /etc/sudoers.d/nazartest; \
+    chmod 0440 /etc/sudoers.d/nazartest; \
+    visudo -cf /etc/sudoers.d/nazartest
 
 # A login shell (run.sh uses bash -l) resets PATH from /etc/profile; put Go
 # back. The toolchain is the image's: never download another one.

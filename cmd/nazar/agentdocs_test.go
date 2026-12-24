@@ -546,8 +546,12 @@ func checkLinks(t *testing.T, name, text string, absoluteOnly bool) []string {
 
 // The Linux summary is what a reader relies on most, so its "other users stay
 // out" names every way the section says that does not hold: the dialog text on
-// the command line (7.4), the prompt spoofing (7.12) and the tss group, which
-// lets any process of an installing user clear the TPM (7.16).
+// the command line (7.4), the one nazar account that runs every user's agent
+// (7.19), the primary group that reads a user's config and log (7.14) and the
+// tss group, whose members can clear the TPM (7.16). It also says what the
+// system agent closed: a user's program can no longer raise nazar's prompt
+// through polkit (7.12). No person is in tss any more, so the bullet must not
+// say an installing user can clear the TPM.
 func TestThreatModelLinuxSummaryNamesWhatReachesOtherUsers(t *testing.T) {
 	b, err := os.ReadFile(filepath.Join(repoRoot, "docs", "THREAT-MODEL.md"))
 	if err != nil {
@@ -561,23 +565,24 @@ func TestThreatModelLinuxSummaryNamesWhatReachesOtherUsers(t *testing.T) {
 	if !ok {
 		t.Fatal("the \"Other users stay out\" bullet has no end")
 	}
-	for _, want := range []string{"7.4", "7.12", "7.16", "clearing it"} {
+	for _, want := range []string{"7.4", "7.12", "7.14", "7.16", "7.19", "clearing it"} {
 		if !strings.Contains(bullet, want) {
 			t.Errorf("the \"Other users stay out\" bullet does not name %s:%s", want, bullet)
 		}
 	}
-	for _, claim := range []string{"one exception", "Two things"} {
+	for _, claim := range []string{"one exception", "Two things", "Three things", "install --system"} {
 		if strings.Contains(bullet, claim) {
-			t.Errorf("the \"Other users stay out\" bullet says %q, the section gives three:%s", claim, bullet)
+			t.Errorf("the \"Other users stay out\" bullet says %q, which the section does not:%s", claim, bullet)
 		}
 	}
 }
 
 // The Linux section of CLI.md gives sway and Hyprland the same start command
 // as install's warning: one shell that passes WAYLAND_DISPLAY to systemd and
-// then starts the agent. Two startup lines race, since sway's exec and
-// Hyprland's exec-once do not wait, and an agent started first keeps an
-// environment with no display for the whole session.
+// then starts the session helper, which shows nazar's dialogs. Two startup
+// lines race, since sway's exec and Hyprland's exec-once do not wait, and a
+// helper started first keeps an environment with no display for the whole
+// session.
 func TestLinuxDocsGiveTheWindowManagerStartCommand(t *testing.T) {
 	linux := strings.Join(strings.Fields(section(t, cliGuidePath, "## Linux")), " ")
 	if !strings.Contains(linux, "`"+windowManagerStart+"`") {
@@ -585,11 +590,14 @@ func TestLinuxDocsGiveTheWindowManagerStartCommand(t *testing.T) {
 	}
 }
 
-// Every place Linux is weaker says so (the spec's anti-goal): the Linux text
-// of the README, the guide, CLI.md and the threat model says that same-user
-// code reads every secret, not only that it uses the keys, and that a held
-// machine gives up every key without disk encryption (THREAT-MODEL 7.17),
-// which the macOS section 5.17 rules out.
+// Every place Linux is weaker says so (the spec's anti-goal). Since the
+// agent became its own system user (design 15), a program running as the
+// user can no longer read the vault, so no Linux text may still say that it
+// reads every secret without a prompt. What stays weak is said instead, in
+// the README, the guide, CLI.md and the threat model: such a program can
+// pass as an allowed program, so only rules that ask for the password hold
+// against it (THREAT-MODEL 7.2, 7.7), and a held machine gives up every key
+// without disk encryption (7.17), which the macOS section 5.17 rules out.
 func TestLinuxDocsSayWhatIsWeaker(t *testing.T) {
 	for _, f := range []struct{ path, section string }{
 		{filepath.Join(repoRoot, "README.md"), "### Linux"},
@@ -605,9 +613,15 @@ func TestLinuxDocsSayWhatIsWeaker(t *testing.T) {
 		if !ok {
 			t.Fatalf("%s has no section %q", f.path, f.section)
 		}
-		for _, want := range []string{"read every secret", "encrypt"} {
-			if !strings.Contains(linux, want) {
+		flat := strings.Join(strings.Fields(linux), " ")
+		for _, want := range []string{"pass as an allowed program", "password", "encrypt"} {
+			if !strings.Contains(flat, want) {
 				t.Errorf("%s, section %q, does not say %q", f.path, f.section, want)
+			}
+		}
+		for _, stale := range []string{"read every secret without a prompt", "can use your keys and read every secret", "does not stop hostile code running as you"} {
+			if strings.Contains(flat, stale) {
+				t.Errorf("%s, section %q, still says %q: the vault is closed to the user's programs", f.path, f.section, stale)
 			}
 		}
 	}
@@ -625,16 +639,18 @@ func TestLinuxDocsSayWhatIsWeaker(t *testing.T) {
 		}
 	}
 	// The README's headline keeps "can't be copied off" for the Mac alone,
-	// and says of Linux what 7.2 says: keys are tied to the TPM but any
-	// same-user process can use them, and read every secret. It never says
-	// the keys are held "the same way".
+	// and says of Linux what 7.2 says: keys are tied to the TPM and closed
+	// to the user's programs, but such a program can pass as an allowed
+	// program, so only a rule that asks for the password holds against it.
+	// It never says the keys are held "the same way".
 	readme, err := os.ReadFile(filepath.Join(repoRoot, "README.md"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	head, _, _ := strings.Cut(string(readme), "\n## ")
-	if strings.Contains(head, "or the TPM on Linux") || strings.Contains(head, "the same way") ||
-		!strings.Contains(head, "any program running as you") || !strings.Contains(head, "read every secret") {
+	head = strings.Join(strings.Fields(head), " ")
+	if strings.Contains(head, "or the TPM on Linux") || strings.Contains(head, "the same way") || strings.Contains(head, "read every secret") ||
+		!strings.Contains(head, "pass as an allowed program") || !strings.Contains(head, "password") {
 		t.Errorf("the README headline claims for Linux what holds on the Mac:\n%s", head)
 	}
 }

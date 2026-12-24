@@ -25,7 +25,6 @@ import (
 	"time"
 
 	"github.com/atas/nazar/core/aws/awstest"
-	"github.com/atas/nazar/core/layout"
 )
 
 // gitTransport is the file git's HTTPS transport runs as on this image:
@@ -49,7 +48,8 @@ func gitTransport(t *testing.T) string {
 func certFile(t *testing.T, dir string, srv *httptest.Server) string {
 	t.Helper()
 	p := filepath.Join(dir, "server.crt")
-	if err := os.WriteFile(p, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: srv.Certificate().Raw}), 0o600); err != nil {
+	// A certificate is public: the agent, another user, reads it too.
+	if err := os.WriteFile(p, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: srv.Certificate().Raw}), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	return p
@@ -144,7 +144,7 @@ func TestAWSCredentialProcess(t *testing.T) {
 	if out, code := w.nazar("aws", "ca", "create", "dev"); code != 0 {
 		t.Fatalf("aws ca create: exit %d\n%s", code, out)
 	}
-	caPEM, err := os.ReadFile(filepath.Join(layout.KeysDir(w.home), "aws-ca-dev.crt"))
+	caPEM, err := os.ReadFile(filepath.Join(w.sys.KeysDir(), "aws-ca-dev.crt"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -218,7 +218,7 @@ func TestAWSCredentialProcess(t *testing.T) {
 		t.Fatalf("want two credential approvals in the log, one through dash:\n%s", approved)
 	}
 	for _, secret := range []string{awstest.SecretAccessKey, awstest.SessionToken} {
-		if strings.Contains(w.read(layout.AuditLog(w.home)), secret) || strings.Contains(w.read(w.agentLog), secret) {
+		if strings.Contains(w.read(w.sys.AuditLog()), secret) || strings.Contains(w.read(w.agentLog), secret) {
 			t.Fatal("a session secret is in a log")
 		}
 	}

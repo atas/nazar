@@ -26,19 +26,24 @@ class NazarLinux < Formula
     bin.install_symlink "nazar" => "git-credential-nazar"
   end
 
-  # A formula can't run sudo or start a user service, so these are the
-  # user's to run.
+  # A formula can't run sudo or start a service, so these are the user's to
+  # run. nazar-agent runs as its own system user, so the sudo line is also
+  # the upgrade; `nazar install --no-links` is once per user.
   def caveats
     <<~EOS
       nazar on Linux is a preview: not yet verified on real hardware.
 
-      Run this once, then log out and back in:
+      Run this after this install and after every upgrade:
         sudo #{opt_bin}/nazar install --system
       It runs that file as root. Homebrew checked the tarball's sha256, so run it now; if a
       program prints that line later, check the file against the release's SHA256SUMS first.
 
-      Run this after this install and after every upgrade:
+      Then run this once, as yourself:
         nazar install --no-links
+
+      Coming from 0.1.6, stop the old agent before the sudo line, and read the steps:
+        systemctl --user disable --now nazar-agent.service
+        https://github.com/atas/nazar/blob/main/docs/CLI.md#linux
 
       Point ssh at the agent (~/.ssh/config):
         IdentityAgent ~/.nazar/run/agent.sock

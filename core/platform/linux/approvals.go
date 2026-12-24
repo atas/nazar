@@ -109,8 +109,12 @@ func (p *Platform) Authenticate(policy platform.AuthPolicy, prompt platform.Prom
 }
 
 // Confirm is the dialog gate: the desktop's zenity or kdialog, run by the
-// agent (dialog.Dialog.Confirm). It never issues an approval ref.
+// agent (dialog.Dialog.Confirm), or by the session helper when the
+// Platform has a Screen. It never issues an approval ref.
 func (p *Platform) Confirm(prompt platform.Prompt) (bool, error) {
+	if p.screen != nil {
+		return p.screen.Confirm(prompt)
+	}
 	return p.dialog.Confirm(prompt)
 }
 

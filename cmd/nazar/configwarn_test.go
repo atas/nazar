@@ -8,7 +8,6 @@ import (
 
 	"github.com/atas/nazar/core/config"
 	"github.com/atas/nazar/core/control"
-	"github.com/atas/nazar/core/layout"
 )
 
 // `nazar config check` shows Nazar.app's problems too (unpinned
@@ -23,7 +22,7 @@ const (
 	keyProblemMsg = `SSH key "hydra" was created with Secure Enclave user presence, but rule 2 (gate dialog) can reach it, so those requests fail; re-create the key without user presence`
 )
 
-func cfgPath(h *harness) string { return layout.ConfigFile(h.home) }
+func cfgPath(h *harness) string { return h.a.configPath() }
 
 // serveCheck answers config check with problems (and staged, if given) for
 // the harness's own config file; every other command gets replyFor.

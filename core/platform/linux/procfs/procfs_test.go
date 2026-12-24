@@ -1218,7 +1218,7 @@ func TestRecheckSeesExit(t *testing.T) {
 		if p.noPeerPidfd || !peerPidfdHere(t) {
 			// Before Linux 6.5 (or with the seam) there is nothing to
 			// recheck against: the stat that was read is the answer (the
-			// design's "Weaker than macOS" 8, which the docs state).
+			// threat model's 7.8).
 			if perr != nil || ref != child {
 				t.Errorf("PeerOf by SO_PEERCRED alone = %v, %v; want the stat read before the exit, %v", ref, perr, child)
 			}

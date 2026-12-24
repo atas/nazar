@@ -5,7 +5,7 @@ import "strings"
 // The help is written once, for macOS, which has a hidden prompt (so does
 // Linux). A build with none (app.noHiddenPrompt) takes these words instead, so that its help
 // does not promise what `secret add` refuses at a terminal (errNoHiddenPrompt;
-// spec, "Weaker than macOS" 10). The macOS text is never rewritten, so it stays
+// THREAT-MODEL 7.10). The macOS text is never rewritten, so it stays
 // byte for byte as it was.
 var noPromptWords = strings.NewReplacer(
 	"Store a secret, read from stdin or a hidden prompt (Touch ID once)",

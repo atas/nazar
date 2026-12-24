@@ -1,0 +1,6 @@
+[Desktop Entry]
+Type=Application
+Name=nazar session helper
+Comment=Starts nazar-session.service at login where the desktop does not start graphical-session.target
+Exec=/usr/bin/systemctl --user start nazar-session.service
+Terminal=false

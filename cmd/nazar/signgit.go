@@ -52,5 +52,8 @@ func (a *app) agentSocket() string {
 	if err == nil && filepath.IsAbs(st.AgentPath) {
 		return st.AgentPath
 	}
+	if a.linux {
+		return a.system().AgentSocket()
+	}
 	return layout.AgentSocket(a.home())
 }

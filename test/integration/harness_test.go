@@ -234,9 +234,16 @@ func noKubectlFails(goos string) bool { return goos == "linux" }
 // env is a minimal environment: HOME is the test home, no SSH_AUTH_SOCK,
 // git ignores the user's global and system config, both control sockets
 // are the world's and KUBECONFIG is in the world's home, never ~/.kube.
+//
+// On Linux the CLI looks for the agent's files in the system layout
+// (/var/lib/nazar, /run/nazar, /usr/lib/nazar). nazar-testd keeps this
+// world's under the test home, so the nazartest CLI is given those three
+// folders there. On macOS the variables are read by nothing.
 func (w *world) env(extra ...string) []string {
+	root := layout.Root(w.home)
 	return append([]string{"HOME=" + w.home, "PATH=" + worldPath(runtime.GOOS), "NAZAR_CONTROL_SOCKET=" + w.ctlSock,
 		"NAZAR_TEST_CONTROL_SOCKET=" + w.ctlSock, "KUBECONFIG=" + filepath.Join(w.home, "kubeconfig"),
+		"NAZAR_TEST_STATE=" + root, "NAZAR_TEST_RUN=" + layout.RunDir(w.home), "NAZAR_TEST_LIB=" + root,
 		"NAZAR_TEST_PEER=same-user", // nazar-testd is not Nazar.app
 		"GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_NOSYSTEM=1", "LC_ALL=C"}, extra...)
 }

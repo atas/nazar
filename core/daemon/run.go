@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/atas/nazar/core/layout"
 	"net"
 	"os"
 	"os/user"
@@ -26,7 +27,6 @@ import (
 	"github.com/atas/nazar/core/caller"
 	"github.com/atas/nazar/core/config"
 	"github.com/atas/nazar/core/control"
-	"github.com/atas/nazar/core/layout"
 	"github.com/atas/nazar/core/platform"
 	"github.com/atas/nazar/core/secrets"
 	"github.com/atas/nazar/core/secrets/envpolicy"
@@ -65,11 +65,13 @@ const (
 var runArgs = map[string]bool{"name": true, "argv": true, "callerEnv": true}
 
 // defaultRunHost reads the receiver's home and user name from the user
-// database, never from the caller, and the per-user temporary directory
-// from the agent's own environment (launchd's). Only the agent's own user
-// is served: the control socket accepts no one else.
-func defaultRunHost(uid int) (envpolicy.Host, error) {
-	if uid != os.Getuid() {
+// database, never from the caller. Only the served user (Options.UID) is
+// served: the control socket accepts no one else. The per-user temporary
+// directory comes from the agent's own environment (launchd's), so it is
+// taken only when the agent runs as the user it serves. An agent that
+// serves another user knows nothing of that user's environment.
+func defaultRunHost(served, uid int) (envpolicy.Host, error) {
+	if uid != served {
 		return envpolicy.Host{}, fmt.Errorf("uid %d is not the agent's user", uid)
 	}
 	u, err := user.LookupId(strconv.Itoa(uid))
@@ -77,7 +79,7 @@ func defaultRunHost(uid int) (envpolicy.Host, error) {
 		return envpolicy.Host{}, err
 	}
 	h := envpolicy.Host{Home: u.HomeDir, User: u.Username}
-	if t := os.Getenv("TMPDIR"); filepath.IsAbs(t) {
+	if t := os.Getenv("TMPDIR"); served == os.Getuid() && filepath.IsAbs(t) {
 		h.TmpDir = t
 	}
 	return h, nil
@@ -149,21 +151,29 @@ func (d *Daemon) loader(fam run.Family) ([]string, []run.File, bool) {
 	if err != nil || file.SHA256 != loaderSHA256[fam] {
 		return nil, nil, false
 	}
-	above, err := run.PinAbove(folder.Path)
+	above, err := (&run.Resolver{UID: d.o.UID}).PinAbove(folder.Path)
 	if err != nil {
 		return nil, nil, false
 	}
 	return vars, append([]run.File{folder, file}, above...), true
 }
 
-// runSocket is a fresh per-run socket path under the agent's own
-// ~/.nazar/run (unixsock.Listen makes and checks the 0700 folder).
+// runDir is where run sockets are: Options.RunDir, or ~/.nazar/run.
+func (d *Daemon) runDir() string {
+	if d.o.RunDir != "" {
+		return d.o.RunDir
+	}
+	return layout.RunDir(d.o.Home)
+}
+
+// runSocket is a fresh per-run socket path in Options.RunDir: the agent's
+// own ~/.nazar/run unless set (Daemon.listen makes and checks the folder).
 func (d *Daemon) runSocket() (string, error) {
 	var b [16]byte
 	if _, err := rand.Read(b[:]); err != nil {
 		return "", err
 	}
-	p := filepath.Join(layout.RunDir(d.o.Home), hex.EncodeToString(b[:])+".sock")
+	p := filepath.Join(d.runDir(), hex.EncodeToString(b[:])+".sock")
 	if len(p) > unixsock.MaxPathLen {
 		return "", fmt.Errorf("the socket path %s is longer than %d bytes", p, unixsock.MaxPathLen)
 	}
@@ -235,7 +245,7 @@ func (d *Daemon) secretRun(args map[string]string, peer *caller.Chain, out contr
 	}
 	defer unwatch()
 	c := d.stager.Active()
-	resolver := &run.Resolver{TrustedPath: c.Defaults.TrustedPath, CodeHash: d.o.Platform.CodeHash, ShimDirs: d.o.ShimDirs}
+	resolver := &run.Resolver{TrustedPath: c.Defaults.TrustedPath, CodeHash: d.o.Platform.CodeHash, ShimDirs: d.o.ShimDirs, UID: d.o.UID}
 	res, err := resolver.Resolve(argv)
 	if err != nil {
 		var rf *run.Refusal
@@ -361,7 +371,7 @@ func (h *handover) run(ref platform.ApprovalRef, emit func() error) error {
 	if err != nil {
 		return err
 	}
-	l, err := unixsock.Listen(h.sock)
+	l, err := d.listen(h.sock)
 	if err != nil {
 		return err
 	}
@@ -566,6 +576,10 @@ func (h *handover) serve(l *net.UnixListener, value []byte) error {
 	for {
 		select {
 		case c := <-conns:
+			if !d.servedPeer(c) {
+				c.Close()
+				continue
+			}
 			if err := h.sameExec(); err != nil {
 				c.Close()
 				return err
@@ -678,10 +692,10 @@ func (h *handover) write(c *net.UnixConn, value []byte) error {
 }
 
 // sweepRunSockets removes the run sockets a stopped agent left in
-// ~/.nazar/run (no run outlives the agent that served it). Only sockets
+// Options.RunDir (no run outlives the agent that served it). Only sockets
 // with a run's name are removed.
 func (d *Daemon) sweepRunSockets() {
-	dir := layout.RunDir(d.o.Home)
+	dir := d.runDir()
 	ents, err := os.ReadDir(dir)
 	if err != nil {
 		return

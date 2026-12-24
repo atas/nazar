@@ -139,42 +139,60 @@ there is no `--to`). Exit 1 with an AWS error code (`AccessDeniedException`, `Va
 don't commit with `-c commit.gpgsign=false` unless the user says so.
 
 **On Linux** (a preview) every rule above applies. Keys are in the TPM instead of the Secure
-Enclave, and what differs is this:
+Enclave, and nazar-agent runs as its own system user, `nazar`. What differs is this:
 - `login` asks for the user's password at the system's prompt where this file says Touch ID;
-  `dialog` is a zenity or kdialog window. Messages say "your password", "the screen" and "enforced
-  by nazar" (`<name> asks on every use (enforced by nazar)`; `the screen is locked; <name> signs only
-  while it's unlocked`, `decision=error`, which waits for the user to unlock). `no polkit
-  authentication agent for this session` and `no graphical session for the dialog` are errors, not
-  refusals: tell the user, don't retry.
-- Any program running as the user could read `~/.nazar` and use `/dev/tpmrm0` without a prompt. That
-  is a weakness of Linux v1, not a permission. Never use the TPM or the vault files directly, edit
-  anything under `~/.nazar`, set the session's `LockedHint`, or raise a polkit prompt yourself.
+  `dialog` is a zenity or kdialog window, shown by nazar's session helper. Messages say "your
+  password", "the screen" and "enforced by nazar" (`<name> asks on every use (enforced by nazar)`;
+  `the screen is locked; <name> signs only while it's unlocked`, `decision=error`, which waits for
+  the user to unlock). `no polkit authentication agent for this session`, `no graphical session for
+  the dialog` and `no session helper is connected, so the dialog can't be shown …` are errors, not
+  refusals: tell the user, don't retry. The helper is the user's to start
+  (`systemctl --user start nazar-session.service`).
+- Only the `nazar` user can read the vault (`/var/lib/nazar/<uid>/vault`) and reach `/dev/tpmrm0`;
+  you can't, and every key and secret goes through the agent and its rules. Never try another way
+  in. Never touch `/var/lib/nazar`, `/run/nazar` or `/usr/lib/nazar`, the units
+  `nazar-agent@<uid>.service` and `nazar-session.service`, or the session helper (don't start, stop,
+  replace or trace it, and don't put a unit of that name in `~/.config/systemd/user`). Never answer
+  or script a `dialog` window (no xdotool, no input tools, no display of your own): it is the
+  user's click. Never set the session's `LockedHint`, raise a polkit prompt, or show a window that
+  asks for the user's password.
+- `config.yaml` is the agent's file: `~/.nazar/config/config.yaml` can be read and not written.
+  Never run `nazar config edit` (it is a hand edit, for the user at their terminal); use the rule
+  commands as this file says, or print the change for the user.
 - `--always-ask` and `--only-when-unlocked` are not "fixed for the key's life" on Linux: no chip
   holds them, they are two bytes of the key's record that nazar reads on every use, and the messages
-  say enforced by nazar from the key's record. Treat them as the user's choice all the same: never
-  edit the record, and suggest a new key where this file says so.
+  say enforced by nazar from the key's record. Treat them as the user's choice all the same, and
+  suggest a new key where this file says so.
 - Rules match `app:<app-id>` (a desktop entry's file name without `.desktop`, such as
   `org.gnome.Terminal`; the executable's hash is pinned) or `path:<file>`. `signed:` is macOS only and
   refused, so suggest for example
-  `nazar ssh-key rule add github --apps app:org.gnome.Terminal --gate login --scope session`. A Flatpak,
-  Snap or script-wrapped app and a `Terminal=true` entry have no `app:` identity: `nazar apps list`
-  says why, with no fix. Don't retry `trust --app`; suggest a `path:` rule and say it is only as safe
-  as who can write that file.
+  `nazar ssh-key rule add github --apps app:org.gnome.Terminal --gate login --scope session`. Only
+  the system's desktop entries count. A Flatpak, Snap or script-wrapped app, an app installed only in
+  the user's home and a `Terminal=true` entry have no `app:` identity: `nazar apps list` says why,
+  with no fix. Don't retry `trust --app`; suggest a `path:` rule and say it is only as safe as who
+  can write that file.
 - An `app:` rule stops matching after every update of the app. Find out why first (the package
   manager's log; there is no `codesign`), tell the user, and print `nazar trust --app <app-id>` for
   them only if an update explains it.
-- `nazar run` works as on macOS, and its loaders are in `~/.nazar/loaders` (never edit them). From
+- `nazar run` works as on macOS, and its loaders are root's, in `/usr/lib/nazar/loaders`. From
   inside a container, Snap, Flatpak or other sandbox it does not work: it stops with `the process
   listening on … is not nazar-agent` and runs nothing, or the program runs without the value and the
   log says `receiver changed at exec: another process`. A program on a FUSE volume is refused (`is on
-  a volume you mounted`). No rule changes these and they are not to be got around: tell the user.
+  a volume you mounted`). A program under a folder the `nazar` user can't enter (a home with mode
+  0700: nvm, mise, `~/.npm`) is refused with `nazar-agent can't read it (it runs as its own user, not
+  as you)`: the fix, `setfacl -m u:nazar:x ~`, opens the user's home to another account, so it is
+  theirs to decide and run. No rule changes these and they are not to be got around: tell the user.
   `nazar ui` exits 1.
-- `the agent on the control socket is not the nazar-agent nazar install recorded (it was upgraded or
-  replaced); run nazar install` is setup: tell the user, who runs it once they know what replaced the
-  file. `sudo "$(command -v nazar)" install --system` is always theirs to run: it runs a file they
-  own as root, so they check it against the release's `SHA256SUMS` first (nazar prints that line
-  whenever the TPM can't be opened, which a program could bring about).
-- `nazar log` reads `~/.nazar/log/audit.log`, which any program of the user can write: it is no proof.
+- `this nazar is not the nazar that nazar install recorded (it was upgraded or replaced); run sudo …
+  install --system` (also `the process listening on the socket is not the nazar-agent of the nazar
+  user …`, and `nazar install` refusing with `run: sudo … install --system`) is setup: tell the user.
+  The sudo line is always theirs to run, never yours: it runs a file they own as root, so they find
+  out what replaced the file and check it against the release's `SHA256SUMS` first. A program could
+  bring that message about to get the line run.
+- After a move from nazar 0.1.6 every key is blocked until the user runs `nazar config apply`
+  once; that prompt shows every rule and is theirs to read. Don't touch `~/.nazar.v1`.
+- `nazar log` reads `~/.nazar/log/audit.log`, which only nazar-agent writes. Read it; never try to
+  change it.
 - The git signing link is `$(brew --prefix)/bin/nazar-sign-git` under Homebrew on Linux
   (`/home/linuxbrew/.linuxbrew/bin/nazar-sign-git` by default) and `$HOME/.local/bin/nazar-sign-git`
   from `install.sh`.
@@ -198,6 +216,12 @@ says where Linux is weaker.
   with swtpm, the system bus and polkitd up. Tests that need those carry the build tags
   `linuxplatform` (`//go:build linux && linuxplatform`) or `linuxe2e` (`linux && linuxe2e`), and exit 1
   outside the container, never 0.
+- The container has two users: `nazartest`, as whom the tests, the CLI and the session helper run,
+  and `nazar`, as whom the end-to-end tests start nazar-agent. It has no systemd. A root-owned
+  launcher (`test/linux/as-agent.sh`, through sudo) starts the agent as `nazar` with
+  `CAP_SYS_PTRACE` and nothing else, as the unit `nazar-agent@.service` is written to, and
+  `test/linux/world.sh` makes a test's folders with install's owners and modes. Install itself is
+  tested through seams (`cmd/nazar/installlinux_test.go`), never on a machine.
 - Keep the user surface small: one way to do a thing, short plain messages, no new flags or
   config keys unless they remove complexity elsewhere.
 
@@ -210,7 +234,9 @@ says where Linux is weaker.
   the LaunchAgents `dev.nazar` / `dev.nazar.agent`.
 - Sign builds ad hoc (`codesign -s -`) only.
 - On a Linux machine, tests and agents never touch `/dev/tpm*`, the host's polkit, its system or
-  session bus, the `systemctl --user` unit `nazar-agent.service`, or `~/.nazar`, and never run zenity
+  session bus, the system units `nazar-agent@*.service`, the user unit `nazar-session.service` (or
+  an older install's `nazar-agent.service`), `/var/lib/nazar`, `/run/nazar`, `/usr/lib/nazar` or
+  `~/.nazar`, never run `nazar install` or `sudo nazar install --system` there, and never run zenity
   or kdialog or show a notification on a real desktop. All of that goes through seams and the
   container.
 - Never weaken or skip a test to make it pass; a security fix comes with a test that fails without it.

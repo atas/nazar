@@ -10,6 +10,8 @@ import (
 	"testing"
 
 	"github.com/atas/nazar/core/control"
+	"github.com/atas/nazar/core/layout"
+	"github.com/atas/nazar/core/peertrust"
 	"github.com/atas/nazar/core/platform"
 )
 
@@ -20,7 +22,20 @@ func linuxHarness(t *testing.T) *harness {
 	t.Helper()
 	h := newHarness(t)
 	h.a.linux = true
+	linuxSystemIn(h)
 	return h
+}
+
+// linuxSystemIn gives h's CLI a system layout of its own under the test
+// home, in place of /var/lib/nazar, /run/nazar and /usr/lib/nazar: the
+// state, run and lib folders, with this test's user as the owner the
+// install record must have. The CLI says its own uid is another one, so a
+// stub agent of this user can stand for the nazar user's.
+func linuxSystemIn(h *harness) {
+	sys := layout.System{State: filepath.Join(h.home, "state"), Run: filepath.Join(h.home, "run"), Lib: filepath.Join(h.home, "lib")}
+	h.a.linuxSystem = func() layout.System { return sys }
+	h.a.trustDir = peertrust.Dir{Path: sys.Lib, Owner: os.Getuid()}
+	h.a.ownUID = func() int { return os.Getuid() + 1 }
 }
 
 func TestLinuxTraits(t *testing.T) {

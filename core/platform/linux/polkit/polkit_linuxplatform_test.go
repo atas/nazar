@@ -60,7 +60,7 @@ func gate(t *testing.T) (*polkit.Authority, *polkitagent.Agent, *answers.Queue) 
 	subject := selfSubject(t)
 	q := answers.NewQueue(t)
 	agent := polkitagent.Register(t, conn, subject, testUser, testPassword, q)
-	auth := polkit.New(conn, func() (polkit.Subject, error) { return subject, nil })
+	auth := polkit.New(conn, os.Getuid(), func() (polkit.Subject, error) { return subject, nil })
 	return auth, agent, q
 }
 
@@ -165,7 +165,7 @@ func TestNoAgentIsAnError(t *testing.T) {
 		t.Fatalf("child stat: %v", err)
 	}
 	subject := polkit.ProcessSubject(child.Process.Pid, st.StartTicks, os.Getuid())
-	auth := polkit.New(conn, func() (polkit.Subject, error) { return subject, nil })
+	auth := polkit.New(conn, os.Getuid(), func() (polkit.Subject, error) { return subject, nil })
 
 	start := time.Now()
 	err = auth.Check(prompt(5 * time.Second))
@@ -191,7 +191,7 @@ func TestRootSubjectIsRefused(t *testing.T) {
 		t.Fatalf("pid 1 stat: %v", err)
 	}
 	subject := polkit.ProcessSubject(1, st.StartTicks, 0)
-	auth := polkit.New(systemBus(t), func() (polkit.Subject, error) { return subject, nil })
+	auth := polkit.New(systemBus(t), os.Getuid(), func() (polkit.Subject, error) { return subject, nil })
 	err = auth.Check(prompt(5 * time.Second))
 	if err == nil || errors.Is(err, platform.ErrDenied) {
 		t.Fatalf("Check = %v, want an error other than ErrDenied", err)
@@ -206,7 +206,7 @@ func TestSubjectLyingAboutItsUIDIsNotApproved(t *testing.T) {
 		t.Fatalf("pid 1 stat: %v", err)
 	}
 	subject := polkit.ProcessSubject(1, st.StartTicks, os.Getuid())
-	auth := polkit.New(systemBus(t), func() (polkit.Subject, error) { return subject, nil })
+	auth := polkit.New(systemBus(t), os.Getuid(), func() (polkit.Subject, error) { return subject, nil })
 	err = auth.Check(prompt(5 * time.Second))
 	if err == nil {
 		t.Fatal("Check = nil for pid 1 named as this user, want a refusal")
@@ -218,7 +218,7 @@ func TestSubjectLyingAboutItsUIDIsNotApproved(t *testing.T) {
 func TestSubjectErrorFailsClosed(t *testing.T) {
 	conn := systemBus(t)
 	boom := errors.New("no session")
-	auth := polkit.New(conn, func() (polkit.Subject, error) { return polkit.Subject{}, boom })
+	auth := polkit.New(conn, os.Getuid(), func() (polkit.Subject, error) { return polkit.Subject{}, boom })
 	err := auth.Check(prompt(5 * time.Second))
 	if !errors.Is(err, boom) {
 		t.Fatalf("Check = %v, want the subject's error", err)

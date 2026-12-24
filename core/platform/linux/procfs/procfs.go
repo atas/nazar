@@ -11,12 +11,12 @@
 // the SHA-256 of the file the process was started from (/proc/<pid>/exe).
 // That names the file, not the code that runs: a library loaded through
 // LD_PRELOAD, a same-user debugger or a script run by an allowed
-// interpreter runs other code under the same path and hash (item 1 of the
-// design's "Weaker than macOS" list).
+// interpreter runs other code under the same path and hash (THREAT-MODEL
+// 7.1).
 //
-// Two things macOS tells apart that this package can't (items 7 and 8 of
-// that list, which the docs state; only same-user processes can reach the
-// agent's sockets, which the design accepts for v1): a peer that execs
+// Two things macOS tells apart that this package can't (THREAT-MODEL 7.7
+// and 7.8; the agent serves only connections from the uid it serves): a
+// peer that execs
 // another program after it connected keeps its PID, start ticks and pidfd,
 // so it is reported as the program it became (on macOS the audit token's
 // pidversion changes on exec, and a connection opened before the exec is
@@ -45,16 +45,19 @@ import (
 type Procs struct {
 	mu    sync.Mutex
 	cache map[hashKey][]byte // file hashes keyed by dev, ino, size, mtime, ctime
-	// uid is the user the agent runs as, and cacheOwner the one user whose
-	// files may be served from the hash cache (root; a file anyone else
-	// can write is hashed from its bytes every time). now is the clock the
-	// cache's settle time is measured by. Tests set all three.
+	// uid is the user the agent serves: the one whose processes call it
+	// and whose `systemd --user` ends a chain. It is the agent's own user
+	// unless the agent runs as a system user (NewFor). cacheOwner is the
+	// one user whose files may be served from the hash cache (root; a file
+	// anyone else can write is hashed from its bytes every time). now is
+	// the clock the cache's settle time is measured by. Tests set all
+	// three.
 	uid        int
 	cacheOwner int
 	now        func() time.Time
 
 	// managerExes are the executables of the user's service manager: a
-	// process whose parent is one of them, running `--user` as the same
+	// process whose parent is one of them, running `--user` as the served
 	// user, is at the top of its chain, as a process under launchd is on
 	// macOS. Tests override it.
 	managerExes []string
@@ -93,9 +96,15 @@ type Procs struct {
 // systemdExes are where distributions install the systemd binary.
 var systemdExes = []string{"/usr/lib/systemd/systemd", "/lib/systemd/systemd"}
 
-// New returns a Procs with an empty hash cache.
-func New() *Procs {
-	return &Procs{cache: map[hashKey][]byte{}, uid: os.Geteuid(), now: time.Now, managerExes: systemdExes}
+// New returns a Procs for the user this process runs as.
+func New() *Procs { return NewFor(os.Geteuid()) }
+
+// NewFor returns a Procs, with an empty hash cache, for an agent that
+// serves the user uid: the user whose processes and whose `systemd --user`
+// manager are meant. Reading another user's processes needs
+// CAP_SYS_PTRACE (design 15.3).
+func NewFor(uid int) *Procs {
+	return &Procs{cache: map[hashKey][]byte{}, uid: uid, now: time.Now, managerExes: systemdExes}
 }
 
 // Process answers the platform.Platform contract: given a full ref only
@@ -183,15 +192,15 @@ func check(ref platform.ProcessRef) (Stat, error) {
 
 // parent names the parent of the process behind st: PID-only, as the
 // kernel gives only its PID; zero at the top of the tree; {PID: 1} when
-// the parent is this user's service manager (`systemd --user`), so the
-// chain ends there as it ends at launchd on macOS. A parent that can't be
+// the parent is the served user's service manager (`systemd --user`), so
+// the chain ends there as it ends at launchd on macOS. A parent that can't be
 // read (gone, or another user's) is named by its PID anyway: core/caller
 // resolves and checks it.
 func (p *Procs) parent(st Stat) platform.ProcessRef {
 	if st.PPID <= 0 {
 		return platform.ProcessRef{}
 	}
-	if p.isUserManager(st.PPID, st.EUID) {
+	if p.isUserManager(st.PPID, p.uid) {
 		return platform.ProcessRef{PID: 1}
 	}
 	return platform.ProcessRef{PID: st.PPID}
@@ -248,8 +257,7 @@ func (p *Procs) isUserManager(pid, uid int) bool {
 // than the boot clock's at entry is a new process in a recycled PID, not
 // the peer (the kernel floors both to the same tick, so a peer that
 // started in the tick this call began in still passes). A PID recycled
-// before the call began is item 8 of the design's "Weaker than macOS"
-// list. A peer that has exited is ErrNoProcess; an fd that is not a
+// before the call began is THREAT-MODEL 7.8. A peer that has exited is ErrNoProcess; an fd that is not a
 // connected Unix socket, or a pidfd the kernel could not make for another
 // reason (the agent's file table is full), is a plain error that says so.
 func (p *Procs) PeerOf(fd int) (platform.ProcessRef, error) {

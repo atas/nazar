@@ -469,35 +469,32 @@ aws sts get-caller-identity --profile dev  # Touch ID once per tab (8 hours at m
 
 ## Linux
 
-nazar on Linux is a preview: tested in containers with a software TPM, not yet on real hardware or
-a VM with a vTPM, and `nazar version` says `(Linux preview)`. It is weaker than macOS, above all
-because any program running as you can use your keys and read every secret without a prompt, and
-because whoever holds the machine can use every key from another OS booted on it: use full-disk
-encryption. The [threat model](THREAT-MODEL.md#7-linux-preview) says where, plainly; read it before
-you rely on it.
+nazar on Linux is a preview: tested in containers with a software TPM, not yet on real hardware,
+a VM with a vTPM or a real systemd, and `nazar version` says `(Linux preview)`. nazar-agent runs
+as its own system user, `nazar`. Only that user can read the vault and reach the TPM, so a program
+running as you has to go through the agent. It is still weaker than macOS:
+
+- A program running as you can pass as an allowed program, use a `gate: none` rule, ride a
+  remembered approval and answer a `dialog`. Only `gate: login`, your password, holds against it.
+- Whoever holds the machine can use every key from another OS booted on it: use full-disk
+  encryption.
+
+The [threat model](THREAT-MODEL.md#7-linux-preview) says where, plainly; read it before you rely on
+it.
 
 Everything in this guide applies, except what this section changes. Where the guide says the Secure
 Enclave, read the TPM; Touch ID, your password; the Mac being locked, the screen.
 
 **Install.** You need a desktop session on a systemd distribution (Ubuntu, Fedora, Debian, Arch),
 amd64 or arm64, with a TPM 2.0 at `/dev/tpmrm0`, polkit with a polkit agent (desktops ship one), and
-zenity or kdialog for `dialog`. The agent starts at login on GNOME and KDE, which activate
-systemd's `graphical-session.target`, and on desktops that run XDG autostart entries (Xfce, MATE,
-Cinnamon, LXQt, and i3 with `dex`, which its default config runs), from the entry
-`~/.config/autostart/nazar-agent.desktop`; both start the same service. sway, Hyprland and other
-window managers run neither without extra setup, and there `nazar install` warns: add
-`sh -c 'dbus-update-activation-environment --systemd WAYLAND_DISPLAY && systemctl --user start nazar-agent.service'`
-to their startup commands (`exec` in sway's config, `exec-once` in Hyprland's). Keep it one
-command. sway and Hyprland start each command without waiting for the one before, so on two lines
-the agent can start before systemd has `WAYLAND_DISPLAY`. It keeps the environment it started
-with, and `dialog` then has no screen to draw on until you restart it
-(`systemctl --user restart nazar-agent.service`). Without a polkit agent or a dialog program the agent still starts, and those gates fail
-with an error (see Gates). Servers and CI machines with no desktop session are not covered yet.
+zenity or kdialog for `dialog`. Kubernetes and AWS credentials need Linux 5.14 or later. Without a
+polkit agent or a dialog program the agent still starts, and those gates fail with an error (see
+Gates). Servers and CI machines with no desktop session are not covered yet.
 
 ```bash
 brew install atas/tap/nazar-linux
-sudo "$(command -v nazar)" install --system   # once per user, then log out and back in
-nazar install --no-links                      # Homebrew has made the links
+sudo "$(command -v nazar)" install --system   # once per user, and again after every upgrade
+nazar install --no-links                      # once, as yourself; Homebrew has made the links
 nazar status                                  # the agent answers
 ```
 
@@ -509,38 +506,142 @@ commands to run next (there, plain `nazar install`, which makes the other links 
 curl -fsSL https://github.com/atas/nazar/releases/latest/download/install.sh | sh
 ```
 
-`install --system` installs the polkit action `dev.nazar.authenticate` and the udev rule for
-`/dev/tpmrm0`, adds you to the `tss` group, and makes you an owner of the action. The group gives
-every program running as you the whole TPM, not only nazar's commands: such a program can clear it,
-which destroys every user's nazar keys, secrets and CAs and anything else bound to that TPM
-([threat model 7.16](THREAT-MODEL.md#716-the-release-and-the-machine)); `uninstall --system` keeps
-the membership. The `sudo` line runs a file you own as root, so run it right after an install you
+You do not log out: install adds you to no group.
+
+**What `install --system` does.** It needs root, through sudo, from your own account:
+
+- makes the system user and group `nazar` when missing (no login shell; it refuses when `nazar` is
+  a person's account);
+- copies itself and the `nazar-agent` next to it to `/usr/lib/nazar`, with `nazar run`'s loaders
+  and a record of both programs' hashes, and links `nazar`, `nazar-sign-git` and
+  `git-credential-nazar` in `/usr/local/bin`;
+- writes the agent's unit `nazar-agent@.service`, the session helper's user unit
+  `nazar-session.service` and its autostart entry, the polkit action `dev.nazar.authenticate`
+  (its only owner is the `nazar` user) and the udev rule that gives `/dev/tpmrm0` to the group
+  `tss`; it makes that group when missing and puts nobody in it, and warns, naming them, when
+  other people are in it already (any program of theirs can reach the TPM, clearing it included);
+- makes your state folder `/var/lib/nazar/<uid>`;
+- copies an older install's `~/.nazar` into it (see Coming from 0.1.6);
+- restarts every user's agent and enables and starts yours, `nazar-agent@<uid>.service`. The agent
+  starts at boot from then on.
+
+The `sudo` line runs a file you own as root, so run it right after an install or upgrade you
 checked (install.sh checks the tarball against `SHA256SUMS`; `sha256sum` the file yourself before
-running a line a program prints later, or run a root-owned copy). Until you have run it and logged
-in again, `nazar install` refuses, changes nothing and prints the line to run. `nazar install`
-writes the systemd user service `nazar-agent.service` and its autostart entry, records both
-programs' hashes in `~/.nazar/install.json`, and starts the agent. Its log is `journalctl --user -u nazar-agent.service`.
+running a line a program prints later, or run a root-owned copy). Each person who uses nazar on the
+machine runs it once from their own account.
 
-**Upgrade.** Run `nazar install` again after every upgrade (`--no-links` from Homebrew). The CLI and
-the agent trust each other by those hashes, so until then a command that reaches the agent says
-`…(it was upgraded or replaced); run nazar install`. If you did not upgrade, find out what replaced
-the file first: this command records whatever is there now. Keys, secrets and config stay, and so do
-kubectl and the AWS CLI: `k8s ca create` and `aws ca create` name the `nazar` you ran them by (the
-link, `~/.local/bin/nazar` or `$(brew --prefix)/bin/nazar`), which the upgrade moves to the new
-version, never the file under `~/.local/lib/nazar/<version>` or the Cellar, which it removes.
+**What `nazar install` does.** As yourself, with no sudo: it makes `~/.nazar` (four links, see
+Where the files are), the links in the bin folder (`~/.local/bin`, or none with `--no-links`),
+starts the session helper `nazar-session.service` and waits for the agent to answer. Until the sudo
+line has run for this version it refuses, changes nothing and prints the line. Run it again to
+repair the setup.
 
-**Uninstall.** `nazar uninstall` stops the service, removes it, its autostart entry and the links,
-and keeps `~/.nazar`.
-`sudo "$(command -v nazar)" uninstall --system` removes the polkit action and the udev rule for
-every user of the machine, and keeps the `tss` group and its members.
+**Upgrade.** Upgrade the package (`brew upgrade`, or install.sh again), then run the sudo line
+again. Nothing else. Until then every command says `this nazar is not the nazar that nazar install
+recorded (it was upgraded or replaced); run sudo … install --system`. If you did not upgrade, find
+out what replaced the file first: the line installs whatever is there now, as root. Keys, secrets
+and config stay, and so do kubectl and the AWS CLI: `k8s ca create` and `aws ca create` name the
+`nazar` you ran them by (the link, `~/.local/bin/nazar` or `$(brew --prefix)/bin/nazar`), which the
+upgrade moves to the new version, never the file under `~/.local/lib/nazar/<version>` or the
+Cellar, which it removes.
+
+**Uninstall.** `nazar uninstall` stops the session helper and removes your links, in `~/.nazar` and
+in the bin folder. Your agent keeps running and your keys stay.
+`sudo "$(command -v nazar)" uninstall --system` stops every user's agent and removes the programs,
+the units, the polkit action and the udev rule, for every user of the machine. It keeps
+`/var/lib/nazar` (every user's keys, secrets and config), the `nazar` user and the `tss` group.
+
+**Coming from 0.1.6**, where the agent ran as you:
+
+```bash
+systemctl --user disable --now nazar-agent.service   # stop the old agent
+# upgrade the package (brew upgrade, or install.sh again), then:
+sudo "$(command -v nazar)" install --system           # copies ~/.nazar, takes you out of tss
+nazar install                                         # from Homebrew add --no-links
+nazar config apply                                    # every key is blocked until this
+rm -rf ~/.nazar.v1                                    # the old folder, once the new setup works
+sudo reboot                                           # only this takes tss from what already runs
+```
+
+- The sudo line refuses while the old agent still answers.
+- It copies your keys, secrets, CAs, `config.yaml` and public keys. It does not copy the approved
+  config, the app pins or the log: any program of yours could have written them. So everything is
+  blocked until `nazar config apply`, which shows every rule and pin and asks for your password.
+  Read it.
+- It takes you out of the `tss` group, and tells you to reboot. Do it. Programs that were already
+  running keep the group. Logging out is not enough: your systemd user manager keeps the group
+  while any session of yours is open (an ssh session, a second console) or lingering is on, and
+  every user service and `systemd-run --user` program it starts gets the group too. Until the
+  reboot such a program can still use the TPM.
+- The migrated keys are the old keys, the same TPM blobs. A program that copied the old vault and
+  still reaches the TPM uses them with no rule and no prompt. That ends at the reboot, for
+  everyone but root and members of `tss`.
+- `nazar install` moves the old folder to `~/.nazar.v1`. It still holds the old vault, which your
+  programs can read: delete it.
+- Under the old agent any program running as you could read every secret and use every key.
+  Rotate the secrets that matter and make new keys for them
+  ([threat model 7.20](THREAT-MODEL.md#720-migration-from-the-per-user-agent-takes-the-old-state-as-it-finds-it)).
+
+**Where the files are.**
+
+| Path | What | Who |
+|---|---|---|
+| `/usr/lib/nazar` | the programs, the loaders, the install record | root's |
+| `/var/lib/nazar/<uid>/vault` | key blobs, sealed secrets, CAs, the approved config | the `nazar` user only |
+| `/var/lib/nazar/<uid>/config`, `keys`, `log` | `config.yaml`, public keys and certificates, the audit log | you read; only the agent writes |
+| `/run/nazar/<uid>` | the sockets | the agent's; it serves only your uid |
+| `~/.nazar` | four links: `config`, `keys`, `log`, `run` | yours |
+
+The links keep the paths of this guide working: `IdentityAgent ~/.nazar/run/agent.sock`,
+`IdentityFile ~/.nazar/keys/<name>.pub`. Members of your primary group can read your config, log
+and public keys; on most distributions that group is yours alone. `ssh_agent.socket` can't be set
+on Linux.
+
+**Editing the config.** `config.yaml` is the agent's file. You can read it at
+`~/.nazar/config/config.yaml`, and an editor on that path cannot save. Use the nazar commands, or:
+
+```bash
+nazar config edit
+```
+
+It opens a private copy in `$VISUAL`, `$EDITOR` or `vi`, and hands it to the agent when you save
+and quit. A change that tightens access applies at once. One that loosens access is staged and
+asks for your password, as any hand edit does. It needs a terminal. When the agent refuses the
+write (the file changed meanwhile), the message names where your edit is kept.
 
 **Gates.** `login` is your password at the system's own prompt (polkit; a fingerprint where fprintd
-is set up), every time nazar asks. `dialog` is a zenity or kdialog window; it has none of the macOS
-dialog's protections ([threat model 7.4](THREAT-MODEL.md#74-dialog-is-the-desktops-window-not-nazars)),
-so use `login` for what matters. With no graphical session, no polkit agent or no dialog program, a
-gate fails at once with an error (`no polkit authentication agent for this session`,
-`no dialog program: install zenity or kdialog`). The warning for a blocked caller is a desktop
-notification, with the suggested rule in its text.
+is set up), every time nazar asks. The agent asks polkit, for your desktop session. `dialog` is a
+zenity or kdialog window, shown by the session helper, a small program that runs as you in your
+desktop session. It has none of the macOS dialog's protections, and a program running as you can
+answer it
+([threat model 7.4](THREAT-MODEL.md#74-dialog-is-the-desktops-window-shown-by-a-helper-that-runs-as-you)),
+so use `login` for what matters. A gate that cannot be shown fails at once with an error, never an
+Allow:
+
+- `no polkit authentication agent for this session`
+- `no session helper is connected, so the dialog can't be shown (it starts with your desktop
+  session: nazar-session.service)`: start it with `systemctl --user start nazar-session.service`
+- `the session helper went away before it answered`, `the session helper did not answer in time`
+- `no dialog program: install zenity or kdialog`, `no graphical session for the dialog`
+
+The warning for a blocked caller is a desktop notification, with the suggested rule in its text.
+The helper shows it too; without the helper there is no warning, and the request is still blocked
+and logged.
+
+**The session helper at login.** GNOME and KDE activate systemd's `graphical-session.target`, which
+starts `nazar-session.service`. Desktops that run XDG autostart entries (Xfce, MATE, Cinnamon,
+LXQt, and i3 with `dex`, which its default config runs) start it from
+`/etc/xdg/autostart/nazar-session.desktop`. sway, Hyprland and other window managers run neither
+without extra setup, and there `nazar install` warns: add
+`sh -c 'dbus-update-activation-environment --systemd WAYLAND_DISPLAY && systemctl --user start nazar-session.service'`
+to their startup commands (`exec` in sway's config, `exec-once` in Hyprland's). Keep it one
+command. sway and Hyprland start each command without waiting for the one before, so on two lines
+the helper can start before systemd has `WAYLAND_DISPLAY`. It keeps the environment it started
+with, and `dialog` then has no screen to draw on until you restart it
+(`systemctl --user restart nazar-session.service`).
+
+**The agent's log** is `journalctl -u nazar-agent@<uid>.service` (your uid: `id -u`). The helper's
+is `journalctl --user -u nazar-session.service`.
 
 **Who asks: `app:` and `path:`.** `signed:` and `app:` with `team:` are macOS only: `nazar config
 check` refuses them.
@@ -550,16 +651,20 @@ check` refuses them.
 | `app:<app-id>` | a desktop app: the file name of its `.desktop` entry without the extension, such as `app:org.gnome.Terminal` or `app:org.kde.konsole`; the executable's hash is pinned on approval |
 | `path:<absolute path>` | any process in the chain running that exact file, as on macOS |
 
-Entries come from `~/.local/share/applications`, `/usr/local/share/applications` and
-`/usr/share/applications`, the first folder winning. A process is the app when the file it was
-started from is the file the entry runs.
+Entries come from `/usr/local/share/applications` and `/usr/share/applications`, the first folder
+winning. Your own entries in `~/.local/share/applications` do not count: a program running as you
+could write one. A system entry counts only while root owns its file and every folder above it and
+nobody else can write them, so an entry under a `/usr/local` that you own, or that a group can
+write, is no app. A process is the app when the file it was started from is the file the entry
+runs.
 
 - **After an app update** the file is new and the pin is the old hash, so the rule matches nothing:
   `nazar apps list` says so and names the fix, `nazar trust --app <app-id>`. Find out why the file
   changed first. An instance of the app that was already running when its file was replaced is not
   the app until it is started again: it is unknown, or the app above it in the chain, as any non-app
   process is.
-- **A Flatpak, Snap or script-wrapped app and a `Terminal=true` entry have no `app:` identity.**
+- **A Flatpak, Snap or script-wrapped app, an app installed only in your home and a
+  `Terminal=true` entry have no `app:` identity.**
   `nazar trust --app` says why, and `nazar config check` reports the rule with no fix. A `path:` rule
   names a program's file where there is one to name; `nazar config check` warns when you can write
   that file.
@@ -597,16 +702,23 @@ unlocked. No graphical session counts as locked.
 refused at a terminal.
 
 **`nazar log`** reads `~/.nazar/log/audit.log` (and `audit.log.1`, the older lines; it rotates at
-10 MB), with the same flags and output. It needs no admin account. Any program running as you can
-write to that file, so it can't prove who wrote an entry.
+10 MB), with the same flags and output. It needs no admin account. Only nazar-agent writes that
+file: you and your programs can read it and not change it.
 
 **`nazar run`** works as on macOS: the program gets the value in its environment, and it is never
 on disk, on a command line or in a startup environment (`/proc/<pid>/environ`). What differs:
 
 - Add the folders of your `node`, `npx` and `python3` to `defaults.trustedPath` when they are not in
   `/usr/bin`, `/bin` or `/usr/local/bin` (the real folder, never a mise or asdf shim).
-- The loaders are in `~/.nazar/loaders`. nazar-agent writes them each time it starts and checks them
-  at every run. Don't edit them.
+- The loaders are in `/usr/lib/nazar/loaders`. They are root's, written by `install --system`, and
+  nazar-agent checks them at every run.
+- nazar-agent reads the program's files as the `nazar` user. A program, a script or an npm cache
+  under a folder that user cannot enter, such as a home with mode 0700 (nvm, mise, `~/.npm`), is
+  refused: `… nazar-agent can't read it (it runs as its own user, not as you)`. Let it pass through
+  your home with `setfacl -m u:nazar:x ~`, or use programs outside your home. That line lets the
+  `nazar` user enter the folder; it can then read there only what others may already read.
+- With `kernel.yama.ptrace_scope=3` every run is refused: the agent cannot read the program's
+  environment. Not run.
 - A program on a FUSE volume (sshfs, gvfs, an encrypted home that runs in user space, ntfs-3g) is
   refused: `… is on a volume you mounted`. Linux does not record who mounted a volume, so every FUSE
   volume counts.
@@ -673,11 +785,11 @@ aws credential <name>             (credential_process; run by the AWS CLI and SD
 apps list
 status [--follow]
 revoke --all | --key <name> | --session <id> | --app <bundle-id>
-config check | config apply
+config check | config apply       (Linux: also config edit, your editor on config.yaml)
 trust --app <bundle-id>
 log [--follow] [--since 24h] [--target T] [--caller C] [--decision D] | log summary [--since 7d]
 sign-git <ssh-keygen args>        (git's gpg.ssh.program, through ~/.local/bin/nazar-sign-git)
-install [--bin-dir DIR] | uninstall [--bin-dir DIR]   (Linux: also --system, with sudo)
+install [--bin-dir DIR] | uninstall [--bin-dir DIR]   (Linux: also --no-links, and --system with sudo)
 ui | version                      (ui: macOS only)
 completion bash|zsh|fish          (the shell completion script)
 help [<command>]                  (also <command> --help: a command's flags, values and examples)
@@ -695,4 +807,4 @@ result (for SSH keys, the process on the agent socket, normally `/usr/bin/ssh`).
 | 2 | usage | check the command; a change that loosens access, refused because `--allow-loosen-access` was not given, prints what it would loosen and the command to run |
 | 3 | refused | a rule or a person said no; don't retry |
 | 4 | staged | the change is in config.yaml but its prompt could not be shown (another prompt open, or the cooldown after a denied one): run `nazar config apply` |
-| 5 | nazar-agent not running | `nazar install` |
+| 5 | nazar-agent not running | `nazar install` (on Linux, see the agent's log: `journalctl -u nazar-agent@<uid>.service`) |

@@ -82,14 +82,18 @@ func otherBinary(t *testing.T, h *harness) string {
 	return p
 }
 
-// recordBinaries writes a record naming cli and agent in the harness's home.
+// recordBinaries writes the system record the harness's CLI trusts: cli,
+// agent, and this test's own uid as the nazar user's. The stub servers run
+// as this user, and the harness's CLI says its uid is another one
+// (linuxSystemIn), so the stub is a listener of the recorded nazar user.
 func recordBinaries(t *testing.T, h *harness, cli, agent string) {
 	t.Helper()
-	recordBinariesIn(t, h.home, cli, agent)
+	recordBinariesIn(t, h.a.recordDir().Path, cli, agent, os.Getuid())
 }
 
-// recordBinariesIn writes a record naming cli and agent in home.
-func recordBinariesIn(t *testing.T, home, cli, agent string) {
+// recordBinariesIn writes a record naming cli, agent and the nazar user's
+// uid in the folder dir, which it makes.
+func recordBinariesIn(t *testing.T, dir, cli, agent string, agentUID int) {
 	t.Helper()
 	ch, err := peertrust.HashFile(cli)
 	if err != nil {
@@ -99,21 +103,32 @@ func recordBinariesIn(t *testing.T, home, cli, agent string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := peertrust.Write(home, peertrust.Record{CLI: peertrust.Binary{Path: cli, SHA256: ch}, Agent: peertrust.Binary{Path: agent, SHA256: ah}}); err != nil {
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := peertrust.Write(dir, peertrust.Record{CLI: peertrust.Binary{Path: cli, SHA256: ch}, Agent: peertrust.Binary{Path: agent, SHA256: ah}, AgentUID: agentUID}); err != nil {
 		t.Fatal(err)
 	}
 }
 
+// otherUID is a uid no process of the test runs as.
+func otherUID() int { return os.Getuid() + 7 }
+
 // On Linux, with no verifier set (what main() does), the CLI checks the
-// control socket's peer against the agent `nazar install` recorded. A
-// server whose image is not that agent (nazar upgraded without a new
-// `nazar install`, or an impostor) is refused with the message that names
+// control socket's listener against the nazar user the system install
+// recorded. A server that runs as anyone else (an impostor: any program of
+// the user can listen on a socket) is refused with the message that names
 // the fix, every control command exits 1, and nothing is sent to it.
 func TestLinuxCLIRefusesUnrecordedAgent(t *testing.T) {
 	h := linuxHarness(t)
 	h.a.verifier = nil
 	startControlChild(t, h)
-	recordBinaries(t, h, otherBinary(t, h), otherBinary(t, h))
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	// This CLI is the recorded one; only the listener's user is wrong.
+	recordBinariesIn(t, h.a.recordDir().Path, self, self, otherUID())
 	for _, args := range [][]string{
 		{"status"}, {"ssh-key", "list"}, {"ssh-key", "create", "work"}, {"revoke", "--all"}, {"config", "apply"}, {"trust", "--app", "code"},
 	} {
@@ -144,6 +159,60 @@ func TestLinuxCLIRefusesUnrecordedAgent(t *testing.T) {
 	}
 }
 
+// A listener that runs as the CLI's own user is never the agent, though
+// the record names that uid: the agent is another user's process. This is
+// the CLI's real uid (ownUID unset), so the stub server is its own user.
+func TestLinuxCLIRefusesAgentOfOwnUser(t *testing.T) {
+	h := linuxHarness(t)
+	h.a.verifier = nil
+	h.a.ownUID = nil
+	startControlChild(t, h)
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	recordBinaries(t, h, self, self)
+	if code := h.run("status"); code != control.ExitError || !strings.Contains(h.errb.String(), peertrust.ErrAgentMismatch.Error()) {
+		t.Fatalf("exit %d, stderr %q", code, h.errb)
+	}
+	if got := childRequests(t, h); got != "" {
+		t.Fatalf("requests reached a listener of the CLI's own user: %q", got)
+	}
+}
+
+// A record the user could have written is no record: one owned by another
+// uid than the required owner, or writable by others, is refused and
+// nothing is sent, though it names the listener.
+func TestLinuxCLIRefusesRecordItCouldWrite(t *testing.T) {
+	h := linuxHarness(t)
+	h.a.verifier = nil
+	startControlChild(t, h)
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	recordBinaries(t, h, self, self)
+	if code := h.run("status"); code != 0 {
+		t.Fatalf("the good record was refused: exit %d %q", code, h.errb)
+	}
+	sent := childRequests(t, h)
+	dir := h.a.recordDir()
+	h.a.trustDir = peertrust.Dir{Path: dir.Path, Owner: os.Getuid() + 1}
+	if code := h.run("status"); code != control.ExitError || !strings.Contains(h.errb.String(), "owned by uid") {
+		t.Fatalf("a record of another owner: exit %d, stderr %q", code, h.errb)
+	}
+	h.a.trustDir = dir
+	if err := os.Chmod(peertrust.File(dir.Path), 0o666); err != nil {
+		t.Fatal(err)
+	}
+	if code := h.run("status"); code != control.ExitError || !strings.Contains(h.errb.String(), "writable by others") {
+		t.Fatalf("a record others can write: exit %d, stderr %q", code, h.errb)
+	}
+	if got := childRequests(t, h); got != sent {
+		t.Fatalf("requests were sent on a record that can't be trusted: %q", got)
+	}
+}
+
 // With no record at all (nazar install never ran), the CLI refuses with
 // ErrNotInstalled's words and sends nothing.
 func TestLinuxCLIRefusesWithoutRecord(t *testing.T) {
@@ -158,9 +227,9 @@ func TestLinuxCLIRefusesWithoutRecord(t *testing.T) {
 	}
 }
 
-// A record that names the server's image is accepted and the request
-// goes through. The record is read on every run: one that no longer
-// names the server refuses the next run.
+// A record that names the server's user is accepted and the request goes
+// through. The record is read on every run: one that no longer names the
+// server's user refuses the next run.
 func TestLinuxCLIAcceptsRecordedAgent(t *testing.T) {
 	h := linuxHarness(t)
 	h.a.verifier = nil
@@ -169,20 +238,20 @@ func TestLinuxCLIAcceptsRecordedAgent(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	recordBinaries(t, h, self, self) // the test binary is this CLI and the child's image
+	recordBinaries(t, h, self, self) // the test binary is this CLI, the child the nazar user's
 	if code := h.run("status"); code != 0 {
 		t.Fatalf("the recorded agent was refused: exit %d %q", code, h.errb)
 	}
 	if got := childRequests(t, h); !strings.Contains(got, control.CmdStatus) {
 		t.Fatalf("child saw %q", got)
 	}
-	recordBinaries(t, h, otherBinary(t, h), otherBinary(t, h))
+	recordBinariesIn(t, h.a.recordDir().Path, self, self, otherUID())
 	if code := h.run("status"); code != control.ExitError || !strings.Contains(h.errb.String(), peertrust.ErrAgentMismatch.Error()) {
 		t.Fatalf("after the record changed: exit %d %q", code, h.errb)
 	}
 }
 
-// NAZAR_TEST_PEER=same-user drops the hash check on Linux as it drops the
+// NAZAR_TEST_PEER=same-user drops the agent check on Linux as it drops the
 // signature check on macOS, with the same warning: the integration suite
 // runs a test daemon that is not nazar-agent there too.
 func TestLinuxTestPeerOverride(t *testing.T) {
@@ -241,15 +310,17 @@ var credentialCommands = []struct {
 }
 
 // credentialHarness is a Linux CLI with no verifier set and a stub control
-// server, whose image is this test binary, on the socket in the user
-// database's home. It returns that socket and a second folder, for $HOME
-// to name.
+// server on the control socket of the system layout. It returns that
+// socket and a second folder, for $HOME to name.
 func credentialHarness(t *testing.T) (h *harness, sock, forged string) {
 	t.Helper()
 	h = linuxHarness(t)
 	h.a.verifier = nil
 	h.env["KUBERNETES_EXEC_INFO"] = execInfoJSON
-	sock = layout.ControlSocket(h.home)
+	sock = h.a.system().ControlSocket()
+	if err := os.MkdirAll(filepath.Dir(sock), 0o700); err != nil {
+		t.Fatal(err)
+	}
 	startControlChildAt(t, sock)
 	return h, sock, tmpHome(t)
 }
@@ -266,16 +337,18 @@ func tmpHome(t *testing.T) string {
 }
 
 // The environment of k8s credential and aws credential is attacker-writable,
-// so $HOME must not choose which hash is trusted: the account's record does
-// not name the listener, a forged one in $HOME does, and nothing is sent.
+// so $HOME must not choose who is trusted: the system record does not name
+// the listener's user, a forged record in $HOME (where the record used to
+// be) does, and nothing is sent. Nor does $HOME or NAZAR_CONTROL_SOCKET
+// choose the socket.
 func TestLinuxCredentialIgnoresForgedHomeRecord(t *testing.T) {
 	h, sock, forged := credentialHarness(t)
 	self, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
 	}
-	recordBinaries(t, h, self, otherBinary(t, h))
-	recordBinariesIn(t, forged, self, self)
+	recordBinariesIn(t, h.a.recordDir().Path, self, self, otherUID())
+	recordBinariesIn(t, layout.Root(forged), self, self, os.Getuid())
 	h.env["HOME"] = forged
 	for _, c := range credentialCommands {
 		if code := h.run(c.args...); code != control.ExitError || !strings.Contains(h.errb.String(), peertrust.ErrAgentMismatch.Error()) {
@@ -296,7 +369,7 @@ func TestLinuxCredentialSelfCheckIgnoresForgedHomeRecord(t *testing.T) {
 		t.Fatal(err)
 	}
 	recordBinaries(t, h, otherBinary(t, h), self)
-	recordBinariesIn(t, forged, self, self)
+	recordBinariesIn(t, layout.Root(forged), self, self, os.Getuid())
 	h.env["HOME"] = forged
 	for _, c := range credentialCommands {
 		if code := h.run(c.args...); code != control.ExitError || !strings.Contains(h.errb.String(), peertrust.ErrSelfMismatch.Error()) {
@@ -308,8 +381,9 @@ func TestLinuxCredentialSelfCheckIgnoresForgedHomeRecord(t *testing.T) {
 	}
 }
 
-// And a genuine run is not hurt by what its environment says: the account's
-// record names the listener, $HOME holds another record, none, or is unset.
+// And a genuine run is not hurt by what its environment says: the system
+// record names the listener's user, $HOME holds another record, none, or is
+// unset.
 func TestLinuxCredentialUsesAccountRecord(t *testing.T) {
 	h, sock, forged := credentialHarness(t)
 	self, err := os.Executable()
@@ -317,7 +391,7 @@ func TestLinuxCredentialUsesAccountRecord(t *testing.T) {
 		t.Fatal(err)
 	}
 	recordBinaries(t, h, self, self)
-	recordBinariesIn(t, forged, otherBinary(t, h), otherBinary(t, h))
+	recordBinariesIn(t, layout.Root(forged), otherBinary(t, h), otherBinary(t, h), otherUID())
 	empty := tmpHome(t)
 	sent := 0
 	for _, home := range []string{forged, empty, ""} {

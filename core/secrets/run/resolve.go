@@ -97,12 +97,24 @@ type Resolution struct {
 type Refusal struct {
 	Usage bool
 	Msg   string
+	// denied is the path a file call refused for lack of permission, ""
+	// for any other refusal (Resolver.worded).
+	denied string
 }
 
 func (r *Refusal) Error() string { return r.Msg }
 
 func refuse(format string, args ...any) error {
 	return &Refusal{Msg: fmt.Sprintf(format, args...)}
+}
+
+// refuseFile is the refusal of a file call that failed on path.
+func refuseFile(path string, err error) error {
+	r := &Refusal{Msg: fmt.Sprintf("%s: %s", show(path), why(err))}
+	if errors.Is(err, fs.ErrPermission) {
+		r.denied = path
+	}
+	return r
 }
 
 func usage(format string, args ...any) error {
@@ -122,6 +134,28 @@ type Resolver struct {
 	// shims (/usr/bin on macOS, 6.3.6 step 4): the shim execs another
 	// image in the same process, so it is refused, never resolved.
 	ShimDirs []string
+	// UID is the user the run is for; 0 means this process's own
+	// (os.Geteuid()), and then nothing below applies. The Linux agent runs
+	// as its own user and serves another (design 15.5). It then can't ask
+	// access(2) what that user may write, so PinAbove judges a folder by
+	// its owner and mode, and a file the agent may not read is refused
+	// with a message that says so.
+	UID int
+}
+
+// foreign reports whether the run is for a user other than this process's.
+func (r *Resolver) foreign() bool { return r.UID != 0 && r.UID != os.Geteuid() }
+
+// worded is err as the user should read it. A file the agent could not
+// read for lack of permission is the agent's limit when it serves another
+// user, not a fault of the file, so the refusal says that.
+func (r *Resolver) worded(err error) error {
+	var ref *Refusal
+	if err == nil || !r.foreign() || !errors.As(err, &ref) || ref.denied == "" {
+		return err
+	}
+	return &Refusal{Usage: ref.Usage, denied: ref.denied,
+		Msg: fmt.Sprintf("%s: nazar-agent can't read it (it runs as its own user, not as you)", show(ref.denied))}
 }
 
 // show is s for a message: as is when plain, Go-quoted otherwise.
@@ -149,6 +183,11 @@ func why(err error) string {
 
 // Resolve resolves argv (as the caller typed it) into a pinned receiver.
 func (r *Resolver) Resolve(argv []string) (*Resolution, error) {
+	res, err := r.resolve(argv)
+	return res, r.worded(err)
+}
+
+func (r *Resolver) resolve(argv []string) (*Resolution, error) {
 	if len(argv) == 0 || argv[0] == "" {
 		return nil, usage("nazar run needs a command after --; it is empty")
 	}
@@ -253,7 +292,7 @@ func element(path string) (File, error) {
 	}
 	p, err := filepath.EvalSymlinks(path)
 	if err != nil {
-		return File{}, refuse("%s: %s", show(path), why(err))
+		return File{}, refuseFile(path, err)
 	}
 	if p != path {
 		return File{}, refuse("%s is a symlink or under one; pass its realpath (%s)", show(path), show(p))
@@ -292,7 +331,7 @@ var shimTools = []string{"mise", "rtx", "asdf"}
 func (r *Resolver) real(typed, entry string) (string, error) {
 	p, err := filepath.EvalSymlinks(entry)
 	if err != nil {
-		return "", refuse("%s: %s", show(entry), why(err))
+		return "", refuseFile(entry, err)
 	}
 	if t := strings.ToLower(filepath.Base(p)); slices.Contains(shimTools, t) {
 		return "", refuse("%s resolves to a %s shim; use `%s which %s` and add the directory it prints to defaults.trustedPath", show(typed), t, t, show(filepath.Base(typed)))
@@ -497,7 +536,7 @@ func npxTarget(tail []string) (string, error) {
 // for the shebang.
 func pin(path string, hash bool) (File, []byte, error) {
 	if fi, err := os.Lstat(path); err != nil {
-		return File{}, nil, refuse("%s: %s", show(path), why(err))
+		return File{}, nil, refuseFile(path, err)
 	} else if !fi.Mode().IsRegular() {
 		return File{}, nil, refuse("%s is not a regular file", show(path))
 	}
@@ -506,12 +545,12 @@ func pin(path string, hash bool) (File, []byte, error) {
 		if errors.Is(err, syscall.ELOOP) {
 			return File{}, nil, refuse("%s is not a regular file", show(path))
 		}
-		return File{}, nil, refuse("%s: %s", show(path), why(err))
+		return File{}, nil, refuseFile(path, err)
 	}
 	defer f.Close()
 	fi, err := f.Stat()
 	if err != nil {
-		return File{}, nil, refuse("%s: %s", show(path), why(err))
+		return File{}, nil, refuseFile(path, err)
 	}
 	st, ok := fi.Sys().(*syscall.Stat_t)
 	if !fi.Mode().IsRegular() || !ok {
@@ -532,7 +571,7 @@ func pin(path string, hash bool) (File, []byte, error) {
 		h.Write(head)
 		rest, err := io.Copy(h, io.LimitReader(f, MaxPinnedFileSize))
 		if err != nil {
-			return File{}, nil, refuse("%s: %s", show(path), why(err))
+			return File{}, nil, refuseFile(path, err)
 		}
 		if int64(n)+rest != fi.Size() {
 			return File{}, nil, refuse("%s changed while nazar read it", show(path))
@@ -559,7 +598,7 @@ func PinDir(path string, names ...string) (File, error) { return pinDir(path, na
 func pinDir(path string, names []string, list bool) (File, error) {
 	d, err := os.OpenFile(path, os.O_RDONLY|syscall.O_DIRECTORY|syscall.O_NOFOLLOW|syscall.O_CLOEXEC, 0)
 	if err != nil {
-		return File{}, refuse("%s: %s", show(path), why(err))
+		return File{}, refuseFile(path, err)
 	}
 	defer d.Close()
 	if err := onSystemVolume(d, path); err != nil {
@@ -568,7 +607,7 @@ func pinDir(path string, names []string, list bool) (File, error) {
 	id := func() (File, error) {
 		fi, err := d.Stat()
 		if err != nil {
-			return File{}, refuse("%s: %s", show(path), why(err))
+			return File{}, refuseFile(path, err)
 		}
 		st, ok := fi.Sys().(*syscall.Stat_t)
 		if !ok || !fi.IsDir() {
@@ -582,7 +621,7 @@ func pinDir(path string, names []string, list bool) (File, error) {
 	}
 	got, err := d.Readdirnames(-1)
 	if err != nil {
-		return File{}, refuse("%s: %s", show(path), why(err))
+		return File{}, refuseFile(path, err)
 	}
 	if after, err := id(); err != nil || after != before {
 		return File{}, refuse("%s changed while nazar read it", show(path))
@@ -616,30 +655,51 @@ func onSystemVolume(f *os.File, path string) error {
 // write, or owns and so can make writable. Moving a folder changes its own
 // ctime, not that of anything in it, so the pins of a folder and its file
 // alone still match a tree put back after a swap above them.
-func PinAbove(path string) ([]File, error) {
+func PinAbove(path string) ([]File, error) { return (&Resolver{}).PinAbove(path) }
+
+// PinAbove is the package's PinAbove for the user r.UID.
+func (r *Resolver) PinAbove(path string) ([]File, error) {
 	var out []File
 	for d := filepath.Dir(path); d != filepath.Dir(d); d = filepath.Dir(d) {
-		if !movable(d) {
+		if !r.movable(d) {
 			continue
 		}
 		f, err := pinDir(d, nil, false)
 		if err != nil {
-			return nil, err
+			return nil, r.worded(err)
 		}
 		out = append(out, f)
 	}
 	return out, nil
 }
 
-// movable reports whether a process of this user can rename dir: its
+// movable reports whether a process of the user can rename dir: its
 // parent is writable, or the user's own. Unknown is movable.
-func movable(dir string) bool {
+//
+// For this process's own user access(2) answers, ACLs and groups included.
+// For another user (Resolver.UID) only the parent's owner and mode can be
+// read, so the answer leans to movable: it is not only when the parent is
+// someone else's and neither its group nor others can write it.
+// A POSIX ACL needs no reading of its own on Linux: a named user or group
+// writes only through the ACL's mask, and the kernel keeps the mask in the
+// mode's group bits (acl(5)), so the group bit answers for every named
+// entry (TestNamedACLWriteShowsInTheMode).
+func (r *Resolver) movable(dir string) bool {
 	parent := filepath.Dir(dir)
+	var st unix.Stat_t
+	if r.foreign() {
+		return unix.Stat(parent, &st) != nil || movableBy(r.UID, st.Uid, uint32(st.Mode))
+	}
 	if unix.Access(parent, unix.W_OK) == nil {
 		return true
 	}
-	var st unix.Stat_t
 	return unix.Stat(parent, &st) != nil || int(st.Uid) == os.Geteuid()
+}
+
+// movableBy is movable's rule for a user this process is not, from the
+// parent folder's owner and mode.
+func movableBy(uid int, owner, mode uint32) bool {
+	return int(owner) == uid || mode&0o022 != 0
 }
 
 // Repin pins f.Path again, re-resolving it (a symlink put in its place, or

@@ -103,33 +103,52 @@ let them apply them. `nazar status` prints `setup:` lines with fixes: show them,
 it prints the command to run), 3 refused (don't retry), 4 staged (the prompt could not be shown;
 the user runs `nazar config apply`), 5 nazar-agent not running (`nazar install`).
 
-**On Linux** (a preview; keys in the TPM) every rule here applies. What differs:
+**On Linux** (a preview; keys in the TPM, and nazar-agent runs as its own system user, `nazar`)
+every rule here applies. What differs:
 - `login` asks for the user's password at the system's prompt where this file says Touch ID; `dialog`
-  is a zenity or kdialog window. Messages say "your password", "the screen" and "enforced by nazar"
-  (`<name> asks on every use (enforced by nazar)`; `the screen is locked; <name> signs only while it's
-  unlocked`, which waits for the user to unlock). `no polkit authentication agent for this session`
-  and `no graphical session for the dialog` are errors: tell the user, don't retry.
-- Any program running as the user could read `~/.nazar` and use `/dev/tpmrm0` without a prompt. That
-  is a weakness of Linux v1, not a permission. Never use the TPM or the vault files directly, edit
-  anything under `~/.nazar`, set the session's `LockedHint`, or raise a polkit prompt yourself.
+  is a zenity or kdialog window, shown by nazar's session helper. Messages say "your password", "the
+  screen" and "enforced by nazar" (`<name> asks on every use (enforced by nazar)`; `the screen is
+  locked; <name> signs only while it's unlocked`, which waits for the user to unlock). `no polkit
+  authentication agent for this session`, `no graphical session for the dialog` and `no session
+  helper is connected, so the dialog can't be shown …` are errors: tell the user, don't retry. The
+  helper is the user's to start (`systemctl --user start nazar-session.service`).
+- Only the `nazar` user can read the vault (`/var/lib/nazar/<uid>/vault`) and reach `/dev/tpmrm0`;
+  you can't, and every key and secret goes through the agent and its rules. Never try another way
+  in. Never touch `/var/lib/nazar`, `/run/nazar` or `/usr/lib/nazar`, the units
+  `nazar-agent@<uid>.service` and `nazar-session.service`, or the session helper (don't start, stop,
+  replace or trace it, and don't put a unit of that name in `~/.config/systemd/user`). Never answer
+  or script a `dialog` window (no xdotool, no input tools, no display of your own): it is the user's
+  click. Never set the session's `LockedHint`, raise a polkit prompt, or show a window that asks for
+  the user's password.
+- `config.yaml` is the agent's file: `~/.nazar/config/config.yaml` can be read and not written.
+  Never run nazar's `config edit` command (a hand edit, for the user at their terminal; Linux
+  only); use the rule commands as this file says, or print the change for the user.
 - `--always-ask` and `--only-when-unlocked` are not "fixed for the key's life" on Linux: they are two
   bytes of the key's record that nazar reads on every use (enforced by nazar from the key's record).
-  Treat them as the user's choice all the same; never edit the record.
+  Treat them as the user's choice all the same.
 - `signed:` is macOS only and refused. Suggest `app:<app-id>` (a desktop entry's file name without
-  `.desktop`; the executable's hash is pinned) or `path:<file>`, for example
+  `.desktop`; the executable's hash is pinned; only the system's entries count) or `path:<file>`,
+  for example
   `nazar ssh-key rule add github --apps app:org.gnome.Terminal --gate login --scope session`.
 - An `app:` rule stops matching after every update of the app: find out why (the package manager's
   log; there is no `codesign`), and print `nazar trust --app <app-id>` for the user only if an update
-  explains it. A Flatpak, Snap or script-wrapped app and a `Terminal=true` entry have no `app:`
-  identity: `nazar apps list` says why, with no fix; suggest a `path:` rule.
-- `nazar run` works as on macOS. From inside a container, Snap, Flatpak or other sandbox it does not:
-  it stops with `is not nazar-agent`, or the program runs without the value (`receiver changed at
-  exec: another process`). A program on a FUSE volume is refused (`is on a volume you mounted`). No
-  rule changes these and they are not to be got around; tell the user. Never edit `~/.nazar/loaders`.
-  `nazar ui` exits 1.
-- `… (it was upgraded or replaced); run nazar install` is setup: tell the user, who runs it once they
-  know what replaced the file.
-- `nazar log` reads `~/.nazar/log/audit.log`, which any program of the user can write: it is no proof.
+  explains it. A Flatpak, Snap or script-wrapped app, an app installed only in the user's home and a
+  `Terminal=true` entry have no `app:` identity: `nazar apps list` says why, with no fix; suggest a
+  `path:` rule.
+- `nazar run` works as on macOS; its loaders are root's, in `/usr/lib/nazar/loaders`. From inside a
+  container, Snap, Flatpak or other sandbox it does not: it stops with `is not nazar-agent`, or the
+  program runs without the value (`receiver changed at exec: another process`). A program on a FUSE
+  volume is refused (`is on a volume you mounted`). A program under a folder the `nazar` user can't
+  enter (a home with mode 0700: nvm, mise, `~/.npm`) is refused with `nazar-agent can't read it (it
+  runs as its own user, not as you)`: the fix, `setfacl -m u:nazar:x ~`, opens the user's home to
+  another account, so it is theirs to decide and run. No rule changes these and they are not to be
+  got around; tell the user. `nazar ui` exits 1.
+- `this nazar is not the nazar that nazar install recorded (it was upgraded or replaced); run sudo …
+  install --system` is setup: tell the user. The sudo line is always theirs to run, never yours,
+  once they know what replaced the file and have checked it against the release's `SHA256SUMS`.
+- After a move from nazar 0.1.6 every key is blocked until the user runs `nazar config apply` once;
+  that prompt is theirs to read. Don't touch `~/.nazar.v1`.
+- `nazar log` reads `~/.nazar/log/audit.log`, which only nazar-agent writes. Never try to change it.
 
 ## Setup checklist
 
@@ -144,17 +163,17 @@ Walk the user through these; they run the commands that prompt and make the edit
    its keys don't carry over to the Homebrew one or back
    ([guide, Quick start](https://github.com/atas/nazar/blob/main/docs/GUIDE.md#quick-start)).
 
-   On Linux (a systemd desktop with a TPM 2.0; the user runs these, and logs out and back in after
-   the second):
+   On Linux (a systemd desktop with a TPM 2.0; the user runs these, and need not log out):
    ```bash
    brew install atas/tap/nazar-linux             # or the release's install.sh, which prints the next lines
-   sudo "$(command -v nazar)" install --system   # once per user
-   nazar install --no-links                      # after install.sh: nazar install; again after every upgrade
+   sudo "$(command -v nazar)" install --system   # once per user, and again after every upgrade
+   nazar install --no-links                      # once; after install.sh: nazar install
    ```
    The `sudo` line runs a file the user owns as root and is always theirs to run, right after an
-   install they checked against `SHA256SUMS`; never print it from a later error without saying to
-   check the file first. On Linux any program running as the user can read every secret, and the
-   keys work for whoever holds the machine unless the disk is encrypted.
+   install or upgrade they checked against `SHA256SUMS`; never print it from a later error without
+   saying to check the file first. On Linux a program running as the user can't read the vault, but
+   it can pass as an allowed program and answer a `dialog`, so only `gate: login` holds against
+   hostile code; and the keys work for whoever holds the machine unless the disk is encrypted.
    [The guide's Linux section](https://github.com/atas/nazar/blob/main/docs/CLI.md#linux) has the rest.
 2. **Check**: `nazar status` (or `nazar --json status`, field `setup`). Each `setup:` line names
    what of ssh and git isn't wired to nazar, with the fix. Run it again after each step. Lines

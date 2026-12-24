@@ -24,23 +24,31 @@ import (
 const VaultService = "dev.nazar"
 
 // vaultWords words the vault's reasons and remedies for where the vault
-// is: the login Keychain on macOS (files false), one file per item under
-// ~/.nazar/vault elsewhere (Linux's file vault: <hex of the item name>.item,
-// mode 0600, in a 0700 folder). The package-level functions below are the
-// macOS words; the daemon uses d.vault, the words of its platform.
-type vaultWords struct{ files bool }
+// is: the login Keychain on macOS (files false), one file per item in dir
+// elsewhere (Linux's file vault: <hex of the item name>.item, mode 0600, in
+// a 0700 folder). On Linux that folder is the nazar system user's,
+// /var/lib/nazar/<uid>/vault (design 15.2): the person can't enter it, so
+// a remedy that removes a file is a sudo command. The package-level
+// functions below are the macOS words; the daemon uses d.vault, the words
+// of its platform.
+type vaultWords struct {
+	files bool
+	// dir is the file vault's folder, as a pasteable path; "" on macOS.
+	dir string
+}
 
 // keychainWords are macOS's.
 var keychainWords = vaultWords{}
 
 // vaultWordsOf is the words for a platform with traits tr: only macOS
-// keeps the vault in the Keychain.
-func vaultWordsOf(tr platform.Traits) vaultWords {
-	return vaultWords{files: tr.Chip != platform.MacTraits.Chip}
+// keeps the vault in the Keychain. dir is the file vault's folder
+// elsewhere.
+func vaultWordsOf(tr platform.Traits, dir string) vaultWords {
+	if tr.Chip == platform.MacTraits.Chip {
+		return vaultWords{}
+	}
+	return vaultWords{files: true, dir: dir}
 }
-
-// fileVaultDir is the file vault's folder, as a pasteable path.
-const fileVaultDir = "~/.nazar/vault"
 
 // maxHexItemName is the longest item name the file vault files as its hex
 // (core/platform/linux/vault, maxHexName); a longer one is filed as its
@@ -50,11 +58,11 @@ const maxHexItemName = 116
 // itemFile is the file of a file-vault item, as the vault names it: the
 // name in hex, or its sha256 in hex when the name is too long for a file
 // name. Either way the path is a plain word whatever the item is called.
-func itemFile(item string) string {
+func (w vaultWords) itemFile(item string) string {
 	if len(item) > maxHexItemName {
-		return fmt.Sprintf("%s/%x.item", fileVaultDir, sha256.Sum256([]byte(item)))
+		return fmt.Sprintf("%s/%x.item", w.dir, sha256.Sum256([]byte(item)))
 	}
-	return fmt.Sprintf("%s/%x.item", fileVaultDir, item)
+	return fmt.Sprintf("%s/%x.item", w.dir, item)
 }
 
 // deleted is a delete prompt's line about what is lost. mac is the macOS
@@ -65,7 +73,7 @@ func (d *Daemon) deleted(mac, thing string) string {
 	if d.traits.Enforcer == platform.MacTraits.Enforcer {
 		return mac
 	}
-	return "nazar deletes its copy of the " + thing + ". A copy of " + fileVaultDir + " made earlier, such as a backup, still works on this TPM."
+	return "nazar deletes its copy of the " + thing + ". A copy of " + d.vault.dir + " made earlier, such as a backup, still works on this TPM."
 }
 
 // unreadable is how a refusal says a key's or secret's item can't be read.
@@ -90,7 +98,7 @@ func (w vaultWords) caUnreadable() string {
 // cause.
 func (w vaultWords) cantRecord() string {
 	if w.files {
-		return "(can nazar-agent write " + fileVaultDir + "?)"
+		return "(can nazar-agent write " + w.dir + "?)"
 	}
 	return "(is the login keychain locked?)"
 }
@@ -101,11 +109,11 @@ func (w vaultWords) cantRecord() string {
 // signed by another certificate (the old Nazar.app, dev.nazar, after the
 // Milestone 6 migration); a locked login keychain looks the same from here.
 // In the file vault no signature is involved: the file is not a regular
-// file of the user's, or reading it failed.
+// file of the agent's user, or reading it failed.
 func (w vaultWords) unreadableReason(item, err string) string {
 	if w.files {
-		return fmt.Sprintf("vault item %s can't be read by this nazar-agent: its file %s is not a regular file of yours that it may read "+
-			"(a symlink, another owner or a changed mode), or reading it failed (%s)", strconv.QuoteToASCII(item), itemFile(item), err)
+		return fmt.Sprintf("vault item %s can't be read by this nazar-agent: its file %s is not a regular file of the nazar user that it may read "+
+			"(a symlink, another owner or a changed mode), or reading it failed (%s)", strconv.QuoteToASCII(item), w.itemFile(item), err)
 	}
 	return fmt.Sprintf("Keychain item %s can't be read by this nazar-agent: it belongs to another signature of the agent "+
 		"(every ad-hoc rebuild, and the old Nazar.app, is a new program to the Keychain), to another program, or the login keychain is locked (%s)", item, err)
@@ -118,10 +126,11 @@ func (w vaultWords) unreadableReason(item, err string) string {
 func deleteItem(item string) string { return keychainWords.deleteItem(item) }
 
 // deleteItem in the file vault removes the item's file, whose name is
-// always a plain word.
+// always a plain word. The folder is the nazar user's, so the person
+// removes it with sudo.
 func (w vaultWords) deleteItem(item string) string {
 	if w.files {
-		return "rm " + itemFile(item)
+		return "sudo rm " + w.itemFile(item)
 	}
 	return fmt.Sprintf("security delete-generic-password -s %s -a %s", VaultService, item)
 }
@@ -172,10 +181,10 @@ func (w vaultWords) keyRemedy(name string) string {
 // checkFirst is the check that loses nothing, before a remedy deletes the
 // item: rest is what follows the platform's own step. On macOS a locked
 // keychain or the wrong nazar-agent; with the file vault, a file that is
-// a symlink, another user's or of a changed mode.
+// a symlink, not the nazar user's or of a changed mode.
 func (w vaultWords) checkFirst(rest, item string) string {
 	if w.files {
-		return "first, if " + itemFile(item) + " is not a regular file you own with mode 0600 (a symlink, another owner, a changed mode), fix that, " + rest
+		return "first, if " + w.itemFile(item) + " is not a regular file of the nazar user with mode 0600 (a symlink, another owner, a changed mode; look with sudo), fix that, " + rest
 	}
 	return keychainCheck + rest
 }
@@ -238,7 +247,7 @@ func (w vaultWords) secretRemedy(name string) string {
 func (w vaultWords) secretReason(s secrets.Info) string {
 	if !config.ValidSecretName(s.Name) && w.files {
 		return fmt.Sprintf("vault item %s is an item in nazar's vault (%s) that is not a secret nazar made: "+
-			"its name is not one nazar accepts for a secret, so nazar never made it and never uses it", strconv.QuoteToASCII(secrets.VaultPrefix+s.Name), fileVaultDir)
+			"its name is not one nazar accepts for a secret, so nazar never made it and never uses it", strconv.QuoteToASCII(secrets.VaultPrefix+s.Name), w.dir)
 	}
 	if !config.ValidSecretName(s.Name) {
 		return fmt.Sprintf("Keychain item %s is an item under nazar's Keychain service (%s) that is not a secret nazar made: "+
@@ -407,7 +416,7 @@ func (d *Daemon) keyProblems() []control.VaultProblem {
 func (w vaultWords) keyReason(k keys.Info) string {
 	if !config.ValidKeyName(k.Name) && w.files {
 		return fmt.Sprintf("vault item %s is an item in nazar's vault (%s) that is not a key nazar made: "+
-			"its name is not one nazar accepts for a key, so nazar never made it and never uses it", foreignItem(k.Name), fileVaultDir)
+			"its name is not one nazar accepts for a key, so nazar never made it and never uses it", foreignItem(k.Name), w.dir)
 	}
 	if !config.ValidKeyName(k.Name) {
 		return fmt.Sprintf("Keychain item %s is an item under nazar's Keychain service (%s) that is not a key nazar made: "+

@@ -3,8 +3,9 @@
 *A watchful eye on every key.*
 
 Your keys and secrets, locked to your Mac by the Secure Enclave. They can't be copied off it.
-On Linux (preview) keys stay in the TPM and can't be copied off, but any program running as you
-can use them, and read every secret.
+On Linux (preview) keys stay in the TPM and can't be copied off. A program running as you can't
+read the vault, but it can pass as an allowed program, so only rules that ask for your password
+hold against it.
 
 - Restrict access per app
 - Approve with Touch ID (your password on Linux) or a dialog
@@ -52,9 +53,11 @@ Then ask it:
 
 ### Linux
 
-A preview: tested in containers with a software TPM, not yet on real hardware. It is weaker than
-macOS: any program running as you can use your keys and read every secret without a prompt, and
-whoever holds the machine can use every key unless the disk is encrypted
+A preview: tested in containers with a software TPM, not yet on real hardware or under a real
+systemd. The agent runs as its own system user, so a program running as you can't read the vault
+or use the TPM. It is still weaker than macOS: such a program can pass as an allowed program and
+answer a `dialog`, so only `gate: login` (your password) holds against it, and whoever holds the
+machine can use every key unless the disk is encrypted
 ([threat model](docs/THREAT-MODEL.md#7-linux-preview)).
 
 A systemd desktop with a TPM 2.0, amd64 or arm64, and full-disk encryption:
@@ -64,17 +67,19 @@ brew install atas/tap/nazar-linux
 # or the release's install.sh, which prints the next two lines:
 # curl -fsSL https://github.com/atas/nazar/releases/latest/download/install.sh | sh
 
-sudo "$(command -v nazar)" install --system   # once; then log out and back in
-nazar install                                 # and after every upgrade; from Homebrew add --no-links
+sudo "$(command -v nazar)" install --system   # once, and again after every upgrade
+nazar install                                 # once, as yourself; from Homebrew add --no-links
 ```
 
-The `sudo` line runs a file you own as root: run it right after installing, from the file you just
-checked (install.sh checks it against `SHA256SUMS`), not from a line a program prints later.
+The `sudo` line runs a file you own as root: run it right after installing or upgrading, from the
+file you just checked (install.sh checks it against `SHA256SUMS`), not from a line a program prints
+later. Coming from 0.1.6: [four more steps](docs/CLI.md#linux).
 
 Set up as below, except:
 
 - `login` is your password through the system prompt (fingerprint where fprintd is set up)
 - `dialog` is a zenity or kdialog window
+- you can't save `config.yaml` from an editor: use the nazar commands or `nazar config edit`
 - rules use `path:` and `app:` (`signed:` is macOS only)
 - `nazar run` does not work from inside a container, Snap or other sandbox
 - `nazar ui` is not there

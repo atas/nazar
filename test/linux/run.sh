@@ -4,7 +4,9 @@
 # in /src to /work, installs nazar's polkit action, starts the container's
 # own system bus and polkitd, marks the container ready
 # (internal/linuxtest/container checks the mark), then runs the command as
-# the unprivileged test user nazartest in /work. The command is the
+# the unprivileged test user nazartest in /work. The end-to-end tests start
+# nazar-agent as the second user, nazar, through sudo and the image's
+# launcher (nazar-test-as-agent), in folders nazar-test-world makes. The command is the
 # arguments, run by bash; with none it is `all`, the whole Linux suite.
 set -euo pipefail
 
@@ -35,19 +37,13 @@ mkdir -p /work
 tar -C /src --exclude=./.git --exclude=./build --exclude=./.claude -cf - . | tar -C /work -xf -
 chown -R nazartest:nazartest /work
 
-# nazar's polkit action, owned by the test user: polkitd takes the prompt
-# text (a CheckAuthorization detail) only from root or an action owner.
-# The packaging file carries a placeholder for the owner, which `nazar
-# install --system` fills in for the installing user; here it is the test
-# user. A file without the placeholder would install with no owner and
-# every login gate would fail, so refuse it here, as the installer does.
-policy=/work/packaging/linux/dev.nazar.authenticate.policy
-if ! grep -q '@NAZAR_OWNERS@' "$policy"; then
-    echo "run.sh: $policy has no @NAZAR_OWNERS@ placeholder" >&2
-    exit 1
-fi
-sed 's/@NAZAR_OWNERS@/unix-user:nazartest/g' "$policy" > /usr/share/polkit-1/actions/dev.nazar.authenticate.policy
-chmod 0644 /usr/share/polkit-1/actions/dev.nazar.authenticate.policy
+# nazar's polkit action. polkitd takes the prompt text (a
+# CheckAuthorization detail) only from root or an action owner. The real
+# install names one owner, the nazar system user the agent runs as. Here
+# the test user owns it too: the platform tests ask polkit as that user.
+# The end-to-end tests take the test user off again for their run
+# (nazar-test-world policy nazar), so they run with the real owner alone.
+/usr/local/bin/nazar-test-world policy both
 
 # The container's own system bus, at its default address, and polkitd on it.
 dbus-uuidgen --ensure

@@ -181,7 +181,7 @@ func TestLockedUnknownFailsClosed(t *testing.T) {
 // The Display logind elects is trusted for its hint while it is not the
 // active session on its seat (the user switched to another VT): switched
 // away is not locked, and whoever switches back finds the desktop as its
-// lock screen left it. Spec "Weaker than macOS" 3 says so.
+// lock screen left it. THREAT-MODEL 7.3 says so.
 func TestLockedInactiveDisplay(t *testing.T) {
 	l, s := withLogind(t)
 	l.SetActive(fakelogind.GraphicalSession, false)
@@ -612,8 +612,8 @@ func TestOnScreenLockDisplaySessionLost(t *testing.T) {
 // and comes back, with every LockedHint false, since it does not keep the
 // hint. Leaving the bus makes the state unknown, so a screen known to be
 // unlocked counts as locked from then on, once; a screen known to be
-// locked stays locked, and the restarted logind's false is an unlock (the
-// spec's "Weaker than macOS" 3 says so). Either way the next lock counts.
+// locked stays locked, and the restarted logind's false is an unlock (THREAT-MODEL
+// 7.3 says so). Either way the next lock counts.
 func TestOnScreenLockLogindRestarts(t *testing.T) {
 	t.Run("unlocked before", func(t *testing.T) {
 		address, l, _, found, expect := lockWatchOn(t)
@@ -1084,4 +1084,46 @@ func TestCloseStopsEvents(t *testing.T) {
 		t.Fatal("Locked after Close: nil error")
 	}
 	s.ShowWarning(platform.Warning{ID: "w", Title: "t", Count: 1})
+}
+
+// A Notifier on its own, as the session helper uses it: no logind, the
+// same notification, and the same replace of an earlier warning by ID.
+func TestNotifierWithoutLogind(t *testing.T) {
+	address := dbustest.Start(t)
+	srv := fakenotify.Serve(t, connect(t, address))
+	n := session.NewNotifier(connect(t, address))
+	defer n.Close()
+
+	w := platform.Warning{ID: "term:github", Title: "Terminal blocked", Lines: []string{`key "github"`}, Count: 1}
+	n.ShowWarning(w)
+	first := waitCalls(t, srv, 1)[0]
+	if first.AppName != "nazar" || first.Summary != "Terminal blocked" || first.Body != `key "github"` || first.ReplacesID != 0 {
+		t.Fatalf("Notify = %+v", first)
+	}
+	w.Count = 2
+	n.ShowWarning(w)
+	second := waitCalls(t, srv, 2)[1]
+	if second.ReplacesID != first.ID || second.Summary != "Terminal blocked (×2)" {
+		t.Fatalf("the second Notify = %+v; want it to replace %d", second, first.ID)
+	}
+}
+
+// With no connection, and after Close, a warning is dropped and nothing
+// panics: the nil Notifier too.
+func TestNotifierDropsWithoutAServer(t *testing.T) {
+	session.NewNotifier(nil).ShowWarning(platform.Warning{ID: "a", Title: "t"})
+	var none *session.Notifier
+	none.ShowWarning(platform.Warning{ID: "a", Title: "t"})
+	none.Close()
+
+	address := dbustest.Start(t)
+	srv := fakenotify.Serve(t, connect(t, address))
+	n := session.NewNotifier(connect(t, address))
+	n.Close()
+	n.Close()
+	n.ShowWarning(platform.Warning{ID: "a", Title: "t"})
+	time.Sleep(quiet)
+	if calls := srv.Calls(); len(calls) != 0 {
+		t.Fatalf("a closed Notifier sent %d notifications", len(calls))
+	}
 }

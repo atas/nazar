@@ -92,6 +92,44 @@ type Options struct {
 	// which leaves it nil (it sets no VerifyCLI, so check 0 refuses every
 	// aws credential there before AWS could be called).
 	AWS *aws.Client
+
+	// The options below are for an agent that runs as its own user and
+	// serves another (the Linux system agent, design 15). Each one left at
+	// its zero value keeps the per-user agent's behaviour.
+
+	// UID is the user the daemon serves: whose sockets these are, whose
+	// run host is looked up, whose write access a path: rule is judged by.
+	// 0 means the daemon's own (os.Getuid()).
+	UID int
+	// VaultDir is the file vault's folder, for the messages that name an
+	// item's file (the remedies of nazar status, the delete prompts). ""
+	// means the system layout's for UID, /var/lib/nazar/<uid>/vault. Only
+	// a platform with a file vault uses it.
+	VaultDir string
+	// SharedSockets is for a daemon whose user is not UID. Run then leaves
+	// the home alone (no layout.Prepare, no layout.Migrate: it is not the
+	// daemon's), binds the control socket, the agent socket and every run
+	// socket with unixsock.ListenShared, open to connect, and closes any
+	// peer whose uid is not UID before it reads a byte. The folders of the
+	// sockets must exist.
+	SharedSockets bool
+	// RunDir is where run sockets are made and swept; "" means
+	// layout.RunDir(Home).
+	RunDir string
+	// AgentSocket fixes the agent socket's path (config.Env.AgentSocket):
+	// config.yaml can't name another. "" lets the file choose.
+	AgentSocket string
+	// ConfigFileMode is the mode of config.yaml (and its .bak) whenever the
+	// daemon writes it. 0 means 0600 for a new file and the mode it has
+	// for one that exists.
+	ConfigFileMode fs.FileMode
+	// KnownHostsPath, when set, gives the known_hosts file the ssh agent
+	// reads, at each use, instead of KnownHosts.
+	KnownHostsPath func() string
+	// ConfigOverControl serves config.read and config.write on the control
+	// socket, for a config.yaml the user can't write (design 15.6). When
+	// false they are unknown commands.
+	ConfigOverControl bool
 }
 
 // Daemon is the running core.
@@ -495,8 +533,15 @@ func (o *Options) defaults() {
 	if o.Logf == nil {
 		o.Logf = func(string, ...any) {}
 	}
+	if o.UID == 0 {
+		o.UID = os.Getuid()
+	}
+	if o.VaultDir == "" {
+		o.VaultDir = layout.SystemFor(o.UID).Vault()
+	}
 	if o.RunHost == nil {
-		o.RunHost = defaultRunHost
+		served := o.UID
+		o.RunHost = func(uid int) (envpolicy.Host, error) { return defaultRunHost(served, uid) }
 	}
 	if o.ShimDirs == nil && runtime.GOOS == "darwin" {
 		o.ShimDirs = []string{"/usr/bin"}
@@ -516,7 +561,7 @@ func New(o Options) (*Daemon, error) {
 	if o.Platform == nil || o.Vault == nil || o.AuditSink == nil || o.Home == "" {
 		return nil, errors.New("daemon: Platform, Vault, AuditSink and Home are required")
 	}
-	d := &Daemon{o: o, traits: platform.TraitsOf(o.Platform), vault: vaultWordsOf(platform.TraitsOf(o.Platform)), resolver: &caller.Resolver{P: o.Platform}, stopping: make(chan struct{})}
+	d := &Daemon{o: o, traits: platform.TraitsOf(o.Platform), vault: vaultWordsOf(platform.TraitsOf(o.Platform), o.VaultDir), resolver: &caller.Resolver{P: o.Platform}, stopping: make(chan struct{})}
 	d.prompts = loginPrompts{vault: o.Vault, logf: o.Logf}
 	// The suppression a previous process left behind is honoured before the
 	// first Reload, so a relaunch is not a fresh prompt. Vault items
@@ -545,8 +590,15 @@ func New(o Options) (*Daemon, error) {
 		Now: o.Now, Home: o.Home, Timeout: o.GateTimeout,
 	})
 	d.prompts.timeout = d.broker.GateTimeout // a claim's record outlasts the prompt it opens
+	knownHosts := func() string { return o.KnownHosts }
+	if o.KnownHostsPath != nil {
+		knownHosts = o.KnownHostsPath
+	}
 	d.agent = &sshagent.Server{Keys: d.keys, Broker: d.broker, Resolver: d.resolver,
-		KnownHosts: func() string { return o.KnownHosts }, Logf: o.Logf}
+		KnownHosts: knownHosts, Logf: o.Logf}
+	if o.SharedSockets {
+		d.agent.CheckPeer = d.requireServed
+	}
 	env := d.configEnv()
 	// The stager gets the trust store and the platform so that an approved
 	// loosening pins app: teams from the installed apps (spec 4.2). An
@@ -559,7 +611,7 @@ func New(o Options) (*Daemon, error) {
 // configEnv is the config.Env every parse of config.yaml uses: on a
 // platform without code signatures, signed: and app: team: are refused.
 func (d *Daemon) configEnv() config.Env {
-	return config.Env{Home: d.o.Home, NoCodeSigning: !d.traits.CodeSigning}
+	return config.Env{Home: d.o.Home, NoCodeSigning: !d.traits.CodeSigning, AgentSocket: d.o.AgentSocket}
 }
 
 // pinWord is the Evaluator's PinWord: "" on macOS, whose notes keep their
@@ -578,7 +630,7 @@ func (d *Daemon) apply(c *config.Config) {
 	// command: matchers resolve through this config's trustedPath, on a
 	// copy of the evaluator: an engine already in use keeps its own.
 	ev := *d.eval
-	ev.Command = (&run.Resolver{TrustedPath: c.Defaults.TrustedPath, ShimDirs: d.o.ShimDirs}).Locate
+	ev.Command = (&run.Resolver{TrustedPath: c.Defaults.TrustedPath, ShimDirs: d.o.ShimDirs, UID: d.o.UID}).Locate
 	eng := policy.New(c, &ev)
 	eng.NoCodeSigning = !d.traits.CodeSigning
 	d.engine.Store(eng)
@@ -597,21 +649,28 @@ func (d *Daemon) apply(c *config.Config) {
 // Run listens on the control and agent sockets and polls the config file
 // until ctx is done. It returns nil once everything it started is stopped.
 // An install of the old layout is moved into ~/.nazar first (layout.Migrate).
+// With SharedSockets the home is not the daemon's: nothing in it is made or
+// moved, and the sockets are shared ones that serve Options.UID only.
 func (d *Daemon) Run(ctx context.Context) error {
-	if err := layout.Prepare(d.o.Home); err != nil {
-		return err
-	}
-	for _, l := range layout.Migrate(d.o.Home) {
-		d.o.Logf("layout: %s", l)
+	if !d.o.SharedSockets {
+		if err := layout.Prepare(d.o.Home); err != nil {
+			return err
+		}
+		for _, l := range layout.Migrate(d.o.Home) {
+			d.o.Logf("layout: %s", l)
+		}
 	}
 	d.migrateConfig()
 	d.Reload()
 	d.sweepRunSockets()
-	cl, err := unixsock.Listen(d.o.ControlSocket)
+	cl, err := d.listen(d.o.ControlSocket)
 	if err != nil {
 		return err
 	}
-	ctrl := &control.Server{Handler: d, Resolve: d.resolver.ResolveFD, Logf: d.o.Logf, VerifyCLI: d.o.VerifyCLI}
+	ctrl := &control.Server{Handler: d, Resolve: d.resolver.ResolveFD, Logf: d.o.Logf, VerifyCLI: d.o.VerifyCLI, ConfigCommands: d.o.ConfigOverControl}
+	if d.o.SharedSockets {
+		ctrl.CheckPeer = d.requireServed
+	}
 	ctrlDone := make(chan struct{})
 	go func() {
 		defer close(ctrlDone)
@@ -651,10 +710,33 @@ func (d *Daemon) Run(ctx context.Context) error {
 	}
 }
 
+// listen binds one of the daemon's sockets: private to its own user, or,
+// with SharedSockets, open to connect (the peer's uid is then checked on
+// every connection: requireServed, servedPeer).
+func (d *Daemon) listen(path string) (*net.UnixListener, error) {
+	if d.o.SharedSockets {
+		return unixsock.ListenShared(path)
+	}
+	return unixsock.Listen(path)
+}
+
+// requireServed is the peer check of a shared socket: the peer must run as
+// the served user.
+func (d *Daemon) requireServed(c *net.UnixConn) error {
+	return unixsock.RequireUID(c, d.o.UID)
+}
+
+// servedPeer reports whether c's peer may be looked at on a run socket.
+// A private socket lets nobody else in; on a shared one a peer of another
+// uid is dropped before anything about it is read.
+func (d *Daemon) servedPeer(c *net.UnixConn) bool {
+	return !d.o.SharedSockets || d.requireServed(c) == nil
+}
+
 // listenAgent (re)binds the agent socket at path and serves it; the
 // previous listener, if any, is closed.
 func (d *Daemon) listenAgent(path string) error {
-	l, err := unixsock.Listen(path)
+	l, err := d.listen(path)
 	if err != nil {
 		return err
 	}

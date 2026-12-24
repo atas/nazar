@@ -83,7 +83,7 @@ func (p *Procs) CodeHash(path string) ([]byte, error) {
 // replaced on disk). It is the hash of that file, not of the code the
 // process runs: a library loaded through LD_PRELOAD, a same-user debugger
 // or a script run by an allowed interpreter runs other code under the same
-// file and hash (item 1 of the design's "Weaker than macOS" list). The
+// file and hash (THREAT-MODEL 7.1). The
 // ref must be full, and the process must be the same instance before and
 // after the read; otherwise ErrNoProcess. A PID-only ref is refused: the
 // hash is an identity check, and the PID's occupant of the moment, which
@@ -206,12 +206,12 @@ func regular(path string, st *unix.Stat_t) error {
 }
 
 // cacheable reports whether the hash of the file behind st, on a file
-// system of type fsType, may be kept under its hashKey by an agent running
-// as uid at the time now. It may when nobody but root can change the
+// system of type fsType, may be kept under its hashKey by an agent that
+// serves the user uid (Procs.uid) at the time now. It may when nobody but root can change the
 // file's bytes under an unchanged key: the file belongs to owner (root,
 // but for a test's seam) and neither its group nor others may write it
 // (so no process of any other user can map it for writing; a replace by
-// root changes the inode, a write(2) the times), the agent's user is
+// root changes the inode, a write(2) the times), the served user is
 // neither root nor the owner, the file system is not FUSE (its server,
 // which may be any process of this user, answers stat as it likes), and
 // the last change is older than settle (a same-size rewrite in the same
@@ -235,8 +235,8 @@ func regular(path string, st *unix.Stat_t) error {
 // backing store the user owns (a loop mount of a user-owned image through
 // udisks, removable media) the bytes can change under unchanged times, as
 // on FUSE, and a stale hash can be served until the cache starts over.
-// Item 2 of the design's "Weaker than macOS" list bounds what that gains
-// an attacker.
+// What that gains an attacker is bounded by THREAT-MODEL 7.7: a program
+// running as the user can pass as an allowed program anyway.
 func cacheable(st *unix.Stat_t, fsType int64, uid, owner int, now time.Time) bool {
 	if uid == 0 || uid == owner || int(st.Uid) != owner || st.Mode&0o022 != 0 || fsType == unix.FUSE_SUPER_MAGIC {
 		return false

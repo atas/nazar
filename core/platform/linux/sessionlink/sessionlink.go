@@ -1,0 +1,596 @@
+// Package sessionlink is the link between nazar-agent and its session
+// helper on Linux (design 15.4). The agent runs as a system user, outside
+// the user's desktop session. The helper runs as the user, inside it, and
+// does three things when the agent asks: it shows the Allow/Deny window of
+// the dialog gate, it shows the block warning, and it hands over the text
+// of ~/.ssh/known_hosts.
+//
+// The protocol is one JSON object per line over a Unix connection. The
+// agent sends requests:
+//
+//	{"id":1,"op":"confirm","prompt":{"title":"…","lines":["…"],"timeout_ms":60000}}
+//	{"id":2,"op":"warn","warning":{"id":"…","title":"…","lines":["…"]}}
+//	{"id":3,"op":"known_hosts"}
+//
+// The helper answers a confirm with {"id":1,"allow":true} or
+// {"id":1,"allow":false}, a known_hosts with {"id":3,"data":"<base64>"},
+// and either with {"id":1,"error":"…"}. A warn gets no answer.
+//
+// The agent's side, Server, fails closed. Confirm is true only for a
+// literal "allow":true, on a line no longer than the cap, for an id that
+// is open on the helper that was sent the prompt. No helper, a helper that
+// goes away, an error from it, an answer that is not a boolean and no
+// answer in time are all errors, never Allow and never the user's refusal.
+// An answer for an id that is not open is dropped. A line that is no
+// answer at all, or one past the cap, ends the link.
+//
+// What the link does not give: the helper runs as the user, so a program
+// running as the user can drive it or press the button. The dialog gate
+// stops a program that asks, not one that attacks (design 15.10). The
+// helper gets prompt text and returns yes or no. It holds no key and no
+// secret.
+//
+// The package is portable. Who may be the helper is the caller's to say,
+// through Server's verify function, which gets every connection before a
+// byte of it is read.
+package sessionlink
+
+import (
+	"bufio"
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net"
+	"sync"
+	"time"
+
+	"github.com/atas/nazar/core/platform"
+	"github.com/atas/nazar/core/ssh/knownhosts"
+)
+
+const (
+	// maxLine caps one line of the link, either way, its newline included.
+	maxLine = 2 << 20
+	// maxHostsLine caps the one line that may be longer: the answer to a
+	// known_hosts request, whose data is capped at knownhosts.MaxFileSize
+	// before it is encoded.
+	maxHostsLine = (knownhosts.MaxFileSize+2)/3*4 + 4096
+
+	// answerGrace is how long past a prompt's timeout Confirm waits for the
+	// helper's answer. The helper's window closes itself at the timeout and
+	// its program is killed a moment later, so the answer is a little late.
+	answerGrace = 5 * time.Second
+	// hostsWait is how long KnownHosts waits for the file.
+	hostsWait = 2 * time.Second
+	// writeWait bounds one write to the helper. A helper that does not
+	// read is dropped, so it stalls the agent once and not again.
+	writeWait = 2 * time.Second
+
+	opConfirm    = "confirm"
+	opWarn       = "warn"
+	opKnownHosts = "known_hosts"
+)
+
+var (
+	errNoHelper    = errors.New("no session helper is connected, so the dialog can't be shown (it starts with your desktop session: nazar-session.service)")
+	errHelperGone  = errors.New("the session helper went away before it answered")
+	errNoAnswer    = errors.New("the session helper did not answer in time")
+	errNoTimeout   = errors.New("sessionlink: the prompt has no timeout")
+	errLineTooLong = errors.New("sessionlink: a line is longer than the cap")
+	errBadAnswer   = errors.New("the session helper's answer is neither allow, deny nor an error")
+)
+
+// request is one line from the agent to the helper.
+type request struct {
+	ID      uint64       `json:"id"`
+	Op      string       `json:"op"`
+	Prompt  *wirePrompt  `json:"prompt,omitempty"`
+	Warning *wireWarning `json:"warning,omitempty"`
+}
+
+// wirePrompt is platform.Prompt on the link.
+type wirePrompt struct {
+	Title       string   `json:"title"`
+	Lines       []string `json:"lines"`
+	CommandLine int      `json:"command_line,omitempty"`
+	Unknown     bool     `json:"unknown,omitempty"`
+	Reason      string   `json:"reason,omitempty"`
+	TimeoutMS   int64    `json:"timeout_ms"`
+}
+
+func newWirePrompt(p platform.Prompt) *wirePrompt {
+	return &wirePrompt{Title: p.Title, Lines: p.Lines, CommandLine: p.CommandLine, Unknown: p.Unknown,
+		Reason: p.Reason, TimeoutMS: p.Timeout.Milliseconds()}
+}
+
+func (w *wirePrompt) prompt() platform.Prompt {
+	return platform.Prompt{Title: w.Title, Lines: w.Lines, CommandLine: w.CommandLine, Unknown: w.Unknown,
+		Reason: w.Reason, Timeout: time.Duration(w.TimeoutMS) * time.Millisecond}
+}
+
+// wireWarning is platform.Warning on the link.
+type wireWarning struct {
+	ID            string   `json:"id"`
+	Title         string   `json:"title"`
+	Lines         []string `json:"lines"`
+	CommandLine   int      `json:"command_line,omitempty"`
+	Count         int      `json:"count,omitempty"`
+	SuggestedRule string   `json:"suggested_rule,omitempty"`
+}
+
+// answer is one line from the helper to the agent. Exactly one of Allow,
+// Error and Data is set in an answer that counts. Allow is kept as the
+// bytes that were sent: only a literal true or false is a boolean.
+type answer struct {
+	ID    uint64          `json:"id"`
+	Allow json.RawMessage `json:"allow,omitempty"`
+	Error *string         `json:"error,omitempty"`
+	Data  *string         `json:"data,omitempty"`
+}
+
+// readLine reads one line, without its newline. The cap is asked for as the
+// line comes in, so a line past it is refused before it is taken in whole.
+// A last line with no newline is an error: the connection ended inside it.
+func readLine(r *bufio.Reader, limit func() int) ([]byte, error) {
+	var line []byte
+	for {
+		chunk, err := r.ReadSlice('\n')
+		if len(line)+len(chunk) > limit() {
+			return nil, errLineTooLong
+		}
+		line = append(line, chunk...)
+		switch {
+		case err == nil:
+			return line[:len(line)-1], nil
+		case !errors.Is(err, bufio.ErrBufferFull):
+			return nil, err
+		}
+	}
+}
+
+// Server is the agent's side: it takes helpers on a listener and asks the
+// current one. One helper at a time. Every method may be called from any
+// goroutine.
+type Server struct {
+	verify func(*net.UnixConn) error
+	// The waits; tests shorten them.
+	grace     time.Duration
+	hostsWait time.Duration
+
+	mu     sync.Mutex
+	helper *helper
+	nextID uint64
+	gen    uint64 // how many helpers were taken; tests read it
+	closed bool
+}
+
+// NewServer makes a Server. verify decides who may be the helper: it gets
+// every accepted connection before a byte of it is read, and a connection
+// it returns an error for is closed and never used. The agent checks the
+// peer's uid and the image it runs there (design 15.4). With a nil verify
+// every connection is refused.
+func NewServer(verify func(*net.UnixConn) error) *Server {
+	return &Server{verify: verify, grace: answerGrace, hostsWait: hostsWait}
+}
+
+// helper is one verified connection and the requests open on it. An id is
+// open from its request until its first answer, its timeout or the end of
+// the connection. Ids are per helper: a new helper can't answer what an
+// old one was asked.
+type helper struct {
+	conn net.Conn
+	wmu  sync.Mutex // one writer at a time
+
+	mu    sync.Mutex
+	open  map[uint64]*pending
+	hosts int // known_hosts requests open: they allow a long line
+	gone  bool
+	done  chan struct{} // closed when the connection has ended
+}
+
+// pending is one open request.
+type pending struct {
+	op string
+	ch chan answer // buffered: the reader never waits for the asker
+}
+
+// Serve accepts helpers on l until l is closed, and returns the error that
+// ended it. Each connection is verified before it is read. A verified one
+// becomes the helper and the one before it is closed.
+func (s *Server) Serve(l net.Listener) error {
+	for {
+		conn, err := l.Accept()
+		if err != nil {
+			return err
+		}
+		uc, ok := conn.(*net.UnixConn)
+		if !ok || s.verify == nil || s.verify(uc) != nil {
+			conn.Close()
+			continue
+		}
+		h := &helper{conn: conn, open: map[uint64]*pending{}, done: make(chan struct{})}
+		s.mu.Lock()
+		if s.closed {
+			s.mu.Unlock()
+			conn.Close()
+			continue
+		}
+		old := s.helper
+		s.helper = h
+		s.gen++
+		s.mu.Unlock()
+		if old != nil {
+			old.close()
+		}
+		go s.read(h)
+	}
+}
+
+// Close closes the helper's connection and takes no other. Requests open on
+// it fail. The listener is the caller's to close.
+func (s *Server) Close() {
+	s.mu.Lock()
+	h := s.helper
+	s.helper, s.closed = nil, true
+	s.mu.Unlock()
+	if h != nil {
+		h.close()
+	}
+}
+
+// Connected reports whether a helper is connected.
+func (s *Server) Connected() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.helper != nil
+}
+
+func (s *Server) generation() uint64 {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.gen
+}
+
+// close ends the helper: its connection is closed and every request open
+// on it sees done.
+func (h *helper) close() {
+	h.mu.Lock()
+	if h.gone {
+		h.mu.Unlock()
+		return
+	}
+	h.gone = true
+	h.open = nil
+	close(h.done)
+	h.mu.Unlock()
+	h.conn.Close()
+}
+
+// drop ends h, and it is the helper no more. The Server forgets it first,
+// so a caller that saw its request fail finds no helper, not a dead one.
+func (s *Server) drop(h *helper) {
+	s.mu.Lock()
+	if s.helper == h {
+		s.helper = nil
+	}
+	s.mu.Unlock()
+	h.close()
+}
+
+// read takes the helper's answers until its connection ends or it sends a
+// line that is no answer.
+func (s *Server) read(h *helper) {
+	defer s.drop(h)
+	r := bufio.NewReaderSize(h.conn, 64<<10)
+	for {
+		line, err := readLine(r, h.lineCap)
+		if err != nil {
+			return
+		}
+		var a answer
+		if err := json.Unmarshal(line, &a); err != nil {
+			return
+		}
+		if !h.deliver(a, len(line)+1) {
+			return
+		}
+	}
+}
+
+// lineCap is the longest line the helper may send now: the long one only
+// while a known_hosts request is open.
+func (h *helper) lineCap() int {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.hosts > 0 {
+		return maxHostsLine
+	}
+	return maxLine
+}
+
+// deliver gives an answer to the request it is for. An answer for an id
+// that is not open (never asked, answered already, timed out) is dropped.
+// False ends the link: a line longer than maxLine that is not the answer to
+// a known_hosts request.
+func (h *helper) deliver(a answer, size int) bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	p := h.open[a.ID]
+	if size > maxLine && (p == nil || p.op != opKnownHosts) {
+		return false
+	}
+	if p == nil {
+		return true
+	}
+	h.forget(a.ID)
+	p.ch <- a
+	return true
+}
+
+// forget closes the id. mu is held.
+func (h *helper) forget(id uint64) {
+	if p := h.open[id]; p != nil {
+		if p.op == opKnownHosts {
+			h.hosts--
+		}
+		delete(h.open, id)
+	}
+}
+
+// ask sends one request to the current helper. With wait it opens the id
+// first and returns where the answer arrives.
+func (s *Server) ask(op string, fill func(*request), wait bool) (*helper, uint64, *pending, error) {
+	s.mu.Lock()
+	h := s.helper
+	s.nextID++
+	id := s.nextID
+	s.mu.Unlock()
+	if h == nil {
+		return nil, 0, nil, errNoHelper
+	}
+	m := request{ID: id, Op: op}
+	if fill != nil {
+		fill(&m)
+	}
+	line, err := json.Marshal(m)
+	if err != nil {
+		return nil, 0, nil, fmt.Errorf("sessionlink: %w", err)
+	}
+	line = append(line, '\n')
+	if len(line) > maxLine {
+		return nil, 0, nil, errLineTooLong
+	}
+	var p *pending
+	if wait {
+		p = &pending{op: op, ch: make(chan answer, 1)}
+		h.mu.Lock()
+		if h.gone {
+			h.mu.Unlock()
+			return nil, 0, nil, errHelperGone
+		}
+		h.open[id] = p
+		if op == opKnownHosts {
+			h.hosts++
+		}
+		h.mu.Unlock()
+	}
+	h.wmu.Lock()
+	h.conn.SetWriteDeadline(time.Now().Add(writeWait))
+	_, err = h.conn.Write(line)
+	h.wmu.Unlock()
+	if err != nil {
+		// A helper that can't be written to is no helper.
+		s.drop(h)
+		return nil, 0, nil, errHelperGone
+	}
+	return h, id, p, nil
+}
+
+// await waits for the answer to an open request, for at most d.
+func (h *helper) await(id uint64, p *pending, d time.Duration) (answer, error) {
+	timer := time.NewTimer(d)
+	defer timer.Stop()
+	select {
+	case a := <-p.ch:
+		return a, nil
+	case <-h.done:
+		// The answer may have come in just before the end.
+		select {
+		case a := <-p.ch:
+			return a, nil
+		default:
+		}
+		return answer{}, errHelperGone
+	case <-timer.C:
+		h.mu.Lock()
+		h.forget(id)
+		h.mu.Unlock()
+		select {
+		case a := <-p.ch:
+			return a, nil
+		default:
+		}
+		return answer{}, errNoAnswer
+	}
+}
+
+// Confirm asks the helper to show the Allow/Deny window. true only for the
+// helper's Allow; (false, nil) for its Deny. Everything else is an error:
+// no helper, a helper that went away or was replaced before it answered,
+// an error from it, an answer that is not a boolean, no answer within the
+// prompt's timeout and a short grace, a prompt with no timeout or one too
+// large for a line.
+func (s *Server) Confirm(prompt platform.Prompt) (bool, error) {
+	if prompt.Timeout <= 0 {
+		return false, errNoTimeout
+	}
+	h, id, p, err := s.ask(opConfirm, func(m *request) { m.Prompt = newWirePrompt(prompt) }, true)
+	if err != nil {
+		return false, err
+	}
+	a, err := h.await(id, p, prompt.Timeout+s.grace)
+	if err != nil {
+		return false, err
+	}
+	switch {
+	case a.Error != nil && a.Allow == nil && a.Data == nil:
+		return false, fmt.Errorf("session helper: %s", clip(*a.Error))
+	case a.Error != nil || a.Data != nil:
+		return false, errBadAnswer
+	case string(a.Allow) == "true":
+		return true, nil
+	case string(a.Allow) == "false":
+		return false, nil
+	}
+	return false, errBadAnswer
+}
+
+// ShowWarning asks the helper to show the block warning. With no helper,
+// or one that can't be written to, the warning is dropped.
+func (s *Server) ShowWarning(w platform.Warning) {
+	s.ask(opWarn, func(m *request) {
+		m.Warning = &wireWarning{ID: w.ID, Title: w.Title, Lines: w.Lines, CommandLine: w.CommandLine,
+			Count: w.Count, SuggestedRule: w.SuggestedRule}
+	}, false)
+}
+
+// KnownHosts asks the helper for the text of the user's known_hosts file.
+// False when it is unknown: no helper, an error, no answer within 2 s, or
+// more data than knownhosts.MaxFileSize. The caller then names a host by
+// its key's fingerprint.
+func (s *Server) KnownHosts() ([]byte, bool) {
+	h, id, p, err := s.ask(opKnownHosts, nil, true)
+	if err != nil {
+		return nil, false
+	}
+	a, err := h.await(id, p, s.hostsWait)
+	if err != nil || a.Data == nil || a.Error != nil || a.Allow != nil {
+		return nil, false
+	}
+	if base64.StdEncoding.DecodedLen(len(*a.Data)) > knownhosts.MaxFileSize+2 {
+		return nil, false
+	}
+	data, err := base64.StdEncoding.DecodeString(*a.Data)
+	if err != nil || len(data) > knownhosts.MaxFileSize {
+		return nil, false
+	}
+	if data == nil {
+		data = []byte{}
+	}
+	return data, true
+}
+
+// clip bounds a helper's error text for the log.
+func clip(s string) string {
+	const max = 300
+	if len(s) > max {
+		return s[:max] + "…"
+	}
+	return s
+}
+
+// Handlers are what the helper does for the agent. A nil one answers with
+// an error (a warning is dropped).
+type Handlers struct {
+	// Confirm shows the Allow/Deny window (dialog.Dialog.Confirm).
+	Confirm func(platform.Prompt) (bool, error)
+	// Warn shows the block warning (session.Notifier.ShowWarning).
+	Warn func(platform.Warning)
+	// KnownHosts reads the user's known_hosts file.
+	KnownHosts func() ([]byte, error)
+}
+
+// Run is the helper's side: it serves the agent's requests on conn until
+// the connection ends or ctx does, closes conn and returns why. Each
+// confirm and known_hosts runs on its own goroutine, so a window that is
+// up does not hold the next request. Run does not wait for those: a window
+// still up when the link ends closes at its own timeout, and its answer
+// goes nowhere. An Allow is sent only for a handler's
+// (true, nil). A refusal (false with no error, or one that is
+// platform.ErrDenied, such as the window's own timeout) is sent as a deny.
+// Any other error is sent as an error.
+func Run(ctx context.Context, conn net.Conn, h Handlers) error {
+	stop := context.AfterFunc(ctx, func() { conn.Close() })
+	defer stop()
+	defer conn.Close()
+	var wmu sync.Mutex
+	reply := func(a answer) {
+		line, err := json.Marshal(a)
+		if err != nil {
+			return
+		}
+		wmu.Lock()
+		defer wmu.Unlock()
+		conn.SetWriteDeadline(time.Now().Add(writeWait))
+		if _, err := conn.Write(append(line, '\n')); err != nil {
+			conn.Close()
+		}
+	}
+	fail := func(id uint64, text string) { reply(answer{ID: id, Error: &text}) }
+	r := bufio.NewReaderSize(conn, 64<<10)
+	for {
+		line, err := readLine(r, func() int { return maxLine })
+		if err != nil {
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			return fmt.Errorf("sessionlink: %w", err)
+		}
+		var m request
+		if err := json.Unmarshal(line, &m); err != nil {
+			return fmt.Errorf("sessionlink: a line that is no request: %w", err)
+		}
+		switch m.Op {
+		case opConfirm:
+			if h.Confirm == nil || m.Prompt == nil {
+				fail(m.ID, "the session helper can't show a dialog")
+				continue
+			}
+			go func() {
+				ok, err := h.Confirm(m.Prompt.prompt())
+				switch {
+				case err == nil:
+					reply(answer{ID: m.ID, Allow: boolJSON(ok)})
+				case !ok && errors.Is(err, platform.ErrDenied):
+					reply(answer{ID: m.ID, Allow: boolJSON(false)})
+				default:
+					fail(m.ID, err.Error())
+				}
+			}()
+		case opWarn:
+			if h.Warn != nil && m.Warning != nil {
+				w := m.Warning
+				h.Warn(platform.Warning{ID: w.ID, Title: w.Title, Lines: w.Lines, CommandLine: w.CommandLine,
+					Count: w.Count, SuggestedRule: w.SuggestedRule})
+			}
+		case opKnownHosts:
+			if h.KnownHosts == nil {
+				fail(m.ID, "the session helper can't read known_hosts")
+				continue
+			}
+			go func() {
+				data, err := h.KnownHosts()
+				switch {
+				case err != nil:
+					fail(m.ID, err.Error())
+				case len(data) > knownhosts.MaxFileSize:
+					fail(m.ID, "known_hosts is too large")
+				default:
+					text := base64.StdEncoding.EncodeToString(data)
+					reply(answer{ID: m.ID, Data: &text})
+				}
+			}()
+		default:
+			fail(m.ID, "unknown op "+clip(m.Op))
+		}
+	}
+}
+
+func boolJSON(b bool) json.RawMessage {
+	if b {
+		return json.RawMessage("true")
+	}
+	return json.RawMessage("false")
+}

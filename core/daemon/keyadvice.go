@@ -84,7 +84,7 @@ func presenceAdvice(c *config.Config, name string, auth platform.AuthPolicy) str
 // presenceAdviceOn is presenceAdvice worded for a platform with traits tr.
 func presenceAdviceOn(tr platform.Traits, c *config.Config, name string, auth platform.AuthPolicy) string {
 	// byNazar: nazar, not a chip, asks for a user-presence key (Linux,
-	// spec "Weaker than macOS" 3). Its approval of such a key lasts as long
+	// THREAT-MODEL 7.3). Its approval of such a key lasts as long
 	// as nazar remembers it, and nothing below nazar holds a compromised
 	// nazar back.
 	byNazar := tr.Enforcer != platform.MacTraits.Enforcer

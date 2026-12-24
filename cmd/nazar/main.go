@@ -43,8 +43,11 @@ func main() {
 	}
 	if a.linux {
 		a.systemctl = runSystemctl
+		a.sysSystemctl = runSystemSystemctl
 		a.sysCommand = runSysCommand
-		a.tpmAccess = openTPM
+		a.getent = runGetent
+		a.chown = chownFile
+		a.oldAgentAnswers = socketAnswers
 		a.euid = os.Geteuid
 		// /proc/self/exe is the versioned file an upgrade removes; the
 		// kubeconfig and ~/.aws/config must name the link the user ran.

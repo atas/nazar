@@ -9,7 +9,7 @@ import (
 	"io/fs"
 	"os"
 	"strconv"
-	"strings"
+	"sync"
 	"time"
 
 	"github.com/atas/nazar/core/platform"
@@ -38,12 +38,20 @@ type procPipes struct{}
 // New is the Linux stdout check (see doc.go).
 func New() platform.Pipes { return procPipes{} }
 
-// fdLink is one open fd of a task: its number and what
-// /proc/<pid>/task/<tid>/fd/<fd> points at ("pipe:[1234]", "socket:[99]",
-// a path).
+// fdLink is one open fd of a task: its number and the pipe it is an end
+// of, named as the kernel names it in /proc/<pid>/fd ("pipe:[1234]", the
+// inode). "" for an fd that is no pipe.
 type fdLink struct {
 	fd     int
 	target string
+}
+
+// fdInfo is what /proc/<pid>/fdinfo/<fd> says of one open fd: its open
+// flags, the mount its file is on and the file's inode.
+type fdInfo struct {
+	flags uint64
+	mnt   int64
+	ino   uint64
 }
 
 // holder is one reference to the pipe: an fd of a process.
@@ -54,6 +62,10 @@ type holder struct{ pid, fd int }
 // user's are.
 var readFDs = listFDs
 
+// readInfoFile reads one fdinfo file. A variable so the tests can show the
+// check what an older kernel writes there.
+var readInfoFile = os.ReadFile
+
 // readStatFile reads /proc/<pid>/stat. A variable so the tests can show the
 // check a kernel thread's record, which a container does not list.
 var readStatFile = func(pid int) ([]byte, error) { return os.ReadFile(procPath(pid, "stat")) }
@@ -61,7 +73,7 @@ var readStatFile = func(pid int) ([]byte, error) { return os.ReadFile(procPath(p
 // StdoutReadBy: both refs are checked live before and after the reads, so
 // the answer is about the instances they name, never a recycled PID's.
 // The writer's fd 1 must be a pipe's write end. Then every fd of every
-// thread of every process in /proc is read for a link to that pipe: the
+// thread of every process in /proc is read for that pipe: the
 // only references allowed are the writer's fd 1 and one fd of the reader,
 // open for reading and close-on-exec (one the reader opened itself: exec
 // closes every fd that is, Go never sets it on an fd it inherited, and the
@@ -71,8 +83,15 @@ var readStatFile = func(pid int) ([]byte, error) { return os.ReadFile(procPath(p
 // cannot be read (another user's, or a non-dumpable one) is skipped when it
 // started before the writer, as it cannot have inherited a pipe the reader
 // made for the writer, and is an error otherwise, after a short wait for one on its
-// way out: the check fails closed. Weaker than macOS, which counts a pipe
-// end's references in the kernel. This is a snapshot: a reference in flight
+// way out: the check fails closed. Everything is read from fdinfo (the
+// flags, mnt_id and ino lines), never from the fd links: an agent that runs
+// as another user with CAP_SYS_PTRACE may read fdinfo and may not list
+// /proc/<pid>/fd (design 15.3). A pipe is its inode on the kernel's pipe
+// mount, which the check finds from a pipe of its own, so a FIFO or a file
+// with the same inode number elsewhere is no pipe. A kernel whose fdinfo has
+// no ino line (before Linux 5.14) is an error: the check fails closed.
+// This is weaker than macOS, which counts a pipe end's references in the
+// kernel (THREAT-MODEL 7.13). It is a snapshot: a reference in flight
 // over a socket is invisible here, and so is one in a process whose fds are
 // hidden, and any same-user process can open either end through
 // /proc/<pid>/fd after the scan, including between the mint-time check and
@@ -133,24 +152,18 @@ func readByLive(writer platform.ProcessRef, via int, reader platform.ProcessRef)
 // unreadable's. via, when not 0, is the one process
 // whose fd 1 may hold the pipe's write end as well.
 func readBy(writer, via, reader int, cutoff uint64) (bool, error) {
-	target, err := os.Readlink(fdPath(writer, 1))
+	mnt, err := pipeMount()
+	if err != nil {
+		return false, err
+	}
+	target, flags, err := pipeAt(writer, 1, mnt)
 	if err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
 			return false, nil // fd 1 is closed
 		}
-		return false, fmt.Errorf("pipes: read fd 1 of %d: %w", writer, err)
-	}
-	if !strings.HasPrefix(target, "pipe:[") {
-		return false, nil
-	}
-	flags, err := fdFlags(writer, 1)
-	if err != nil {
-		if errors.Is(err, fs.ErrNotExist) {
-			return false, nil
-		}
 		return false, err
 	}
-	if flags&unix.O_ACCMODE != unix.O_WRONLY {
+	if target == "" || flags&unix.O_ACCMODE != unix.O_WRONLY {
 		return false, nil
 	}
 	hs, err := holders(target, cutoff)
@@ -182,29 +195,82 @@ func readBy(writer, via, reader int, cutoff uint64) (bool, error) {
 	if via != 0 {
 		// via's fd 1 is the write end it passed on: open for writing
 		// only, so via cannot read what writer writes.
-		flags, err := fdFlags(via, 1)
+		viaTarget, flags, err := pipeAt(via, 1, mnt)
 		if err != nil {
 			if errors.Is(err, fs.ErrNotExist) {
 				return false, nil
 			}
 			return false, err
 		}
-		if flags&unix.O_ACCMODE != unix.O_WRONLY {
+		if viaTarget != target || flags&unix.O_ACCMODE != unix.O_WRONLY {
 			return false, nil
 		}
 	}
-	flags, err = fdFlags(reader, readerFD)
+	readerTarget, flags, err := pipeAt(reader, readerFD, mnt)
 	if err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
 			return false, nil // closed since the scan
 		}
 		return false, err
 	}
-	return flags&unix.O_ACCMODE == unix.O_RDONLY && flags&unix.O_CLOEXEC != 0, nil
+	return readerTarget == target && flags&unix.O_ACCMODE == unix.O_RDONLY && flags&unix.O_CLOEXEC != 0, nil
 }
 
-// holders finds every fd of every process in /proc that links to target,
-// reading the fd table of each of its threads: a process whose main thread
+// pipeAt reads fd of pid: the pipe it is an end of ("" when it is no pipe)
+// and its open flags. A closed fd is fs.ErrNotExist.
+func pipeAt(pid, fd int, mnt int64) (string, uint64, error) {
+	info, err := readFDInfo(procPath(pid, "fdinfo/"+strconv.Itoa(fd)))
+	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return "", 0, err
+		}
+		return "", 0, fmt.Errorf("pipes: read fd %d of %d: %w", fd, pid, err)
+	}
+	return pipeTarget(info, mnt), info.flags, nil
+}
+
+// pipeTarget names the pipe an fd is an end of, "pipe:[<inode>]", or "" for
+// an fd whose file is not on the pipe mount mnt.
+func pipeTarget(info fdInfo, mnt int64) string {
+	if info.mnt != mnt {
+		return ""
+	}
+	return "pipe:[" + strconv.FormatUint(info.ino, 10) + "]"
+}
+
+var (
+	pipeMountMu sync.Mutex
+	pipeMountID int64
+	pipeMountOK bool
+)
+
+// pipeMount is the mount id of the kernel's pipe file system, read from the
+// fdinfo of a pipe this process opens itself. Every pipe on the machine is
+// on that one mount and no other file is, so it tells a pipe from anything
+// else without the fd link's "pipe:" name. It is the same until the next
+// boot, so a good answer is kept.
+func pipeMount() (int64, error) {
+	pipeMountMu.Lock()
+	defer pipeMountMu.Unlock()
+	if pipeMountOK {
+		return pipeMountID, nil
+	}
+	var p [2]int
+	if err := unix.Pipe2(p[:], unix.O_CLOEXEC); err != nil {
+		return 0, fmt.Errorf("pipes: open a pipe: %w", err)
+	}
+	defer unix.Close(p[0])
+	defer unix.Close(p[1])
+	info, err := readFDInfo("/proc/self/fdinfo/" + strconv.Itoa(p[0]))
+	if err != nil {
+		return 0, fmt.Errorf("pipes: read the fdinfo of a pipe: %w", err)
+	}
+	pipeMountID, pipeMountOK = info.mnt, true
+	return pipeMountID, nil
+}
+
+// holders finds every fd of every process in /proc that is an end of the
+// pipe target, reading the fd table of each of its threads: a process whose main thread
 // has exited shows no fds of its own, and a thread that unshared its table
 // shows its fds only there. Threads usually share one table, so an fd number
 // already seen in the process is not a second reference.
@@ -345,10 +411,15 @@ func taskState(pid, tid int) (byte, error) {
 	return fields[0][0], nil
 }
 
-// listFDs reads /proc/<pid>/task/<tid>/fd. An fd closed between the listing
-// and its readlink is left out; any other failure is the caller's to judge.
+// listFDs reads /proc/<pid>/task/<tid>/fdinfo: every fd of the thread, with
+// the pipe it is an end of. An fd closed between the listing and its read
+// is left out; any other failure is the caller's to judge.
 func listFDs(pid, tid int) ([]fdLink, error) {
-	dir := taskPath(pid, tid, "fd")
+	mnt, err := pipeMount()
+	if err != nil {
+		return nil, err
+	}
+	dir := taskPath(pid, tid, "fdinfo")
 	ents, err := os.ReadDir(dir)
 	if err != nil {
 		return nil, err
@@ -359,39 +430,76 @@ func listFDs(pid, tid int) ([]fdLink, error) {
 		if err != nil {
 			continue
 		}
-		target, err := os.Readlink(dir + "/" + e.Name())
+		info, err := readFDInfo(dir + "/" + e.Name())
 		if err != nil {
 			if errors.Is(err, fs.ErrNotExist) {
 				continue
 			}
 			return nil, err
 		}
-		links = append(links, fdLink{fd: fd, target: target})
+		links = append(links, fdLink{fd: fd, target: pipeTarget(info, mnt)})
 	}
 	return links, nil
 }
 
-// fdFlags is the open flags of fd in pid, from the flags line of
-// /proc/<pid>/fdinfo/<fd> (octal). A missing file is fs.ErrNotExist.
-func fdFlags(pid, fd int) (uint64, error) {
-	data, err := os.ReadFile(procPath(pid, "fdinfo/"+strconv.Itoa(fd)))
+// errOldFDInfo: the kernel's fdinfo does not name the file's inode, so a
+// pipe can't be told from another. The check then fails closed.
+var errOldFDInfo = errors.New("pipes: fdinfo has no ino line (it needs Linux 5.14)")
+
+// readFDInfo reads and parses the fdinfo file at path.
+func readFDInfo(path string) (fdInfo, error) {
+	data, err := readInfoFile(path)
 	if err != nil {
-		if errors.Is(err, fs.ErrNotExist) {
-			return 0, err
-		}
-		return 0, fmt.Errorf("pipes: read fd %d of %d: %w", fd, pid, err)
+		return fdInfo{}, err
 	}
+	return parseFDInfo(data)
+}
+
+// parseFDInfo takes the flags (octal), mnt_id and ino lines of an fdinfo
+// file. All three must be there: one without an ino line is errOldFDInfo.
+func parseFDInfo(data []byte) (fdInfo, error) {
+	var info fdInfo
+	var haveFlags, haveMnt, haveIno bool
 	for _, line := range bytes.Split(data, []byte("\n")) {
-		if !bytes.HasPrefix(line, []byte("flags:")) {
+		name, value, ok := bytes.Cut(line, []byte(":"))
+		if !ok {
 			continue
 		}
-		flags, err := strconv.ParseUint(string(bytes.TrimSpace(line[len("flags:"):])), 8, 64)
-		if err != nil {
-			return 0, fmt.Errorf("pipes: fdinfo of fd %d of %d: %w", fd, pid, err)
+		v := string(bytes.TrimSpace(value))
+		var err error
+		switch string(name) {
+		case "flags":
+			if haveFlags {
+				continue
+			}
+			info.flags, err = strconv.ParseUint(v, 8, 64)
+			haveFlags = true
+		case "mnt_id":
+			if haveMnt {
+				continue
+			}
+			info.mnt, err = strconv.ParseInt(v, 10, 64)
+			haveMnt = true
+		case "ino":
+			if haveIno {
+				continue
+			}
+			info.ino, err = strconv.ParseUint(v, 10, 64)
+			haveIno = true
 		}
-		return flags, nil
+		if err != nil {
+			return fdInfo{}, fmt.Errorf("pipes: fdinfo %s line: %w", name, err)
+		}
 	}
-	return 0, fmt.Errorf("pipes: fdinfo of fd %d of %d has no flags line", fd, pid)
+	switch {
+	case !haveFlags:
+		return fdInfo{}, errors.New("pipes: fdinfo has no flags line")
+	case !haveMnt:
+		return fdInfo{}, errors.New("pipes: fdinfo has no mnt_id line")
+	case !haveIno:
+		return fdInfo{}, errOldFDInfo
+	}
+	return info, nil
 }
 
 // kernelThread reports whether pid is a kernel thread.
@@ -458,8 +566,4 @@ func procPath(pid int, file string) string {
 
 func taskPath(pid, tid int, file string) string {
 	return procPath(pid, "task/"+strconv.Itoa(tid)+"/"+file)
-}
-
-func fdPath(pid, fd int) string {
-	return procPath(pid, "fd/"+strconv.Itoa(fd))
 }

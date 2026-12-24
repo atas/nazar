@@ -39,7 +39,7 @@ const (
 	acceptRetryMax = time.Second
 )
 
-// Server is the agent. All fields are required except Logf.
+// Server is the agent. All fields are required except Logf and CheckPeer.
 type Server struct {
 	Keys       *keys.Registry
 	Broker     *broker.Broker
@@ -47,8 +47,13 @@ type Server struct {
 	KnownHosts func() string // path of known_hosts
 	Logf       func(format string, args ...any)
 
-	// peerCheck gates every accepted connection before a byte is read; nil
-	// means unixsock.RequireSameUser. Tests swap it to prove the gate is
+	// CheckPeer gates every accepted connection before a byte is read. nil
+	// means unixsock.RequireSameUser. An agent that serves a user other
+	// than its own sets it to a check of that user's uid
+	// (unixsock.RequireUID).
+	CheckPeer func(c *net.UnixConn) error
+
+	// peerCheck, when set, replaces CheckPeer. Tests swap it to prove the gate is
 	// wired and fails closed (as core/control does).
 	peerCheck func(c *net.UnixConn) error
 }
@@ -67,11 +72,14 @@ func errText(err error) string {
 	return agentproto.Printable(err.Error(), 200)
 }
 
-// checkPeer runs the UID gate: peerCheck when set, else
+// checkPeer runs the UID gate: peerCheck or CheckPeer when set, else
 // unixsock.RequireSameUser, which refuses a peer whose UID cannot be read.
 func (s *Server) checkPeer(c *net.UnixConn) error {
 	if s.peerCheck != nil {
 		return s.peerCheck(c)
+	}
+	if s.CheckPeer != nil {
+		return s.CheckPeer(c)
 	}
 	return unixsock.RequireSameUser(c)
 }

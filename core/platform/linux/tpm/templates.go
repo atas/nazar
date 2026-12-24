@@ -13,8 +13,9 @@ import (
 // is derived from the TPM's seed and its template, so the same template
 // gives the same key after a restart, and the children wrapped to it load
 // again. No authorization value: the owner hierarchy's is empty on a
-// desktop, and the children's protection is the vault folder's mode plus
-// nazar's gates (spec, "Weaker than macOS" 2), not a TPM password.
+// desktop, and the children's protection is the vault folder, which only
+// the nazar system user enters, plus nazar's gates (THREAT-MODEL 7.2), not
+// a TPM password.
 var srkTemplate = tpm2.ECCSRKTemplate
 
 // keyAttributes are every nazar key's: made inside this TPM (fixedTPM,

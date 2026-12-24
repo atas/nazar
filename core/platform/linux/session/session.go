@@ -8,7 +8,7 @@
 // desktop's notification server (org.freedesktop.Notifications).
 //
 // On Linux "only when unlocked" is enforced by nazar from this lock state,
-// not by the chip (item 3 of the design's "Weaker than macOS" list), so
+// not by the chip (THREAT-MODEL 7.3), so
 // Locked fails closed: when logind cannot be asked, or the user has no
 // graphical session (a tty or ssh login is not one), it returns an error
 // and the caller refuses.
@@ -26,6 +26,11 @@
 //
 // A Session takes its connections; it never opens the system or session
 // bus itself, so tests give it private buses with fakes on them.
+//
+// The warning half is a Notifier (notify.go), which needs no logind. An
+// agent that runs as a system user has no session bus: there the session
+// helper, which runs as the user, shows the warnings with a Notifier of
+// its own (design 15.4).
 package session
 
 import (
@@ -73,8 +78,10 @@ var errNoConn = errors.New("no connection to logind")
 // shows warnings. Every method may be called from any goroutine.
 type Session struct {
 	logind *dbus.Conn // the system bus in production; nil: lock state unknown
-	notify *dbus.Conn // the session bus in production; nil: no warnings
 	uid    int
+	// notifier shows the warnings (notify.go); with no connection it drops
+	// them.
+	notifier *Notifier
 
 	mu      sync.Mutex
 	closed  bool
@@ -85,11 +92,6 @@ type Session struct {
 	done       chan struct{}
 	inCallback bool                   // the watch goroutine is inside a callback
 	onResolve  func(sessionID string) // test hook: after each display session lookup
-
-	// Warnings: one goroutine sends them in order (notify.go).
-	pending   []warning
-	notifying bool
-	ids       map[string]uint32 // Warning.ID to the server's notification id
 }
 
 // New makes a session for the user with uid. logind is a connection to the
@@ -98,7 +100,7 @@ type Session struct {
 // closed (lock state unknown, warnings dropped). The connections stay the
 // caller's to close.
 func New(logind, notify *dbus.Conn, uid int) *Session {
-	return &Session{logind: logind, notify: notify, uid: uid, ids: map[string]uint32{}}
+	return &Session{logind: logind, uid: uid, notifier: NewNotifier(notify)}
 }
 
 // sessionRef is logind's (so): a session id and its object path.
@@ -602,7 +604,7 @@ func (s *Session) Close() {
 		return
 	}
 	s.closed = true
-	s.pending = nil
+	s.notifier.Close()
 	signals, stop, done, inCallback := s.signals, s.stop, s.done, s.inCallback
 	s.mu.Unlock()
 	if signals == nil {
