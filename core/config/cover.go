@@ -1,5 +1,7 @@
 package config
 
+import "slices"
+
 // Covers reports whether every request rule b matches is also matched by
 // rule a, judged from the matchers alone (Canonical forms, so names don't
 // matter). It is conservative: false means "can't tell", never "definitely
@@ -189,9 +191,9 @@ func (x *coverIndex) firstCovering(j int) int {
 	best = x.scan(x.postAppsOpen[aApps], j, best, b, always)
 	// Rules with both atoms: scan the shorter list, test the other atom.
 	if len(sTo) < len(sApps) {
-		return x.scan(sTo, j, best, b, func(i int) bool { return has(x.sets[i].apps, aApps) })
+		return x.scan(sTo, j, best, b, func(i int) bool { return slices.Contains(x.sets[i].apps, aApps) })
 	}
-	return x.scan(sApps, j, best, b, func(i int) bool { return has(x.sets[i].to, aTo) })
+	return x.scan(sApps, j, best, b, func(i int) bool { return slices.Contains(x.sets[i].to, aTo) })
 }
 
 // scan walks an ascending candidate list and returns the first position
@@ -210,28 +212,15 @@ func (x *coverIndex) scan(list []int, j, best int, b ruleSets, member func(int) 
 
 // coversSets is Covers on interned rules: see coversApps and coversTo.
 func coversSets(a, b ruleSets) bool {
-	if !a.appsAny && (len(b.apps) == 0 || !subset(b.apps, a.apps)) {
+	if !a.appsAny && (len(b.apps) == 0 || !containsAll(a.apps, b.apps)) {
 		return false
 	}
-	return a.toOpen || (len(b.to) > 0 && subset(b.to, a.to))
+	return a.toOpen || (len(b.to) > 0 && containsAll(a.to, b.to))
 }
 
-func subset(b, a []int32) bool {
-	for _, x := range b {
-		if !has(a, x) {
-			return false
-		}
-	}
-	return true
-}
-
-func has(a []int32, x int32) bool {
-	for _, y := range a {
-		if y == x {
-			return true
-		}
-	}
-	return false
+// containsAll reports whether a has every atom of b.
+func containsAll(a, b []int32) bool {
+	return !slices.ContainsFunc(b, func(x int32) bool { return !slices.Contains(a, x) })
 }
 
 // rarest returns the shortest posting list among atoms and its atom; nil
@@ -248,20 +237,10 @@ func rarest(post map[int32][]int, atoms []int32) ([]int, int32) {
 }
 
 func hasKind(ms []Matcher, k MatcherKind) bool {
-	for _, m := range ms {
-		if m.Kind == k {
-			return true
-		}
-	}
-	return false
+	return slices.ContainsFunc(ms, func(m Matcher) bool { return m.Kind == k })
 }
 
 func contains(ms []Matcher, m Matcher) bool {
 	want := m.Canonical()
-	for _, x := range ms {
-		if x.Canonical() == want {
-			return true
-		}
-	}
-	return false
+	return slices.ContainsFunc(ms, func(x Matcher) bool { return x.Canonical() == want })
 }
