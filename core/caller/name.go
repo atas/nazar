@@ -49,15 +49,6 @@ func ProcName(p platform.ProcessInfo) (name string, deleted bool) {
 	return p.Comm, true
 }
 
-// DisplayName is ProcName with DeletedMark appended for a deleted file.
-func DisplayName(p platform.ProcessInfo) string {
-	name, deleted := ProcName(p)
-	if deleted {
-		return name + DeletedMark
-	}
-	return name
-}
-
 // signingName is the last component of a team-signed signing identifier,
 // or "" when the code has no verified team identity.
 func signingName(c platform.CodeIdentity) string {

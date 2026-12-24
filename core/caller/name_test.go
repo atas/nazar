@@ -39,8 +39,8 @@ func TestProcName(t *testing.T) {
 			t.Errorf("%s: ProcName = %q, %v; want %q, %v", c.name, name, deleted, c.want, c.deleted)
 		}
 	}
-	if got := DisplayName(platform.ProcessInfo{Code: fake.ClaudeCode, Comm: "2.1.299"}); got != "claude-code (file deleted)" {
-		t.Fatalf("DisplayName = %q", got)
+	if got := shownName(platform.ProcessInfo{Code: fake.ClaudeCode, Comm: "2.1.299"}); got != "claude-code (file deleted)" {
+		t.Fatalf("shownName = %q", got)
 	}
 }
 
@@ -105,8 +105,8 @@ func TestProcNameVersionShapes(t *testing.T) {
 		t.Error("a process with a path is reported deleted")
 	}
 	// Deleted with no p_comm either: an empty name, still marked.
-	if got := DisplayName(platform.ProcessInfo{Comm: ""}); got != DeletedMark {
-		t.Errorf("DisplayName of nothing = %q, want %q", got, DeletedMark)
+	if got, want := shownName(platform.ProcessInfo{Comm: ""}), `""`+DeletedMark; got != want {
+		t.Errorf("shownName of nothing = %q, want %q", got, want)
 	}
 	if DeletedMark != " (file deleted)" {
 		t.Errorf("DeletedMark = %q", DeletedMark)

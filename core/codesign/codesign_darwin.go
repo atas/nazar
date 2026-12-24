@@ -66,14 +66,23 @@ static int nz_peer_token(int fd, audit_token_t *t) {
 	return n == sizeof *t ? 0 : -1;
 }
 
+// nz_requirement parses requirement-language text into *out, which the
+// caller releases; on an error *out is NULL.
+static OSStatus nz_requirement(const char *req, size_t reqLen, SecRequirementRef *out) {
+	*out = NULL;
+	CFStringRef rs = CFStringCreateWithBytes(NULL, (const UInt8 *)req, (CFIndex)reqLen, kCFStringEncodingUTF8, false);
+	if (!rs) return errSecParam;
+	OSStatus st = SecRequirementCreateWithString(rs, kSecCSDefaultFlags, out);
+	CFRelease(rs);
+	if (st != errSecSuccess && *out) { CFRelease(*out); *out = NULL; }
+	return st;
+}
+
 // nz_check_peer: is the live process behind token valid code that
 // satisfies the requirement text?
 static OSStatus nz_check_peer(const audit_token_t *t, const char *req, size_t reqLen) {
-	CFStringRef rs = CFStringCreateWithBytes(NULL, (const UInt8 *)req, (CFIndex)reqLen, kCFStringEncodingUTF8, false);
-	if (!rs) return errSecParam;
 	SecRequirementRef r = NULL;
-	OSStatus st = SecRequirementCreateWithString(rs, kSecCSDefaultFlags, &r);
-	CFRelease(rs);
+	OSStatus st = nz_requirement(req, reqLen, &r);
 	if (st != errSecSuccess) return st;
 	CFDataRef tok = CFDataCreate(NULL, (const UInt8 *)t, sizeof *t);
 	if (!tok) { CFRelease(r); return errSecAllocate; }
@@ -118,12 +127,22 @@ static OSStatus nz_designated(const char *path, size_t pathLen, char **out) {
 	return st;
 }
 
-// nz_team_of writes the team identifier of sc into a malloc'ed string
+// nz_self_team writes the team identifier of this process's own code,
+// after checking that the running code is valid, into a malloc'ed string
 // (*out), or leaves *out NULL when the code has none (signed ad hoc).
-static OSStatus nz_team_of(SecStaticCodeRef sc, char **out) {
+static OSStatus nz_self_team(char **out) {
 	*out = NULL;
+	SecCodeRef self = NULL;
+	OSStatus st = SecCodeCopySelf(kSecCSDefaultFlags, &self);
+	if (st != errSecSuccess) return st;
+	st = SecCodeCheckValidity(self, kSecCSDefaultFlags, NULL);
+	SecStaticCodeRef sc = NULL;
+	if (st == errSecSuccess) st = SecCodeCopyStaticCode(self, kSecCSDefaultFlags, &sc);
+	CFRelease(self);
+	if (st != errSecSuccess) return st;
 	CFDictionaryRef info = NULL;
-	OSStatus st = SecCodeCopySigningInformation(sc, kSecCSSigningInformation, &info);
+	st = SecCodeCopySigningInformation(sc, kSecCSSigningInformation, &info);
+	CFRelease(sc);
 	if (st != errSecSuccess) return st;
 	CFTypeRef team = CFDictionaryGetValue(info, kSecCodeInfoTeamIdentifier);
 	if (team && CFGetTypeID(team) == CFStringGetTypeID()) {
@@ -135,46 +154,10 @@ static OSStatus nz_team_of(SecStaticCodeRef sc, char **out) {
 	return st;
 }
 
-// nz_self_team: the team of this process's own code, after checking that
-// the running code is valid.
-static OSStatus nz_self_team(char **out) {
-	*out = NULL;
-	SecCodeRef self = NULL;
-	OSStatus st = SecCodeCopySelf(kSecCSDefaultFlags, &self);
-	if (st != errSecSuccess) return st;
-	st = SecCodeCheckValidity(self, kSecCSDefaultFlags, NULL);
-	SecStaticCodeRef sc = NULL;
-	if (st == errSecSuccess) st = SecCodeCopyStaticCode(self, kSecCSDefaultFlags, &sc);
-	CFRelease(self);
-	if (st != errSecSuccess) return st;
-	st = nz_team_of(sc, out);
-	CFRelease(sc);
-	return st;
-}
-
-// nz_path_team: the team of the code at path, after checking its
-// signature on disk.
-static OSStatus nz_path_team(const char *path, size_t pathLen, char **out) {
-	*out = NULL;
-	CFURLRef url = CFURLCreateFromFileSystemRepresentation(NULL, (const UInt8 *)path, (CFIndex)pathLen, false);
-	if (!url) return errSecParam;
-	SecStaticCodeRef sc = NULL;
-	OSStatus st = SecStaticCodeCreateWithPath(url, kSecCSDefaultFlags, &sc);
-	CFRelease(url);
-	if (st != errSecSuccess) return st;
-	st = SecStaticCodeCheckValidity(sc, kSecCSDefaultFlags, NULL);
-	if (st == errSecSuccess) st = nz_team_of(sc, out);
-	CFRelease(sc);
-	return st;
-}
-
 // nz_parse_requirement: is req valid requirement-language text?
 static OSStatus nz_parse_requirement(const char *req, size_t reqLen) {
-	CFStringRef rs = CFStringCreateWithBytes(NULL, (const UInt8 *)req, (CFIndex)reqLen, kCFStringEncodingUTF8, false);
-	if (!rs) return errSecParam;
 	SecRequirementRef r = NULL;
-	OSStatus st = SecRequirementCreateWithString(rs, kSecCSDefaultFlags, &r);
-	CFRelease(rs);
+	OSStatus st = nz_requirement(req, reqLen, &r);
 	if (r) CFRelease(r);
 	return st;
 }
@@ -298,25 +281,6 @@ func SelfTeamID() (string, error) {
 	var out *C.char
 	if st := C.nz_self_team(&out); st != C.errSecSuccess {
 		return "", fmt.Errorf("codesign: this program's own signature (OSStatus %d)", int32(st))
-	}
-	if out == nil {
-		return "", nil
-	}
-	defer C.free(unsafe.Pointer(out))
-	return C.GoString(out), nil
-}
-
-// TeamID is SelfTeamID for the code at path (an app bundle or a binary),
-// after checking its signature on disk.
-func TeamID(path string) (string, error) {
-	if path == "" {
-		return "", errors.New("codesign: empty path")
-	}
-	p := C.CString(path)
-	defer C.free(unsafe.Pointer(p))
-	var out *C.char
-	if st := C.nz_path_team(p, C.size_t(len(path)), &out); st != C.errSecSuccess {
-		return "", fmt.Errorf("codesign: no valid signature for %s (OSStatus %d)", path, int32(st))
 	}
 	if out == nil {
 		return "", nil
