@@ -165,11 +165,7 @@ func (a *app) sshKeyRules(args []string) int {
 	if !config.ValidKeyName(pos[0]) {
 		return a.usageError("ssh-key rules: invalid key name %q", pos[0])
 	}
-	var r control.SSHKeyRules
-	if err := a.call(control.CmdSSHKeyRules, map[string]string{"name": pos[0]}, control.KindSSHKeyRules, &r); err != nil {
-		return a.fail(err)
-	}
-	return a.emit(r, func() { a.printRules(r) })
+	return request(a, control.CmdSSHKeyRules, control.KindSSHKeyRules, map[string]string{"name": pos[0]}, a.printRules)
 }
 
 // printRules is the human view of a key's rules; every value is
@@ -639,42 +635,38 @@ func (a *app) apps(args []string) int {
 	if len(args) == 0 || args[0] != "list" {
 		return a.usageError("apps needs a subcommand: list")
 	}
-	if _, err := a.parse(a.flags("apps list"), args[1:], 0); err != nil {
-		return a.fail(err)
+	return listCommand(a, "apps list", control.CmdAppsList, control.KindAppList, args[1:], a.printAppList)
+}
+
+// printAppList is the human view of `nazar apps list`.
+func (a *app) printAppList(l control.AppList) {
+	if l.Staged {
+		fmt.Fprintln(a.stdout, "config.yaml has a staged change: these apps apply once it is approved (`nazar config apply`)")
 	}
-	var l control.AppList
-	if err := a.call(control.CmdAppsList, nil, control.KindAppList, &l); err != nil {
-		return a.fail(err)
-	}
-	return a.emit(l, func() {
-		if l.Staged {
-			fmt.Fprintln(a.stdout, "config.yaml has a staged change: these apps apply once it is approved (`nazar config apply`)")
+	tw := tabwriter.NewWriter(a.stdout, 0, 4, 2, ' ', 0)
+	fmt.Fprintln(tw, "NAME\tMATCHER\tPINNED TEAM\tUSED BY")
+	name := func(e control.AppEntry) string {
+		if e.Name == "" {
+			return "-" // written inline in a rule
 		}
-		tw := tabwriter.NewWriter(a.stdout, 0, 4, 2, ' ', 0)
-		fmt.Fprintln(tw, "NAME\tMATCHER\tPINNED TEAM\tUSED BY")
-		name := func(e control.AppEntry) string {
-			if e.Name == "" {
-				return "-" // written inline in a rule
+		return e.Name
+	}
+	for _, e := range l.Items {
+		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\n", term(name(e)), term(matcherText(e.Matcher)), term(e.PinnedTeam), term(strings.Join(e.UsedBy, ", ")))
+	}
+	tw.Flush()
+	for _, e := range l.Items {
+		if e.Problem != "" {
+			what := e.Name
+			if what == "" {
+				what = matcherText(e.Matcher)
 			}
-			return e.Name
-		}
-		for _, e := range l.Items {
-			fmt.Fprintf(tw, "%s\t%s\t%s\t%s\n", term(name(e)), term(matcherText(e.Matcher)), term(e.PinnedTeam), term(strings.Join(e.UsedBy, ", ")))
-		}
-		tw.Flush()
-		for _, e := range l.Items {
-			if e.Problem != "" {
-				what := e.Name
-				if what == "" {
-					what = matcherText(e.Matcher)
-				}
-				fmt.Fprintf(a.stdout, "%s: %s\n", term(what), term(e.Problem))
-				if e.Fix != "" {
-					fmt.Fprintf(a.stdout, "  fix: %s\n", term(e.Fix))
-				}
+			fmt.Fprintf(a.stdout, "%s: %s\n", term(what), term(e.Problem))
+			if e.Fix != "" {
+				fmt.Fprintf(a.stdout, "  fix: %s\n", term(e.Fix))
 			}
 		}
-	})
+	}
 }
 
 // matcherText is a matcher in the form --apps takes, or its kind.

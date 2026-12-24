@@ -22,7 +22,7 @@ func (a *app) aws(args []string) int {
 	case "ca":
 		return a.awsCA(args[1:])
 	case "list":
-		return a.awsList(args[1:])
+		return listCommand(a, "aws list", control.CmdAWSList, control.KindAWSEntryList, args[1:], a.printAWSList)
 	case "rule":
 		return a.ruleEdit(awsTarget, args[1:])
 	case "forget":
@@ -144,44 +144,36 @@ Next, with your AWS admin credentials (nazar runs none of this; read each step b
 `, name, certFile, user, process, tr.LoginGate)
 }
 
-func (a *app) awsList(args []string) int {
-	if _, err := a.parse(a.flags("aws list"), args, 0); err != nil {
-		return a.fail(err)
+// printAWSList is the human view of `nazar aws list`.
+func (a *app) printAWSList(l control.AWSEntryList) {
+	if len(l.Items) == 0 {
+		fmt.Fprintln(a.stdout, "No aws entries. nazar aws ca create <name> sets one up.")
 	}
-	var l control.AWSEntryList
-	if err := a.call(control.CmdAWSList, nil, control.KindAWSEntryList, &l); err != nil {
-		return a.fail(err)
+	for _, e := range l.Items {
+		fmt.Fprintln(a.stdout, term(e.Name))
+		if e.Configured && e.Identity != nil {
+			fmt.Fprintf(a.stdout, "  CN=%s, sessions of %s\n", term(e.Identity.User), term(e.Duration))
+			if e.RoleArn != "" {
+				fmt.Fprintf(a.stdout, "  role: %s\n  trust anchor: %s\n  profile: %s\n", term(e.RoleArn), term(e.TrustAnchorArn), term(e.ProfileArn))
+			}
+			for _, r := range e.Rules {
+				fmt.Fprintf(a.stdout, "  rule %s\n", term(r))
+			}
+		} else if !e.CABroken {
+			fmt.Fprintln(a.stdout, "  not in config.yaml: "+term(e.Remedy))
+		}
+		switch {
+		case e.State == control.AWSStateNotConnected:
+			fmt.Fprintf(a.stdout, "  %s\n", term(e.Remedy))
+		case e.CABroken:
+			a.printCABroken(e.UnusableReason, e.Remedy)
+		case e.CA == nil && e.Remedy != "":
+			fmt.Fprintf(a.stdout, "  no CA: %s\n", term(e.Remedy))
+		}
+		if e.CA != nil {
+			a.printCA(e.CA.Fingerprint, e.CA.CertFile, e.CA.WhileLocked)
+		}
 	}
-	return a.emit(l, func() {
-		if len(l.Items) == 0 {
-			fmt.Fprintln(a.stdout, "No aws entries. nazar aws ca create <name> sets one up.")
-		}
-		for _, e := range l.Items {
-			fmt.Fprintln(a.stdout, term(e.Name))
-			if e.Configured && e.Identity != nil {
-				fmt.Fprintf(a.stdout, "  CN=%s, sessions of %s\n", term(e.Identity.User), term(e.Duration))
-				if e.RoleArn != "" {
-					fmt.Fprintf(a.stdout, "  role: %s\n  trust anchor: %s\n  profile: %s\n", term(e.RoleArn), term(e.TrustAnchorArn), term(e.ProfileArn))
-				}
-				for _, r := range e.Rules {
-					fmt.Fprintf(a.stdout, "  rule %s\n", term(r))
-				}
-			} else if !e.CABroken {
-				fmt.Fprintln(a.stdout, "  not in config.yaml: "+term(e.Remedy))
-			}
-			switch {
-			case e.State == control.AWSStateNotConnected:
-				fmt.Fprintf(a.stdout, "  %s\n", term(e.Remedy))
-			case e.CABroken:
-				a.printCABroken(e.UnusableReason, e.Remedy)
-			case e.CA == nil && e.Remedy != "":
-				fmt.Fprintf(a.stdout, "  no CA: %s\n", term(e.Remedy))
-			}
-			if e.CA != nil {
-				a.printCA(e.CA.Fingerprint, e.CA.CertFile, e.CA.WhileLocked)
-			}
-		}
-	})
 }
 
 // awsForget is `nazar aws forget <name>`: nazar-agent destroys the CA and
@@ -191,11 +183,7 @@ func (a *app) awsForget(args []string) int {
 	if err != nil {
 		return a.fail(err)
 	}
-	var e control.AWSEntry
-	if err := a.call(control.CmdAWSForget, map[string]string{"name": name}, control.KindAWSEntry, &e); err != nil {
-		return a.fail(err)
-	}
-	return a.emit(e, func() {
+	return request(a, control.CmdAWSForget, control.KindAWSEntry, map[string]string{"name": name}, func(control.AWSEntry) {
 		fmt.Fprintf(a.stdout, "nazar forgot %s: it has no CA and no config.yaml entry now.\n", name)
 		fmt.Fprintf(a.stdout, "AWS still trusts the CA's certificate until you disable or delete the trust anchor nazar-%s (nothing can be issued under it any more):\n", name)
 		fmt.Fprintf(a.stdout, "  aws rolesanywhere disable-trust-anchor --trust-anchor-id <id>\n")

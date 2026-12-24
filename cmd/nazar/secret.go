@@ -25,24 +25,14 @@ func (a *app) secret(args []string) int {
 	case "add":
 		return a.secretAdd(args)
 	case "list":
-		if _, err := a.parse(a.flags("secret list"), args, 0); err != nil {
-			return a.fail(err)
-		}
-		var l control.SecretList
-		if err := a.call(control.CmdSecretList, nil, control.KindSecretList, &l); err != nil {
-			return a.fail(err)
-		}
-		return a.emit(l, func() { a.printSecretList(l) })
+		return listCommand(a, "secret list", control.CmdSecretList, control.KindSecretList, args, a.printSecretList)
 	case "rm":
 		pos, err := a.parse(a.flags("secret rm"), args, 1)
 		if err != nil {
 			return a.fail(err)
 		}
-		var s control.Secret
-		if err := a.call(control.CmdSecretDelete, map[string]string{"name": pos[0]}, control.KindSecret, &s); err != nil {
-			return a.fail(err)
-		}
-		return a.emit(s, func() { fmt.Fprintf(a.stdout, "deleted secret %s\n", term(s.Name)) })
+		return request(a, control.CmdSecretDelete, control.KindSecret, map[string]string{"name": pos[0]},
+			func(s control.Secret) { fmt.Fprintf(a.stdout, "deleted secret %s\n", term(s.Name)) })
 	case "rule":
 		return a.ruleEdit(secretTarget, args)
 	}

@@ -545,3 +545,23 @@ func (f *onceFlag) Set(v string) error {
 func (a *app) call(cmd string, args map[string]string, kind string, out any) error {
 	return a.client().Call(context.Background(), control.NewRequest(cmd, args), kind, out)
 }
+
+// request is the end of a command that asks the agent one thing and shows
+// the reply: it calls cmd, fails on an error, and emits the reply of the
+// given kind, as JSON or through print.
+func request[T any](a *app, cmd, kind string, args map[string]string, print func(T)) int {
+	var reply T
+	if err := a.call(cmd, args, kind, &reply); err != nil {
+		return a.fail(err)
+	}
+	return a.emit(reply, func() { print(reply) })
+}
+
+// listCommand is a command that takes no argument and no flag of its own
+// (name is its name in a usage error) and shows the agent's reply.
+func listCommand[T any](a *app, name, cmd, kind string, args []string, print func(T)) int {
+	if _, err := a.parse(a.flags(name), args, 0); err != nil {
+		return a.fail(err)
+	}
+	return request(a, cmd, kind, nil, print)
+}

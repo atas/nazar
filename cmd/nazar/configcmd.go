@@ -331,13 +331,9 @@ func (a *app) trust(args []string) int {
 // reading of the config and the disk, so the human view prints it through
 // term.
 func (a *app) trustApp(bundleID string) int {
-	var pin control.AppPin
-	if err := a.call(control.CmdTrustApp, map[string]string{"app": bundleID}, control.KindAppPin, &pin); err != nil {
-		return a.fail(err)
-	}
 	// On Linux the pin is the app's executable hash (Team holds it).
 	pinWord := a.traits().PinWord
-	return a.emit(pin, func() {
+	return request(a, control.CmdTrustApp, control.KindAppPin, map[string]string{"app": bundleID}, func(pin control.AppPin) {
 		switch {
 		case !pin.Changed:
 			fmt.Fprintf(a.stdout, "app %s is already pinned to %s %s (installed at %s)\n", term(pin.BundleID), pinWord, term(pin.Team), term(pin.Path))

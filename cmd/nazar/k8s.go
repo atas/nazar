@@ -35,7 +35,7 @@ func (a *app) k8s(args []string) int {
 	case "ca":
 		return a.k8sCA(args[1:])
 	case "list":
-		return a.k8sList(args[1:])
+		return listCommand(a, "k8s list", control.CmdK8sList, control.KindK8sContextList, args[1:], a.printK8sList)
 	case "rule":
 		return a.ruleEdit(k8sTarget, args[1:])
 	case "forget":
@@ -591,46 +591,38 @@ func readBounded(p string, max int64) ([]byte, error) {
 	return b.Bytes(), nil
 }
 
-func (a *app) k8sList(args []string) int {
-	if _, err := a.parse(a.flags("k8s list"), args, 0); err != nil {
-		return a.fail(err)
+// printK8sList is the human view of `nazar k8s list`.
+func (a *app) printK8sList(l control.K8sContextList) {
+	if len(l.Items) == 0 {
+		fmt.Fprintln(a.stdout, "No k8s contexts. nazar k8s ca create sets one up.")
 	}
-	var l control.K8sContextList
-	if err := a.call(control.CmdK8sList, nil, control.KindK8sContextList, &l); err != nil {
-		return a.fail(err)
+	for _, c := range l.Items {
+		fmt.Fprintln(a.stdout, term(c.Name))
+		if c.Configured {
+			id := "CN=" + c.Identity.User
+			for _, g := range c.Identity.Groups {
+				id += ",O=" + g
+			}
+			fmt.Fprintf(a.stdout, "  %s for %s (ttl_cert %s)\n  cluster: %s\n", term(c.Credential), term(id), term(c.TTLCert),
+				term(c.Cluster.Server))
+			for _, r := range c.Rules {
+				fmt.Fprintf(a.stdout, "  rule %s\n", term(r))
+			}
+			for _, w := range c.Warnings {
+				fmt.Fprintf(a.stdout, "  warning: %s\n", term(w))
+			}
+		} else if !c.CABroken {
+			fmt.Fprintln(a.stdout, "  not in config.yaml: "+term(c.Remedy))
+		}
+		switch {
+		case c.CA != nil:
+			a.printCA(c.CA.Fingerprint, c.CA.CertFile, c.CA.WhileLocked)
+		case c.CABroken:
+			a.printCABroken(c.UnusableReason, c.Remedy)
+		case c.Remedy != "":
+			fmt.Fprintf(a.stdout, "  no CA: %s\n", term(c.Remedy))
+		}
 	}
-	return a.emit(l, func() {
-		if len(l.Items) == 0 {
-			fmt.Fprintln(a.stdout, "No k8s contexts. nazar k8s ca create sets one up.")
-		}
-		for _, c := range l.Items {
-			fmt.Fprintln(a.stdout, term(c.Name))
-			if c.Configured {
-				id := "CN=" + c.Identity.User
-				for _, g := range c.Identity.Groups {
-					id += ",O=" + g
-				}
-				fmt.Fprintf(a.stdout, "  %s for %s (ttl_cert %s)\n  cluster: %s\n", term(c.Credential), term(id), term(c.TTLCert),
-					term(c.Cluster.Server))
-				for _, r := range c.Rules {
-					fmt.Fprintf(a.stdout, "  rule %s\n", term(r))
-				}
-				for _, w := range c.Warnings {
-					fmt.Fprintf(a.stdout, "  warning: %s\n", term(w))
-				}
-			} else if !c.CABroken {
-				fmt.Fprintln(a.stdout, "  not in config.yaml: "+term(c.Remedy))
-			}
-			switch {
-			case c.CA != nil:
-				a.printCA(c.CA.Fingerprint, c.CA.CertFile, c.CA.WhileLocked)
-			case c.CABroken:
-				a.printCABroken(c.UnusableReason, c.Remedy)
-			case c.Remedy != "":
-				fmt.Fprintf(a.stdout, "  no CA: %s\n", term(c.Remedy))
-			}
-		}
-	})
 }
 
 // k8sForget is `nazar k8s forget <context>`: nazar-agent destroys the CA

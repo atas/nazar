@@ -108,9 +108,6 @@ func (a *app) revoke(args []string) int {
 	if len(m) != 1 {
 		return a.usageError("revoke: give exactly one of --all, --key <name>, --session <id> or --app <bundle-id>")
 	}
-	var r control.RevokeResult
-	if err := a.call(control.CmdRevoke, m, control.KindRevokeResult, &r); err != nil {
-		return a.fail(err)
-	}
-	return a.emit(r, func() { fmt.Fprintf(a.stdout, "revoked %d approval(s)\n", r.Revoked) })
+	return request(a, control.CmdRevoke, control.KindRevokeResult, m,
+		func(r control.RevokeResult) { fmt.Fprintf(a.stdout, "revoked %d approval(s)\n", r.Revoked) })
 }
