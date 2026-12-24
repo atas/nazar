@@ -27,8 +27,7 @@ func k8sContexts(d *Diff, old, nw *config.Config) {
 		o, inOld := old.K8s[name]
 		n, inNew := nw.K8s[name]
 		os, ns := entrySlots(old, config.K8sEntry(name)), entrySlots(nw, config.K8sEntry(name))
-		d.Changes = append(d.Changes, describe(target, "context", inOld, inNew, os, ns)...)
-		d.Loosening = append(d.Loosening, loosenings(target, os, ns)...)
+		compare(d, target, "context", inOld, inNew, os, ns)
 		switch {
 		case inOld && inNew:
 			k8sFields(d, target, o, n)
@@ -40,31 +39,22 @@ func k8sContexts(d *Diff, old, nw *config.Config) {
 
 // k8sFields compares what a context mints and for whom, beyond its rules.
 func k8sFields(d *Diff, target string, o, n *config.K8sContext) {
-	loosen := func(change, why string) {
-		d.Changes = append(d.Changes, target+": "+change)
-		d.Loosening = append(d.Loosening, Finding{Target: target, Why: why})
-	}
 	if o.Cluster != n.Cluster {
-		loosen(fmt.Sprintf("cluster %s → %s", pinText(o), pinText(n)), "cluster changed: the credential would be minted for "+n.Cluster.Server)
+		d.loosen(target, fmt.Sprintf("cluster %s → %s", pinText(o), pinText(n)), "cluster changed: the credential would be minted for "+n.Cluster.Server)
 	}
 	if o.Identity.User != n.Identity.User || !slices.Equal(o.Identity.Groups, n.Identity.Groups) {
-		loosen(fmt.Sprintf("identity %s → %s", idText(o.Identity), idText(n.Identity)), "identity changed: certificates would say "+idText(n.Identity))
+		d.loosen(target, fmt.Sprintf("identity %s → %s", idText(o.Identity), idText(n.Identity)), "identity changed: certificates would say "+idText(n.Identity))
 	}
 	if o.Credential != n.Credential {
-		loosen(fmt.Sprintf("credential %s → %s", o.Credential, n.Credential), "credential changed")
+		d.loosen(target, fmt.Sprintf("credential %s → %s", o.Credential, n.Credential), "credential changed")
 	}
 	switch {
 	case o.LeftoverClients && !n.LeftoverClients:
-		loosen("clients: line removed", "clients: line removed: the context is on, any program your rules allow gets the credential")
+		d.loosen(target, "clients: line removed", "clients: line removed: the context is on, any program your rules allow gets the credential")
 	case !o.LeftoverClients && n.LeftoverClients:
-		d.Changes = append(d.Changes, target+": clients: line added: the context is off")
+		d.change(target, "clients: line added: the context is off")
 	}
-	switch {
-	case n.TTLCert > o.TTLCert:
-		loosen(fmt.Sprintf("ttl_cert %s → %s", o.TTLCert, n.TTLCert), fmt.Sprintf("certificates live longer: ttl_cert %s → %s", o.TTLCert, n.TTLCert))
-	case n.TTLCert < o.TTLCert:
-		d.Changes = append(d.Changes, fmt.Sprintf("%s: ttl_cert %s → %s", target, o.TTLCert, n.TTLCert))
-	}
+	d.lifetime(target, "ttl_cert", "certificates", o.TTLCert, n.TTLCert)
 }
 
 func pinText(k *config.K8sContext) string {

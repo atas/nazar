@@ -42,6 +42,35 @@ func (d Diff) PromptLines() []string {
 	return lines
 }
 
+// change adds one line of what changed for target.
+func (d *Diff) change(target, text string) { d.Changes = append(d.Changes, target+": "+text) }
+
+// loosen adds a change of target that loosens, and why.
+func (d *Diff) loosen(target, change, why string) {
+	d.change(target, change)
+	d.Loosening = append(d.Loosening, Finding{Target: target, Why: why})
+}
+
+// lifetime compares how long what an entry mints lives (field, a k8s
+// context's ttl_cert or an aws entry's duration): longer loosens, shorter is
+// only a change. what is what lives ("certificates").
+func (d *Diff) lifetime(target, field, what string, o, n time.Duration) {
+	text := fmt.Sprintf("%s %s → %s", field, o, n)
+	switch {
+	case n > o:
+		d.loosen(target, text, what+" live longer: "+text)
+	case n < o:
+		d.change(target, text)
+	}
+}
+
+// compare is the step every kind of entry shares: what changed in the
+// entry's slots (describe) and what of it loosens (loosenings).
+func compare(d *Diff, target, noun string, inOld, inNew bool, os, ns []slot) {
+	d.Changes = append(d.Changes, describe(target, noun, inOld, inNew, os, ns)...)
+	d.Loosening = append(d.Loosening, loosenings(target, os, ns)...)
+}
+
 // unconfigured is the pseudo-key standing for keys with no config entry.
 const unconfigured = "(keys without an entry)"
 
@@ -309,16 +338,14 @@ func Classify(old, nw *config.Config) Diff {
 			_, inNew = nw.SSHAgent.Keys[key]
 			os, ns = entrySlots(old, config.KeyEntry(key)), entrySlots(nw, config.KeyEntry(key))
 		}
-		d.Changes = append(d.Changes, describe(target, "key", inOld, inNew, os, ns)...)
-		d.Loosening = append(d.Loosening, loosenings(target, os, ns)...)
+		compare(&d, target, "key", inOld, inNew, os, ns)
 	}
 	for _, name := range union(old.SecretNames(), nw.SecretNames()) {
 		target := "secret:" + name
 		_, inOld := old.Secrets[name]
 		_, inNew := nw.Secrets[name]
 		os, ns := entrySlots(old, config.SecretEntry(name)), entrySlots(nw, config.SecretEntry(name))
-		d.Changes = append(d.Changes, describe(target, "secret", inOld, inNew, os, ns)...)
-		d.Loosening = append(d.Loosening, loosenings(target, os, ns)...)
+		compare(&d, target, "secret", inOld, inNew, os, ns)
 		deliveries(&d, target, old.Deliver(name), nw.Deliver(name), inOld && inNew, delivers(ns))
 		helpers(&d, target, gitHelper(old, name), gitHelper(nw, name), inOld && inNew, delivers(ns))
 		envAllows(&d, target, envAllow(old, name), envAllow(nw, name))

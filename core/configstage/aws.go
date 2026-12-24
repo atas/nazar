@@ -22,8 +22,7 @@ func awsEntries(d *Diff, old, nw *config.Config) {
 		o, inOld := old.AWS[name]
 		n, inNew := nw.AWS[name]
 		os, ns := entrySlots(old, config.AWSRef(name)), entrySlots(nw, config.AWSRef(name))
-		d.Changes = append(d.Changes, describe(target, "aws", inOld, inNew, os, ns)...)
-		d.Loosening = append(d.Loosening, loosenings(target, os, ns)...)
+		compare(d, target, "aws", inOld, inNew, os, ns)
 		switch {
 		case inOld && inNew:
 			awsFields(d, target, o, n)
@@ -35,27 +34,18 @@ func awsEntries(d *Diff, old, nw *config.Config) {
 
 // awsFields compares what an entry mints and for whom, beyond its rules.
 func awsFields(d *Diff, target string, o, n *config.AWSEntry) {
-	loosen := func(change, why string) {
-		d.Changes = append(d.Changes, target+": "+change)
-		d.Loosening = append(d.Loosening, Finding{Target: target, Why: why})
-	}
 	switch {
 	case o.TrustAnchorArn == n.TrustAnchorArn && o.ProfileArn == n.ProfileArn && o.RoleArn == n.RoleArn:
 	case !n.Connected():
-		d.Changes = append(d.Changes, target+": not connected any more (no ARNs)")
+		d.change(target, "not connected any more (no ARNs)")
 	default:
-		loosen(fmt.Sprintf("ARNs %s → %s", arnText(o), arnText(n)),
+		d.loosen(target, fmt.Sprintf("ARNs %s → %s", arnText(o), arnText(n)),
 			fmt.Sprintf("ARNs changed: the credential would be minted through %s with %s for %s", n.TrustAnchorArn, n.ProfileArn, n.RoleArn))
 	}
 	if o.Identity != n.Identity {
-		loosen(fmt.Sprintf("identity %s → %s", awsIDText(o.Identity), awsIDText(n.Identity)), "identity changed: certificates would say "+awsIDText(n.Identity))
+		d.loosen(target, fmt.Sprintf("identity %s → %s", awsIDText(o.Identity), awsIDText(n.Identity)), "identity changed: certificates would say "+awsIDText(n.Identity))
 	}
-	switch {
-	case n.Duration > o.Duration:
-		loosen(fmt.Sprintf("duration %s → %s", o.Duration, n.Duration), fmt.Sprintf("sessions live longer: duration %s → %s", o.Duration, n.Duration))
-	case n.Duration < o.Duration:
-		d.Changes = append(d.Changes, fmt.Sprintf("%s: duration %s → %s", target, o.Duration, n.Duration))
-	}
+	d.lifetime(target, "duration", "sessions", o.Duration, n.Duration)
 }
 
 func arnText(e *config.AWSEntry) string {
