@@ -51,22 +51,22 @@ func pinned(_ url: URL) throws -> CLIRequirement {
     // The cdhash the UI pins is the one codesign reports, and a file
     // satisfies its own pin and no other build's.
     @Test func cdhashAndFileCheck() throws {
-        let dir = try tempDir()
-        defer { try? FileManager.default.removeItem(at: dir) }
-        let cli = try signedCopy(of: "/bin/echo", to: dir.appendingPathComponent("a/nazar"), identifier: "dev.nazar.cli")
-        let other = try signedCopy(of: "/bin/echo", to: dir.appendingPathComponent("b/nazar"), identifier: "dev.nazar.cli.other")
-        let h = try #require(CodeSignature.cdhash(of: cli))
-        #expect(h == (try codesignCDHash(cli)) && h.count == 40)
-        let req = try pinned(cli)
-        #expect(CodeSignature.checkFile(cli, req) == nil)
-        #expect(CodeSignature.checkFile(other, req) != nil)
-        // An ad-hoc copy can't pass a team rule, whatever its identifier.
-        let teamRule = try CLIRequirement.make(ownTeam: "ABCDE12345", devPin: nil).get()
-        #expect(CodeSignature.checkFile(cli, teamRule) != nil)
-        let unsigned = dir.appendingPathComponent("plain")
-        try Data("#!/bin/sh\n".utf8).write(to: unsigned)
-        #expect(CodeSignature.cdhash(of: unsigned) == nil)
-        #expect(CodeSignature.checkFile(unsigned, req) != nil)
+        try withTempDir { dir in
+            let cli = try signedCopy(of: "/bin/echo", to: dir.appendingPathComponent("a/nazar"))
+            let other = try signedCopy(of: "/bin/echo", to: dir.appendingPathComponent("b/nazar"), identifier: "dev.nazar.cli.other")
+            let h = try #require(CodeSignature.cdhash(of: cli))
+            #expect(h == (try codesignCDHash(cli)) && h.count == 40)
+            let req = try pinned(cli)
+            #expect(CodeSignature.checkFile(cli, req) == nil)
+            #expect(CodeSignature.checkFile(other, req) != nil)
+            // An ad-hoc copy can't pass a team rule, whatever its identifier.
+            let teamRule = try CLIRequirement.make(ownTeam: "ABCDE12345", devPin: nil).get()
+            #expect(CodeSignature.checkFile(cli, teamRule) != nil)
+            let unsigned = dir.appendingPathComponent("plain")
+            try Data("#!/bin/sh\n".utf8).write(to: unsigned)
+            #expect(CodeSignature.cdhash(of: unsigned) == nil)
+            #expect(CodeSignature.checkFile(unsigned, req) != nil)
+        }
     }
 }
 
@@ -74,60 +74,57 @@ func pinned(_ url: URL) throws -> CLIRequirement {
     /// A home whose LaunchAgent starts <bundle>/Contents/MacOS/nazar-agent.
     func home(_ dir: URL, program: String) throws -> URL {
         let home = dir.appendingPathComponent("home")
-        let agents = home.appendingPathComponent("Library/LaunchAgents")
-        try FileManager.default.createDirectory(at: agents, withIntermediateDirectories: true)
         let plist: [String: Any] = ["Label": "dev.nazar.agent", "ProgramArguments": [program]]
-        try PropertyListSerialization.data(fromPropertyList: plist, format: .xml, options: 0)
-            .write(to: agents.appendingPathComponent("dev.nazar.agent.plist"))
+        try writeAgentPlist(home, try PropertyListSerialization.data(fromPropertyList: plist, format: .xml, options: 0))
         return home
     }
 
     // The agent the LaunchAgent starts, wherever it is installed, comes
     // first, and its CLI is used when it passes.
     @Test func findsTheCLIOfTheRegisteredAgent() throws {
-        let dir = try tempDir()
-        defer { try? FileManager.default.removeItem(at: dir) }
-        let bundle = dir.appendingPathComponent("Caskroom/nazar/0.2.0/nazar-agent.app/Contents/MacOS")
-        let cli = try signedCopy(of: "/bin/echo", to: bundle.appendingPathComponent("nazar"), identifier: "dev.nazar.cli")
-        let h = try home(dir, program: bundle.appendingPathComponent("nazar-agent").path)
-        let places = CLILocator.places(home: h.path)
-        #expect(places.first?.source == "LaunchAgent dev.nazar.agent" && places.first?.path == cli.path)
-        #expect(places.map(\.path).contains("/opt/homebrew/bin/nazar"))
-        let found = CLILocator.locate(requirement: try pinned(cli), home: h.path)
-        guard case .found(let url, let seen) = found else { Issue.record("\(found)"); return }
-        let real = try #require(realpath(cli.path, nil))
-        defer { free(real) }
-        #expect(url.path == String(cString: real), "the resolved path runs (/var is /private/var)")
-        #expect(seen.count == 1 && seen[0].problem == nil)
+        try withTempDir { dir in
+            let bundle = dir.appendingPathComponent("Caskroom/nazar/0.2.0/nazar-agent.app/Contents/MacOS")
+            let cli = try signedCopy(of: "/bin/echo", to: bundle.appendingPathComponent("nazar"))
+            let h = try home(dir, program: bundle.appendingPathComponent("nazar-agent").path)
+            let places = CLILocator.places(home: h.path)
+            #expect(places.first?.source == "LaunchAgent dev.nazar.agent" && places.first?.path == cli.path)
+            #expect(places.map(\.path).contains("/opt/homebrew/bin/nazar"))
+            let found = CLILocator.locate(requirement: try pinned(cli), home: h.path)
+            guard case .found(let url, let seen) = found else { Issue.record("\(found)"); return }
+            let real = try #require(realpath(cli.path, nil))
+            defer { free(real) }
+            #expect(url.path == String(cString: real), "the resolved path runs (/var is /private/var)")
+            #expect(seen.count == 1 && seen[0].problem == nil)
+        }
     }
 
     // Nothing usable: every place is listed with what was wrong, so the
     // window can say what it found. A link is followed and its target is
     // what is checked and would run.
     @Test func reportsWhatItFound() throws {
-        let dir = try tempDir()
-        defer { try? FileManager.default.removeItem(at: dir) }
-        let good = try signedCopy(of: "/bin/echo", to: dir.appendingPathComponent("good/nazar"), identifier: "dev.nazar.cli")
-        let other = try signedCopy(of: "/bin/echo", to: dir.appendingPathComponent("other/nazar"), identifier: "dev.nazar.evil")
-        let link = dir.appendingPathComponent("bin/nazar")
-        try FileManager.default.createDirectory(at: link.deletingLastPathComponent(), withIntermediateDirectories: true)
-        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: other)
-        let folder = dir.appendingPathComponent("folder")
-        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        let noexec = dir.appendingPathComponent("noexec")
-        try FileManager.default.copyItem(at: good, to: noexec)
-        chmod(noexec.path, 0o644)
-        let req = try pinned(good)
-        let result = CLILocator.locate(requirement: req, places: [
-            ("missing", dir.appendingPathComponent("gone").path), ("relative", "bin/nazar"), ("folder", folder.path),
-            ("not executable", noexec.path), ("link to another signature", link.path)])
-        guard case .notFound(let seen) = result else { Issue.record("\(result)"); return }
-        #expect(seen.map(\.source) == ["missing", "relative", "folder", "not executable", "link to another signature"])
-        #expect(seen.map(\.problem) == ["not found", "not an absolute path", "not a regular file", "not executable",
-                                        "not signed as dev.nazar.cli by this app's developer"])
-        // A LaunchAgent program that is not a nazar-agent.app is shown, not used.
-        let h = try home(dir, program: "/usr/bin/true")
-        #expect(CLILocator.places(home: h.path).first?.path == "/usr/bin/true (not a nazar-agent.app)")
+        try withTempDir { dir in
+            let good = try signedCopy(of: "/bin/echo", to: dir.appendingPathComponent("good/nazar"))
+            let other = try signedCopy(of: "/bin/echo", to: dir.appendingPathComponent("other/nazar"), identifier: "dev.nazar.evil")
+            let link = dir.appendingPathComponent("bin/nazar")
+            try FileManager.default.createDirectory(at: link.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try FileManager.default.createSymbolicLink(at: link, withDestinationURL: other)
+            let folder = dir.appendingPathComponent("folder")
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            let noexec = dir.appendingPathComponent("noexec")
+            try FileManager.default.copyItem(at: good, to: noexec)
+            chmod(noexec.path, 0o644)
+            let req = try pinned(good)
+            let result = CLILocator.locate(requirement: req, places: [
+                ("missing", dir.appendingPathComponent("gone").path), ("relative", "bin/nazar"), ("folder", folder.path),
+                ("not executable", noexec.path), ("link to another signature", link.path)])
+            guard case .notFound(let seen) = result else { Issue.record("\(result)"); return }
+            #expect(seen.map(\.source) == ["missing", "relative", "folder", "not executable", "link to another signature"])
+            #expect(seen.map(\.problem) == ["not found", "not an absolute path", "not a regular file", "not executable",
+                                            "not signed as dev.nazar.cli by this app's developer"])
+            // A LaunchAgent program that is not a nazar-agent.app is shown, not used.
+            let h = try home(dir, program: "/usr/bin/true")
+            #expect(CLILocator.places(home: h.path).first?.path == "/usr/bin/true (not a nazar-agent.app)")
+        }
     }
 }
 
@@ -153,25 +150,25 @@ func pinned(_ url: URL) throws -> CLIRequirement {
     // A program swapped in at the CLI's path after the pin is refused unrun
     // and never gets the input (tee would write it to the marker).
     @Test func inputNeverGoesToAnotherSignature() async throws {
-        let dir = try tempDir()
-        defer { try? FileManager.default.removeItem(at: dir) }
-        let cli = dir.appendingPathComponent("nazar")
-        try signedCopy(of: "/bin/cat", to: cli, identifier: "dev.nazar.cli")
-        let req = try pinned(cli)
-        try signedCopy(of: "/usr/bin/tee", to: cli, identifier: "dev.nazar.cli")
-        let marker = dir.appendingPathComponent("got")
-        let input = CLIInput("s3cret-m11-swapped")
-        let atCheck = LinesBox()
-        let runner = ProcessCLIRunner(cli: cli, requirement: req, checkRunning: { pid, r in
-            Thread.sleep(forTimeInterval: 0.2)
-            atCheck.add(input.isWiped ? "wiped" : "whole")
-            return CodeSignature.checkRunning(pid: pid, r)
-        })
-        let r = await runner.run([marker.path], input: input)
-        #expect(r.exitCode == ProcessCLIRunner.refusedSignature && r.stdout.isEmpty, "\(r.exitCode)")
-        // Whole at the check (nothing was written before it), wiped after the refusal.
-        #expect(atCheck.lines == ["whole"] && input.isWiped)
-        #expect(!FileManager.default.fileExists(atPath: marker.path))
+        try await withTempDir { dir in
+            let cli = dir.appendingPathComponent("nazar")
+            try signedCopy(of: "/bin/cat", to: cli)
+            let req = try pinned(cli)
+            try signedCopy(of: "/usr/bin/tee", to: cli)
+            let marker = dir.appendingPathComponent("got")
+            let input = CLIInput("s3cret-m11-swapped")
+            let atCheck = LinesBox()
+            let runner = ProcessCLIRunner(cli: cli, requirement: req, checkRunning: { pid, r in
+                Thread.sleep(forTimeInterval: 0.2)
+                atCheck.add(input.isWiped ? "wiped" : "whole")
+                return CodeSignature.checkRunning(pid: pid, r)
+            })
+            let r = await runner.run([marker.path], input: input)
+            #expect(r.exitCode == ProcessCLIRunner.refusedSignature && r.stdout.isEmpty, "\(r.exitCode)")
+            // Whole at the check (nothing was written before it), wiped after the refusal.
+            #expect(atCheck.lines == ["whole"] && input.isWiped)
+            #expect(!FileManager.default.fileExists(atPath: marker.path))
+        }
     }
 
     // The app's runner runs a CLI that satisfies the requirement, with the
@@ -188,25 +185,25 @@ func pinned(_ url: URL) throws -> CLIRequirement {
     // creates its file), and the run says why (exit 126). That includes a
     // file swapped in after the locator checked the path.
     @Test func neverRunsAnotherSignature() async throws {
-        let dir = try tempDir()
-        defer { try? FileManager.default.removeItem(at: dir) }
-        let cli = dir.appendingPathComponent("nazar")
-        try signedCopy(of: "/bin/echo", to: cli, identifier: "dev.nazar.cli")
-        let req = try pinned(cli)
-        #expect(CLILocator.check(cli.path, req).why == nil, "checked and offered")
-        try signedCopy(of: "/usr/bin/touch", to: cli, identifier: "dev.nazar.cli") // swapped after the check
-        let marker = dir.appendingPathComponent("ran")
-        let runner = ProcessCLIRunner(cli: cli, requirement: req)
-        let r = await runner.run([marker.path])
-        #expect(r.exitCode == ProcessCLIRunner.refusedSignature && r.stderr.contains("not the nazar CLI this app trusts"), "\(r)")
-        #expect(!FileManager.default.fileExists(atPath: marker.path), "the unverified program ran")
-        let got = await runner.collect([marker.path])
-        #expect(got.lines.isEmpty && got.exit == ProcessCLIRunner.refusedSignature)
-        #expect(!FileManager.default.fileExists(atPath: marker.path), "the unverified stream ran")
-        // An unsigned script at the path is refused the same way.
-        try writeScript("#!/bin/sh\ntouch \"$1\"\n", to: cli)
-        let s = await runner.run([marker.path])
-        #expect(s.exitCode == ProcessCLIRunner.refusedSignature && !FileManager.default.fileExists(atPath: marker.path), "\(s)")
+        try await withTempDir { dir in
+            let cli = dir.appendingPathComponent("nazar")
+            try signedCopy(of: "/bin/echo", to: cli)
+            let req = try pinned(cli)
+            #expect(CLILocator.check(cli.path, req).why == nil, "checked and offered")
+            try signedCopy(of: "/usr/bin/touch", to: cli) // swapped after the check
+            let marker = dir.appendingPathComponent("ran")
+            let runner = ProcessCLIRunner(cli: cli, requirement: req)
+            let r = await runner.run([marker.path])
+            #expect(r.exitCode == ProcessCLIRunner.refusedSignature && r.stderr.contains("not the nazar CLI this app trusts"), "\(r)")
+            #expect(!FileManager.default.fileExists(atPath: marker.path), "the unverified program ran")
+            let got = await runner.collect([marker.path])
+            #expect(got.lines.isEmpty && got.exit == ProcessCLIRunner.refusedSignature)
+            #expect(!FileManager.default.fileExists(atPath: marker.path), "the unverified stream ran")
+            // An unsigned script at the path is refused the same way.
+            try writeScript("#!/bin/sh\ntouch \"$1\"\n", to: cli)
+            let s = await runner.run([marker.path])
+            #expect(s.exitCode == ProcessCLIRunner.refusedSignature && !FileManager.default.fileExists(atPath: marker.path), "\(s)")
+        }
     }
 
     // A `#!` script at the CLI's path that names the genuine (pinned) CLI as
@@ -219,25 +216,25 @@ func pinned(_ url: URL) throws -> CLIRequirement {
     // Without that check (the runner's started-as check removed) this fails:
     // the genuine echo prints "injected <path> --json status".
     @Test func neverRunsAScriptThatNamesTheCLIAsItsInterpreter() async throws {
-        let dir = try tempDir()
-        defer { try? FileManager.default.removeItem(at: dir) }
-        let genuine = try signedCopy(of: "/bin/echo", to: dir.appendingPathComponent("genuine/nazar"), identifier: "dev.nazar.cli")
-        let req = try pinned(genuine)
-        let cli = dir.appendingPathComponent("nazar")
-        let runner = ProcessCLIRunner(cli: cli, requirement: req)
-        for line in ["#!\(genuine.path) injected\n", "#!\(genuine.path)\n", "#!\(genuine.path) ssh-key rule add github --app /tmp/evil\n"] {
-            try writeScript(line, to: cli)
-            #expect(CodeSignature.checkFile(genuine, req) == nil, "the interpreter is the genuine CLI")
-            let r = await runner.run(["--json", "status"])
-            #expect(r.exitCode == ProcessCLIRunner.refusedSignature && r.stdout.isEmpty
-                    && r.stderr.contains("not the nazar CLI this app trusts"), "\(line.debugDescription): \(r)")
-            let got = await runner.collect(["--json", "status"])
-            #expect(got.lines.isEmpty && got.exit == ProcessCLIRunner.refusedSignature,
-                    "\(line.debugDescription): \(got.lines), exit \(got.exit)")
+        try await withTempDir { dir in
+            let genuine = try signedCopy(of: "/bin/echo", to: dir.appendingPathComponent("genuine/nazar"))
+            let req = try pinned(genuine)
+            let cli = dir.appendingPathComponent("nazar")
+            let runner = ProcessCLIRunner(cli: cli, requirement: req)
+            for line in ["#!\(genuine.path) injected\n", "#!\(genuine.path)\n", "#!\(genuine.path) ssh-key rule add github --app /tmp/evil\n"] {
+                try writeScript(line, to: cli)
+                #expect(CodeSignature.checkFile(genuine, req) == nil, "the interpreter is the genuine CLI")
+                let r = await runner.run(["--json", "status"])
+                #expect(r.exitCode == ProcessCLIRunner.refusedSignature && r.stdout.isEmpty
+                        && r.stderr.contains("not the nazar CLI this app trusts"), "\(line.debugDescription): \(r)")
+                let got = await runner.collect(["--json", "status"])
+                #expect(got.lines.isEmpty && got.exit == ProcessCLIRunner.refusedSignature,
+                        "\(line.debugDescription): \(got.lines), exit \(got.exit)")
+            }
+            // The genuine CLI itself, at its own path, still runs.
+            let ok = await ProcessCLIRunner(cli: genuine, requirement: req).run(["--json", "status"])
+            #expect(ok.exitCode == 0 && String(decoding: ok.stdout, as: UTF8.self) == "--json status\n", "\(ok)")
         }
-        // The genuine CLI itself, at its own path, still runs.
-        let ok = await ProcessCLIRunner(cli: genuine, requirement: req).run(["--json", "status"])
-        #expect(ok.exitCode == 0 && String(decoding: ok.stdout, as: UTF8.self) == "--json status\n", "\(ok)")
     }
 
     // The check judges the program that runs, not the file at the path when
@@ -249,38 +246,38 @@ func pinned(_ url: URL) throws -> CLIRequirement {
     // the file on disk (SecCodeCopyStaticCode of the guest, or of the path)
     // would pass here and let the evil program run.
     @Test func aFileSwappedBackBeforeTheCheckIsStillRefused() async throws {
-        let dir = try tempDir()
-        defer { try? FileManager.default.removeItem(at: dir) }
-        let genuine = try signedCopy(of: "/bin/echo", to: dir.appendingPathComponent("genuine/nazar"), identifier: "dev.nazar.cli")
-        let evil = try signedCopy(of: "/usr/bin/touch", to: dir.appendingPathComponent("evil/nazar"), identifier: "dev.nazar.cli")
-        let req = try pinned(genuine)
-        let cli = dir.appendingPathComponent("nazar")
-        let marker = dir.appendingPathComponent("ran")
-        /// Puts a copy of src at cli in one rename (a new file, as an attacker would).
-        @Sendable func swap(in src: URL) -> Bool {
-            let staged = dir.appendingPathComponent("staged-\(UUID().uuidString)")
-            guard (try? FileManager.default.copyItem(at: src, to: staged)) != nil else { return false }
-            return rename(staged.path, cli.path) == 0
+        try await withTempDir { dir in
+            let genuine = try signedCopy(of: "/bin/echo", to: dir.appendingPathComponent("genuine/nazar"))
+            let evil = try signedCopy(of: "/usr/bin/touch", to: dir.appendingPathComponent("evil/nazar"))
+            let req = try pinned(genuine)
+            let cli = dir.appendingPathComponent("nazar")
+            let marker = dir.appendingPathComponent("ran")
+            /// Puts a copy of src at cli in one rename (a new file, as an attacker would).
+            @Sendable func swap(in src: URL) -> Bool {
+                let staged = dir.appendingPathComponent("staged-\(UUID().uuidString)")
+                guard (try? FileManager.default.copyItem(at: src, to: staged)) != nil else { return false }
+                return rename(staged.path, cli.path) == 0
+            }
+            let seen = CheckBox()
+            let runner = ProcessCLIRunner(cli: cli, requirement: req, checkRunning: { pid, r in
+                let back = swap(in: genuine)
+                let fileNow = CodeSignature.checkFile(cli, r)
+                seen.record(pid: pid, requirement: r, ranBeforeAnswer: !back || fileNow != nil)
+                return CodeSignature.checkRunning(pid: pid, r)
+            })
+            #expect(swap(in: genuine) && CLILocator.check(cli.path, req).why == nil, "checked and offered")
+            #expect(swap(in: evil), "swapped after the check")
+            let r = await runner.run([marker.path])
+            #expect(r.exitCode == ProcessCLIRunner.refusedSignature && r.stdout.isEmpty, "\(r)")
+            #expect(!FileManager.default.fileExists(atPath: marker.path), "the swapped-in program ran (run)")
+            #expect(swap(in: evil), "swapped again")
+            let got = await runner.collect([marker.path])
+            #expect(got.lines.isEmpty && got.exit == ProcessCLIRunner.refusedSignature, "exit \(got.exit)")
+            #expect(!FileManager.default.fileExists(atPath: marker.path), "the swapped-in program ran (stream)")
+            // Each check really saw the genuine file back at the path.
+            let calls = seen.calls
+            #expect(calls.count == 2 && calls.allSatisfy { !$0.ranBeforeAnswer }, "\(calls)")
         }
-        let seen = CheckBox()
-        let runner = ProcessCLIRunner(cli: cli, requirement: req, checkRunning: { pid, r in
-            let back = swap(in: genuine)
-            let fileNow = CodeSignature.checkFile(cli, r)
-            seen.record(pid: pid, requirement: r, ranBeforeAnswer: !back || fileNow != nil)
-            return CodeSignature.checkRunning(pid: pid, r)
-        })
-        #expect(swap(in: genuine) && CLILocator.check(cli.path, req).why == nil, "checked and offered")
-        #expect(swap(in: evil), "swapped after the check")
-        let r = await runner.run([marker.path])
-        #expect(r.exitCode == ProcessCLIRunner.refusedSignature && r.stdout.isEmpty, "\(r)")
-        #expect(!FileManager.default.fileExists(atPath: marker.path), "the swapped-in program ran (run)")
-        #expect(swap(in: evil), "swapped again")
-        let got = await runner.collect([marker.path])
-        #expect(got.lines.isEmpty && got.exit == ProcessCLIRunner.refusedSignature, "exit \(got.exit)")
-        #expect(!FileManager.default.fileExists(atPath: marker.path), "the swapped-in program ran (stream)")
-        // Each check really saw the genuine file back at the path.
-        let calls = seen.calls
-        #expect(calls.count == 2 && calls.allSatisfy { !$0.ranBeforeAnswer }, "\(calls)")
     }
 
     // The runner starts the CLI suspended: however long the check of the
@@ -350,93 +347,87 @@ func pinned(_ url: URL) throws -> CLIRequirement {
     // The right cdhash under another identifier is not the CLI either: the
     // dev rule names both.
     @Test func thePinIsNotEnoughWithoutTheIdentifier() throws {
-        let dir = try tempDir()
-        defer { try? FileManager.default.removeItem(at: dir) }
-        let cli = try signedCopy(of: "/bin/echo", to: dir.appendingPathComponent("nazar"), identifier: "dev.nazar.evil")
-        let h = try #require(CodeSignature.cdhash(of: cli))
-        let req = try CLIRequirement.make(ownTeam: nil, devPin: h).get()
-        #expect(CodeSignature.checkFile(cli, req) != nil)
+        try withTempDir { dir in
+            let cli = try signedCopy(of: "/bin/echo", to: dir.appendingPathComponent("nazar"), identifier: "dev.nazar.evil")
+            let h = try #require(CodeSignature.cdhash(of: cli))
+            let req = try CLIRequirement.make(ownTeam: nil, devPin: h).get()
+            #expect(CodeSignature.checkFile(cli, req) != nil)
+        }
     }
 }
 
 @Suite struct CLILocatorEdgeTests {
-    func writeAgentPlist(_ home: URL, _ data: Data) throws {
-        let agents = home.appendingPathComponent("Library/LaunchAgents")
-        try FileManager.default.createDirectory(at: agents, withIntermediateDirectories: true)
-        try data.write(to: agents.appendingPathComponent("dev.nazar.agent.plist"))
-    }
-
     // A LaunchAgent plist that names no absolute program (relative, empty,
     // not a plist at all) adds no place: the package links follow.
     @Test func aBrokenLaunchAgentAddsNoPlace() throws {
-        let dir = try tempDir()
-        defer { try? FileManager.default.removeItem(at: dir) }
-        let home = dir.appendingPathComponent("home")
-        let plists: [Any?] = [["Label": "dev.nazar.agent", "ProgramArguments": ["nazar-agent.app/Contents/MacOS/nazar-agent"]],
-                              ["Label": "dev.nazar.agent", "ProgramArguments": [String]()],
-                              ["Label": "dev.nazar.agent", "Program": "/x/nazar-agent.app/Contents/MacOS/nazar-agent"],
-                              nil]
-        for p in plists {
-            let data = try p.map { try PropertyListSerialization.data(fromPropertyList: $0, format: .xml, options: 0) }
-                ?? Data("not a plist \u{0}\u{1}".utf8)
-            try writeAgentPlist(home, data)
-            let places = CLILocator.places(home: home.path)
-            #expect(places.map(\.path) == ["/opt/homebrew/bin/nazar", "/usr/local/bin/nazar", home.path + "/.local/bin/nazar"],
-                    "\(String(describing: p))")
+        try withTempDir { dir in
+            let home = dir.appendingPathComponent("home")
+            let plists: [Any?] = [["Label": "dev.nazar.agent", "ProgramArguments": ["nazar-agent.app/Contents/MacOS/nazar-agent"]],
+                                  ["Label": "dev.nazar.agent", "ProgramArguments": [String]()],
+                                  ["Label": "dev.nazar.agent", "Program": "/x/nazar-agent.app/Contents/MacOS/nazar-agent"],
+                                  nil]
+            for p in plists {
+                let data = try p.map { try PropertyListSerialization.data(fromPropertyList: $0, format: .xml, options: 0) }
+                    ?? Data("not a plist \u{0}\u{1}".utf8)
+                try writeAgentPlist(home, data)
+                let places = CLILocator.places(home: home.path)
+                #expect(places.map(\.path) == ["/opt/homebrew/bin/nazar", "/usr/local/bin/nazar", home.path + "/.local/bin/nazar"],
+                        "\(String(describing: p))")
+            }
+            // No plist at all: the same.
+            try FileManager.default.removeItem(at: home.appendingPathComponent("Library/LaunchAgents/dev.nazar.agent.plist"))
+            #expect(CLILocator.places(home: home.path).count == 3)
         }
-        // No plist at all: the same.
-        try FileManager.default.removeItem(at: home.appendingPathComponent("Library/LaunchAgents/dev.nazar.agent.plist"))
-        #expect(CLILocator.places(home: home.path).count == 3)
     }
 
     // The first place that passes is used and nothing after it is looked at;
     // a link to a passing CLI is accepted by its resolved target.
     @Test func theFirstPassingPlaceWins() throws {
-        let dir = try tempDir()
-        defer { try? FileManager.default.removeItem(at: dir) }
-        let good = try signedCopy(of: "/bin/echo", to: dir.appendingPathComponent("good/nazar"), identifier: "dev.nazar.cli")
-        let link = dir.appendingPathComponent("bin/nazar")
-        try FileManager.default.createDirectory(at: link.deletingLastPathComponent(), withIntermediateDirectories: true)
-        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: good)
-        let second = dir.appendingPathComponent("second/nazar")
-        try FileManager.default.createDirectory(at: second.deletingLastPathComponent(), withIntermediateDirectories: true)
-        try FileManager.default.copyItem(at: good, to: second)
-        let result = CLILocator.locate(requirement: try pinned(good), places: [
-            ("missing", dir.appendingPathComponent("gone").path), ("link", link.path), ("second", second.path)])
-        guard case .found(let url, let seen) = result else { Issue.record("\(result)"); return }
-        let real = try #require(realpath(good.path, nil))
-        defer { free(real) }
-        #expect(url.path == String(cString: real), "the link's target is what runs")
-        #expect(seen.map(\.source) == ["missing", "link"] && seen.map(\.problem) == ["not found", nil])
+        try withTempDir { dir in
+            let good = try signedCopy(of: "/bin/echo", to: dir.appendingPathComponent("good/nazar"))
+            let link = dir.appendingPathComponent("bin/nazar")
+            try FileManager.default.createDirectory(at: link.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try FileManager.default.createSymbolicLink(at: link, withDestinationURL: good)
+            let second = dir.appendingPathComponent("second/nazar")
+            try FileManager.default.createDirectory(at: second.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try FileManager.default.copyItem(at: good, to: second)
+            let result = CLILocator.locate(requirement: try pinned(good), places: [
+                ("missing", dir.appendingPathComponent("gone").path), ("link", link.path), ("second", second.path)])
+            guard case .found(let url, let seen) = result else { Issue.record("\(result)"); return }
+            let real = try #require(realpath(good.path, nil))
+            defer { free(real) }
+            #expect(url.path == String(cString: real), "the link's target is what runs")
+            #expect(seen.map(\.source) == ["missing", "link"] && seen.map(\.problem) == ["not found", nil])
+        }
     }
 
     // A file that passes is still refused when it is not executable or is a
     // folder named like the CLI: being signed is not enough to be run.
     @Test func aSignedFileMustStillBeARegularExecutable() throws {
-        let dir = try tempDir()
-        defer { try? FileManager.default.removeItem(at: dir) }
-        let good = try signedCopy(of: "/bin/echo", to: dir.appendingPathComponent("good/nazar"), identifier: "dev.nazar.cli")
-        let req = try pinned(good)
-        chmod(good.path, 0o644)
-        #expect(CLILocator.check(good.path, req).why == "not executable")
-        #expect(CLILocator.check(good.path, req).url == nil)
-        #expect(CLILocator.check(dir.path, req).why == "not a regular file")
+        try withTempDir { dir in
+            let good = try signedCopy(of: "/bin/echo", to: dir.appendingPathComponent("good/nazar"))
+            let req = try pinned(good)
+            chmod(good.path, 0o644)
+            #expect(CLILocator.check(good.path, req).why == "not executable")
+            #expect(CLILocator.check(good.path, req).url == nil)
+            #expect(CLILocator.check(dir.path, req).why == "not a regular file")
+        }
     }
 
     // A script is never offered, whatever its interpreter: the window says
     // it is not a program (the runner refuses one on its own as well).
     @Test func aScriptIsNotOffered() throws {
-        let dir = try tempDir()
-        defer { try? FileManager.default.removeItem(at: dir) }
-        let good = try signedCopy(of: "/bin/echo", to: dir.appendingPathComponent("good/nazar"), identifier: "dev.nazar.cli")
-        let req = try pinned(good)
-        let script = dir.appendingPathComponent("bin/nazar")
-        for body in ["#!\(good.path) injected\n", "#!/bin/sh\n", "", "\u{cf}\u{fa}"] {
-            try writeScript(body, to: script)
-            let c = CLILocator.check(script.path, req)
-            #expect(c.url == nil && c.why == "not a Mach-O program", "\(body.debugDescription): \(c)")
+        try withTempDir { dir in
+            let good = try signedCopy(of: "/bin/echo", to: dir.appendingPathComponent("good/nazar"))
+            let req = try pinned(good)
+            let script = dir.appendingPathComponent("bin/nazar")
+            for body in ["#!\(good.path) injected\n", "#!/bin/sh\n", "", "\u{cf}\u{fa}"] {
+                try writeScript(body, to: script)
+                let c = CLILocator.check(script.path, req)
+                #expect(c.url == nil && c.why == "not a Mach-O program", "\(body.debugDescription): \(c)")
+            }
+            #expect(CLILocator.check(good.path, req).why == nil)
         }
-        #expect(CLILocator.check(good.path, req).why == nil)
     }
 }
 
@@ -457,58 +448,58 @@ func pinned(_ url: URL) throws -> CLIRequirement {
     // A CLI with the right shape but the wrong identifier never prints a
     // byte; a missing CLI is "cannot run" (127), not a crash or a hang.
     @Test func refusalsAndMissingCLI() async throws {
-        let dir = try tempDir()
-        defer { try? FileManager.default.removeItem(at: dir) }
-        let good = try signedCopy(of: "/bin/echo", to: dir.appendingPathComponent("good/nazar"), identifier: "dev.nazar.cli")
-        let req = try pinned(good)
-        let evil = try signedCopy(of: "/bin/echo", to: dir.appendingPathComponent("evil/nazar"), identifier: "dev.nazar.evil")
-        let r = await ProcessCLIRunner(cli: evil, requirement: req).run(["leaked"])
-        #expect(r.exitCode == ProcessCLIRunner.refusedSignature && r.stdout.isEmpty, "\(r)")
-        let m = await ProcessCLIRunner(cli: dir.appendingPathComponent("gone/nazar"), requirement: req).run(["x"])
-        #expect(m.exitCode == ProcessCLIRunner.cannotRun && m.stderr.contains("cannot run"), "\(m)")
-        let got = await ProcessCLIRunner(cli: dir.appendingPathComponent("gone/nazar"), requirement: req).collect(["x"])
-        #expect(got.lines.isEmpty && got.exit == ProcessCLIRunner.cannotRun)
+        try await withTempDir { dir in
+            let good = try signedCopy(of: "/bin/echo", to: dir.appendingPathComponent("good/nazar"))
+            let req = try pinned(good)
+            let evil = try signedCopy(of: "/bin/echo", to: dir.appendingPathComponent("evil/nazar"), identifier: "dev.nazar.evil")
+            let r = await ProcessCLIRunner(cli: evil, requirement: req).run(["leaked"])
+            #expect(r.exitCode == ProcessCLIRunner.refusedSignature && r.stdout.isEmpty, "\(r)")
+            let m = await ProcessCLIRunner(cli: dir.appendingPathComponent("gone/nazar"), requirement: req).run(["x"])
+            #expect(m.exitCode == ProcessCLIRunner.cannotRun && m.stderr.contains("cannot run"), "\(m)")
+            let got = await ProcessCLIRunner(cli: dir.appendingPathComponent("gone/nazar"), requirement: req).collect(["x"])
+            #expect(got.lines.isEmpty && got.exit == ProcessCLIRunner.cannotRun)
+        }
     }
 
     // A child started suspended runs nothing until resume(); its running
     // process satisfies its own pin and no other; a killed child reports
     // 128 + SIGKILL, and asking again gives the same answer.
     @Test func aSuspendedChildRunsNothingUntilResumed() throws {
-        let dir = try tempDir()
-        defer { try? FileManager.default.removeItem(at: dir) }
-        let touch = try signedCopy(of: "/usr/bin/touch", to: dir.appendingPathComponent("t/nazar"), identifier: "dev.nazar.cli")
-        let echo = try signedCopy(of: "/bin/echo", to: dir.appendingPathComponent("e/nazar"), identifier: "dev.nazar.cli")
-        let marker = dir.appendingPathComponent("ran")
-        let env = ProcessCLIRunner.environment(home: "/Users/u")
+        try withTempDir { dir in
+            let touch = try signedCopy(of: "/usr/bin/touch", to: dir.appendingPathComponent("t/nazar"))
+            let echo = try signedCopy(of: "/bin/echo", to: dir.appendingPathComponent("e/nazar"))
+            let marker = dir.appendingPathComponent("ran")
+            let env = ProcessCLIRunner.environment(home: "/Users/u")
 
-        let a = try SpawnedChild.spawn(touch.path, args: [marker.path], environment: env, suspended: true)
-        usleep(300_000)
-        #expect(!FileManager.default.fileExists(atPath: marker.path), "a suspended child ran")
-        #expect(!a.hasRun(), "a suspended child counts as started")
-        #expect(CodeSignature.checkRunning(pid: a.pid, try pinned(touch)) == nil)
-        #expect(!a.hasRun(), "the check counts as the child's own system calls")
-        #expect(CodeSignature.checkRunning(pid: a.pid, try pinned(echo)) != nil)
-        a.resume()
-        #expect(a.waitExit() == 0 && a.waitExit() == 0)
-        #expect(FileManager.default.fileExists(atPath: marker.path))
-        a.kill() // after it was reaped: never signals a pid that may be another process's
+            let a = try SpawnedChild.spawn(touch.path, args: [marker.path], environment: env, suspended: true)
+            usleep(300_000)
+            #expect(!FileManager.default.fileExists(atPath: marker.path), "a suspended child ran")
+            #expect(!a.hasRun(), "a suspended child counts as started")
+            #expect(CodeSignature.checkRunning(pid: a.pid, try pinned(touch)) == nil)
+            #expect(!a.hasRun(), "the check counts as the child's own system calls")
+            #expect(CodeSignature.checkRunning(pid: a.pid, try pinned(echo)) != nil)
+            a.resume()
+            #expect(a.waitExit() == 0 && a.waitExit() == 0)
+            #expect(FileManager.default.fileExists(atPath: marker.path))
+            a.kill() // after it was reaped: never signals a pid that may be another process's
 
-        try FileManager.default.removeItem(at: marker)
-        let b = try SpawnedChild.spawn(touch.path, args: [marker.path], environment: env, suspended: true)
-        b.kill()
-        #expect(b.waitExit() == 128 + SIGKILL && b.waitExit() == 128 + SIGKILL)
-        #expect(!FileManager.default.fileExists(atPath: marker.path), "a killed suspended child ran")
+            try FileManager.default.removeItem(at: marker)
+            let b = try SpawnedChild.spawn(touch.path, args: [marker.path], environment: env, suspended: true)
+            b.kill()
+            #expect(b.waitExit() == 128 + SIGKILL && b.waitExit() == 128 + SIGKILL)
+            #expect(!FileManager.default.fileExists(atPath: marker.path), "a killed suspended child ran")
 
-        // A child that is running counts as started. (Not suspended: what
-        // is judged here is hasRun, not how soon a resume takes; a scanner
-        // may hold a binary it has not seen for a moment after exec.)
-        let sleep = try signedCopy(of: "/bin/sleep", to: dir.appendingPathComponent("s/nazar"), identifier: "dev.nazar.cli")
-        let c = try SpawnedChild.spawn(sleep.path, args: ["30"], environment: env, suspended: false)
-        defer { c.kill(); _ = c.waitExit() }
-        let end = Date().addingTimeInterval(20)
-        while !c.hasRun() && Date() < end { usleep(1000) }
-        #expect(c.hasRun(), "a running child never counted as started")
-        #expect(Darwin.kill(c.pid, 0) == 0, "it exited: the test proves nothing")
+            // A child that is running counts as started. (Not suspended: what
+            // is judged here is hasRun, not how soon a resume takes; a scanner
+            // may hold a binary it has not seen for a moment after exec.)
+            let sleep = try signedCopy(of: "/bin/sleep", to: dir.appendingPathComponent("s/nazar"))
+            let c = try SpawnedChild.spawn(sleep.path, args: ["30"], environment: env, suspended: false)
+            defer { c.kill(); _ = c.waitExit() }
+            let end = Date().addingTimeInterval(20)
+            while !c.hasRun() && Date() < end { usleep(1000) }
+            #expect(c.hasRun(), "a running child never counted as started")
+            #expect(Darwin.kill(c.pid, 0) == 0, "it exited: the test proves nothing")
+        }
     }
 
     // checkRunning judges the code that is running, not the file now at its
@@ -518,24 +509,24 @@ func pinned(_ url: URL) throws -> CLIRequirement {
     // SecStaticCodeCheckValidity, passes here.) The file is replaced in
     // one rename, as an attacker would.
     @Test func checkRunningJudgesTheRunningCodeNotTheFile() throws {
-        let dir = try tempDir()
-        defer { try? FileManager.default.removeItem(at: dir) }
-        let path = dir.appendingPathComponent("nazar")
-        try signedCopy(of: "/usr/bin/touch", to: path, identifier: "dev.nazar.cli")
-        let staged = try signedCopy(of: "/bin/echo", to: dir.appendingPathComponent("staged"), identifier: "dev.nazar.cli")
-        let echo = try pinned(staged)
-        let marker = dir.appendingPathComponent("ran")
-        let a = try SpawnedChild.spawn(path.path, args: [marker.path], environment: ProcessCLIRunner.environment(home: "/Users/u"),
-                                       suspended: true)
-        defer { a.kill(); _ = a.waitExit() }
-        #expect(rename(staged.path, path.path) == 0, "a new file at the same path, in one rename")
-        #expect(CodeSignature.checkFile(path, echo) == nil, "the file now at the path is the pinned echo")
-        let why = CodeSignature.checkRunning(pid: a.pid, echo)
-        #expect(why != nil, "the running touch passed the echo's pin")
-        #expect(!(why ?? "").hasPrefix("can't identify"), "the process was identified and its code judged: \(why ?? "")")
-        a.kill()
-        #expect(a.waitExit() == 128 + SIGKILL)
-        #expect(!FileManager.default.fileExists(atPath: marker.path), "the suspended child ran")
+        try withTempDir { dir in
+            let path = dir.appendingPathComponent("nazar")
+            try signedCopy(of: "/usr/bin/touch", to: path)
+            let staged = try signedCopy(of: "/bin/echo", to: dir.appendingPathComponent("staged"))
+            let echo = try pinned(staged)
+            let marker = dir.appendingPathComponent("ran")
+            let a = try SpawnedChild.spawn(path.path, args: [marker.path], environment: ProcessCLIRunner.environment(home: "/Users/u"),
+                                           suspended: true)
+            defer { a.kill(); _ = a.waitExit() }
+            #expect(rename(staged.path, path.path) == 0, "a new file at the same path, in one rename")
+            #expect(CodeSignature.checkFile(path, echo) == nil, "the file now at the path is the pinned echo")
+            let why = CodeSignature.checkRunning(pid: a.pid, echo)
+            #expect(why != nil, "the running touch passed the echo's pin")
+            #expect(!(why ?? "").hasPrefix("can't identify"), "the process was identified and its code judged: \(why ?? "")")
+            a.kill()
+            #expect(a.waitExit() == 128 + SIGKILL)
+            #expect(!FileManager.default.fileExists(atPath: marker.path), "the suspended child ran")
+        }
     }
 
     // The runner reads how its suspended child was started (KERN_PROCARGS2):
@@ -543,23 +534,23 @@ func pinned(_ url: URL) throws -> CLIRequirement {
     // script is started as its interpreter, with the script's arguments and
     // the script path in front of the caller's.
     @Test func aChildIsSeenAsItWasStarted() throws {
-        let dir = try tempDir()
-        defer { try? FileManager.default.removeItem(at: dir) }
-        let echo = try signedCopy(of: "/bin/echo", to: dir.appendingPathComponent("e/nazar"), identifier: "dev.nazar.cli")
-        let script = dir.appendingPathComponent("s/nazar")
-        try writeScript("#!\(echo.path) a b\n", to: script)
-        let env = ProcessCLIRunner.environment(home: "/Users/u")
-        let c = try SpawnedChild.spawn(echo.path, args: ["--json", "x y"], environment: env, suspended: true)
-        defer { c.kill(); _ = c.waitExit() }
-        let cs = try #require(c.startedAs())
-        #expect(cs.path == echo.path && cs.argv == [echo.path, "--json", "x y"], "\(cs)")
-        let s = try SpawnedChild.spawn(script.path, args: ["--json"], environment: env, suspended: true)
-        defer { s.kill(); _ = s.waitExit() }
-        let ss = try #require(s.startedAs())
-        #expect(ss.path == echo.path && ss.argv == [echo.path, "a", "b", script.path, "--json"], "\(ss)")
-        s.kill()
-        _ = s.waitExit()
-        #expect(s.startedAs() == nil, "a reaped child's pid is never read")
+        try withTempDir { dir in
+            let echo = try signedCopy(of: "/bin/echo", to: dir.appendingPathComponent("e/nazar"))
+            let script = dir.appendingPathComponent("s/nazar")
+            try writeScript("#!\(echo.path) a b\n", to: script)
+            let env = ProcessCLIRunner.environment(home: "/Users/u")
+            let c = try SpawnedChild.spawn(echo.path, args: ["--json", "x y"], environment: env, suspended: true)
+            defer { c.kill(); _ = c.waitExit() }
+            let cs = try #require(c.startedAs())
+            #expect(cs.path == echo.path && cs.argv == [echo.path, "--json", "x y"], "\(cs)")
+            let s = try SpawnedChild.spawn(script.path, args: ["--json"], environment: env, suspended: true)
+            defer { s.kill(); _ = s.waitExit() }
+            let ss = try #require(s.startedAs())
+            #expect(ss.path == echo.path && ss.argv == [echo.path, "a", "b", script.path, "--json"], "\(ss)")
+            s.kill()
+            _ = s.waitExit()
+            #expect(s.startedAs() == nil, "a reaped child's pid is never read")
+        }
     }
 
     // stop() relies on SIGTERM reaching the child. An ignored signal

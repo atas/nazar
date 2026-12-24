@@ -219,6 +219,27 @@ func tempDir() throws -> URL {
     return u
 }
 
+/// Runs body with a temporary folder, removed afterwards.
+func withTempDir(_ body: (_ dir: URL) throws -> Void) throws {
+    let dir = try tempDir()
+    defer { try? FileManager.default.removeItem(at: dir) }
+    try body(dir)
+}
+
+/// The same for a body that waits.
+func withTempDir(_ body: (_ dir: URL) async throws -> Void) async throws {
+    let dir = try tempDir()
+    defer { try? FileManager.default.removeItem(at: dir) }
+    try await body(dir)
+}
+
+/// Writes data as the LaunchAgent plist dev.nazar.agent of home.
+func writeAgentPlist(_ home: URL, _ data: Data) throws {
+    let agents = home.appendingPathComponent("Library/LaunchAgents")
+    try FileManager.default.createDirectory(at: agents, withIntermediateDirectories: true)
+    try data.write(to: agents.appendingPathComponent("dev.nazar.agent.plist"))
+}
+
 /// Runs a tool and requires exit 0; its stdout and stderr.
 @discardableResult
 func tool(_ path: String, _ args: [String]) throws -> String {
@@ -238,9 +259,9 @@ func tool(_ path: String, _ args: [String]) throws -> String {
 
 /// `system` (a path under /bin or /usr/bin) copied to `to`, thinned to its
 /// arm64e slice (a cdhash names one architecture; the real CLI is arm64
-/// only) and signed ad hoc as `identifier`.
+/// only) and signed ad hoc as `identifier` (the CLI's, unless given).
 @discardableResult
-func signedCopy(of system: String, to: URL, identifier: String) throws -> URL {
+func signedCopy(of system: String, to: URL, identifier: String = "dev.nazar.cli") throws -> URL {
     try FileManager.default.createDirectory(at: to.deletingLastPathComponent(), withIntermediateDirectories: true)
     try? FileManager.default.removeItem(at: to)
     try tool("/usr/bin/lipo", [system, "-thin", "arm64e", "-output", to.path])
@@ -260,9 +281,9 @@ func writeScript(_ body: String, to url: URL) throws {
 /// Runs body with a temporary folder and, in it, `nazar`: a copy of system
 /// signed ad hoc as dev.nazar.cli. The folder is removed afterwards.
 func withSignedCLI(of system: String, _ body: (_ dir: URL, _ cli: URL) async throws -> Void) async throws {
-    let dir = try tempDir()
-    defer { try? FileManager.default.removeItem(at: dir) }
-    try await body(dir, try signedCopy(of: system, to: dir.appendingPathComponent("nazar"), identifier: "dev.nazar.cli"))
+    try await withTempDir { dir in
+        try await body(dir, try signedCopy(of: system, to: dir.appendingPathComponent("nazar")))
+    }
 }
 
 /// What a stream printed and how it ended.

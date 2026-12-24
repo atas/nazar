@@ -218,22 +218,22 @@ import Testing
     // runs. With the unchecked runner (ProcessCLIRunner(cli:), tests only)
     // wired instead, touch runs and this fails.
     @Test func verifiedRunnerRunsOnlyTheRequiredCLI() async throws {
-        let dir = try tempDir()
-        defer { try? FileManager.default.removeItem(at: dir) }
-        let genuine = try signedCopy(of: "/bin/echo", to: dir.appendingPathComponent("genuine/nazar"), identifier: "dev.nazar.cli")
-        let req = try pinned(genuine)
-        let other = try signedCopy(of: "/usr/bin/touch", to: dir.appendingPathComponent("other/nazar"), identifier: "dev.nazar.cli")
-        let marker = dir.appendingPathComponent("ran")
-        let runner = UISession.verifiedRunner(other, req)
-        #expect((runner as? ProcessCLIRunner)?.requirement == req, "the app's runner carries the requirement")
-        let r = await runner.run([marker.path])
-        #expect(r.exitCode == ProcessCLIRunner.refusedSignature && r.stderr.contains("not the nazar CLI this app trusts"), "\(r)")
-        #expect(!FileManager.default.fileExists(atPath: marker.path), "the unverified program ran")
-        let got = await runner.collect([marker.path])
-        #expect(got.lines.isEmpty && got.exit == ProcessCLIRunner.refusedSignature)
-        #expect(!FileManager.default.fileExists(atPath: marker.path), "the unverified stream ran")
-        let ok = await UISession.verifiedRunner(genuine, req).run(["--json", "status"])
-        #expect(ok.exitCode == 0 && String(decoding: ok.stdout, as: UTF8.self) == "--json status\n", "\(ok)")
+        try await withTempDir { dir in
+            let genuine = try signedCopy(of: "/bin/echo", to: dir.appendingPathComponent("genuine/nazar"))
+            let req = try pinned(genuine)
+            let other = try signedCopy(of: "/usr/bin/touch", to: dir.appendingPathComponent("other/nazar"))
+            let marker = dir.appendingPathComponent("ran")
+            let runner = UISession.verifiedRunner(other, req)
+            #expect((runner as? ProcessCLIRunner)?.requirement == req, "the app's runner carries the requirement")
+            let r = await runner.run([marker.path])
+            #expect(r.exitCode == ProcessCLIRunner.refusedSignature && r.stderr.contains("not the nazar CLI this app trusts"), "\(r)")
+            #expect(!FileManager.default.fileExists(atPath: marker.path), "the unverified program ran")
+            let got = await runner.collect([marker.path])
+            #expect(got.lines.isEmpty && got.exit == ProcessCLIRunner.refusedSignature)
+            #expect(!FileManager.default.fileExists(atPath: marker.path), "the unverified stream ran")
+            let ok = await UISession.verifiedRunner(genuine, req).run(["--json", "status"])
+            #expect(ok.exitCode == 0 && String(decoding: ok.stdout, as: UTF8.self) == "--json status\n", "\(ok)")
+        }
     }
 
     // The window and the setup view name one way to get nazar.
