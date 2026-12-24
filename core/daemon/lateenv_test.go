@@ -109,6 +109,44 @@ var errGotPlan = errors.New("got the plan")
 // Problem) without waiting for the connection to end: the CLI execs.
 func (r *runEnv) run(t *testing.T, argv []string, callerEnv []string, extra map[string]string) (control.RunPlan, *control.Problem) {
 	t.Helper()
+	plan, err := r.runErr(t, argv, callerEnv, extra)
+	if errors.Is(err, errNoReply) {
+		t.Fatal(err)
+	}
+	return plan, control.AsProblem(err)
+}
+
+// runBehind starts run on a goroutine of its own, for a test that acts
+// while the dialog is open. wait returns what run would, and is called on
+// the test's goroutine.
+func (r *runEnv) runBehind(t *testing.T, argv []string, callerEnv []string) (wait func() (control.RunPlan, *control.Problem)) {
+	t.Helper()
+	type result struct {
+		plan control.RunPlan
+		err  error
+	}
+	done := make(chan result, 1)
+	go func() {
+		plan, err := r.runErr(t, argv, callerEnv, nil)
+		done <- result{plan, err}
+	}()
+	return func() (control.RunPlan, *control.Problem) {
+		t.Helper()
+		res := <-done
+		if errors.Is(res.err, errNoReply) {
+			t.Fatal(res.err)
+		}
+		return res.plan, control.AsProblem(res.err)
+	}
+}
+
+// errNoReply is a secret.run the agent ended with no plan and no Problem.
+var errNoReply = errors.New("no plan and no problem")
+
+// runErr is run for a goroutine that is not the test's, which must not
+// call t.Fatal (runBehind): a reply with neither a plan nor a Problem is
+// errNoReply, for the test's own goroutine to fail on.
+func (r *runEnv) runErr(t *testing.T, argv []string, callerEnv []string, extra map[string]string) (control.RunPlan, error) {
 	a, _ := json.Marshal(argv)
 	ce, _ := json.Marshal(callerEnv)
 	args := map[string]string{"name": "API_KEY", "argv": string(a), "callerEnv": string(ce)}
@@ -128,13 +166,13 @@ func (r *runEnv) run(t *testing.T, argv []string, callerEnv []string, extra map[
 		}
 		return errGotPlan
 	})
-	if errors.Is(err, errGotPlan) {
+	switch {
+	case errors.Is(err, errGotPlan):
 		return plan, nil
+	case err == nil:
+		return plan, errNoReply
 	}
-	if err == nil {
-		t.Fatal("no plan and no problem")
-	}
-	return plan, control.AsProblem(err)
+	return plan, err
 }
 
 func envVal(env []string, name string) string {

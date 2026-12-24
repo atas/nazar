@@ -675,6 +675,52 @@ func TestAgentSocketMovesAfterApproval(t *testing.T) {
 	}
 }
 
+// The control socket listens before Run binds the agent socket, so a
+// config can be applied in between (`nazar config apply` right after the
+// agent starts), and apply binds the agent socket of a running daemon
+// itself. Run then bound the same path again, found it in use and exited,
+// closing every control connection with no reply
+// (TestRunConfigChangedDuringThePrompt failed with "no plan and no
+// problem" under load). Here that apply has happened when Run starts.
+func TestRunKeepsTheAgentSocketAnApplyBound(t *testing.T) {
+	e := start(t)
+	e.halt()
+	d, err := New(e.o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	d.mu.Lock()
+	d.running = true // where Run is when the apply comes
+	d.mu.Unlock()
+	d.apply(d.stager.Active())
+	sock := d.AgentSocket()
+	if sock == "" {
+		t.Fatal("the apply did not bind the agent socket")
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- d.Run(ctx) }()
+	e.d = d
+	e.halt = func() {
+		cancel()
+		<-done
+	}
+	// Only Run's poll loop moves the socket for a new config.yaml: Run is
+	// past its own bind once it has.
+	e.f.SetDefaults(fake.Answer{Allow: true}, fake.Answer{})
+	newSock := filepath.Join(e.home, ".nazar2", "a.sock")
+	e.writeConfig(t, "apiVersion: nazar/v1\nkind: Config\nssh_agent:\n  socket: "+newSock+"\n")
+	waitFor(t, func() bool {
+		select {
+		case err := <-done:
+			done <- err
+			t.Fatalf("Run ended: %v", err)
+		default:
+		}
+		return d.AgentSocket() == newSock
+	})
+}
+
 func TestCreateKeepsSymlinkedConfig(t *testing.T) {
 	e := start(t)
 	e.f.SetDefaults(fake.Answer{Allow: true}, fake.Answer{})

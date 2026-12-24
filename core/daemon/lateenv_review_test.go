@@ -289,23 +289,15 @@ func TestRunConfigChangedDuringThePrompt(t *testing.T) {
 	open := make(chan struct{})
 	r.f.SetDefaults(fake.Answer{}, fake.Answer{Allow: true, Wait: open})
 	r.asCLI(cliProc("run"))
-	type result struct {
-		plan control.RunPlan
-		p    *control.Problem
-	}
-	done := make(chan result, 1)
-	go func() {
-		plan, p := r.run(t, []string{"node", r.srv}, []string{"HTTPS_PROXY=http://proxy:8080"}, nil)
-		done <- result{plan, p}
-	}()
+	wait := r.runBehind(t, []string{"node", r.srv}, []string{"HTTPS_PROXY=http://proxy:8080"})
 	waitFor(t, func() bool { return r.f.CountShown(fake.KindConfirm) == 1 })
 	tighter := strings.Replace(r.config(itermRule), "    envAllow: [HTTPS_PROXY]\n", "", 1)
 	r.writeConfig(t, tighter)
 	waitFor(t, func() bool { return string(r.d.stager.Active().Raw) == tighter })
 	close(open)
-	res := <-done
-	if res.p == nil || !strings.Contains(res.p.Message, "config") {
-		t.Fatalf("a plan from the old config: %+v %+v", res.plan, res.p)
+	plan, p := wait()
+	if p == nil || !strings.Contains(p.Message, "config") {
+		t.Fatalf("a plan from the old config: %+v %+v", plan, p)
 	}
 }
 

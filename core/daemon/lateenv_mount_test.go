@@ -40,24 +40,16 @@ func TestRunVolumeMountedDuringTheRunIsNeverServed(t *testing.T) {
 		open := make(chan struct{})
 		r.f.SetDefaults(fake.Answer{}, fake.Answer{Allow: true, Wait: open})
 		cli := r.asCLI(cliProc("run"))
-		type result struct {
-			plan control.RunPlan
-			p    *control.Problem
-		}
-		done := make(chan result, 1)
-		go func() {
-			plan, p := r.run(t, []string{"node", r.srv}, nil, nil)
-			done <- result{plan, p}
-		}()
+		wait := r.runBehind(t, []string{"node", r.srv}, nil)
 		waitFor(t, func() bool { return r.f.CountShown(fake.KindConfirm) == 1 })
 		r.f.MountChange()
 		close(open)
-		res := <-done
-		if res.p != nil {
-			t.Fatal(res.p)
+		plan, p := wait()
+		if p != nil {
+			t.Fatal(p)
 		}
-		r.execAs(t, cli, res.plan, nil)
-		refused(t, r, cli, res.plan)
+		r.execAs(t, cli, plan, nil)
+		refused(t, r, cli, plan)
 	})
 	t.Run("between the plan and the exec", func(t *testing.T) {
 		r := startRun(t, nil)

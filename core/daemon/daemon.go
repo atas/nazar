@@ -159,6 +159,10 @@ type Daemon struct {
 	reloadMu sync.Mutex
 	hold     editHold // guarded by reloadMu
 
+	// listenMu makes reading where the agent socket is and binding it
+	// one step (followAgentSocket). Lock order: listenMu before mu.
+	listenMu sync.Mutex
+
 	mu        sync.Mutex
 	agentL    *net.UnixListener
 	agentPath string
@@ -297,14 +301,30 @@ func (d *Daemon) apply(c *config.Config) {
 	d.engine.Store(eng)
 	d.audit.SetFormatter(audit.Formatter{Args: audit.ArgsMode(c.Audit.Args), Home: d.o.Home})
 	d.cache.RetainRules(policy.LiveRuleIDs(c), "config changed")
-	d.mu.Lock()
-	relisten := d.running && c.SSHAgent.Socket != d.agentPath
-	d.mu.Unlock()
-	if relisten {
-		if err := d.listenAgent(c.SSHAgent.Socket); err != nil {
-			d.o.Logf("agent: cannot move socket to %s: %v", c.SSHAgent.Socket, err)
-		}
+	if err := d.followAgentSocket(); err != nil {
+		d.o.Logf("agent: cannot move socket to %s: %v", c.SSHAgent.Socket, err)
 	}
+}
+
+// followAgentSocket binds the agent socket where the active config puts
+// it, unless Run is not running or the socket is there already. Run's
+// first bind and apply's move both come here, one at a time: a config
+// applied while Run starts (a `config apply` on the control socket, which
+// listens first) binds the socket itself, and Run binding the same path
+// again would find it in use and exit.
+func (d *Daemon) followAgentSocket() error {
+	d.listenMu.Lock()
+	defer d.listenMu.Unlock()
+	d.mu.Lock()
+	running, bound, at := d.running, d.agentL != nil, d.agentPath
+	d.mu.Unlock()
+	if !running {
+		return nil // also New's first apply, before d.stager is set
+	}
+	if path := d.stager.Active().SSHAgent.Socket; !bound || path != at {
+		return d.listenAgent(path)
+	}
+	return nil
 }
 
 // Run listens on the control and agent sockets and polls the config file
@@ -342,7 +362,7 @@ func (d *Daemon) Run(ctx context.Context) error {
 	d.mu.Lock()
 	d.running = true
 	d.mu.Unlock()
-	if err := d.listenAgent(d.stager.Active().SSHAgent.Socket); err != nil {
+	if err := d.followAgentSocket(); err != nil {
 		cl.Close()
 		<-ctrlDone
 		return err
@@ -395,7 +415,7 @@ func (d *Daemon) servedPeer(c *net.UnixConn) bool {
 }
 
 // listenAgent (re)binds the agent socket at path and serves it; the
-// previous listener, if any, is closed.
+// previous listener, if any, is closed. Called with listenMu held.
 func (d *Daemon) listenAgent(path string) error {
 	l, err := d.listen(path)
 	if err != nil {
