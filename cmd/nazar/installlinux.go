@@ -705,11 +705,15 @@ func openDirAt(dir *os.File, name string) (*os.File, error) {
 	return os.NewFile(uintptr(fd), path), nil
 }
 
+// owner is the user and group install gives a file or folder; the zero
+// value is root's.
+type owner struct{ uid, gid int }
+
 // subDir makes the folder name in dir when it is missing, opens it without
 // following a link, and gives it the owner and the mode through the open
 // folder. So a name someone swapped for a link is refused, never chowned
 // through.
-func (a *app) subDir(dir *os.File, name string, mode fs.FileMode, uid, gid int) (*os.File, error) {
+func (a *app) subDir(dir *os.File, name string, mode fs.FileMode, o owner) (*os.File, error) {
 	if err := unix.Mkdirat(int(dir.Fd()), name, 0o700); err != nil && !errors.Is(err, unix.EEXIST) {
 		return nil, &fs.PathError{Op: "mkdir", Path: filepath.Join(dir.Name(), name), Err: err}
 	}
@@ -718,7 +722,7 @@ func (a *app) subDir(dir *os.File, name string, mode fs.FileMode, uid, gid int) 
 		return nil, err
 	}
 	// The owner first: a chown may clear the setgid bit.
-	if err := a.chown(f, uid, gid); err != nil {
+	if err := a.chown(f, o.uid, o.gid); err != nil {
 		f.Close()
 		return nil, err
 	}
@@ -733,7 +737,7 @@ func (a *app) subDir(dir *os.File, name string, mode fs.FileMode, uid, gid int) 
 // made with O_EXCL and O_NOFOLLOW, given its mode and owner through the
 // open file, then renamed over name. A reader sees the old file or the
 // new one, and a link at name is replaced, not written through.
-func (a *app) putFile(dir *os.File, name string, data []byte, mode fs.FileMode, uid, gid int) error {
+func (a *app) putFile(dir *os.File, name string, data []byte, mode fs.FileMode, o owner) error {
 	var rnd [8]byte
 	if _, err := rand.Read(rnd[:]); err != nil {
 		return err
@@ -753,7 +757,7 @@ func (a *app) putFile(dir *os.File, name string, data []byte, mode fs.FileMode, 
 	if _, err := f.Write(data); err != nil {
 		return fail(err)
 	}
-	if err := a.chown(f, uid, gid); err != nil {
+	if err := a.chown(f, o.uid, o.gid); err != nil {
 		return fail(err)
 	}
 	if err := f.Chmod(mode); err != nil {
@@ -781,7 +785,7 @@ func (a *app) putSysFile(path string, data []byte, mode fs.FileMode) error {
 		return err
 	}
 	defer dir.Close()
-	return a.putFile(dir, filepath.Base(path), data, mode, 0, 0)
+	return a.putFile(dir, filepath.Base(path), data, mode, owner{})
 }
 
 // stateUIDs are the uids that have a state folder: the numeric folders of
@@ -955,10 +959,10 @@ func (in *systemInstall) installPrograms() error {
 		return err
 	}
 	defer lib.Close()
-	if err := a.putFile(lib, cliExeName, in.cli, 0o755, 0, 0); err != nil {
+	if err := a.putFile(lib, cliExeName, in.cli, 0o755, owner{}); err != nil {
 		return err
 	}
-	if err := a.putFile(lib, appExeName, in.agent, 0o755, 0, 0); err != nil {
+	if err := a.putFile(lib, appExeName, in.agent, 0o755, owner{}); err != nil {
 		return err
 	}
 	if err := a.installLoaders(in.sys.LoaderDir()); err != nil {
@@ -1025,13 +1029,14 @@ func (in *systemInstall) makeState() error {
 		return err
 	}
 	defer states.Close()
-	state, err := a.subDir(states, strconv.Itoa(in.who.uid), 0o750, in.nazar.uid, in.who.gid)
+	shared := owner{in.nazar.uid, in.who.gid} // the agent's, and the person's group reads
+	state, err := a.subDir(states, strconv.Itoa(in.who.uid), 0o750, shared)
 	if err != nil {
 		return err
 	}
 	defer state.Close()
 	for _, n := range []string{"config", "keys", "log"} {
-		d, err := a.subDir(state, n, 0o750|fs.ModeSetgid, in.nazar.uid, in.who.gid)
+		d, err := a.subDir(state, n, 0o750|fs.ModeSetgid, shared)
 		if err != nil {
 			return err
 		}
@@ -1190,60 +1195,63 @@ func (m *migrator) skip(rel, why string) {
 }
 
 // read returns the bytes of the file name in dir, or ok=false after naming
-// why it was skipped. The file is opened without following a link and
-// without blocking on a pipe or device, and must be a regular file of the
-// user's, of at most maxMigrateSize bytes. So a link to a file the user
-// can't read, or a hard link to someone else's file, is never copied into
-// a place the user's agent reads from.
+// why it was skipped.
 func (m *migrator) read(dir *os.File, rel, name string) ([]byte, bool) {
 	rel = filepath.Join(rel, name)
-	if m.seen >= maxMigrateFiles {
-		m.skip(rel, fmt.Sprintf("more than %d files", maxMigrateFiles))
-		return nil, false
-	}
-	m.seen++
-	fd, err := unix.Openat(int(dir.Fd()), name, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
-	if err != nil {
-		if errors.Is(err, unix.ELOOP) || errors.Is(err, unix.EMLINK) {
-			m.skip(rel, "a link")
-		} else {
-			m.skip(rel, err.Error())
-		}
-		return nil, false
-	}
-	f := os.NewFile(uintptr(fd), rel)
-	defer f.Close()
-	var st unix.Stat_t
-	if err := unix.Fstat(fd, &st); err != nil {
-		m.skip(rel, err.Error())
-		return nil, false
-	}
-	switch {
-	case st.Mode&unix.S_IFMT != unix.S_IFREG:
-		m.skip(rel, "not a regular file")
-		return nil, false
-	case int(st.Uid) != m.uid:
-		m.skip(rel, fmt.Sprintf("owned by uid %d, not yours", st.Uid))
-		return nil, false
-	case st.Size > maxMigrateSize:
-		m.skip(rel, fmt.Sprintf("larger than %d bytes", maxMigrateSize))
-		return nil, false
-	}
-	data, err := io.ReadAll(io.LimitReader(f, maxMigrateSize+1))
+	data, err := m.readFile(dir, rel, name)
 	if err != nil {
 		m.skip(rel, err.Error())
-		return nil, false
-	}
-	if len(data) > maxMigrateSize {
-		m.skip(rel, fmt.Sprintf("larger than %d bytes", maxMigrateSize))
 		return nil, false
 	}
 	return data, true
 }
 
+// readFile is read without the skip: the error is why the file was not
+// taken. The file is opened without following a link and without blocking
+// on a pipe or device, and must be a regular file of the user's, of at most
+// maxMigrateSize bytes. So a link to a file the user can't read, or a hard
+// link to someone else's file, is never copied into a place the user's
+// agent reads from.
+func (m *migrator) readFile(dir *os.File, rel, name string) ([]byte, error) {
+	if m.seen >= maxMigrateFiles {
+		return nil, fmt.Errorf("more than %d files", maxMigrateFiles)
+	}
+	m.seen++
+	fd, err := unix.Openat(int(dir.Fd()), name, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
+	if err != nil {
+		if errors.Is(err, unix.ELOOP) || errors.Is(err, unix.EMLINK) {
+			return nil, errors.New("a link")
+		}
+		return nil, err
+	}
+	f := os.NewFile(uintptr(fd), rel)
+	defer f.Close()
+	var st unix.Stat_t
+	if err := unix.Fstat(fd, &st); err != nil {
+		return nil, err
+	}
+	tooLarge := fmt.Errorf("larger than %d bytes", maxMigrateSize)
+	switch {
+	case st.Mode&unix.S_IFMT != unix.S_IFREG:
+		return nil, errors.New("not a regular file")
+	case int(st.Uid) != m.uid:
+		return nil, fmt.Errorf("owned by uid %d, not yours", st.Uid)
+	case st.Size > maxMigrateSize:
+		return nil, tooLarge
+	}
+	data, err := io.ReadAll(io.LimitReader(f, maxMigrateSize+1))
+	if err != nil {
+		return nil, err
+	}
+	if len(data) > maxMigrateSize {
+		return nil, tooLarge
+	}
+	return data, nil
+}
+
 // folder copies the files of the folder sub of src whose names match re
 // into dst. A folder that is missing, or is a link, gives nothing.
-func (m *migrator) folder(src *os.File, sub string, re *regexp.Regexp, dst *os.File, mode fs.FileMode, uid, gid int) error {
+func (m *migrator) folder(src *os.File, sub string, re *regexp.Regexp, dst *os.File, mode fs.FileMode, o owner) error {
 	dir, err := openDirAt(src, sub)
 	if err != nil {
 		if !errors.Is(err, fs.ErrNotExist) {
@@ -1271,7 +1279,7 @@ func (m *migrator) folder(src *os.File, sub string, re *regexp.Regexp, dst *os.F
 		if !ok {
 			continue
 		}
-		if err := m.a.putFile(dst, name, data, mode, uid, gid); err != nil {
+		if err := m.a.putFile(dst, name, data, mode, o); err != nil {
 			return err
 		}
 		m.copied++
@@ -1288,69 +1296,102 @@ func (m *migrator) folder(src *os.File, sub string, re *regexp.Regexp, dst *os.F
 // run that stops halfway leaves no vault, so the next run migrates again.
 func (a *app) migrateOld(p *migrationPlan, who, nazar account, state *os.File) (*LinuxMigration, error) {
 	out := &LinuxMigration{From: p.from, Skipped: []string{}, Notes: slices.Clone(migrationNotes)}
-	// The old install put the user in tss. Out again, before anything is
-	// copied, so a failure here is tried again by the next run.
-	if p.record {
-		members, _, err := a.groupMembers("tss")
-		if err != nil {
-			return nil, err
-		}
-		if slices.Contains(members, who.name) {
-			if err := a.sysCommand("/usr/bin/gpasswd", "-d", who.name, "tss"); err != nil {
-				return nil, fmt.Errorf("can't take %s out of the tss group, so nothing was migrated: %v", who.name, err)
-			}
-			out.TSSRemoved = true
-			out.Notes = slices.Insert(out.Notes, 0, tssRebootNote)
-		}
-	}
 	m := &migrator{a: a, uid: who.uid, from: p.from}
-	if cfgSrc, err := openDirAt(p.src, "config"); err == nil {
-		if data, ok := m.read(cfgSrc, "config", "config.yaml"); ok {
-			cfgDst, err := openDirAt(state, "config")
-			if err != nil {
-				cfgSrc.Close()
-				return nil, err
-			}
-			err = a.putFile(cfgDst, "config.yaml", data, 0o640, nazar.uid, who.gid)
-			cfgDst.Close()
-			if err != nil {
-				cfgSrc.Close()
-				return nil, err
-			}
-			m.copied++
-		}
-		cfgSrc.Close()
-	}
-	keys, err := openDirAt(state, "keys")
-	if err != nil {
+	shared, agents := owner{nazar.uid, who.gid}, owner{nazar.uid, nazar.gid}
+	if err := m.leaveTSS(p, who, out); err != nil {
 		return nil, err
 	}
-	err = m.folder(p.src, "keys", keyNameRE, keys, 0o644, nazar.uid, who.gid)
-	keys.Close()
-	if err != nil {
+	if err := m.config(p.src, state, shared); err != nil {
 		return nil, err
 	}
-	const building = "vault.migrating"
-	if err := os.RemoveAll(filepath.Join(state.Name(), building)); err != nil {
+	if err := m.keys(p.src, state, shared); err != nil {
 		return nil, err
 	}
-	vault, err := a.subDir(state, building, 0o700, nazar.uid, nazar.gid)
-	if err != nil {
+	if err := m.vault(p.src, state, agents); err != nil {
 		return nil, err
-	}
-	err = m.folder(p.src, "vault", itemNameRE, vault, 0o600, nazar.uid, nazar.gid)
-	vault.Close()
-	if err != nil {
-		return nil, err
-	}
-	if err := a.putFile(state, filepath.Base(layout.System{}.Migrated()), nil, 0o600, nazar.uid, nazar.gid); err != nil {
-		return nil, err
-	}
-	if err := unix.Renameat(int(state.Fd()), building, int(state.Fd()), "vault"); err != nil {
-		return nil, &fs.PathError{Op: "rename", Path: filepath.Join(state.Name(), "vault"), Err: err}
 	}
 	out.Copied, out.Skipped = m.copied, append(out.Skipped, m.skipped...)
 	return out, nil
+}
+
+// leaveTSS takes who out of the tss group, which the old install put them
+// in. Before anything is copied, so a failure here is tried again by the
+// next run.
+func (m *migrator) leaveTSS(p *migrationPlan, who account, out *LinuxMigration) error {
+	if !p.record {
+		return nil
+	}
+	members, _, err := m.a.groupMembers("tss")
+	if err != nil {
+		return err
+	}
+	if slices.Contains(members, who.name) {
+		if err := m.a.sysCommand("/usr/bin/gpasswd", "-d", who.name, "tss"); err != nil {
+			return fmt.Errorf("can't take %s out of the tss group, so nothing was migrated: %v", who.name, err)
+		}
+		out.TSSRemoved = true
+		out.Notes = slices.Insert(out.Notes, 0, tssRebootNote)
+	}
+	return nil
+}
+
+// config copies config.yaml into the state's config folder. An old install
+// with no config folder gives nothing.
+func (m *migrator) config(src, state *os.File, o owner) error {
+	from, err := openDirAt(src, "config")
+	if err != nil {
+		return nil
+	}
+	defer from.Close()
+	data, ok := m.read(from, "config", "config.yaml")
+	if !ok {
+		return nil
+	}
+	to, err := openDirAt(state, "config")
+	if err != nil {
+		return err
+	}
+	defer to.Close()
+	if err := m.a.putFile(to, "config.yaml", data, 0o640, o); err != nil {
+		return err
+	}
+	m.copied++
+	return nil
+}
+
+// keys copies the public keys and certificates into the state's keys
+// folder.
+func (m *migrator) keys(src, state *os.File, o owner) error {
+	to, err := openDirAt(state, "keys")
+	if err != nil {
+		return err
+	}
+	defer to.Close()
+	return m.folder(src, "keys", keyNameRE, to, 0o644, o)
+}
+
+// vault copies the vault's items. The vault is built under another name
+// and renamed into place last, after the marker.
+func (m *migrator) vault(src, state *os.File, o owner) error {
+	const building = "vault.migrating"
+	if err := os.RemoveAll(filepath.Join(state.Name(), building)); err != nil {
+		return err
+	}
+	to, err := m.a.subDir(state, building, 0o700, o)
+	if err != nil {
+		return err
+	}
+	defer to.Close()
+	if err := m.folder(src, "vault", itemNameRE, to, 0o600, o); err != nil {
+		return err
+	}
+	if err := m.a.putFile(state, filepath.Base(layout.System{}.Migrated()), nil, 0o600, o); err != nil {
+		return err
+	}
+	if err := unix.Renameat(int(state.Fd()), building, int(state.Fd()), "vault"); err != nil {
+		return &fs.PathError{Op: "rename", Path: filepath.Join(state.Name(), "vault"), Err: err}
+	}
+	return nil
 }
 
 // uninstallSystem stops and disables every agent instance and removes what
