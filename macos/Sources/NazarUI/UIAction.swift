@@ -22,6 +22,18 @@ public struct RuleDraft: Equatable, Sendable {
         self.init(apps: r.apps.map(\.ref), to: r.to.map(\.ref), scope: r.policy.scope, gate: r.policy.gate,
                   expire: r.policy.expire ?? "")
     }
+
+    /// The rule's flags for `rule add`, or with set for `rule set`, which
+    /// clears a receiver list and an expiry the draft doesn't have (--no-to,
+    /// --no-expire). Without receivers neither --to nor --no-to is sent.
+    /// value picks each word: the placeholder or the draft's value.
+    func arguments(set: Bool, receivers: Bool, value v: UIAction.Fill) -> [String] {
+        var w = apps.flatMap { ["--apps", v("<matcher>", $0)] }
+        if receivers {
+            w += to.isEmpty ? (set ? ["--no-to"] : []) : to.flatMap { ["--to", v("<matcher>", $0)] }
+        }
+        return w + ["--scope", v("<scope>", scope), "--gate", v("<gate>", gate)] + UIAction.expireWords(expire, clear: set, v)
+    }
 }
 
 /// Whose rules a rule action edits: an SSH key's (`nazar ssh-key rule …`),
@@ -132,29 +144,37 @@ public enum UIAction: Equatable, Sendable {
     /// Whether the command keeps printing until stopped (--follow).
     public var follows: Bool { self == .followStatus || self == .followLog }
 
+    /// One word of a command line: the placeholder in a template, the value in argv.
+    typealias Fill = (_ placeholder: String, _ value: String) -> String
+
+    /// --expire with its duration; for none, --no-expire when clear is set.
+    static func expireWords(_ expire: String, clear: Bool, _ v: Fill) -> [String] {
+        expire.isEmpty ? (clear ? ["--no-expire"] : []) : ["--expire", v("<duration>", expire)]
+    }
+
+    /// A rule edit or a key's own gate. Each ends with the hash it was read
+    /// under and leave to loosen (approved on the gate in this run).
+    private func editWords(_ v: Fill) -> [String] {
+        let w: [String], hash: String
+        switch self {
+        case let .addRule(o, r, h):
+            (w, hash) = ([o.command, "rule", "add", v(o.placeholder, o.name)] + r.arguments(set: false, receivers: o.receivers, value: v), h)
+        case let .setRule(o, i, r, h):
+            (w, hash) = ([o.command, "rule", "set", v(o.placeholder, o.name), v("<n>", String(i))]
+                + r.arguments(set: true, receivers: o.receivers, value: v), h)
+        case let .removeRule(o, i, h):
+            (w, hash) = ([o.command, "rule", "remove", v(o.placeholder, o.name), v("<n>", String(i))], h)
+        case let .setKeyGate(k, s, g, e, h):
+            (w, hash) = (["ssh-key", "set", v("<key>", k), "--scope", v("<scope>", s), "--gate", v("<gate>", g)]
+                + Self.expireWords(e, clear: true, v), h)
+        default:
+            return []
+        }
+        return w + ["--if-hash", v("<hash>", hash), "--allow-loosen-access"]
+    }
+
     private func words(placeholders p: Bool) -> [String] {
         func v(_ placeholder: String, _ value: String) -> String { p ? placeholder : value }
-        /// The tail of every edit: the hash it was read under, and leave to
-        /// loosen (approved on the gate in this run).
-        func edit(_ h: String) -> [String] { ["--if-hash", v("<hash>", h), "--allow-loosen-access"] }
-        func rule(_ r: RuleDraft, set: Bool, receivers: Bool) -> [String] {
-            var w: [String] = []
-            for a in r.apps { w += ["--apps", v("<matcher>", a)] }
-            if receivers {
-                if r.to.isEmpty {
-                    if set { w.append("--no-to") }
-                } else {
-                    for t in r.to { w += ["--to", v("<matcher>", t)] }
-                }
-            }
-            w += ["--scope", v("<scope>", r.scope), "--gate", v("<gate>", r.gate)]
-            if r.expire.isEmpty {
-                if set { w.append("--no-expire") }
-            } else {
-                w += ["--expire", v("<duration>", r.expire)]
-            }
-            return w
-        }
         switch self {
         case .listKeys: return ["ssh-key", "list"]
         case .keyRules(let k): return ["ssh-key", "rules", v("<key>", k)]
@@ -162,16 +182,7 @@ public enum UIAction: Equatable, Sendable {
             return ["ssh-key", "create", v("<key>", n)] + (always ? ["--always-ask"] : unlocked ? ["--only-when-unlocked"] : [])
         case .deleteKey(let n): return ["ssh-key", "delete", v("<key>", n)]
         case .publicKey(let n): return ["ssh-key", "pubkey", v("<key>", n)]
-        case let .addRule(o, r, h):
-            return [o.command, "rule", "add", v(o.placeholder, o.name)] + rule(r, set: false, receivers: o.receivers) + edit(h)
-        case let .setRule(o, i, r, h):
-            return [o.command, "rule", "set", v(o.placeholder, o.name), v("<n>", String(i))] + rule(r, set: true, receivers: o.receivers) + edit(h)
-        case let .removeRule(o, i, h):
-            return [o.command, "rule", "remove", v(o.placeholder, o.name), v("<n>", String(i))] + edit(h)
-        case let .setKeyGate(k, s, g, e, h):
-            var w = ["ssh-key", "set", v("<key>", k), "--scope", v("<scope>", s), "--gate", v("<gate>", g)]
-            w += e.isEmpty ? ["--no-expire"] : ["--expire", v("<duration>", e)]
-            return w + edit(h)
+        case .addRule, .setRule, .removeRule, .setKeyGate: return editWords(v)
         case .configCheck: return ["config", "check"]
         case .configApply: return ["config", "apply"]
         case .status: return ["status"]
