@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"errors"
 	"slices"
+	"strconv"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -68,7 +69,7 @@ func TestExecEventsThroughTheCABI(t *testing.T) {
 	if e, err := x.Environment(ref); err != nil || !slices.Equal(e, env) {
 		t.Fatalf("Environment = %q, %v", e, err)
 	}
-	other := `{"pid":` + itoa(ref.PID) + `,"generation":` + utoa(ref.Generation+1) +
+	other := `{"pid":` + strconv.Itoa(ref.PID) + `,"generation":` + strconv.FormatUint(ref.Generation+1, 10) +
 		`,"parentPid":1,"parentGeneration":0,"uid":501,"startMicros":1,"path":"/bin/node","args":["/bin/node"],"cwd":"/",` + zeroCode + `,"comm":"node"}`
 	for _, raw := range []string{"{", "", other} {
 		cfake.Corrupt("exec", []byte(raw))

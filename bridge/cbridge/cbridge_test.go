@@ -3,6 +3,7 @@ package cbridge_test
 import (
 	"bytes"
 	"errors"
+	"strconv"
 	"sync"
 	"testing"
 	"time"
@@ -140,10 +141,10 @@ func TestHostileAnswersAreRefused(t *testing.T) {
 	}
 	for name, raw := range map[string]string{
 		"other pid":     `{"pid":999999,"generation":5,"parentPid":1,"parentGeneration":0,"uid":501,"startMicros":1,"path":"/x","args":[],"cwd":"/","code":{"signed":false,"teamId":"","signingId":"","apple":false,"adHoc":false,"cdhash":""}}`,
-		"pid-only":      `{"pid":` + itoa(ref.PID) + `,"generation":0,"parentPid":1,"parentGeneration":0,"uid":501,"startMicros":1,"path":"/x","args":[],"cwd":"/","code":{"signed":false,"teamId":"","signingId":"","apple":false,"adHoc":false,"cdhash":""}}`,
-		"other gen":     `{"pid":` + itoa(ref.PID) + `,"generation":` + utoa(ref.Generation+1) + `,"parentPid":1,"parentGeneration":0,"uid":501,"startMicros":1,"path":"/x","args":[],"cwd":"/","code":{"signed":false,"teamId":"","signingId":"","apple":false,"adHoc":false,"cdhash":""}}`,
-		"unknown field": `{"pid":` + itoa(ref.PID) + `,"generation":` + utoa(ref.Generation) + `,"isApp":true,"parentPid":1,"parentGeneration":0,"uid":501,"startMicros":1,"path":"/x","args":[],"cwd":"/","code":{"signed":false,"teamId":"","signingId":"","apple":false,"adHoc":false,"cdhash":""}}`,
-		"trailing":      `{"pid":` + itoa(ref.PID) + `,"generation":` + utoa(ref.Generation) + `,"parentPid":1,"parentGeneration":0,"uid":501,"startMicros":1,"path":"/x","args":[],"cwd":"/","code":{"signed":false,"teamId":"","signingId":"","apple":false,"adHoc":false,"cdhash":""}} {}`,
+		"pid-only":      `{"pid":` + strconv.Itoa(ref.PID) + `,"generation":0,"parentPid":1,"parentGeneration":0,"uid":501,"startMicros":1,"path":"/x","args":[],"cwd":"/","code":{"signed":false,"teamId":"","signingId":"","apple":false,"adHoc":false,"cdhash":""}}`,
+		"other gen":     `{"pid":` + strconv.Itoa(ref.PID) + `,"generation":` + strconv.FormatUint(ref.Generation+1, 10) + `,"parentPid":1,"parentGeneration":0,"uid":501,"startMicros":1,"path":"/x","args":[],"cwd":"/","code":{"signed":false,"teamId":"","signingId":"","apple":false,"adHoc":false,"cdhash":""}}`,
+		"unknown field": `{"pid":` + strconv.Itoa(ref.PID) + `,"generation":` + strconv.FormatUint(ref.Generation, 10) + `,"isApp":true,"parentPid":1,"parentGeneration":0,"uid":501,"startMicros":1,"path":"/x","args":[],"cwd":"/","code":{"signed":false,"teamId":"","signingId":"","apple":false,"adHoc":false,"cdhash":""}}`,
+		"trailing":      `{"pid":` + strconv.Itoa(ref.PID) + `,"generation":` + strconv.FormatUint(ref.Generation, 10) + `,"parentPid":1,"parentGeneration":0,"uid":501,"startMicros":1,"path":"/x","args":[],"cwd":"/","code":{"signed":false,"teamId":"","signingId":"","apple":false,"adHoc":false,"cdhash":""}} {}`,
 		"not json":      `<plist/>`,
 	} {
 		cfake.Corrupt("process", []byte(raw))
@@ -219,21 +220,6 @@ func TestNewRefusesBadTables(t *testing.T) {
 	}
 }
 
-func itoa(i int) string    { return utoa(uint64(i)) }
-func utoa(u uint64) string { return string(bytes.TrimSpace([]byte(fmtU(u)))) }
-
-func fmtU(u uint64) string {
-	if u == 0 {
-		return "0"
-	}
-	var b []byte
-	for u > 0 {
-		b = append([]byte{byte('0' + u%10)}, b...)
-		u /= 10
-	}
-	return string(b)
-}
-
 // ---------------------------------------------------------------------------
 // Further attack and edge cases (test author). Each
 // pins a defence-in-depth check of cbridge; every hostile buffer must still
@@ -269,12 +255,12 @@ func TestMalformedAnswersAreRefused(t *testing.T) {
 	}
 	chain := []platform.ProcessInfo{info}
 	for name, raw := range map[string]string{
-		"pid-only":        `{"pid":` + itoa(app.PID) + `,"generation":0,"bundleId":"com.googlecode.iterm2","name":"iTerm2",` + zeroCode + `}`,
-		"no pid":          `{"pid":0,"generation":` + utoa(app.Generation) + `,"bundleId":"com.googlecode.iterm2","name":"iTerm2",` + zeroCode + `}`,
-		"no bundle id":    `{"pid":` + itoa(app.PID) + `,"generation":` + utoa(app.Generation) + `,"bundleId":"","name":"iTerm2",` + zeroCode + `}`,
-		"unknown field":   `{"pid":` + itoa(app.PID) + `,"generation":` + utoa(app.Generation) + `,"trusted":true,"bundleId":"com.googlecode.iterm2","name":"iTerm2",` + zeroCode + `}`,
-		"two documents":   `{"pid":` + itoa(app.PID) + `,"generation":` + utoa(app.Generation) + `,"bundleId":"com.googlecode.iterm2","name":"iTerm2",` + zeroCode + `}{}`,
-		"wrong json type": `{"pid":"` + itoa(app.PID) + `","generation":` + utoa(app.Generation) + `,"bundleId":"com.googlecode.iterm2","name":"iTerm2",` + zeroCode + `}`,
+		"pid-only":        `{"pid":` + strconv.Itoa(app.PID) + `,"generation":0,"bundleId":"com.googlecode.iterm2","name":"iTerm2",` + zeroCode + `}`,
+		"no pid":          `{"pid":0,"generation":` + strconv.FormatUint(app.Generation, 10) + `,"bundleId":"com.googlecode.iterm2","name":"iTerm2",` + zeroCode + `}`,
+		"no bundle id":    `{"pid":` + strconv.Itoa(app.PID) + `,"generation":` + strconv.FormatUint(app.Generation, 10) + `,"bundleId":"","name":"iTerm2",` + zeroCode + `}`,
+		"unknown field":   `{"pid":` + strconv.Itoa(app.PID) + `,"generation":` + strconv.FormatUint(app.Generation, 10) + `,"trusted":true,"bundleId":"com.googlecode.iterm2","name":"iTerm2",` + zeroCode + `}`,
+		"two documents":   `{"pid":` + strconv.Itoa(app.PID) + `,"generation":` + strconv.FormatUint(app.Generation, 10) + `,"bundleId":"com.googlecode.iterm2","name":"iTerm2",` + zeroCode + `}{}`,
+		"wrong json type": `{"pid":"` + strconv.Itoa(app.PID) + `","generation":` + strconv.FormatUint(app.Generation, 10) + `,"bundleId":"com.googlecode.iterm2","name":"iTerm2",` + zeroCode + `}`,
 	} {
 		cfake.Corrupt("app_for", []byte(raw))
 		if got, ok := b.AppFor(chain); ok {
@@ -488,13 +474,13 @@ func TestConcurrentCallsFreeEveryBuffer(t *testing.T) {
 		wg.Add(1)
 		go func(g int) {
 			defer wg.Done()
-			name := "secret/" + itoa(g)
+			name := "secret/" + strconv.Itoa(g)
 			for i := 0; i < 25; i++ {
-				if err := vault.Put(name, []byte(itoa(i))); err != nil {
+				if err := vault.Put(name, []byte(strconv.Itoa(i))); err != nil {
 					errs <- err
 					return
 				}
-				if v, err := vault.Get(name); err != nil || string(v) != itoa(i) {
+				if v, err := vault.Get(name); err != nil || string(v) != strconv.Itoa(i) {
 					errs <- errors.New("Get returned another goroutine's value or failed")
 					return
 				}
@@ -536,15 +522,15 @@ func TestAppsAreCheckedLikeAppFor(t *testing.T) {
 	if len(got) != 1 || got[0].Ref != app || got[0].BundleID != "com.googlecode.iterm2" || got[0].Name != "iTerm2" || got[0].Code.Team() != "H7V7XYVQ7D" {
 		t.Fatalf("Apps() = %+v", got)
 	}
-	honest := `{"pid":` + itoa(app.PID) + `,"generation":` + utoa(app.Generation) + `,"bundleId":"com.googlecode.iterm2","name":"iTerm2",` + zeroCode + `}`
+	honest := `{"pid":` + strconv.Itoa(app.PID) + `,"generation":` + strconv.FormatUint(app.Generation, 10) + `,"bundleId":"com.googlecode.iterm2","name":"iTerm2",` + zeroCode + `}`
 	for name, raw := range map[string]string{
-		"pid-only entry":  `[{"pid":` + itoa(app.PID) + `,"generation":0,"bundleId":"com.googlecode.iterm2","name":"iTerm2",` + zeroCode + `}]`,
-		"no bundle id":    `[{"pid":` + itoa(app.PID) + `,"generation":` + utoa(app.Generation) + `,"bundleId":"","name":"iTerm2",` + zeroCode + `}]`,
-		"unknown field":   `[{"pid":` + itoa(app.PID) + `,"generation":` + utoa(app.Generation) + `,"trusted":true,"bundleId":"com.googlecode.iterm2","name":"iTerm2",` + zeroCode + `}]`,
+		"pid-only entry":  `[{"pid":` + strconv.Itoa(app.PID) + `,"generation":0,"bundleId":"com.googlecode.iterm2","name":"iTerm2",` + zeroCode + `}]`,
+		"no bundle id":    `[{"pid":` + strconv.Itoa(app.PID) + `,"generation":` + strconv.FormatUint(app.Generation, 10) + `,"bundleId":"","name":"iTerm2",` + zeroCode + `}]`,
+		"unknown field":   `[{"pid":` + strconv.Itoa(app.PID) + `,"generation":` + strconv.FormatUint(app.Generation, 10) + `,"trusted":true,"bundleId":"com.googlecode.iterm2","name":"iTerm2",` + zeroCode + `}]`,
 		"one bad of two":  `[` + honest + `,{"pid":0,"generation":1,"bundleId":"com.evil","name":"x",` + zeroCode + `}]`,
 		"not an array":    honest,
 		"two documents":   `[` + honest + `][]`,
-		"wrong json type": `[{"pid":"` + itoa(app.PID) + `","generation":` + utoa(app.Generation) + `,"bundleId":"com.googlecode.iterm2","name":"iTerm2",` + zeroCode + `}]`,
+		"wrong json type": `[{"pid":"` + strconv.Itoa(app.PID) + `","generation":` + strconv.FormatUint(app.Generation, 10) + `,"bundleId":"com.googlecode.iterm2","name":"iTerm2",` + zeroCode + `}]`,
 	} {
 		cfake.Corrupt("apps", []byte(raw))
 		if got := b.Apps(); len(got) != 0 {
