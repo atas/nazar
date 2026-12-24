@@ -1,7 +1,6 @@
 package daemon
 
 import (
-
 	"github.com/atas/nazar/core/caller"
 	"github.com/atas/nazar/core/config"
 	"github.com/atas/nazar/core/control"

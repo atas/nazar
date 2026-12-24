@@ -475,39 +475,73 @@ func (d *Daemon) sshKeyRecreate(name string, alwaysAsk, onlyWhenUnlocked bool, p
 // config.ValidKeyName (Registry.load checks it first), so it is a plain
 // word.
 func (d *Daemon) sshKeyDelete(name string, peer *caller.Chain, out control.Emitter) error {
-	info, err := d.keys.Get(name)
-	if errors.Is(err, keys.ErrNotFound) {
-		if _, ok := d.stager.Active().SSHAgent.Keys[name]; ok {
-			return control.NewProblem(control.CodeError, "no SSH key named %q; config.yaml keeps its entry: nazar ssh-key create %s makes a key for it", name, name)
-		}
+	var info keys.Info
+	return d.deleteItem(deleteSpec{
+		kind: keyItem, entry: config.KeyEntry(name),
+		notFound: keys.ErrNotFound, invalidName: keys.ErrInvalidName,
+		makes: "nazar ssh-key create " + name + " makes a key for it",
+		get: func() (unreadable bool, err error) {
+			info, err = d.keys.Get(name)
+			return info.Unreadable, err
+		},
+		lines: func() []string {
+			return []string{info.Fingerprint, d.deleted(fmt.Sprintf("The key is destroyed in %s. This can't be undone.", d.traits.Chip), "key")}
+		},
+		delete: func() error { return d.keys.Delete(name) },
+		obj:    func() any { return d.sshKey(info) },
+	}, name, peer, out)
+}
+
+// deleteSpec is what differs between deleting a key and deleting a secret.
+type deleteSpec struct {
+	kind                  *itemKind
+	entry                 config.Entry
+	notFound, invalidName error  // what get returns for no such item
+	makes                 string // the command that makes an item for an entry left in config.yaml
+	// get reads the item and says whether the vault won't give it to this
+	// agent; lines are the prompt's, delete erases it and obj is the reply.
+	get    func() (unreadable bool, err error)
+	lines  func() []string
+	delete func() error
+	obj    func() any
+}
+
+// deleteItem erases a key or a secret behind the login gate. No item of
+// that name, or one the vault won't give this agent, is refused before any
+// prompt; config.yaml is never edited.
+func (d *Daemon) deleteItem(s deleteSpec, name string, peer *caller.Chain, out control.Emitter) error {
+	noun, title := s.kind.noun, s.kind.title
+	unreadable, err := s.get()
+	if errors.Is(err, s.notFound) && d.stager.Active().EntryPolicy(s.entry).Configured {
+		return control.NewProblem(control.CodeError, "no %s named %q; config.yaml keeps its entry: %s", title, name, s.makes)
 	}
-	if errors.Is(err, keys.ErrNotFound) || errors.Is(err, keys.ErrInvalidName) {
-		return control.NewProblem(control.CodeError, "no SSH key named %q", name)
+	if errors.Is(err, s.notFound) || errors.Is(err, s.invalidName) {
+		return control.NewProblem(control.CodeError, "no %s named %q", title, name)
 	}
 	if err != nil {
 		return err
 	}
-	if info.Unreadable {
-		return control.NewProblem(control.CodeError, "SSH key %s can't be deleted by this nazar-agent: %s; nothing was changed. To fix it: %s", name, d.vault.unreadable(), d.vault.remedy(keyItem, name))
+	if unreadable {
+		return control.NewProblem(control.CodeError, "%s %s can't be deleted by this nazar-agent: %s; nothing was changed. To fix it: %s", title, name, d.vault.unreadable(), d.vault.remedy(s.kind, name))
 	}
-	target := config.KeyEntry(name).Target()
-	cl, reason, err := d.askLogin("delete key", "not deleted", target, platform.Prompt{
-		Title:  fmt.Sprintf("Delete SSH key %q?", name),
-		Lines:  []string{info.Fingerprint, d.deleted(fmt.Sprintf("The key is destroyed in %s. This can't be undone.", d.traits.Chip), "key")},
-		Reason: fmt.Sprintf("delete SSH key %q", name),
+	target := s.entry.Target()
+	cl, reason, err := d.askLogin("delete "+noun, "not deleted", target, platform.Prompt{
+		Title:  fmt.Sprintf("Delete %s %q?", title, name),
+		Lines:  s.lines(),
+		Reason: fmt.Sprintf("delete %s %q", title, name),
 	}, peer)
 	if err != nil {
 		return err
 	}
 	defer cl.close() // any return before cl.end(true) is an approval that applied nothing
-	d.logOp(target, audit.Approved, "delete key: "+reason, peer)
-	if err := d.keys.Delete(name); err != nil {
-		d.logOp(target, audit.Error, "delete key: approved, but the key could not be deleted: "+err.Error(), peer)
+	d.logOp(target, audit.Approved, "delete "+noun+": "+reason, peer)
+	if err := s.delete(); err != nil {
+		d.logOp(target, audit.Error, "delete "+noun+": approved, but the "+noun+" could not be deleted: "+err.Error(), peer)
 		return err
 	}
-	d.cache.RevokeTarget(target, "key deleted")
+	d.cache.RevokeTarget(target, noun+" deleted")
 	cl.end(true)
-	return out.Emit(d.sshKey(info))
+	return out.Emit(s.obj())
 }
 
 func approvalObj(e approval.Entry) control.Approval {

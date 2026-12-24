@@ -298,44 +298,23 @@ type configPreview struct {
 	pending configstage.Pending
 }
 
-// secretDelete erases a secret behind the login gate (secrets design 3.4).
-// No stored secret of that name, or a record the Keychain won't give this
-// agent, is refused before any prompt; config.yaml is never edited.
+// secretDelete erases a secret behind the login gate (secrets design 3.4),
+// as deleteItem does; config.yaml keeps its entry.
 func (d *Daemon) secretDelete(name string, peer *caller.Chain, out control.Emitter) error {
-	c := d.stager.Active()
-	info, err := d.secrets.Get(name)
-	if errors.Is(err, secrets.ErrNotFound) {
-		if _, ok := c.Secrets[name]; ok {
-			return control.NewProblem(control.CodeError, "no secret named %q; config.yaml keeps its entry: nazar secret add %s stores one for it", name, name)
-		}
-	}
-	if errors.Is(err, secrets.ErrNotFound) || errors.Is(err, secrets.ErrInvalidName) {
-		return control.NewProblem(control.CodeError, "no secret named %q", name)
-	}
-	if err != nil {
-		return err
-	}
-	if info.Unreadable {
-		return control.NewProblem(control.CodeError, "secret %s can't be deleted by this nazar-agent: %s; nothing was changed. To fix it: %s", name, d.vault.unreadable(), d.vault.remedy(secretItem, name))
-	}
-	target := config.SecretEntry(name).Target()
-	cl, reason, err := d.askLogin("delete secret", "not deleted", target, platform.Prompt{
-		Title:  fmt.Sprintf("Delete secret %q?", name),
-		Lines:  []string{d.deleted("This can't be undone;", "secret") + " config.yaml keeps its entry."},
-		Reason: fmt.Sprintf("delete secret %q", name),
-	}, peer)
-	if err != nil {
-		return err
-	}
-	defer cl.close() // any return before cl.end(true) is an approval that applied nothing
-	d.logOp(target, audit.Approved, "delete secret: "+reason, peer)
-	if err := d.secrets.Delete(name); err != nil {
-		d.logOp(target, audit.Error, "delete secret: approved, but the secret could not be deleted: "+err.Error(), peer)
-		return err
-	}
-	d.cache.RevokeTarget(target, "secret deleted")
-	cl.end(true)
-	return out.Emit(d.secretObj(name, nil, d.stager.Active()))
+	return d.deleteItem(deleteSpec{
+		kind: secretItem, entry: config.SecretEntry(name),
+		notFound: secrets.ErrNotFound, invalidName: secrets.ErrInvalidName,
+		makes: "nazar secret add " + name + " stores one for it",
+		get: func() (unreadable bool, err error) {
+			info, err := d.secrets.Get(name)
+			return info.Unreadable, err
+		},
+		lines: func() []string {
+			return []string{d.deleted("This can't be undone;", "secret") + " config.yaml keeps its entry."}
+		},
+		delete: func() error { return d.secrets.Delete(name) },
+		obj:    func() any { return d.secretObj(name, nil, d.stager.Active()) },
+	}, name, peer, out)
 }
 
 // secretGet is the stdout delivery on the control socket (secrets design
