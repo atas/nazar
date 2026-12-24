@@ -351,35 +351,64 @@ func (d *Daemon) secretGet(name string, peer *caller.Chain, out control.Emitter)
 	if !config.ValidSecretName(name) {
 		return control.NewProblem(control.CodeUsage, "invalid secret name %q", name)
 	}
+	if _, err := d.usableSecret(name, "nazar get", "", peer); err != nil {
+		return err
+	}
+	peer = knownPeer(peer)
+	value, err := d.deliverValue(broker.Request{
+		Secret: name, Delivery: config.DeliverStdout, Chain: peer, Receiver: peer.Parent(),
+		Summary: "nazar get " + name, Operation: "nazar get",
+	}, name)
+	defer clear(value)
+	if err != nil {
+		return err
+	}
+	return out.Emit(control.SecretValue{TypeMeta: control.Meta(control.KindSecretValue), Name: name, ValueBase64: base64.StdEncoding.EncodeToString(value)})
+}
+
+// usableSecret returns the stored secret name, for a command that
+// delivers it (op, as the audit log names it: "nazar get"). A name with
+// nothing stored, or a record that can't be used, is audited as an error
+// and refused before any prompt; hint ends the reply for a missing one.
+func (d *Daemon) usableSecret(name, op, hint string, peer *caller.Chain) (secrets.Info, error) {
 	info, err := d.secrets.Get(name)
 	switch {
 	case errors.Is(err, secrets.ErrNotFound):
-		d.logOp("secret:"+name, audit.Error, "nazar get: no such secret", peer)
-		return control.NewProblem(control.CodeError, "no secret named %q", name)
+		d.logOp("secret:"+name, audit.Error, op+": no such secret", peer)
+		return info, control.NewProblem(control.CodeError, "no secret named %q%s", name, hint)
 	case err != nil:
-		return err
+		return info, err
 	case info.Broken:
-		d.logOp("secret:"+name, audit.Error, "nazar get: the secret's record is unusable", peer)
-		return control.NewProblem(control.CodeError, "secret %s can't be used: %s; fix: %s", name, d.vault.secretReason(info), d.vault.secretRemedy(name))
+		d.logOp("secret:"+name, audit.Error, op+": the secret's record is unusable", peer)
+		return info, control.NewProblem(control.CodeError, "secret %s can't be used: %s; fix: %s", name, d.vault.secretReason(info), d.vault.secretRemedy(name))
 	}
+	return info, nil
+}
+
+// knownPeer is peer, or the unknown chain when the control server resolved
+// none: the broker always judges a chain.
+func knownPeer(peer *caller.Chain) *caller.Chain {
 	if peer == nil {
-		peer = &caller.Chain{Unknown: true}
+		return &caller.Chain{Unknown: true}
 	}
+	return peer
+}
+
+// deliverValue puts req, a request for secret name, through the broker and
+// returns the value it opened, or the CLI's Problem for a request that was
+// not allowed. The caller clears the value once it is sent.
+func (d *Daemon) deliverValue(req broker.Request, name string) ([]byte, error) {
 	var value []byte
-	defer func() { clear(value) }()
-	r := d.broker.Handle(broker.Request{
-		Secret: name, Delivery: config.DeliverStdout, Chain: peer, Receiver: peer.Parent(),
-		Summary: "nazar get " + name, Operation: "nazar get",
-		Do: func(ref platform.ApprovalRef) error {
-			v, err := d.secrets.Open(name, ref)
-			value = v
-			return err
-		},
-	})
-	if !r.Allowed() {
-		return resultProblem(r)
+	req.Do = func(ref platform.ApprovalRef) error {
+		v, err := d.secrets.Open(name, ref)
+		value = v
+		return err
 	}
-	return out.Emit(control.SecretValue{TypeMeta: control.Meta(control.KindSecretValue), Name: name, ValueBase64: base64.StdEncoding.EncodeToString(value)})
+	if r := d.broker.Handle(req); !r.Allowed() {
+		clear(value)
+		return nil, resultProblem(r)
+	}
+	return value, nil
 }
 
 // resultProblem is the CLI's Problem for a request the broker did not
@@ -536,33 +565,18 @@ func (d *Daemon) secretHelper(args map[string]string, peer *caller.Chain, out co
 			user = u
 		}
 	}
-	info, err := d.secrets.Get(name)
-	switch {
-	case errors.Is(err, secrets.ErrNotFound):
-		d.logOp("secret:"+name, audit.Error, "git credential: no such secret", peer)
-		return control.NewProblem(control.CodeError, "no secret named %q; config.yaml names it for %s: nazar secret add %s stores it", name, g, name)
-	case err != nil:
+	hint := fmt.Sprintf("; config.yaml names it for %s: nazar secret add %s stores it", g, name)
+	if _, err := d.usableSecret(name, "git credential", hint, peer); err != nil {
 		return err
-	case info.Broken:
-		d.logOp("secret:"+name, audit.Error, "git credential: the secret's record is unusable", peer)
-		return control.NewProblem(control.CodeError, "secret %s can't be used: %s; fix: %s", name, d.vault.secretReason(info), d.vault.secretRemedy(name))
 	}
-	if peer == nil {
-		peer = &caller.Chain{Unknown: true}
-	}
-	var value []byte
-	defer func() { clear(value) }()
-	r := d.broker.Handle(broker.Request{
+	peer = knownPeer(peer)
+	value, err := d.deliverValue(broker.Request{
 		Secret: name, Delivery: config.DeliverHelper, Chain: peer, Receiver: d.gitReceiver(peer),
 		Summary: "git credential for " + g.String(), Operation: "git credential", Destination: g.Host,
-		Do: func(ref platform.ApprovalRef) error {
-			v, err := d.secrets.Open(name, ref)
-			value = v
-			return err
-		},
-	})
-	if !r.Allowed() {
-		return resultProblem(r)
+	}, name)
+	defer clear(value)
+	if err != nil {
+		return err
 	}
 	return out.Emit(control.SecretValue{TypeMeta: control.Meta(control.KindSecretValue), Name: name, Username: user,
 		ValueBase64: base64.StdEncoding.EncodeToString(value)})

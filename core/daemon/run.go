@@ -28,7 +28,6 @@ import (
 	"github.com/atas/nazar/core/config"
 	"github.com/atas/nazar/core/control"
 	"github.com/atas/nazar/core/platform"
-	"github.com/atas/nazar/core/secrets"
 	"github.com/atas/nazar/core/secrets/envpolicy"
 	"github.com/atas/nazar/core/secrets/run"
 	"github.com/atas/nazar/core/unixsock"
@@ -216,9 +215,7 @@ func (d *Daemon) secretRun(args map[string]string, peer *caller.Chain, out contr
 			return control.NewProblem(control.CodeUsage, "secret.run: callerEnv must be a list of strings")
 		}
 	}
-	if peer == nil {
-		peer = &caller.Chain{Unknown: true}
-	}
+	peer = knownPeer(peer)
 	cli, ok := peer.Peer()
 	if !ok || cli.Ref.IsZero() {
 		return d.runProblem(name, peer, control.CodeRefused, "the nazar CLI could not be identified")
@@ -226,16 +223,8 @@ func (d *Daemon) secretRun(args map[string]string, peer *caller.Chain, out contr
 	if d.o.Exec == nil || d.o.Mounts == nil || d.o.LoaderDir == "" {
 		return d.runProblem(name, peer, control.CodeRefused, errRunUnavailable)
 	}
-	info, err := d.secrets.Get(name)
-	switch {
-	case errors.Is(err, secrets.ErrNotFound):
-		d.logOp("secret:"+name, audit.Error, "nazar run: no such secret", peer)
-		return control.NewProblem(control.CodeError, "no secret named %q", name)
-	case err != nil:
+	if _, err := d.usableSecret(name, "nazar run", "", peer); err != nil {
 		return err
-	case info.Broken:
-		d.logOp("secret:"+name, audit.Error, "nazar run: the secret's record is unusable", peer)
-		return control.NewProblem(control.CodeError, "secret %s can't be used: %s; fix: %s", name, d.vault.secretReason(info), d.vault.secretRemedy(name))
 	}
 	// Every mount and unmount from here to the write is seen (D12): the
 	// watch is on before the first pin is taken.
