@@ -23,22 +23,16 @@ repo=$(dirname "$here")
 test_tmp nz-checkui
 # shellcheck source=scripts/testbundle.sh
 . "$here/testbundle.sh"
+check_suite check-ui
 
 # ---------------------------------------------------------------- fixtures
 
-cat >"$bin/app.c" <<'C'
-int main(void) { return 0; }
-C
 cat >"$bin/cli.c" <<'C'
 int main(void) { return 0; }
 C
 cat >"$bin/othercli.c" <<'C'
 int main(void) { return 1; }
 C
-cat >"$bin/statusbar.m" <<'M'
-#import <AppKit/AppKit.h>
-int main(void) { return [NSStatusBar systemStatusBar] == nil; }
-M
 cat >"$bin/keychain.c" <<'C'
 #include <Security/Security.h>
 int main(void) { return (int)SecItemCopyMatching(NULL, NULL); }
@@ -57,23 +51,11 @@ cat >"$bin/menubarextra.c" <<'C'
 extern int menuBarExtra __asm__("_$s7SwiftUI12MenuBarExtraVMn");
 int main(void) { return menuBarExtra; }
 C
-cat >"$bin/evil.c" <<'C'
-int evil(void) { return 1; }
-C
-cat >"$bin/linksevil.c" <<'C'
-int evil(void);
-int main(void) { return evil(); }
-C
-cc_program app "$bin/app.c"
-cc -arch x86_64 -o "$bin/app-x86_64" "$bin/app.c"
 cc_program cli "$bin/cli.c"
 cc_program othercli "$bin/othercli.c"
-cc_program app-statusbar -framework AppKit "$bin/statusbar.m"
 cc_program app-keychain -framework Security "$bin/keychain.c"
 cc_program app-gocore "$bin/gocore.c"
 cc_program app-loginitem -framework CoreFoundation -framework ServiceManagement "$bin/loginitem.c"
-cc_program libevil.dylib -dynamiclib -install_name @rpath/libevil.dylib "$bin/evil.c"
-cc_program app-rpath "$bin/linksevil.c" -L"$bin" -levil -Wl,-rpath,@executable_path
 cc_program app-menubarextra -Wl,-undefined,dynamic_lookup "$bin/menubarextra.c"
 # A library whose path starts like a system one but leaves /usr/lib.
 cc_program libdotdot.dylib -dynamiclib -install_name "/usr/lib/../..$bin/libdotdot.dylib" "$bin/evil.c"
@@ -104,31 +86,16 @@ plutil -insert CFBundleVersion -string 1 "$bin/Info.plist"
 plutil -insert LSMinimumSystemVersion -string 26.0 "$bin/Info.plist"
 plutil -insert NazarDevCLICDHash -string "$pin" "$bin/Info.plist"
 
-# unsigned_bundle <app> [executable]: the layout `make ui` produces, with
-# the pin, before signing.
+# unsigned_bundle <app>: the layout `make ui` produces, with the pin, before
+# signing.
 unsigned_bundle() {
     rm -rf "$1"
     mkdir -p "$1/Contents/MacOS" "$1/Contents/Resources"
     cp "$bin/Info.plist" "$1/Contents/Info.plist"
-    cp "${2:-$bin/app}" "$1/Contents/MacOS/NazarUI"
+    cp "$bin/app" "$1/Contents/MacOS/NazarUI"
 }
-# The bundle is signed with sign_adhoc: its default is what `make ui` must do.
-good_bundle() { unsigned_bundle "$1" "${2:-}"; sign_adhoc "$1"; }
-
-# This suite's own expect_ok and expect_fail: the check's last line says OK,
-# and a refusal never does.
-expect_ok() { # expect_ok <name> <repo> <app> [agent]
-    run "$2/scripts/check-ui.sh" "$3" ${4:+"$4"}
-    if [ "$rc" -eq 0 ] && grep -qxF "check-ui: $3 OK" <<<"$out"; then pass "$1"; else bad "$1: want OK, got rc=$rc: $out"; fi
-}
-expect_fail() { # expect_fail <name> <repo> <app> <message> [agent]
-    run "$2/scripts/check-ui.sh" "$3" ${5:+"$5"}
-    if [ "$rc" -ne 0 ] && grep -qF "check-ui: $4" <<<"$out" && ! grep -q ' OK$' <<<"$out"; then
-        pass "$1"
-    else
-        bad "$1: want failure \"$4\", got rc=$rc: $out"
-    fi
-}
+# sign_adhoc's default is what `make ui` must do.
+sign_bundle() { sign_adhoc "$1"; }
 
 # ------------------------------------------------- part 1: the bundle check
 
@@ -153,86 +120,63 @@ for c in \
     "CFBundleExecutable|string|nazar|CFBundleExecutable is not NazarUI" \
     "LSMinimumSystemVersion|string|15.0|LSMinimumSystemVersion is not 26.0"; do
     IFS='|' read -r k t v msg <<<"$c"
-    unsigned_bundle "$B"
-    plutil -replace "$k" -"$t" "$v" "$B/Contents/Info.plist"
-    sign_adhoc "$B" 2>/dev/null || true
-    expect_fail "Info.plist $k=$v is refused" "$R" "$B" "$msg"
+    refuse_bundle "Info.plist $k=$v is refused" "$msg" plutil -replace "$k" -"$t" "$v" "$B/Contents/Info.plist"
 done
 for c in "LSUIElement|bool|true" "LSUIElement|bool|false" "LSBackgroundOnly|bool|true"; do
     IFS='|' read -r k t v <<<"$c"
-    unsigned_bundle "$B"
-    plutil -insert "$k" -"$t" "$v" "$B/Contents/Info.plist"
-    sign_adhoc "$B"
-    expect_fail "Info.plist with $k=$v is refused" "$R" "$B" "Info.plist has $k (Nazar UI is a regular app)"
+    refuse_bundle "Info.plist with $k=$v is refused" "Info.plist has $k (Nazar UI is a regular app)" plutil -insert "$k" -"$t" "$v" "$B/Contents/Info.plist"
 done
 for p in "" "ABC" "$(tr 'a-f' 'A-F' <<<"$pin")" "${pin}0"; do
-    unsigned_bundle "$B"
-    plutil -replace NazarDevCLICDHash -string "$p" "$B/Contents/Info.plist"
-    sign_adhoc "$B"
-    expect_fail "NazarDevCLICDHash \"$p\" is refused" "$R" "$B" "an ad-hoc Nazar UI pins no CLI build"
+    refuse_bundle "NazarDevCLICDHash \"$p\" is refused" "an ad-hoc Nazar UI pins no CLI build" plutil -replace NazarDevCLICDHash -string "$p" "$B/Contents/Info.plist"
 done
-unsigned_bundle "$B"
-plutil -remove NazarDevCLICDHash "$B/Contents/Info.plist"
-sign_adhoc "$B"
-expect_fail "an ad-hoc bundle without a pin is refused" "$R" "$B" "an ad-hoc Nazar UI pins no CLI build"
+refuse_bundle "an ad-hoc bundle without a pin is refused" "an ad-hoc Nazar UI pins no CLI build" plutil -remove NazarDevCLICDHash "$B/Contents/Info.plist"
 
 # The executable and what may sit next to it.
 unsigned_bundle "$B"
 rm "$B/Contents/MacOS/NazarUI"
 expect_fail "a bundle without NazarUI is refused" "$R" "$B" "no Contents/MacOS/NazarUI"
 
-unsigned_bundle "$B"
-rm "$B/Contents/MacOS/NazarUI"
-ln -s /usr/bin/true "$B/Contents/MacOS/NazarUI"
-sign_adhoc "$B" 2>/dev/null || true
-expect_fail "NazarUI as a symlink is refused" "$R" "$B" "no Contents/MacOS/NazarUI"
+link_exe() {
+    rm "$B/Contents/MacOS/NazarUI"
+    ln -s /usr/bin/true "$B/Contents/MacOS/NazarUI"
+}
+refuse_bundle "NazarUI as a symlink is refused" "no Contents/MacOS/NazarUI" link_exe
 
-unsigned_bundle "$B"
-cp "$A/Contents/MacOS/nazar" "$B/Contents/MacOS/nazar"
-sign_adhoc "$B"
-expect_fail "a CLI bundled in the UI is refused" "$R" "$B" "unexpected file in Contents/MacOS: nazar"
+refuse_bundle "a CLI bundled in the UI is refused" "unexpected file in Contents/MacOS: nazar" cp "$A/Contents/MacOS/nazar" "$B/Contents/MacOS/nazar"
 
 for d in Library/LoginItems Library/LaunchAgents Library/LaunchDaemons XPCServices Helpers; do
-    unsigned_bundle "$B"
-    mkdir -p "$B/Contents/$d"
-    sign_adhoc "$B" 2>/dev/null || true
-    expect_fail "a bundle with Contents/$d is refused" "$R" "$B" "Contents/$d: Nazar UI runs nothing in the background"
+    refuse_bundle "a bundle with Contents/$d is refused" "Contents/$d: Nazar UI runs nothing in the background" mkdir -p "$B/Contents/$d"
 done
+# add_file <file> <path under Contents> [mode]: a copy of the file there.
+add_file() {
+    mkdir -p "$(dirname "$B/Contents/$2")"
+    cp "$1" "$B/Contents/$2"
+    if [ -n "${3:-}" ]; then chmod "$3" "$B/Contents/$2"; fi
+}
+nested_code() {
+    add_file "$bin/app" "$1/x"
+    sign_adhoc "$B/Contents/$1/x"
+}
 # Nested code that codesign --verify --deep accepts when it is signed, and a
 # CLI hidden among the resources.
 for d in Frameworks PlugIns/x.bundle/Contents/MacOS; do
-    unsigned_bundle "$B"
-    mkdir -p "$B/Contents/$d"
-    cp "$bin/app" "$B/Contents/$d/x"
-    sign_adhoc "$B/Contents/$d/x"
-    sign_adhoc "$B"
-    expect_fail "a bundle with Contents/${d%%/*} is refused" "$R" "$B" "unexpected entry in Contents: ${d%%/*}"
+    refuse_bundle "a bundle with Contents/${d%%/*} is refused" "unexpected entry in Contents: ${d%%/*}" nested_code "$d"
 done
-unsigned_bundle "$B"
-cp "$bin/libevil.dylib" "$B/Contents/Frameworks.dylib"
-sign_adhoc "$B"
-expect_fail "a stray file in Contents is refused" "$R" "$B" "unexpected entry in Contents: Frameworks.dylib"
-unsigned_bundle "$B"
-cp "$A/Contents/MacOS/nazar" "$B/Contents/Resources/nazar"
-sign_adhoc "$B"
-expect_fail "a CLI under Resources is refused" "$R" "$B" "executable file in Contents/Resources"
-unsigned_bundle "$B"
-mkdir -p "$B/Contents/Resources/deep/er"
-cp "$bin/libevil.dylib" "$B/Contents/Resources/deep/er/helper"
-chmod 0650 "$B/Contents/Resources/deep/er/helper"
-sign_adhoc "$B"
-expect_fail "a group-executable file deep under Resources is refused" "$R" "$B" "executable file in Contents/Resources"
+refuse_bundle "a stray file in Contents is refused" "unexpected entry in Contents: Frameworks.dylib" add_file "$bin/libevil.dylib" Frameworks.dylib
+refuse_bundle "a CLI under Resources is refused" "executable file in Contents/Resources" add_file "$A/Contents/MacOS/nazar" Resources/nazar
+refuse_bundle "a group-executable file deep under Resources is refused" "executable file in Contents/Resources" add_file "$bin/libevil.dylib" Resources/deep/er/helper 0650
 # A helper tree: hundreds of executables, more than one pipe buffer of find
 # output. A `find | grep -q` would die of SIGPIPE and, under pipefail,
 # pass silently.
-unsigned_bundle "$B"
-mkdir -p "$B/Contents/Resources/deep"
-for i in $(seq 1 400); do
-    : >"$B/Contents/Resources/deep/helper-with-a-long-name-$i"
-    chmod 0755 "$B/Contents/Resources/deep/helper-with-a-long-name-$i"
-done
-sign_adhoc "$B"
-expect_fail "many executables under Resources are refused (find must not die of SIGPIPE)" "$R" "$B" "executable file in Contents/Resources"
+helper_tree() {
+    local i
+    mkdir -p "$B/Contents/Resources/deep"
+    for i in $(seq 1 400); do
+        : >"$B/Contents/Resources/deep/helper-with-a-long-name-$i"
+        chmod 0755 "$B/Contents/Resources/deep/helper-with-a-long-name-$i"
+    done
+}
+refuse_bundle "many executables under Resources are refused (find must not die of SIGPIPE)" "executable file in Contents/Resources" helper_tree
 unsigned_bundle "$B"
 printf 'icon' >"$B/Contents/Resources/AppIcon.icns"
 chmod 0644 "$B/Contents/Resources/AppIcon.icns"
@@ -260,22 +204,14 @@ sign_adhoc "$B" --options runtime --entitlements "$bin/get-task-allow.plist"
 expect_fail "get-task-allow is refused" "$R" "$B" "Nazar UI has entitlements"
 
 # The binary
-good_bundle "$B" "$bin/app-x86_64"
-expect_fail "an x86_64-only NazarUI is refused" "$R" "$B" "NazarUI has no arm64 LC_UUID"
-good_bundle "$B" "$bin/app-rpath"
-expect_fail "NazarUI linking @rpath/libevil.dylib is refused" "$R" "$B" "NazarUI links a non-system library"
-good_bundle "$B" "$bin/app-dotdot"
-expect_fail "NazarUI linking /usr/lib/../../… is refused" "$R" "$B" "NazarUI links a non-system library"
-good_bundle "$B" "$bin/app-statusbar"
-expect_fail "NazarUI using NSStatusBar is refused" "$R" "$B" "Nazar UI has a menu bar item"
-good_bundle "$B" "$bin/app-menubarextra"
-expect_fail "NazarUI using SwiftUI's MenuBarExtra is refused" "$R" "$B" "Nazar UI has a menu bar item"
-good_bundle "$B" "$bin/app-keychain"
-expect_fail "NazarUI calling SecItemCopyMatching is refused" "$R" "$B" "Nazar UI calls a Keychain API"
-good_bundle "$B" "$bin/app-gocore"
-expect_fail "NazarUI defining NazarCoreStart is refused" "$R" "$B" "Nazar UI contains the Go core"
-good_bundle "$B" "$bin/app-loginitem"
-expect_fail "NazarUI calling SMLoginItemSetEnabled is refused" "$R" "$B" "Nazar UI registers a login item"
+refuse_bundle "an x86_64-only NazarUI is refused" "NazarUI has no arm64 LC_UUID" swap_exe app-x86_64 NazarUI
+refuse_bundle "NazarUI linking @rpath/libevil.dylib is refused" "NazarUI links a non-system library" swap_exe app-rpath NazarUI
+refuse_bundle "NazarUI linking /usr/lib/../../… is refused" "NazarUI links a non-system library" swap_exe app-dotdot NazarUI
+refuse_bundle "NazarUI using NSStatusBar is refused" "Nazar UI has a menu bar item" swap_exe app-statusbar NazarUI
+refuse_bundle "NazarUI using SwiftUI's MenuBarExtra is refused" "Nazar UI has a menu bar item" swap_exe app-menubarextra NazarUI
+refuse_bundle "NazarUI calling SecItemCopyMatching is refused" "Nazar UI calls a Keychain API" swap_exe app-keychain NazarUI
+refuse_bundle "NazarUI defining NazarCoreStart is refused" "Nazar UI contains the Go core" swap_exe app-gocore NazarUI
+refuse_bundle "NazarUI calling SMLoginItemSetEnabled is refused" "Nazar UI registers a login item" swap_exe app-loginitem NazarUI
 
 # The sources
 good_bundle "$B"

@@ -3,7 +3,7 @@
 # (check-agent_test.sh, check-ui_test.sh, release_test.sh). Sourced after
 # testlib.sh and test_tmp, by a suite that has set $here to this folder.
 # Programs are compiled, never run by these helpers, and every signature is
-# ad hoc. cdhash is bundlelib.sh's.
+# ad hoc. cdhash is bundlelib.sh's. The two check suites call check_suite.
 
 # shellcheck source=scripts/bundlelib.sh
 . "$here/bundlelib.sh"
@@ -52,4 +52,70 @@ sign_adhoc() {
     shift
     if [ $# -eq 0 ]; then set -- --options runtime; fi
     codesign --force --sign - "$@" "$path" 2>/dev/null
+}
+
+# check_suite <checker>: what the suites of check-agent.sh and check-ui.sh
+# share, for the checker named (check-agent or check-ui): the programs both
+# forge bundles from, and the helpers below. The suite defines
+# unsigned_bundle <app> (the layout its make recipe produces) and
+# sign_bundle <app> (how that recipe signs it), and sets $R, a fake
+# repository holding the checker, and $B, the bundle its cases forge.
+check_suite() {
+    checker=$1
+    cat >"$bin/app.c" <<'C'
+int main(void) { return 0; }
+C
+    cat >"$bin/statusbar.m" <<'M'
+#import <AppKit/AppKit.h>
+int main(void) { return [NSStatusBar systemStatusBar] == nil; }
+M
+    cat >"$bin/evil.c" <<'C'
+int evil(void) { return 1; }
+C
+    cat >"$bin/linksevil.c" <<'C'
+int evil(void);
+int main(void) { return evil(); }
+C
+    cc_program app "$bin/app.c"
+    cc -arch x86_64 -o "$bin/app-x86_64" "$bin/app.c"
+    cc_program libevil.dylib -dynamiclib -install_name @rpath/libevil.dylib "$bin/evil.c"
+    cc_program app-rpath "$bin/linksevil.c" -L"$bin" -levil -Wl,-rpath,@executable_path
+    cc_program app-statusbar -framework AppKit "$bin/statusbar.m"
+
+    # These replace testlib.sh's expect_ok and expect_fail: the check's last
+    # line says OK, and a refusal never does.
+    expect_ok() { # expect_ok <name> <repo> <app> [agent]
+        run "$2/scripts/$checker.sh" "$3" ${4:+"$4"}
+        if [ "$rc" -eq 0 ] && grep -qxF "$checker: $3 OK" <<<"$out"; then pass "$1"; else bad "$1: want OK, got rc=$rc: $out"; fi
+    }
+    expect_fail() { # expect_fail <name> <repo> <app> <message> [agent]
+        run "$2/scripts/$checker.sh" "$3" ${5:+"$5"}
+        if [ "$rc" -ne 0 ] && grep -qF "$checker: $4" <<<"$out" && ! grep -q ' OK$' <<<"$out"; then
+            pass "$1"
+        else
+            bad "$1: want failure \"$4\", got rc=$rc: $out"
+        fi
+    }
+
+    # good_bundle <app>: built and signed as the make recipe does.
+    good_bundle() {
+        unsigned_bundle "$1"
+        sign_bundle "$1"
+    }
+
+    # refuse_bundle <name> <message> <mutate command...>: the bundle $B,
+    # built and signed the default way but for the one change the command
+    # (often a small function of the suite) makes before signing, must be
+    # refused with the message. (A signing that fails on the change is no
+    # pass: the message would be the seal's.)
+    refuse_bundle() {
+        local name=$1 msg=$2
+        shift 2
+        unsigned_bundle "$B"
+        "$@"
+        sign_bundle "$B" || true
+        expect_fail "$name" "$R" "$B" "$msg"
+    }
+    # swap_exe <file in $bin> <name in Contents/MacOS>: a refuse_bundle change.
+    swap_exe() { cp "$bin/$1" "$B/Contents/MacOS/$2"; }
 }

@@ -22,12 +22,10 @@ repo=$(dirname "$here")
 test_tmp nz-checkagent
 # shellcheck source=scripts/testbundle.sh
 . "$here/testbundle.sh"
+check_suite check-agent
 
 # ---------------------------------------------------------------- fixtures
 
-cat >"$bin/app.c" <<'C'
-int main(void) { return 0; }
-C
 cat >"$bin/cli.c" <<'C'
 #include <stdio.h>
 #include <string.h>
@@ -36,10 +34,6 @@ int main(int argc, char **argv) {
     return 2;
 }
 C
-cat >"$bin/statusbar.m" <<'M'
-#import <AppKit/AppKit.h>
-int main(void) { return [NSStatusBar systemStatusBar] == nil; }
-M
 cat >"$bin/statusitem.m" <<'M'
 #import <AppKit/AppKit.h>
 int main(void) { return [NSStatusItem class] == nil; }
@@ -56,23 +50,11 @@ cat >"$bin/failcli.c" <<'C'
 #include <stdio.h>
 int main(void) { puts("nazar 0.0.0"); return 1; }
 C
-cat >"$bin/evil.c" <<'C'
-int evil(void) { return 1; }
-C
-cat >"$bin/linksevil.c" <<'C'
-int evil(void);
-int main(void) { return evil(); }
-C
-cc_program app "$bin/app.c"
-cc -arch x86_64 -o "$bin/app-x86_64" "$bin/app.c"
 cc_program cli "$bin/cli.c"
 cc_program othercli "$bin/othercli.c"
 cc_program failcli "$bin/failcli.c"
-cc_program libevil.dylib -dynamiclib -install_name @rpath/libevil.dylib "$bin/evil.c"
-cc_program app-rpath "$bin/linksevil.c" -L"$bin" -levil -Wl,-rpath,@executable_path
 cc_program libabs.dylib -dynamiclib -install_name "$bin/libabs.dylib" "$bin/evil.c"
 cc_program app-abs "$bin/linksevil.c" -L"$bin" -labs
-cc_program app-statusbar -framework AppKit "$bin/statusbar.m"
 cc_program app-statusitem -framework AppKit "$bin/statusitem.m"
 printf '#!/bin/sh\nexit 0\n' >"$bin/app-script"
 chmod +x "$bin/app-script"
@@ -132,38 +114,10 @@ sign_cli() {
     if [ $# -eq 0 ]; then set -- --options runtime --identifier dev.nazar.cli; fi
     sign_adhoc "$app/Contents/MacOS/nazar" "$@"
 }
-good_bundle() { unsigned_bundle "$1"; sign_cli "$1"; sign_adhoc "$1"; }
-
-# This suite's own expect_ok and expect_fail: the check's last line says OK,
-# and a refusal never does.
-expect_ok() { # expect_ok <name> <repo> <app>
-    run "$2/scripts/check-agent.sh" "$3"
-    if [ "$rc" -eq 0 ] && grep -qxF "check-agent: $3 OK" <<<"$out"; then pass "$1"; else bad "$1: want OK, got rc=$rc: $out"; fi
+sign_bundle() {
+    sign_cli "$1"
+    sign_adhoc "$1"
 }
-expect_fail() { # expect_fail <name> <repo> <app> <message>
-    run "$2/scripts/check-agent.sh" "$3"
-    if [ "$rc" -ne 0 ] && grep -qF "check-agent: $4" <<<"$out" && ! grep -q ' OK$' <<<"$out"; then
-        pass "$1"
-    else
-        bad "$1: want failure \"$4\", got rc=$rc: $out"
-    fi
-}
-
-# refuse_bundle <name> <message> <mutate command...>: the bundle $B, built
-# and signed the default way but for the one change the command makes
-# before signing, must be refused with the message. (A signing that fails
-# on the change is no pass: the message would be the seal's.)
-refuse_bundle() {
-    local name=$1 msg=$2
-    shift 2
-    unsigned_bundle "$B"
-    "$@"
-    sign_cli "$B" || true
-    sign_adhoc "$B" || true
-    expect_fail "$name" "$R" "$B" "$msg"
-}
-# swap_exe <file in $bin> <name in Contents/MacOS>: a refuse_bundle change.
-swap_exe() { cp "$bin/$1" "$B/Contents/MacOS/$2"; }
 
 # ------------------------------------------------- part 1: the bundle check
 
@@ -223,12 +177,11 @@ for k in CFBundleIdentifier CFBundleExecutable LSUIElement LSMinimumSystemVersio
 done
 
 # The old Nazar.app layout (executable NazarApp) is not an agent bundle.
-unsigned_bundle "$B"
-mv "$B/Contents/MacOS/nazar-agent" "$B/Contents/MacOS/NazarApp"
-plutil -replace CFBundleExecutable -string NazarApp "$B/Contents/Info.plist"
-sign_cli "$B"
-sign_adhoc "$B" 2>/dev/null || true
-expect_fail "the old Contents/MacOS/NazarApp layout is refused" "$R" "$B" "CFBundleExecutable is not nazar-agent"
+old_layout() {
+    mv "$B/Contents/MacOS/nazar-agent" "$B/Contents/MacOS/NazarApp"
+    plutil -replace CFBundleExecutable -string NazarApp "$B/Contents/Info.plist"
+}
+refuse_bundle "the old Contents/MacOS/NazarApp layout is refused" "CFBundleExecutable is not nazar-agent" old_layout
 
 # The executables
 unsigned_bundle "$B"
@@ -242,18 +195,13 @@ expect_fail "a bundle without the CLI is refused" "$R" "$B" "no bundled CLI at C
 
 refuse_bundle "a CLI that is not executable is refused" "no bundled CLI at Contents/MacOS/nazar" chmod -x "$B/Contents/MacOS/nazar"
 
-unsigned_bundle "$B"
-rm "$B/Contents/MacOS/nazar-agent"
-ln -s nazar "$B/Contents/MacOS/nazar-agent"
-sign_cli "$B"
-sign_adhoc "$B" 2>/dev/null || true
-expect_fail "nazar-agent as a symlink to the CLI is refused" "$R" "$B" "no Contents/MacOS/nazar-agent"
-
-unsigned_bundle "$B"
-rm "$B/Contents/MacOS/nazar"
-ln -s nazar-agent "$B/Contents/MacOS/nazar"
-sign_adhoc "$B" 2>/dev/null || true
-expect_fail "the CLI as a symlink to nazar-agent is refused" "$R" "$B" "no bundled CLI at Contents/MacOS/nazar"
+# link_exe <name in Contents/MacOS> <target>: the executable becomes a link.
+link_exe() {
+    rm "$B/Contents/MacOS/$1"
+    ln -s "$2" "$B/Contents/MacOS/$1"
+}
+refuse_bundle "nazar-agent as a symlink to the CLI is refused" "no Contents/MacOS/nazar-agent" link_exe nazar-agent nazar
+refuse_bundle "the CLI as a symlink to nazar-agent is refused" "no bundled CLI at Contents/MacOS/nazar" link_exe nazar nazar-agent
 
 # One file under two names (what a case-insensitive volume does to two
 # names that differ only by case). A hard link reproduces it on any volume
@@ -264,20 +212,14 @@ rm "$B/Contents/MacOS/nazar"
 ln "$B/Contents/MacOS/nazar-agent" "$B/Contents/MacOS/nazar"
 expect_fail "agent and CLI as one file (hard link) is refused" "$R" "$B" "agent and CLI are one file"
 
-unsigned_bundle "$B"
-cp "$bin/othercli" "$B/Contents/MacOS/helper"
-sign_adhoc "$B/Contents/MacOS/helper"
-sign_cli "$B"
-sign_adhoc "$B"
-expect_fail "an extra executable in Contents/MacOS is refused" "$R" "$B" "unexpected file in Contents/MacOS"
-
+# add_exe <name>: one more signed program next to the executables.
+add_exe() {
+    cp "$bin/othercli" "$B/Contents/MacOS/$1"
+    sign_adhoc "$B/Contents/MacOS/$1" || true
+}
+refuse_bundle "an extra executable in Contents/MacOS is refused" "unexpected file in Contents/MacOS" add_exe helper
 # A hidden file is still a file next to the executables.
-unsigned_bundle "$B"
-cp "$bin/othercli" "$B/Contents/MacOS/.helper"
-sign_adhoc "$B/Contents/MacOS/.helper" || true
-sign_cli "$B"
-sign_adhoc "$B" 2>/dev/null || true
-expect_fail "a hidden extra file in Contents/MacOS is refused" "$R" "$B" "unexpected file in Contents/MacOS"
+refuse_bundle "a hidden extra file in Contents/MacOS is refused" "unexpected file in Contents/MacOS" add_exe .helper
 
 # The seal
 unsigned_bundle "$B"
@@ -306,46 +248,33 @@ expect_fail "a CLI without its own signature is refused" "$R" "$B" "CLI signing 
 L="$B/Contents/Resources/loaders"
 refuse_bundle "a bundle without loaders is refused" "no loaders folder at Contents/Resources/loaders" rm -rf "$L"
 
-unsigned_bundle "$B"
-mv "$L" "$B/Contents/Resources/real-loaders"
-ln -s real-loaders "$L"
-sign_cli "$B"
-sign_adhoc "$B" 2>/dev/null || true
-expect_fail "a loaders folder that is a link is refused" "$R" "$B" "no loaders folder at Contents/Resources/loaders"
-
-unsigned_bundle "$B"
-mv "$L/python" "$B/Contents/Resources/python"
-ln -s ../python "$L/python"
-sign_cli "$B"
-sign_adhoc "$B" 2>/dev/null || true
-expect_fail "a loader's folder that is a link is refused" "$R" "$B" "no loaders folder at Contents/Resources/loaders"
+# move_and_link <path> <new name in Resources> <link target>: the folder or
+# file moves out of the loaders and a link takes its place.
+move_and_link() {
+    mv "$1" "$B/Contents/Resources/$2"
+    ln -s "$3" "$1"
+}
+refuse_bundle "a loaders folder that is a link is refused" "no loaders folder at Contents/Resources/loaders" move_and_link "$L" real-loaders real-loaders
+refuse_bundle "a loader's folder that is a link is refused" "no loaders folder at Contents/Resources/loaders" move_and_link "$L/python" python ../python
 
 for f in node/env.cjs python/sitecustomize.py; do
     refuse_bundle "a bundle without loaders/$f is refused" "Contents/Resources/loaders must hold only" rm "$L/$f"
 done
 
+# loader_file <path under loaders> <text>: appends the text to that file,
+# which need not exist.
+loader_file() {
+    mkdir -p "$(dirname "$L/$1")"
+    printf '%b' "$2" >>"$L/$1"
+}
 for extra in python/socket.py python/sitecustomize.cpython-314-darwin.so python/__pycache__/sitecustomize.cpython-314.pyc node/extra.js notes.txt; do
-    unsigned_bundle "$B"
-    mkdir -p "$(dirname "$L/$extra")"
-    printf 'x' >"$L/$extra"
-    sign_cli "$B"
-    sign_adhoc "$B"
-    expect_fail "loaders/$extra beside the loaders is refused" "$R" "$B" "Contents/Resources/loaders must hold only"
+    refuse_bundle "loaders/$extra beside the loaders is refused" "Contents/Resources/loaders must hold only" loader_file "$extra" x
 done
 
-unsigned_bundle "$B"
-mv "$L/node/env.cjs" "$B/Contents/Resources/env.cjs"
-ln -s ../../env.cjs "$L/node/env.cjs"
-sign_cli "$B"
-sign_adhoc "$B" 2>/dev/null || true
-expect_fail "a loader that is a link is refused" "$R" "$B" "loader node/env.cjs is not a regular file"
+refuse_bundle "a loader that is a link is refused" "loader node/env.cjs is not a regular file" move_and_link "$L/node/env.cjs" env.cjs ../../env.cjs
 
 for f in node/env.cjs python/sitecustomize.py; do
-    unsigned_bundle "$B"
-    printf '\n// changed\n' >>"$L/$f"
-    sign_cli "$B"
-    sign_adhoc "$B"
-    expect_fail "loaders/$f other than the repository's is refused, sealed or not" "$R" "$B" "loader $f is not the repository's"
+    refuse_bundle "loaders/$f other than the repository's is refused, sealed or not" "loader $f is not the repository's" loader_file "$f" '\n// changed\n'
 done
 
 # The repository's loader changed after the build: the bundle is stale.
