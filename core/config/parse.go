@@ -573,49 +573,75 @@ func (p *parser) inlineMatcher(n *yaml.Node, path string) (Matcher, bool) {
 	switch {
 	case f["signed"] != nil && p.env.NoCodeSigning:
 		p.errorf(f["signed"], path, "signed: needs macOS code signatures; on Linux name the program's file with path: or a desktop app with app:")
-		return Matcher{}, false
 	case f["app"] != nil && f["team"] != nil && p.env.NoCodeSigning:
 		p.errorf(f["team"], path, "team: is macOS only; on Linux an app: rule pins the app's executable when the change is approved")
-		return Matcher{}, false
 	case f["signed"] != nil:
-		sf := p.mapping(f["signed"], join(path, "signed"), "team", "id")
-		if sf == nil {
-			return Matcher{}, false
-		}
-		m = Matcher{Kind: MatchSigned, Team: p.str(sf["team"], join(path, "signed.team")), ID: p.str(sf["id"], join(path, "signed.id"))}
-		if m.Team == "" && !p.errorsSince(before) {
-			p.errorf(f["signed"], join(path, "signed.team"), "team is required (a team ID, or apple)")
-		}
-		p.appleTeam(m.Team, sf["team"], join(path, "signed.team"))
+		m = p.signedMatcher(f["signed"], path)
 	case f["app"] != nil:
-		m = Matcher{Kind: MatchApp, ID: p.str(f["app"], join(path, "app")), Team: p.str(f["team"], join(path, "team"))}
-		if m.ID == "" && !p.errorsSince(before) {
-			p.errorf(f["app"], join(path, "app"), "bundle id is required")
-		}
-		p.appleTeam(m.Team, f["team"], join(path, "team"))
+		m = p.appMatcher(f["app"], f["team"], path)
 	case f["path"] != nil:
-		m = Matcher{Kind: MatchPath, Path: p.str(f["path"], join(path, "path"))}
-		if !p.errorsSince(before) && !cleanAbs(m.Path) {
-			p.errorf(f["path"], join(path, "path"), "must be a clean absolute path, not %q", m.Path)
-		}
+		m = p.pathMatcher(f["path"], path)
 	default:
-		cn := f["command"]
-		if cn.Kind != yaml.SequenceNode || len(cn.Content) == 0 {
-			p.errorf(cn, join(path, "command"), "must be a non-empty list of arguments")
-			return Matcher{}, false
-		}
-		m = Matcher{Kind: MatchCommand}
-		for _, a := range cn.Content {
-			m.Command = append(m.Command, p.str(a, join(path, "command")))
-		}
-		if !p.errorsSince(before) {
-			p.command(cn, join(path, "command"), m.Command)
-		}
+		m = p.commandMatcher(f["command"], path)
 	}
 	if p.errorsSince(before) {
 		return Matcher{}, false
 	}
 	return m, true
+}
+
+// signedMatcher reads {signed: {team, id}}. Like the other matcher readers
+// it reports what is wrong; inlineMatcher drops the matcher then.
+func (p *parser) signedMatcher(n *yaml.Node, path string) Matcher {
+	before := len(p.probs)
+	sf := p.mapping(n, join(path, "signed"), "team", "id")
+	if sf == nil {
+		return Matcher{}
+	}
+	m := Matcher{Kind: MatchSigned, Team: p.str(sf["team"], join(path, "signed.team")), ID: p.str(sf["id"], join(path, "signed.id"))}
+	if m.Team == "" && !p.errorsSince(before) {
+		p.errorf(n, join(path, "signed.team"), "team is required (a team ID, or apple)")
+	}
+	p.appleTeam(m.Team, sf["team"], join(path, "signed.team"))
+	return m
+}
+
+// appMatcher reads {app: <bundle id>, team: <team>}.
+func (p *parser) appMatcher(app, team *yaml.Node, path string) Matcher {
+	before := len(p.probs)
+	m := Matcher{Kind: MatchApp, ID: p.str(app, join(path, "app")), Team: p.str(team, join(path, "team"))}
+	if m.ID == "" && !p.errorsSince(before) {
+		p.errorf(app, join(path, "app"), "bundle id is required")
+	}
+	p.appleTeam(m.Team, team, join(path, "team"))
+	return m
+}
+
+// pathMatcher reads {path: <clean absolute path>}.
+func (p *parser) pathMatcher(n *yaml.Node, path string) Matcher {
+	m := Matcher{Kind: MatchPath}
+	var ok bool
+	if m.Path, ok = p.text(n, join(path, "path")); ok && !cleanAbs(m.Path) {
+		p.errorf(n, join(path, "path"), "must be a clean absolute path, not %q", m.Path)
+	}
+	return m
+}
+
+// commandMatcher reads {command: [argv…]}.
+func (p *parser) commandMatcher(n *yaml.Node, path string) Matcher {
+	if n.Kind != yaml.SequenceNode || len(n.Content) == 0 {
+		p.errorf(n, join(path, "command"), "must be a non-empty list of arguments")
+		return Matcher{}
+	}
+	before := len(p.probs)
+	m := Matcher{Kind: MatchCommand}
+	for _, a := range n.Content {
+		m.Command = append(m.Command, p.str(a, join(path, "command")))
+	}
+	if !p.errorsSince(before) {
+		p.command(n, join(path, "command"), m.Command)
+	}
+	return m
 }
 
 // appleTeam refuses a team spelled apple in another letter case: teams are
@@ -767,6 +793,33 @@ const (
 	entryAWS // an aws entry: as a k8s context
 )
 
+// kinds is what differs between the kinds of entry in where they live and
+// in the words of messages.
+var kinds = [...]struct {
+	section   []string // the section's path in config.yaml
+	target    string   // the prefix of Entry.Target
+	noun      string   // Entry.Noun
+	name      string   // what a name of it is called
+	valid     func(name string) bool
+	ownSource string // EntryPolicy.OwnSource
+	owner     string // whose own gate it is
+	// given is what a rule gives away without asking, "" for a key, which
+	// never leaves the chip.
+	given string
+	// receiver is who receives the credential of a kind whose rules take
+	// no to:, "" where to: is allowed.
+	receiver string
+}{
+	entryKey: {section: []string{"ssh_agent", "keys"}, target: "ssh", noun: "SSH key", name: "key", valid: ValidKeyName,
+		ownSource: "key-gate", owner: "a key's"},
+	entrySecret: {section: []string{"secrets"}, target: "secret", noun: "secret", name: "secret", valid: ValidSecretName,
+		ownSource: "secret-gate", owner: "a secret's", given: "this secret"},
+	entryK8s: {section: []string{"k8s", "contexts"}, target: "k8s", noun: "context", name: "context", valid: ValidK8sContextName,
+		ownSource: "context-gate", owner: "a context's", given: "this context's credential", receiver: "the program that runs the plugin"},
+	entryAWS: {section: []string{"aws"}, target: "aws", noun: "aws entry", name: "aws entry", valid: ValidAWSName,
+		ownSource: "entry-gate", owner: "an aws entry's", given: "this entry's credential", receiver: "the program that runs credential_process"},
+}
+
 // key parses one ssh_agent.keys entry. A bare "name:" is a key with no
 // rules and no own policy, so defaults.fallback applies to every caller.
 func (p *parser) key(name string, n *yaml.Node, path string, c *Config) *Key {
@@ -792,15 +845,7 @@ func (p *parser) entry(f map[string]*yaml.Node, n *yaml.Node, path string, c *Co
 	if f["gate"] != nil {
 		if pol, ok := p.policyFields(f, n, path); ok {
 			if pol.Gate == GateNone {
-				if kind == entryK8s {
-					p.errorf(f["gate"], join(path, "gate"), "a context's own gate applies to every caller, so it can't be none; use a rule with an apps: matcher")
-				} else if kind == entryAWS {
-					p.errorf(f["gate"], join(path, "gate"), "an aws entry's own gate applies to every caller, so it can't be none; use a rule with an apps: matcher")
-				} else if kind == entrySecret {
-					p.errorf(f["gate"], join(path, "gate"), "a secret's own gate applies to every caller, so it can't be none; use a rule with an apps: matcher")
-				} else {
-					p.errorf(f["gate"], join(path, "gate"), "a key's own gate applies to every caller, so it can't be none; use a rule with an apps: matcher")
-				}
+				p.errorf(f["gate"], join(path, "gate"), "%s own gate applies to every caller, so it can't be none; use a rule with an apps: matcher", kinds[kind].owner)
 				return nil, nil, false
 			}
 			own = &pol
@@ -1077,85 +1122,106 @@ func (p *parser) rule(n *yaml.Node, path string, index int, c *Config, kind entr
 	}
 	before := len(p.probs)
 	r := Rule{Index: index}
-	if f["apps"] == nil {
-		p.errorf(n, join(path, "apps"), "missing apps: (who may ask)")
-	} else {
-		r.Apps = p.refs(f["apps"], join(path, "apps"), "apps", c)
-		for _, m := range r.Apps {
-			if m.Kind == MatchCommand {
-				p.errorf(f["apps"], join(path, "apps"), "command: matchers are only allowed in to:")
-			}
-		}
-	}
-	if f["to"] != nil && kind == entryK8s {
-		p.errorf(f["to"], join(path, "to"), "k8s rules take no to:; the program that runs the plugin receives the credential")
-	} else if f["to"] != nil && kind == entryAWS {
-		p.errorf(f["to"], join(path, "to"), "aws rules take no to:; the program that runs credential_process receives the credential")
-	} else if f["to"] != nil {
-		r.To = p.refs(f["to"], join(path, "to"), "to", c)
-		for _, m := range r.To {
-			if m.Kind == MatchCommand && kind == entryKey {
-				p.errorf(f["to"], join(path, "to"), "command: receivers apply to secrets started by nazar run, not to ssh keys")
-			}
-			if m.Kind == MatchUnknown {
-				p.errorf(f["to"], join(path, "to"), "unknown describes callers, not receivers")
-			}
-		}
-	}
+	r.Apps = p.ruleApps(f, n, path, c)
+	r.To = p.ruleTo(f, path, c, kind)
 	r.Policy, _ = p.policyFields(f, n, path)
-	if hasKind(r.To, MatchAny) {
-		// any matches every receiver, as no to: does. A secret's approvals
-		// name their receiver either way; a key's only with a to:, so for
-		// a key no to: means the same only where nothing is remembered.
-		same := kind == entrySecret || !r.Policy.Gate.Prompts() || r.Policy.Scope == ScopeUse
-		var fix func()
-		if same {
-			fix = func() { deleteField(n, "to") }
-		}
-		p.oldForm(f["to"], join(path, "to"), fix, "any in to: is the same as no to:; leave to: out")
-		if p.legacy && same {
-			r.To = nil
-		}
-	}
+	p.ruleToAny(f, n, path, &r, kind)
 	if kind == entrySecret && r.Policy.Gate != GateBlock && len(r.To) == 0 {
 		p.warnf(n, join(path, "to"), "no to:, so any program can receive this secret; name the receiver with to:")
 	}
 	if r.Policy.Gate == GateNone {
-		hint := "login and dialog still accept it; to let every program use the key without a prompt, write apps: [any]"
-		if kind != entryKey {
-			hint = "login and dialog still accept it"
-		}
-		for _, m := range r.Apps {
-			if m.Kind == MatchCommand {
-				continue // already refused above: command: is only allowed in to:
-			}
-			if !allowedUnderNone(m) {
-				p.errorf(f["gate"], join(path, "gate"), "gate: none refuses Apple's programs (Apple-signed matchers, paths under /System, /bin, /sbin and /usr), which sit in almost every caller chain; %s is refused under none (%s)", m.Label(), hint)
-			}
-		}
-		for _, m := range r.Apps {
-			if m.Kind != MatchAny && m.Kind != MatchUnknown {
-				continue
-			}
-			// unknown is as wide as any: a program can make itself unknown
-			// by leaving its chain (spec 4.2), so both say every program.
-			who, chip := "every program on this Mac", "the Secure Enclave"
-			if p.env.NoCodeSigning { // Linux
-				who, chip = "every program on this computer", "the TPM"
-			}
-			if kind == entryK8s {
-				p.errorf(f["apps"], join(path, "apps"), "rule %d would give this context's credential to %s without asking; name the apps", r.Index, who)
-			} else if kind == entryAWS {
-				p.errorf(f["apps"], join(path, "apps"), "rule %d would give this entry's credential to %s without asking; name the apps", r.Index, who)
-			} else if kind == entrySecret {
-				p.errorf(f["apps"], join(path, "apps"), "rule %d would give this secret to %s without asking; name the apps", r.Index, who)
-			} else {
-				p.warnf(f["apps"], join(path, "apps"), "Rule %d lets %s use this key without asking. The key itself never leaves %s.", r.Index, who, chip)
-			}
-			break
-		}
+		p.checkNoneGate(f, path, r, kind)
 	}
 	return r, !p.errorsSince(before)
+}
+
+// ruleApps reads a rule's apps:, which is required and takes no command:.
+func (p *parser) ruleApps(f map[string]*yaml.Node, n *yaml.Node, path string, c *Config) []Matcher {
+	if f["apps"] == nil {
+		p.errorf(n, join(path, "apps"), "missing apps: (who may ask)")
+		return nil
+	}
+	apps := p.refs(f["apps"], join(path, "apps"), "apps", c)
+	for _, m := range apps {
+		if m.Kind == MatchCommand {
+			p.errorf(f["apps"], join(path, "apps"), "command: matchers are only allowed in to:")
+		}
+	}
+	return apps
+}
+
+// ruleTo reads a rule's to:, which a kind with a fixed receiver does not
+// take.
+func (p *parser) ruleTo(f map[string]*yaml.Node, path string, c *Config, kind entryKind) []Matcher {
+	if f["to"] == nil {
+		return nil
+	}
+	if k := kinds[kind]; k.receiver != "" {
+		p.errorf(f["to"], join(path, "to"), "%s rules take no to:; %s receives the credential", k.target, k.receiver)
+		return nil
+	}
+	to := p.refs(f["to"], join(path, "to"), "to", c)
+	for _, m := range to {
+		if m.Kind == MatchCommand && kind == entryKey {
+			p.errorf(f["to"], join(path, "to"), "command: receivers apply to secrets started by nazar run, not to ssh keys")
+		}
+		if m.Kind == MatchUnknown {
+			p.errorf(f["to"], join(path, "to"), "unknown describes callers, not receivers")
+		}
+	}
+	return to
+}
+
+// ruleToAny reports any in r's to:, an old form: any matches every
+// receiver, as no to: does. A secret's approvals name their receiver either
+// way; a key's only with a to:, so for a key no to: means the same only
+// where nothing is remembered.
+func (p *parser) ruleToAny(f map[string]*yaml.Node, n *yaml.Node, path string, r *Rule, kind entryKind) {
+	if !hasKind(r.To, MatchAny) {
+		return
+	}
+	same := kind == entrySecret || !r.Policy.Gate.Prompts() || r.Policy.Scope == ScopeUse
+	var fix func()
+	if same {
+		fix = func() { deleteField(n, "to") }
+	}
+	p.oldForm(f["to"], join(path, "to"), fix, "any in to: is the same as no to:; leave to: out")
+	if p.legacy && same {
+		r.To = nil
+	}
+}
+
+// checkNoneGate checks the apps: of r, a rule with gate: none: Apple's
+// programs are refused (allowedUnderNone), and any or unknown, which say
+// every program, are refused where the rule gives something away and
+// warned about for a key.
+func (p *parser) checkNoneGate(f map[string]*yaml.Node, path string, r Rule, kind entryKind) {
+	hint := "login and dialog still accept it; to let every program use the key without a prompt, write apps: [any]"
+	if kind != entryKey {
+		hint = "login and dialog still accept it"
+	}
+	for _, m := range r.Apps {
+		if m.Kind == MatchCommand {
+			continue // already refused: command: is only allowed in to:
+		}
+		if !allowedUnderNone(m) {
+			p.errorf(f["gate"], join(path, "gate"), "gate: none refuses Apple's programs (Apple-signed matchers, paths under /System, /bin, /sbin and /usr), which sit in almost every caller chain; %s is refused under none (%s)", m.Label(), hint)
+		}
+	}
+	if !hasKind(r.Apps, MatchAny) && !hasKind(r.Apps, MatchUnknown) {
+		return
+	}
+	// unknown is as wide as any: a program can make itself unknown by
+	// leaving its chain (spec 4.2), so both say every program.
+	who, chip := "every program on this Mac", "the Secure Enclave"
+	if p.env.NoCodeSigning { // Linux
+		who, chip = "every program on this computer", "the TPM"
+	}
+	if given := kinds[kind].given; given != "" {
+		p.errorf(f["apps"], join(path, "apps"), "rule %d would give %s to %s without asking; name the apps", r.Index, given, who)
+	} else {
+		p.warnf(f["apps"], join(path, "apps"), "Rule %d lets %s use this key without asking. The key itself never leaves %s.", r.Index, who, chip)
+	}
 }
 
 // allowedUnderNone reports whether a rule with gate: none may use m as an

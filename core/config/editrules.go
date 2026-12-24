@@ -69,41 +69,18 @@ func (e Entry) IsSecret() bool { return e.kind == entrySecret }
 func (e Entry) IsK8s() bool    { return e.kind == entryK8s }
 func (e Entry) IsAWS() bool    { return e.kind == entryAWS }
 
-// sections is where each kind's entries live in config.yaml.
-var sections = [...][]string{entryKey: {"ssh_agent", "keys"}, entrySecret: {"secrets"}, entryK8s: {"k8s", "contexts"}, entryAWS: {"aws"}}
-
 // String is the entry's path, as messages name it.
 func (e Entry) String() string {
-	return strings.Join(sections[e.kind], ".") + "." + e.Name
+	return strings.Join(kinds[e.kind].section, ".") + "." + e.Name
 }
 
 // Target is e as the policy, the approvals and the audit log name it:
 // "ssh:<name>", "secret:<name>", "k8s:<name>" or "aws:<name>".
-func (e Entry) Target() string {
-	switch e.kind {
-	case entrySecret:
-		return "secret:" + e.Name
-	case entryK8s:
-		return "k8s:" + e.Name
-	case entryAWS:
-		return "aws:" + e.Name
-	}
-	return "ssh:" + e.Name
-}
+func (e Entry) Target() string { return kinds[e.kind].target + ":" + e.Name }
 
 // Noun is what kind of entry e is, in a message: "SSH key", "secret",
 // "context" or "aws entry".
-func (e Entry) Noun() string {
-	switch e.kind {
-	case entrySecret:
-		return "secret"
-	case entryK8s:
-		return "context"
-	case entryAWS:
-		return "aws entry"
-	}
-	return "SSH key"
-}
+func (e Entry) Noun() string { return kinds[e.kind].noun }
 
 // ListCommand is the command that shows e's rules as config.yaml has them.
 func (e Entry) ListCommand() string {
@@ -134,7 +111,7 @@ type EntryPolicy struct {
 
 // EntryPolicy returns how c decides requests for e.
 func (c *Config) EntryPolicy(e Entry) EntryPolicy {
-	p := EntryPolicy{Fallback: c.Defaults.Fallback, OwnSource: ownSources[e.kind]}
+	p := EntryPolicy{Fallback: c.Defaults.Fallback, OwnSource: kinds[e.kind].ownSource}
 	if rules, own := c.rulesOf(e); rules != nil {
 		p.Configured, p.Rules, p.Own = true, *rules, own
 		if own != nil {
@@ -143,9 +120,6 @@ func (c *Config) EntryPolicy(e Entry) EntryPolicy {
 	}
 	return p
 }
-
-// ownSources names an entry's own policy as its fallback's source.
-var ownSources = [...]string{entryKey: "key-gate", entrySecret: "secret-gate", entryK8s: "context-gate", entryAWS: "entry-gate"}
 
 // rulesOf returns e's rules list in c, for reading or changing, and its
 // own policy; a nil list when c has no entry for e.
@@ -192,15 +166,18 @@ func (c *Config) Entries() []Entry {
 
 // valid reports whether e's name may name an entry of its section.
 func (e Entry) valid() error {
-	switch {
-	case e.IsSecret() && !ValidSecretName(e.Name):
-		return fmt.Errorf("config: invalid secret name %q", e.Name)
-	case e.IsKey() && !ValidKeyName(e.Name):
-		return fmt.Errorf("config: invalid key name %q", e.Name)
-	case e.IsK8s() && !ValidK8sContextName(e.Name):
-		return fmt.Errorf("config: invalid context name %q", e.Name)
-	case e.IsAWS() && !ValidAWSName(e.Name):
-		return fmt.Errorf("config: invalid aws entry name %q", e.Name)
+	if k := kinds[e.kind]; !k.valid(e.Name) {
+		return fmt.Errorf("config: invalid %s name %q", k.name, e.Name)
+	}
+	return nil
+}
+
+// noTo refuses a to: (given) for a kind whose rules take none: the program
+// that runs the plugin, or credential_process, is the receiver (k8s design
+// 2.1, aws design 6.1).
+func (e Entry) noTo(given bool) error {
+	if k := kinds[e.kind]; given && k.receiver != "" {
+		return fmt.Errorf("config: %s rules take no to: %s receives the credential", k.target, k.receiver)
 	}
 	return nil
 }
@@ -209,7 +186,7 @@ func (e Entry) valid() error {
 // k8s.contexts or aws), creating it with create; nil when it is missing.
 func (e Entry) section(root *yaml.Node, create bool) (*yaml.Node, error) {
 	m, path := root, ""
-	for _, key := range sections[e.kind] {
+	for _, key := range kinds[e.kind].section {
 		path = join(path, key)
 		if create {
 			var err error
@@ -315,23 +292,13 @@ func toList(refs []string) (*yaml.Node, error) {
 	return matcherList(refs)
 }
 
-// errK8sTo: the program that runs the plugin is the receiver (k8s design 2.1).
-var errK8sTo = errors.New("config: k8s rules take no to: the program that runs the plugin receives the credential")
-
-// errAWSTo: the program that runs credential_process is the receiver (aws
-// design 6.1).
-var errAWSTo = errors.New("config: aws rules take no to: the program that runs credential_process receives the credential")
-
 // AddRule inserts r into e's rules at position at (1-based; 0 appends),
 // creating the entry (a secret's with gate: block, as secret add writes it;
 // never a k8s context's or an aws entry's, which ca create writes) and its
 // rules list when they are missing.
 func AddRule(src []byte, e Entry, r RuleSpec, at int) ([]byte, error) {
-	if e.IsK8s() && r.To != nil {
-		return nil, errK8sTo
-	}
-	if e.IsAWS() && r.To != nil {
-		return nil, errAWSTo
+	if err := e.noTo(r.To != nil); err != nil {
+		return nil, err
 	}
 	rule, err := ruleNode(r)
 	if err != nil {
@@ -388,11 +355,8 @@ func SetRule(src []byte, e Entry, index int, p RulePatch) ([]byte, error) {
 	if p.Apps == nil && p.To == nil && p.Scope == nil && p.Gate == nil && p.Expire == nil {
 		return nil, errors.New("config: nothing to change")
 	}
-	if e.IsK8s() && p.To != nil {
-		return nil, errK8sTo
-	}
-	if e.IsAWS() && p.To != nil {
-		return nil, errAWSTo
+	if err := e.noTo(p.To != nil); err != nil {
+		return nil, err
 	}
 	return editEntry(src, e, false, func(k *yaml.Node) error {
 		rule, err := ruleAt(k, e, index)
