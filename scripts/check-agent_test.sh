@@ -524,20 +524,20 @@ if [ -f "$main" ]; then
         'NazarCoreStart(' 'NazarCoreStop()' 'SIGTERM' \
         'NazarProcessExited(' 'NazarScreenLocked(' \
         'setActivationPolicy(.accessory)'; do
-        if grep -qF -- "$want" "$main"; then pass "main.swift uses $want"; else bad "main.swift does not use $want"; fi
+        check "main.swift uses $want" grep -qF -- "$want" "$main"
     done
     # No environment switches: a test override in the shipped agent would be
     # a way around its checks (the CLI's NAZAR_TEST_PEER is CLI-only).
     for never in 'SecKeychainSetUserInteractionAllowed(true)' 'Apple Development' 'NoUserPresenceBackend' \
         'getenv(' 'processInfo.environment' 'NazarUIHost' 'NazarSetShowWindow'; do
-        if grep -qF -- "$never" "$main"; then bad "main.swift must not contain $never"; else pass "main.swift has no $never"; fi
+        check_not "main.swift has no $never" grep -qF -- "$never" "$main"
     done
 else
     bad "macos/Sources/NazarAgent/main.swift exists"
 fi
 # The agent runs no CLI of its own (the UI is Nazar UI.app, Milestone 6).
 for never in 'Process()' 'ProcessCLIRunner' 'BundledCLI' 'NSStatusBar'; do
-    if grep -qF -- "$never" "$repo"/macos/Sources/NazarAgent/*.swift; then bad "NazarAgent sources must not contain $never"; else pass "NazarAgent sources have no $never"; fi
+    check_not "NazarAgent sources have no $never" grep -qF -- "$never" "$repo"/macos/Sources/NazarAgent/*.swift
 done
 
 # The package builds the agent from the Go core's archive, without NazarUI.
@@ -603,11 +603,7 @@ else
             bad "make agent copies loaders/$f to Contents/Resources/loaders/$f before the bundle's codesign"
         fi
     done
-    if tail -1 <<<"$recipe" | grep -qE 'scripts/check-agent\.sh[[:space:]]+build/nazar-agent\.app'; then
-        pass "make agent ends with scripts/check-agent.sh build/nazar-agent.app"
-    else
-        bad "make agent ends with scripts/check-agent.sh build/nazar-agent.app"
-    fi
+    check "make agent ends with scripts/check-agent.sh build/nazar-agent.app" grep -qE 'scripts/check-agent\.sh[[:space:]]+build/nazar-agent\.app' <<<"$(tail -1 <<<"$recipe")"
     # No recipe line runs the agent: neither `open` nor nazar-agent nor the
     # bundle as a command (its first word).
     if awk '{print $1}' <<<"$recipe" | grep -qE '^(open|.*nazar-agent|.*\.app/?)$'; then

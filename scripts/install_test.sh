@@ -16,11 +16,7 @@ test_tmp nz-install
 inst="$here/install.sh"
 V=1.2.3
 
-case $(uname -m) in
-    x86_64) host=amd64 ;;
-    aarch64 | arm64) host=arm64 ;;
-    *) echo "install_test: no tarball for $(uname -m)" >&2; exit 1 ;;
-esac
+host_arch install_test
 
 # The release, as GitHub lays it out: download/vV/<asset> and, for the latest
 # release, latest/download/<asset>.
@@ -61,7 +57,7 @@ refused() { # refused <name> <message>: refused, with the message, nothing insta
     else
         bad "$1: want \"$2\", got rc=$rc $out"
     fi
-    same "$1: nothing installed" "" "$(cd "$H" && find . -mindepth 1 ! -path './.local' ! -path './.local/lib' ! -path './.local/lib/nazar' ! -path './.local/bin' | LC_ALL=C sort | tr '\n' ' ')"
+    same "$1: nothing installed" "" "$(cd "$H" && find . -mindepth 1 ! -path './.local' ! -path './.local/lib' ! -path './.local/lib/nazar' ! -path './.local/bin' | one_line)"
     if [ -e "$H/.local/lib/nazar/$V" ] || [ -L "$H/.local/bin/nazar" ]; then bad "$1: no version folder and no link"; else pass "$1: no version folder and no link"; fi
 }
 
@@ -70,7 +66,7 @@ new_home
 go_inst "$V"
 same "installs: exit 0" 0 "$rc"
 dest="$H/.local/lib/nazar/$V"
-same "installs the four files" "LICENSE README.md nazar nazar-agent" "$(cd "$dest" && LC_ALL=C ls -A | LC_ALL=C sort | tr '\n' ' ' | sed 's/ $//')"
+same "installs the four files" "LICENSE README.md nazar nazar-agent" "$(cd "$dest" && LC_ALL=C ls -A | one_line)"
 check "the link is a link" test -L "$H/.local/bin/nazar"
 # An absolute link: nazar install takes over the slot only from a link that
 # names a nazar CLI by absolute path.
@@ -83,20 +79,20 @@ check "the folder is readable by the user's other tools" test "$(stat -c %a "$de
 # The printed lines are exact.
 cmd1="  sudo ~/.local/lib/nazar/$V/nazar install --system"
 cmd2="  nazar install"
-if grep -qxF -- "$cmd1" <<<"$out"; then pass "prints the install --system line"; else bad "prints the install --system line: $out"; fi
-if grep -qxF -- "$cmd2" <<<"$out"; then pass "prints the nazar install line"; else bad "prints the nazar install line: $out"; fi
+check "prints the install --system line" grep -qxF -- "$cmd1" <<<"$out"
+check "prints the nazar install line" grep -qxF -- "$cmd2" <<<"$out"
 same "the system line comes first" "$cmd1
 $cmd2" "$(grep -E '^  (sudo|nazar) ' <<<"$out")"
 # The agent runs as its own system user (design 15): the sudo line is also the upgrade, nobody
 # joins a group, so nobody has to log out.
-if grep -qF 'again after every upgrade' <<<"$out"; then pass "says the sudo line is run again after every upgrade"; else bad "says the sudo line is run again after every upgrade: $out"; fi
-if grep -qF 'log out' <<<"$out"; then bad "still says to log out: $out"; else pass "does not say to log out"; fi
+says "says the sudo line is run again after every upgrade" 'again after every upgrade'
+says_not "does not say to log out" 'log out'
 # The sudo line runs a user-owned file as root (THREAT-MODEL 7.2): the user is told to check it
 # against SHA256SUMS before following that line from anywhere but this install.
-if grep -qF 'check the file against SHA256SUMS first' <<<"$out"; then pass "says to check the file before a later sudo line"; else bad "says to check the file before a later sudo line: $out"; fi
-if grep -qF 'Linux preview' <<<"$out"; then pass "says it is a preview"; else bad "says it is a preview: $out"; fi
+says "says to check the file before a later sudo line" 'check the file against SHA256SUMS first'
+says "says it is a preview" 'Linux preview'
 check "it left nothing but the install" test ! -e "$H/.nazar"
-same "no temporary folder is left" "$V" "$(LC_ALL=C ls -A "$H/.local/lib/nazar" | tr '\n' ' ' | sed 's/ $//')"
+same "no temporary folder is left" "$V" "$(LC_ALL=C ls -A "$H/.local/lib/nazar" | one_line)"
 
 # Installing the same version again replaces the folder and keeps the link.
 echo stale >"$dest/stale"
@@ -114,9 +110,9 @@ ln -s /run/nazar/nobody "$H/.nazar/run"
 go_inst "$V"
 same "an upgrade: exit 0" 0 "$rc"
 same "an upgrade prints the sudo line alone" "$cmd1" "$(grep -E '^  (sudo|nazar) ' <<<"$out")"
-if grep -qF 'finish the upgrade' <<<"$out"; then pass "an upgrade says so"; else bad "an upgrade says so: $out"; fi
-if grep -qF 'check the file against SHA256SUMS first' <<<"$out"; then pass "an upgrade says to check the file before a later sudo line"; else bad "an upgrade says to check the file before a later sudo line: $out"; fi
-if grep -qF 'log out' <<<"$out"; then bad "an upgrade says to log out: $out"; else pass "an upgrade does not say to log out"; fi
+says "an upgrade says so" 'finish the upgrade'
+says "an upgrade says to check the file before a later sudo line" 'check the file against SHA256SUMS first'
+says_not "an upgrade does not say to log out" 'log out'
 same "an upgrade leaves ~/.nazar as it was" "run -> /run/nazar/nobody" "$(cd "$H/.nazar" && for f in * .[!.]*; do [ -L "$f" ] && echo "$f -> $(readlink "$f")"; done)"
 # An older install's ~/.nazar, a real run folder, is no upgrade of this kind:
 # both lines are printed, as for a first install.

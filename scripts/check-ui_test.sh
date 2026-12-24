@@ -321,10 +321,10 @@ main=$(cat "$appsrc"/*.swift 2>/dev/null || true)
 for want in '@main' 'Window(' 'RootView(session:' 'UISession.forThisApp()' \
     'applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }' \
     'applicationWillTerminate' 'session.stopAll()'; do
-    if grep -qF -- "$want" <<<"$main"; then pass "NazarUIApp uses $want"; else bad "NazarUIApp does not use $want"; fi
+    check "NazarUIApp uses $want" grep -qF -- "$want" <<<"$main"
 done
 for never in 'Process(' 'ProcessCLIRunner(' 'posix_spawn' 'NSWorkspace' 'getenv(' 'processInfo.environment' 'WindowGroup' 'Settings {'; do
-    if grep -qF -- "$never" <<<"$main"; then bad "NazarUIApp must not contain $never"; else pass "NazarUIApp has no $never"; fi
+    check_not "NazarUIApp has no $never" grep -qF -- "$never" <<<"$main"
 done
 ui_target=$(tr '\n' ' ' <"$repo/macos/Package.swift" | grep -oE '\.executableTarget\([[:space:]]*name: "NazarUIApp"[^)]*\)' || true)
 if [ -n "$ui_target" ] && grep -qF 'dependencies: ["NazarUI"]' <<<"$ui_target"; then
@@ -358,11 +358,7 @@ else
     else
         bad "make ui pins before it signs"
     fi
-    if tail -1 <<<"$recipe" | grep -qE 'scripts/check-ui\.sh[[:space:]]+"build/Nazar UI\.app"[[:space:]]+build/nazar-agent\.app'; then
-        pass "make ui ends with scripts/check-ui.sh \"build/Nazar UI.app\" build/nazar-agent.app"
-    else
-        bad "make ui ends with scripts/check-ui.sh \"build/Nazar UI.app\" build/nazar-agent.app"
-    fi
+    check "make ui ends with scripts/check-ui.sh \"build/Nazar UI.app\" build/nazar-agent.app" grep -qE 'scripts/check-ui\.sh[[:space:]]+"build/Nazar UI\.app"[[:space:]]+build/nazar-agent\.app' <<<"$(tail -1 <<<"$recipe")"
     if awk '{print $1}' <<<"$recipe" | grep -qE '^(open|.*NazarUI"?|.*\.app"?/?)$'; then
         bad "make ui never starts the app"
     else

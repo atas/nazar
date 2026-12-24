@@ -29,6 +29,27 @@ check_not() { # check_not <name> <cmd...>: passes when the command fails
     shift
     if "$@"; then bad "$name"; else pass "$name"; fi
 }
+# says <name> <text> [<haystack>]: the haystack ($out when not given) has
+# the text. A failure prints the haystack.
+says() {
+    local hay=${3-$out}
+    if grep -qF -- "$2" <<<"$hay"; then pass "$1"; else bad "$1: $hay"; fi
+}
+says_not() { # says_not <name> <text> [<haystack>]: it does not
+    local hay=${3-$out}
+    if grep -qF -- "$2" <<<"$hay"; then bad "$1: $hay"; else pass "$1"; fi
+}
+check_has() { # check_has <file> <text>
+    if grep -qF -- "$2" "$1"; then pass "$(basename "$1") has $2"; else bad "$(basename "$1") lacks $2"; fi
+}
+# lacks <name> <grep args...> <file>: passes only when the file exists and
+# nothing matches (grep rc 1); a missing file (rc 2) never passes.
+lacks() {
+    local name=$1 rc=0
+    shift
+    grep -q "$@" 2>/dev/null || rc=$?
+    if [ "$rc" -eq 1 ]; then pass "$name"; else bad "$name (grep rc=$rc)"; fi
+}
 same() { # same <name> <want> <got>
     if [ "$2" = "$3" ]; then pass "$1"; else bad "$1: want [$2], got [$3]"; fi
 }
@@ -54,6 +75,19 @@ expect_fail() {
     fi
     bad "$name: want \"$msg\", got rc=$rc $out"
 }
+
+# host_arch <suite>: sets $host to the architecture of this machine's
+# release tarball; on a machine that has none the suite stops.
+host_arch() {
+    case $(uname -m) in
+        x86_64) host=amd64 ;;
+        aarch64 | arm64) host=arm64 ;;
+        *) echo "$1: no tarball for $(uname -m)" >&2; exit 1 ;;
+    esac
+}
+
+# one_line: its input's lines, sorted and joined by spaces.
+one_line() { LC_ALL=C sort | tr '\n' ' ' | sed 's/ $//'; }
 
 # dry_make <target> [make arguments...]: sets $recipe to what make would
 # run for the target of the repository at $repo, and $rc. Nothing runs.

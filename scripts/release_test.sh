@@ -164,17 +164,6 @@ asha=$(shasum -a 256 "$Z/nazar-1.2.3.zip" 2>/dev/null | cut -d' ' -f1 || true)
 usha=$(shasum -a 256 "$Z/nazar-ui-1.2.3.zip" 2>/dev/null | cut -d' ' -f1 || true)
 n="$C/Casks/nazar.rb"
 u="$C/Casks/nazar-ui.rb"
-check_has() { # check_has <file> <text>
-    if grep -qF -- "$2" "$1"; then pass "$(basename "$1") has $2"; else bad "$(basename "$1") lacks $2"; fi
-}
-# lacks <name> <grep args...> <file>: passes only when the file exists and
-# nothing matches (grep rc 1); a missing file (rc 2) never passes.
-lacks() {
-    local name=$1 rc=0
-    shift
-    grep -q "$@" 2>/dev/null || rc=$?
-    if [ "$rc" -eq 1 ]; then pass "$name"; else bad "$name (grep rc=$rc)"; fi
-}
 for want in 'cask "nazar" do' 'version "1.2.3"' "sha256 \"$asha\"" \
     'url "https://github.com/atas/nazar/releases/download/v#{version}/nazar-#{version}.zip"' \
     'binary "nazar-agent.app/Contents/MacOS/nazar"' 'binary "nazar-agent.app/Contents/MacOS/nazar", target: "nazar-sign-git"' \
@@ -292,7 +281,7 @@ done
 for t in release-prepare release-zips; do
     dry_make "$t"
     if [ "$rc" -ne 0 ]; then bad "make $t exists: $recipe"; continue; fi
-    if grep -q 'Apple Development\|Developer ID\|notarytool' <<<"$recipe"; then bad "make $t never signs or notarizes with a real identity"; else pass "make $t never signs or notarizes with a real identity"; fi
+    check_not "make $t never signs or notarizes with a real identity" grep -q 'Apple Development\|Developer ID\|notarytool' <<<"$recipe"
     check "make $t runs scripts/release.sh" grep -qF 'scripts/release.sh' <<<"$recipe"
 done
 
@@ -349,9 +338,9 @@ expect_fail "release-sign refuses an unexpected Mach-O" "release: " "has unexpec
 expect_ok "release-sign DRY_RUN=1 signs ad hoc, zips and renders the casks" clean_env NAZAR_SIGN_ID=- DRY_RUN=1 "$sgn" 1.2.3 "$S"
 dry_out=$out
 for want in 'DRY_RUN=1: not notarizing or stapling' 'DRY RUN: signed as - and not notarized' 'nazar     sha256 ' 'nazar-ui  sha256 '; do
-    if grep -qF -- "$want" <<<"$dry_out"; then pass "dry run says $want"; else bad "dry run lacks $want"; fi
+    says "dry run says $want" "$want" "$dry_out"
 done
-if grep -q 'notarytool\|stapler staple' <<<"$dry_out"; then bad "dry run never notarizes"; else pass "dry run never notarizes"; fi
+check_not "dry run never notarizes" grep -q 'notarytool\|stapler staple' <<<"$dry_out"
 asha=$(shasum -a 256 "$S/nazar-1.2.3.zip" 2>/dev/null | cut -d' ' -f1 || true)
 usha=$(shasum -a 256 "$S/nazar-ui-1.2.3.zip" 2>/dev/null | cut -d' ' -f1 || true)
 if [ -n "$asha" ] && grep -qF "nazar     sha256 $asha" <<<"$dry_out" && [ -n "$usha" ] && grep -qF "nazar-ui  sha256 $usha" <<<"$dry_out"; then
@@ -400,7 +389,7 @@ if [ "$rc" -eq 0 ] && grep -qF 'scripts/release-sign.sh 0.' <<<"$first" && grep 
 else
     bad "make release checks, prepares, then signs: rc=$rc $recipe"
 fi
-if grep -q 'Apple Development:\|Developer ID Application:\|notarytool' <<<"$recipe"; then bad "make release names no identity"; else pass "make release names no identity"; fi
+check_not "make release names no identity" grep -q 'Apple Development:\|Developer ID Application:\|notarytool' <<<"$recipe"
 rc=0
 mout=$(env -u MAKEFLAGS -u MFLAGS -u MAKELEVEL -u NAZAR_SIGN_ID -u NAZAR_NOTARY_PROFILE -u DRY_RUN make -C "$repo" release 2>&1) || rc=$?
 if [ "$rc" -ne 0 ] && grep -qF 'NAZAR_SIGN_ID is not set' <<<"$mout" && ! grep -q 'go build\|swift build' <<<"$mout"; then

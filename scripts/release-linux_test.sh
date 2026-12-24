@@ -34,11 +34,7 @@ elf_static() {
 }
 is_elf64_le() { [ "$(od -An -tx1 -N6 "$1" | tr -d ' ')" = 7f454c460201 ]; }
 
-case $(uname -m) in
-    x86_64) host=amd64 ;;
-    aarch64 | arm64) host=arm64 ;;
-    *) echo "release-linux_test: no tarball for $(uname -m)" >&2; exit 1 ;;
-esac
+host_arch release-linux_test
 
 # --- tarballs ---------------------------------------------------------------
 out="$tmp/out"
@@ -47,7 +43,7 @@ rc=0
 same "tarballs exits 0" 0 "$rc"
 same "tarballs makes exactly the four files" \
     "SHA256SUMS install.sh nazar-$V-linux-amd64.tar.gz nazar-$V-linux-arm64.tar.gz" \
-    "$(cd "$out" && LC_ALL=C ls -A | LC_ALL=C sort | tr '\n' ' ' | sed 's/ $//')"
+    "$(cd "$out" && LC_ALL=C ls -A | one_line)"
 check "install.sh is scripts/install.sh" cmp -s "$here/install.sh" "$out/install.sh"
 check "install.sh is executable" test -x "$out/install.sh"
 
@@ -58,7 +54,7 @@ for arch in amd64 arm64; do
     d="nazar-$V-linux-$arch"
     same "$arch tarball lists exactly the four paths" \
         "$d/LICENSE $d/README.md $d/nazar $d/nazar-agent" \
-        "$(tar -tzf "$tb" | LC_ALL=C sort | tr '\n' ' ' | sed 's/ $//')"
+        "$(tar -tzf "$tb" | one_line)"
     x="$tmp/x-$arch"
     mkdir -p "$x"
     tar -xzf "$tb" -C "$x"
@@ -109,7 +105,7 @@ touch "$tmp/again/stale"
 "$rel" tarballs 1.2.4 "$tmp/again" >/dev/null
 same "tarballs clears the folder first" \
     "SHA256SUMS install.sh nazar-1.2.4-linux-amd64.tar.gz nazar-1.2.4-linux-arm64.tar.gz" \
-    "$(cd "$tmp/again" && LC_ALL=C ls -A | LC_ALL=C sort | tr '\n' ' ' | sed 's/ $//')"
+    "$(cd "$tmp/again" && LC_ALL=C ls -A | one_line)"
 
 # A test build must never ship: the tag comes in through GOFLAGS, as it could
 # on a runner, and go version -m shows it.
@@ -159,7 +155,7 @@ check "formula is at the tap's root, nazar-linux.rb" test -f "$rb"
 # Once a tap has a Formula/ folder Homebrew reads its formulae from there
 # alone, and the formulae at the tap's root (autotunnel.rb) vanish.
 check "formula makes no Formula/ folder" test ! -e "$tap/Formula"
-if grep -q '@' "$rb"; then bad "formula has no @ placeholder left: $(grep '@' "$rb")"; else pass "formula has no @ placeholder left"; fi
+check_not "formula has no @ placeholder left" grep -q '@' "$rb"
 sum_of() { awk -v f="$1" '$2 == f {print $1}' "$sums"; }
 amd=$(sum_of "nazar-$V-linux-amd64.tar.gz")
 arm=$(sum_of "nazar-$V-linux-arm64.tar.gz")
@@ -197,7 +193,7 @@ if grep -qiF 'preview' <<<"$(sed -n '/def caveats/,/^ *EOS$/p' "$rb")" && grep -
 # The agent runs as its own system user (design 15): the sudo line is also the upgrade, nobody
 # joins a group, so nobody has to log out.
 if grep -A1 -F 'after every upgrade' "$rb" | grep -qF 'install --system'; then pass "the caveats say the sudo line is run after every upgrade"; else bad "the caveats say the sudo line is run after every upgrade"; fi
-if grep -qF 'log out' "$rb"; then bad "the caveats still say to log out"; else pass "the caveats do not say to log out"; fi
+check_not "the caveats do not say to log out" grep -qF 'log out' "$rb"
 # The sudo line runs a user-owned file as root (THREAT-MODEL 7.2): the caveats say to check it
 # against SHA256SUMS before following that line from anywhere but this install.
 check "the caveats say to check the file before a later sudo line" grep -qF "SHA256SUMS first" "$rb"
