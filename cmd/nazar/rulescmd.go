@@ -172,14 +172,23 @@ func refList(ms []control.MatcherInfo) string {
 }
 
 // ruleTarget is what a rule command edits: an SSH key's rules, a secret's,
-// a k8s context's or an aws entry's, with one implementation. noun is
-// also config.edit's arg that names the entry, unless arg names it. noTo,
-// when set, is why --to and --no-to are refused.
+// a k8s context's or an aws entry's, with one implementation. Everything
+// that differs between the four is a field here.
 type ruleTarget struct {
 	cmd, noun string // "ssh-key", "key"; "secret", "secret"; "k8s", "context"; "aws", "entry"
 	valid     func(string) bool
-	noTo      string
-	arg       string // config.edit's arg when it is not noun: "aws"
+	// noTo, when set, is why --to and --no-to are refused.
+	noTo string
+	// arg is config.edit's arg that names the entry, when it is not noun.
+	arg string
+	// log is the target's kind in the log: log --target <log>:<name>.
+	log string
+	// example is the name the help's examples use, addExample the examples
+	// of rule add, rulesCommand where the rule numbers are shown and
+	// helpExtra what the rule commands' help adds for this target.
+	example, addExample, rulesCommand, helpExtra string
+	// entries asks nazar-agent for the target's entries, for completion.
+	entries func(*app) []entry
 }
 
 // editArg is config.edit's arg that names t's entry.
@@ -191,12 +200,54 @@ func (t ruleTarget) editArg() string {
 }
 
 var (
-	keyTarget    = ruleTarget{"ssh-key", "key", config.ValidKeyName, "", ""}
-	secretTarget = ruleTarget{"secret", "secret", config.ValidSecretName, "", ""}
-	k8sTarget    = ruleTarget{"k8s", "context", config.ValidK8sContextName,
-		"k8s rules take no --to: the program that runs the plugin (kubectl, helm …) receives the credential", ""}
-	awsTarget = ruleTarget{"aws", "entry", config.ValidAWSName,
-		"aws rules take no --to: the program that runs credential_process receives the credential", "aws"}
+	keyTarget = ruleTarget{
+		cmd: "ssh-key", noun: "key", valid: config.ValidKeyName, log: "ssh",
+		example: "github",
+		addExample: "  nazar ssh-key rule add github --apps app:com.googlecode.iterm2 --gate login --scope session\n" +
+			"  nazar ssh-key rule add github --apps signed:Q6L2SF6YDW:com.anthropic.claude-code --gate dialog --scope session --at 1",
+		rulesCommand: "`nazar ssh-key rules`",
+		entries: func(a *app) []entry {
+			return listEntries(a, control.CmdSSHKeyList, func(l *control.SSHKeyList) []control.SSHKey { return l.Items },
+				func(k control.SSHKey) entry { return entry{k.Name, "\t" + completionText(k.Fingerprint), k.Policy} })
+		},
+	}
+	secretTarget = ruleTarget{
+		cmd: "secret", noun: "secret", valid: config.ValidSecretName, log: "secret",
+		example:      "GH_TOKEN",
+		addExample:   "  nazar secret rule add GH_TOKEN --apps app:com.googlecode.iterm2 --to signed:apple:com.apple.git-remote-http --gate login --scope session",
+		rulesCommand: "`nazar --json secret list`",
+		helpExtra:    "\n\nA secret's own gate stays block: callers no rule matches are refused.",
+		entries: func(a *app) []entry {
+			return listEntries(a, control.CmdSecretList, func(l *control.SecretList) []control.Secret { return l.Items },
+				func(s control.Secret) entry { return entry{name: s.Name, policy: s.Policy} })
+		},
+	}
+	k8sTarget = ruleTarget{
+		cmd: "k8s", noun: "context", valid: config.ValidK8sContextName, log: "k8s",
+		noTo:         "k8s rules take no --to: the program that runs the plugin (kubectl, helm …) receives the credential",
+		example:      "hydra-nazar",
+		addExample:   "  nazar k8s rule add hydra-nazar --apps app:com.googlecode.iterm2 --gate login --scope session",
+		rulesCommand: "`nazar k8s list`",
+		helpExtra:    "\n\nk8s rules take no --to: the program that runs the plugin (kubectl, helm, k9s …) receives the\ncredential. Rules are judged on whoever ran that program, never on the program itself. The\ncontext's own gate stays block.",
+		entries: func(a *app) []entry {
+			return listEntries(a, control.CmdK8sList, func(l *control.K8sContextList) []control.K8sContext { return l.Items },
+				func(c control.K8sContext) entry { return entry{name: c.Name, policy: c.Policy} })
+		},
+	}
+	awsTarget = ruleTarget{
+		cmd: "aws", noun: "entry", valid: config.ValidAWSName, log: "aws", arg: "aws",
+		noTo:         "aws rules take no --to: the program that runs credential_process receives the credential",
+		example:      "dev",
+		addExample:   "  nazar aws rule add dev --apps signed:Q6L2SF6YDW:com.anthropic.claude-code --gate dialog --scope session",
+		rulesCommand: "`nazar aws list`",
+		helpExtra:    "\n\naws rules take no --to: the program that runs credential_process (the AWS CLI, an SDK,\nterraform …) receives the credential. Rules are judged on whoever ran that program, never on the\nprogram itself. The entry's own gate stays block.",
+		entries: func(a *app) []entry {
+			return listEntries(a, control.CmdAWSList, func(l *control.AWSEntryList) []control.AWSEntry { return l.Items },
+				func(e control.AWSEntry) entry { return entry{name: e.Name, policy: e.Policy} })
+		},
+	}
+	// ruleTargets are the four, in the order completion offers them.
+	ruleTargets = []ruleTarget{keyTarget, secretTarget, k8sTarget, awsTarget}
 )
 
 // ruleEdit is `nazar ssh-key rule add|set|remove`, `nazar secret rule

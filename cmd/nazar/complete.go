@@ -72,108 +72,47 @@ func completionText(s string) string {
 	return strings.ReplaceAll(term(s), "\t", " ")
 }
 
-func (a *app) keyList() []control.SSHKey {
-	var l control.SSHKeyList
-	if !a.completionList(control.CmdSSHKeyList, &l) {
-		return nil
-	}
-	return l.Items
+// entry is one key, secret, context or aws entry as completion sees it:
+// its name, its description (with the tab that starts it, or empty) and
+// its rules.
+type entry struct {
+	name, desc string
+	policy     *control.SSHKeyRules
 }
 
-// keyNames, secretNames and contextNames offer only names their validator
-// accepts: a reply is never trusted to be one word for the shell.
-func (a *app) keyNames() []string {
+// listEntries is a ruleTarget's entries: one read-only list call, each
+// item turned into an entry. Nothing on any error.
+func listEntries[L, T any](a *app, cmd string, items func(*L) []T, toEntry func(T) entry) []entry {
+	var l L
+	if !a.completionList(cmd, &l) {
+		return nil
+	}
+	var out []entry
+	for _, item := range items(&l) {
+		out = append(out, toEntry(item))
+	}
+	return out
+}
+
+// names offers t's names, and only those its validator accepts: a reply is
+// never trusted to be one word for the shell.
+func (a *app) names(t ruleTarget) []string {
 	var out []string
-	for _, k := range a.keyList() {
-		if config.ValidKeyName(k.Name) {
-			out = append(out, k.Name+"\t"+completionText(k.Fingerprint))
+	for _, e := range t.entries(a) {
+		if t.valid(e.name) {
+			out = append(out, e.name+e.desc)
 		}
 	}
 	return out
 }
 
-func (a *app) secretList() []control.Secret {
-	var l control.SecretList
-	if !a.completionList(control.CmdSecretList, &l) {
-		return nil
-	}
-	return l.Items
-}
-
-func (a *app) secretNames() []string {
-	var out []string
-	for _, s := range a.secretList() {
-		if config.ValidSecretName(s.Name) {
-			out = append(out, s.Name)
-		}
-	}
-	return out
-}
-
-func (a *app) contextList() []control.K8sContext {
-	var l control.K8sContextList
-	if !a.completionList(control.CmdK8sList, &l) {
-		return nil
-	}
-	return l.Items
-}
-
-func (a *app) contextNames() []string {
-	var out []string
-	for _, c := range a.contextList() {
-		if config.ValidK8sContextName(c.Name) {
-			out = append(out, c.Name)
-		}
-	}
-	return out
-}
-
-func (a *app) awsEntries() []control.AWSEntry {
-	var l control.AWSEntryList
-	if !a.completionList(control.CmdAWSList, &l) {
-		return nil
-	}
-	return l.Items
-}
-
-func (a *app) awsNames() []string {
-	var out []string
-	for _, e := range a.awsEntries() {
-		if config.ValidAWSName(e.Name) {
-			out = append(out, e.Name)
-		}
-	}
-	return out
-}
-
-// ruleNumbers offers the rule numbers of a key's, secret's or context's
-// rules, each described by its apps, gate and scope.
+// ruleNumbers offers the rule numbers of a key's, secret's, context's or
+// entry's rules, each described by its apps, gate and scope.
 func (a *app) ruleNumbers(t ruleTarget, name string) []string {
 	var policy *control.SSHKeyRules
-	switch t.cmd {
-	case "ssh-key":
-		for _, k := range a.keyList() {
-			if k.Name == name {
-				policy = k.Policy
-			}
-		}
-	case "secret":
-		for _, s := range a.secretList() {
-			if s.Name == name {
-				policy = s.Policy
-			}
-		}
-	case "k8s":
-		for _, c := range a.contextList() {
-			if c.Name == name {
-				policy = c.Policy
-			}
-		}
-	case "aws":
-		for _, e := range a.awsEntries() {
-			if e.Name == name {
-				policy = e.Policy
-			}
+	for _, e := range t.entries(a) {
+		if e.name == name {
+			policy = e.policy
 		}
 	}
 	if policy == nil {
@@ -245,18 +184,11 @@ func (a *app) completeBundleIDs(*cobra.Command, []string, string) ([]cobra.Compl
 // k8s:<context> and aws:<name>.
 func (a *app) completeTargets(*cobra.Command, []string, string) ([]cobra.Completion, cobra.ShellCompDirective) {
 	var out []string
-	for _, k := range a.keyNames() {
-		name, _, _ := strings.Cut(k, "\t")
-		out = append(out, "ssh:"+name)
-	}
-	for _, s := range a.secretNames() {
-		out = append(out, "secret:"+s)
-	}
-	for _, c := range a.contextNames() {
-		out = append(out, "k8s:"+c)
-	}
-	for _, e := range a.awsNames() {
-		out = append(out, "aws:"+e)
+	for _, t := range ruleTargets {
+		for _, n := range a.names(t) {
+			name, _, _ := strings.Cut(n, "\t")
+			out = append(out, t.log+":"+name)
+		}
 	}
 	return out, cobra.ShellCompDirectiveNoFileComp
 }
