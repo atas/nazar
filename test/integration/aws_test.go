@@ -25,21 +25,14 @@ import (
 // credential here is refused by check 0, with nothing on stdout; minting is
 // the daemon tests'. Nothing here reads ~/.aws or reaches AWS.
 func TestAWSCommandsAsTheDocsSay(t *testing.T) {
-	cli := filepath.Join(bin, "nazar")
-	if body, err := os.ReadFile(cli); err != nil || !strings.Contains(string(body), "NAZAR_TEST_CONTROL_SOCKET") {
-		t.Fatalf("%s is not the nazartest build (%v): its aws credential would dial the account's nazar-agent", cli, err)
-	}
+	cli := nazartestCLI(t)
 	w := newWorld(t, testd.Script{Auth: "allow"})
 	// No aws on PATH: ca create pins no program, so it needs none (aws
 	// design 6.1).
 	path := "PATH=/usr/bin:/bin"
 	run := func(want int, args ...string) string {
 		t.Helper()
-		out, code := w.run([]string{path}, cli, args...)
-		if code != want {
-			t.Fatalf("nazar %s: exit %d, want %d\n%s", strings.Join(args, " "), code, want, out)
-		}
-		return out
+		return w.mustNazar(want, []string{path}, args...)
 	}
 	says(t, run(0, "aws", "list"), "No aws entries.")
 

@@ -294,6 +294,29 @@ func (w *world) nazar(args ...string) (string, int) {
 	return out + errb, code
 }
 
+// nazartestCLI is the CLI the worlds run, which must be the nazartest
+// build: the release build's credential commands would dial the account's
+// nazar-agent.
+func nazartestCLI(t *testing.T) string {
+	t.Helper()
+	cli := filepath.Join(bin, "nazar")
+	if body, err := os.ReadFile(cli); err != nil || !strings.Contains(string(body), "NAZAR_TEST_CONTROL_SOCKET") {
+		t.Fatalf("%s is not the nazartest build (%v): its credential commands would dial the account's nazar-agent", cli, err)
+	}
+	return cli
+}
+
+// mustNazar runs the CLI with extraEnv added to the world's environment,
+// fails the test unless it exits with want, and returns its output.
+func (w *world) mustNazar(want int, extraEnv []string, args ...string) string {
+	w.t.Helper()
+	out, code := w.run(extraEnv, filepath.Join(bin, "nazar"), args...)
+	if code != want {
+		w.t.Fatalf("nazar %s: exit %d, want %d\n%s", strings.Join(args, " "), code, want, out)
+	}
+	return out
+}
+
 func (w *world) configPath() string {
 	return layout.ConfigFile(w.home)
 }
