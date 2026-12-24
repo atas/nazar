@@ -32,13 +32,26 @@ func (c Chain) Peer() platform.ProcessRef {
 // then extra processes under its shell, each a child of the previous one.
 func (f *Fake) ITermTab(app platform.ProcessRef, extra ...Proc) Chain {
 	if app.IsZero() {
-		app = f.Launch(platform.ProcessRef{}, Proc{
-			Path: "/Applications/iTerm.app/Contents/MacOS/iTerm2", Code: ITermCode,
-			App: &App{BundleID: "com.googlecode.iterm2", Name: "iTerm2"},
-		})
+		app = f.Launch(platform.ProcessRef{}, iTermApp())
 	}
-	c := Chain{App: app}
-	c.Server = f.Launch(app, Proc{Path: "/Applications/iTerm.app/Contents/MacOS/iTermServer-3.6", Code: ITermCode})
+	c := f.tabUnder(f.Launch(app, Proc{Path: "/Applications/iTerm.app/Contents/MacOS/iTermServer-3.6", Code: ITermCode}), extra...)
+	c.App = app
+	return c
+}
+
+// iTermApp is iTerm2 itself, as launchd starts it.
+func iTermApp() Proc {
+	return Proc{
+		Path: "/Applications/iTerm.app/Contents/MacOS/iTerm2", Code: ITermCode,
+		App: &App{BundleID: "com.googlecode.iterm2", Name: "iTerm2"},
+	}
+}
+
+// tabUnder launches a tab's processes under its server: /usr/bin/login
+// (root), the login shell, and extra under the shell, each a child of the
+// previous one. The chain's App is the caller's to set.
+func (f *Fake) tabUnder(server platform.ProcessRef, extra ...Proc) Chain {
+	c := Chain{Server: server}
 	c.Login = f.Launch(c.Server, Proc{Path: "/usr/bin/login", Root: true, Code: AppleCode("com.apple.login")})
 	c.Shell = f.Launch(c.Login, Proc{Path: "/bin/bash", Args: []string{"-bash"}, Cwd: "/Users/u/projects/foo", Code: AppleCode("com.apple.bash")})
 	parent := c.Shell
@@ -72,27 +85,13 @@ func GitProc(args ...string) Proc {
 // extra runs under the tab's login shell as in ITermTab. No Resolver saw the
 // server below an app, so the chain is unknown (THREAT-MODEL 5.14).
 func (f *Fake) OrphanedITermTab(extra ...Proc) Chain {
-	old := f.Launch(platform.ProcessRef{}, Proc{
-		Path: "/Applications/iTerm.app/Contents/MacOS/iTerm2", Code: ITermCode,
-		App: &App{BundleID: "com.googlecode.iterm2", Name: "iTerm2"},
-	})
-	var c Chain
-	c.Server = f.Launch(old, Proc{
+	old := f.Launch(platform.ProcessRef{}, iTermApp())
+	c := f.tabUnder(f.Launch(old, Proc{
 		Path: "/Users/u/Library/Application Support/iTerm2/iTermServer-3.7.4",
 		Code: platform.CodeIdentity{Signed: true, TeamID: "H7V7XYVQ7D", SigningID: "iTermServer", CDHash: []byte{0x5e}},
-	})
-	c.Login = f.Launch(c.Server, Proc{Path: "/usr/bin/login", Root: true, Code: AppleCode("com.apple.login")})
-	c.Shell = f.Launch(c.Login, Proc{Path: "/bin/bash", Args: []string{"-bash"}, Cwd: "/Users/u/projects/foo", Code: AppleCode("com.apple.bash")})
-	parent := c.Shell
-	for _, p := range extra {
-		parent = f.Launch(parent, p)
-		c.Procs = append(c.Procs, parent)
-	}
+	}), extra...)
 	f.Exit(old) // the update restarted iTerm2: the server is re-parented to launchd
-	c.App = f.Launch(platform.ProcessRef{}, Proc{
-		Path: "/Applications/iTerm.app/Contents/MacOS/iTerm2", Code: ITermCode,
-		App: &App{BundleID: "com.googlecode.iterm2", Name: "iTerm2"},
-	})
+	c.App = f.Launch(platform.ProcessRef{}, iTermApp())
 	return c
 }
 

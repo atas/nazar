@@ -102,16 +102,12 @@ type fakeHarness struct {
 	queue  []bool
 	live   map[int]platform.ProcessRef
 	nextFD int
-	piped  map[platform.ProcessRef]bool // writers whose fd 1 the stdout hook made a pipe
-	shared map[platform.ProcessRef]bool // writers whose pipe's read end a third process holds too
-	// writers whose pipe's write end a third process holds too
-	cowritten map[platform.ProcessRef]bool
-	// writers whose pipe's read end the reader inherited
-	inherited map[platform.ProcessRef]bool
+	// stdouts is how the stdout hook set up fd 1 of each writer it made.
+	stdouts map[platform.ProcessRef]conformance.StdoutCase
 }
 
 func newFakeHarness(t *testing.T) *fakeHarness {
-	h := &fakeHarness{f: fake.New(t0), live: map[int]platform.ProcessRef{}, nextFD: 10, piped: map[platform.ProcessRef]bool{}, shared: map[platform.ProcessRef]bool{}, cowritten: map[platform.ProcessRef]bool{}, inherited: map[platform.ProcessRef]bool{}}
+	h := &fakeHarness{f: fake.New(t0), live: map[int]platform.ProcessRef{}, nextFD: 10, stdouts: map[platform.ProcessRef]conformance.StdoutCase{}}
 	h.live[h.f.Launchd.PID] = h.f.Launchd
 	// One answer queue shared by both gates: Answer scripts "the next prompt".
 	gate := func(platform.Prompt) fake.Answer {
@@ -190,72 +186,67 @@ func (h *fakeHarness) launch(parent platform.ProcessRef, p fake.Proc) platform.P
 func (h *fakeHarness) stdout(t *testing.T, c conformance.StdoutCase) (platform.ProcessRef, platform.ProcessRef) {
 	reader := h.spawn()
 	sleep := fake.Proc{Path: "/bin/sleep", Args: []string{"sleep", "600"}, Cwd: "/"}
-	pipe := func(w, r platform.ProcessRef) {
-		h.f.SetStdout(w, r)
+	// set records that w's fd 1 is set up as c.
+	set := func(w platform.ProcessRef, c conformance.StdoutCase) platform.ProcessRef {
 		h.mu.Lock()
-		h.piped[w] = true
+		h.stdouts[w] = c
 		h.mu.Unlock()
+		return w
 	}
 	switch c {
 	case conformance.StdoutPiped, conformance.StdoutGone:
 		sleep.StdoutToParent = true
-		w := h.launch(reader, sleep)
-		h.mu.Lock()
-		h.piped[w] = true
-		h.mu.Unlock()
+		w := set(h.launch(reader, sleep), c)
 		if c == conformance.StdoutGone {
 			h.exit(w)
 		}
 		return w, reader
-	case conformance.StdoutSharedReadEnd:
+	case conformance.StdoutSharedReadEnd, conformance.StdoutSharedWriteEnd:
 		sleep.StdoutToParent = true
-		w := h.launch(reader, sleep)
+		w := set(h.launch(reader, sleep), c)
 		h.launch(reader, fake.Proc{Path: "/bin/sleep", Args: []string{"sleep", "600"}, Cwd: "/"})
 		h.f.SetStdoutForeign(w)
-		h.mu.Lock()
-		h.piped[w], h.shared[w] = true, true
-		h.mu.Unlock()
-		return w, reader
-	case conformance.StdoutSharedWriteEnd:
-		sleep.StdoutToParent = true
-		w := h.launch(reader, sleep)
-		h.launch(reader, fake.Proc{Path: "/bin/sleep", Args: []string{"sleep", "600"}, Cwd: "/"})
-		h.f.SetStdoutForeign(w)
-		h.mu.Lock()
-		h.piped[w], h.cowritten[w] = true, true
-		h.mu.Unlock()
 		return w, reader
 	case conformance.StdoutInheritedReadEnd:
 		sleep.StdoutToParent = true
-		w := h.launch(reader, sleep)
+		w := set(h.launch(reader, sleep), c)
 		h.f.SetStdoutForeign(w)
-		h.mu.Lock()
-		h.piped[w], h.inherited[w] = true, true
-		h.mu.Unlock()
 		return w, reader
 	case conformance.StdoutPipedElsewhere:
-		w := h.launch(reader, sleep)
+		w := set(h.launch(reader, sleep), c)
 		cat := h.launch(reader, fake.Proc{Path: "/bin/cat", StdoutToParent: true})
-		pipe(w, cat)
+		h.f.SetStdout(w, cat)
 		return w, reader
 	case conformance.StdoutRelayed:
-		w := h.launch(reader, fake.Proc{Path: "/bin/bash", Args: []string{"bash", "-c", "exec > >(exec /bin/cat); exec /bin/sleep 600"}, StdoutToParent: true})
-		cat := h.launch(w, fake.Proc{Path: "/bin/cat"})
-		pipe(cat, reader)
-		pipe(w, cat)
+		w := set(h.launch(reader, fake.Proc{Path: "/bin/bash", Args: []string{"bash", "-c", "exec > >(exec /bin/cat); exec /bin/sleep 600"}, StdoutToParent: true}), c)
+		cat := set(h.launch(w, fake.Proc{Path: "/bin/cat"}), conformance.StdoutPiped)
+		h.f.SetStdout(cat, reader)
+		h.f.SetStdout(w, cat)
 		h.f.Exec(w, sleep, nil)
 		return w, reader
 	case conformance.StdoutFile, conformance.StdoutTerminal, conformance.StdoutSocket, conformance.StdoutReadEnd, conformance.StdoutClosed:
-		return h.launch(reader, sleep), reader
+		return set(h.launch(reader, sleep), c), reader
 	}
 	t.Fatalf("unknown stdout case %q", c)
 	return platform.ProcessRef{}, platform.ProcessRef{}
 }
 
-func (h *fakeHarness) isPiped(w platform.ProcessRef) bool {
+// stdoutOf is the case the stdout hook set w's fd 1 up as; "" for a
+// process it did not make.
+func (h *fakeHarness) stdoutOf(w platform.ProcessRef) conformance.StdoutCase {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	return h.piped[w]
+	return h.stdouts[w]
+}
+
+// isPiped reports whether the stdout hook made w's fd 1 a pipe's write end.
+func (h *fakeHarness) isPiped(w platform.ProcessRef) bool {
+	switch h.stdoutOf(w) {
+	case conformance.StdoutPiped, conformance.StdoutGone, conformance.StdoutSharedReadEnd, conformance.StdoutSharedWriteEnd,
+		conformance.StdoutInheritedReadEnd, conformance.StdoutPipedElsewhere, conformance.StdoutRelayed:
+		return true
+	}
+	return false
 }
 
 func (h *fakeHarness) env(p platform.Platform) conformance.Env {
@@ -905,9 +896,7 @@ func (p pipesSharedReadEnd) StdoutReadBy(w, r platform.ProcessRef) (bool, error)
 	if ok, err := p.Fake.StdoutReadBy(w, r); ok || err != nil {
 		return ok, err
 	}
-	p.h.mu.Lock()
-	defer p.h.mu.Unlock()
-	return p.h.shared[w], nil
+	return p.h.stdoutOf(w) == conformance.StdoutSharedReadEnd, nil
 }
 
 // pipesInheritedReadEnd checks that the parent alone holds the read end,
@@ -922,9 +911,7 @@ func (p pipesInheritedReadEnd) StdoutReadBy(w, r platform.ProcessRef) (bool, err
 	if ok, err := p.Fake.StdoutReadBy(w, r); ok || err != nil {
 		return ok, err
 	}
-	p.h.mu.Lock()
-	defer p.h.mu.Unlock()
-	return p.h.inherited[w], nil
+	return p.h.stdoutOf(w) == conformance.StdoutInheritedReadEnd, nil
 }
 
 // pipesSharedWriteEnd checks the read end only: it takes a pipe another
@@ -938,7 +925,5 @@ func (p pipesSharedWriteEnd) StdoutReadBy(w, r platform.ProcessRef) (bool, error
 	if ok, err := p.Fake.StdoutReadBy(w, r); ok || err != nil {
 		return ok, err
 	}
-	p.h.mu.Lock()
-	defer p.h.mu.Unlock()
-	return p.h.cowritten[w], nil
+	return p.h.stdoutOf(w) == conformance.StdoutSharedWriteEnd, nil
 }
