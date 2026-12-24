@@ -21,11 +21,16 @@ host_arch install_test
 # The release, as GitHub lays it out: download/vV/<asset> and, for the latest
 # release, latest/download/<asset>.
 "$here/release-linux.sh" tarballs "$V" "$tmp/built" >/dev/null
-rel="$tmp/rel"
-mkdir -p "$rel/download/v$V" "$rel/latest/download"
-cp "$tmp/built"/* "$rel/download/v$V/"
-cp "$tmp/built"/* "$rel/latest/download/"
-url="file://$rel/download"
+new_rel() { # new_rel <name>: a copy of the release at $rel2, url pointing at it
+    rel2="$tmp/$1"
+    mkdir -p "$rel2/download/v$V" "$rel2/latest/download"
+    cp "$tmp/built"/* "$rel2/download/v$V/"
+    cp "$tmp/built"/* "$rel2/latest/download/"
+    url="file://$rel2/download"
+}
+new_rel rel
+rel=$rel2
+good_rel() { url="file://$rel/download"; } # the good release again, after a bad one
 
 # The shims: a sudo that leaves a mark, and a uname that can lie.
 shims="$tmp/shims"
@@ -160,33 +165,26 @@ refused "another system is refused" "Darwin"
 
 # --- what it refuses --------------------------------------------------------
 # A tarball that does not match SHA256SUMS.
-bad_rel() { # bad_rel <name>: a copy of the release, url pointing at it
-    rel2="$tmp/$1"
-    mkdir -p "$rel2/download/v$V" "$rel2/latest/download"
-    cp "$tmp/built"/* "$rel2/download/v$V/"
-    cp "$tmp/built"/* "$rel2/latest/download/"
-    url="file://$rel2/download"
-}
 tb="nazar-$V-linux-$host.tar.gz"
-bad_rel corrupt
+new_rel corrupt
 printf 'x' >>"$rel2/download/v$V/$tb"
 new_home
 go_inst "$V"
 refused "a corrupted tarball is refused" "checksum mismatch"
 
-bad_rel unlisted
+new_rel unlisted
 grep -v "$tb" "$tmp/built/SHA256SUMS" >"$rel2/download/v$V/SHA256SUMS"
 new_home
 go_inst "$V"
 refused "a tarball SHA256SUMS does not list is refused" "SHA256SUMS does not list"
 
-bad_rel nosums
+new_rel nosums
 rm "$rel2/download/v$V/SHA256SUMS"
 new_home
 go_inst "$V"
 refused "a release with no SHA256SUMS is refused" "SHA256SUMS"
 
-bad_rel notarball
+new_rel notarball
 rm "$rel2/download/v$V/$tb"
 new_home
 go_inst "$V"
@@ -194,7 +192,7 @@ refused "a release with no tarball for this machine is refused" "$tb"
 
 # A tarball whose sum matches but whose contents are not the four paths: the
 # sum is only as good as the site it came from.
-bad_rel forged
+new_rel forged
 d="nazar-$V-linux-$host"
 mkdir -p "$tmp/forged/$d"
 tar -xzf "$tmp/built/$tb" -C "$tmp/forged"
@@ -207,7 +205,7 @@ new_home
 go_inst "$V"
 refused "a tarball with anything else in it is refused" "unexpected"
 
-url="file://$rel/download"
+good_rel
 
 # The version goes into a path and a URL.
 new_home
@@ -225,17 +223,17 @@ go_inst 1.2.3 1.2.4
 refused "two arguments are refused" "usage"
 
 # A latest release with no Linux build (the Linux job failed that week).
-bad_rel nolatest
+new_rel nolatest
 rm "$rel2/latest/download/SHA256SUMS"
 new_home
 go_inst
 refused "a latest release with no Linux build says to name a version" "name a version"
-bad_rel badlatest
+new_rel badlatest
 echo "$(printf '%064d' 0)  nazar-../../evil-linux-amd64.tar.gz" >"$rel2/latest/download/SHA256SUMS"
 new_home
 go_inst
 refused "a latest SHA256SUMS naming no version is refused" "name a version"
-url="file://$rel/download"
+good_rel
 
 # A file of the user's at the link's place is never replaced.
 new_home
@@ -280,12 +278,12 @@ check "shasum was used" test -s "$tmp/shasum-ran"
 check "shasum instead of sha256sum installs" test -x "$H/.local/lib/nazar/$V/nazar"
 
 # shasum still catches a corrupted tarball.
-bad_rel corrupt2
+new_rel corrupt2
 printf 'x' >>"$rel2/download/v$V/$tb"
 new_home
 minimal "$ex"
 refused "shasum catches a corrupted tarball" "checksum mismatch"
-url="file://$rel/download"
+good_rel
 
 # Neither is a refusal, not an unchecked install.
 ex="$tmp/ex-nosum"
