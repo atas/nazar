@@ -74,14 +74,7 @@ func (a *app) credentialName(t ruleTarget, args []string, stdout string) (string
 	if a.json {
 		return "", control.NewProblem(control.CodeUsage, "%s takes no --json: its stdout is the %s", cmd, stdout)
 	}
-	pos, err := a.parse(a.flags(cmd), args, 1)
-	if err != nil {
-		return "", err
-	}
-	if !t.valid(pos[0]) {
-		return "", control.NewProblem(control.CodeUsage, "%s: invalid %s name %q", cmd, t.noun, pos[0])
-	}
-	return pos[0], nil
+	return a.nameArg(t, cmd, args)
 }
 
 // writeCredential writes the credential to stdout in one write, then

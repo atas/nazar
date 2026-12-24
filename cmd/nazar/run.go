@@ -10,7 +10,6 @@ import (
 
 	"golang.org/x/sys/unix"
 
-	"github.com/atas/nazar/core/config"
 	"github.com/atas/nazar/core/control"
 	"github.com/atas/nazar/core/secrets/envpolicy"
 )
@@ -39,8 +38,8 @@ func (a *app) runSecret(args []string) int {
 	if !name.set || name.value == "" {
 		return a.usageError("run: --secret NAME is required")
 	}
-	if !config.ValidSecretName(name.value) {
-		return a.usageError("run: invalid secret name %q", name.value)
+	if err := secretTarget.checkName("run", name.value); err != nil {
+		return a.fail(err)
 	}
 	argv := args[sep+1:]
 	if len(argv) == 0 {

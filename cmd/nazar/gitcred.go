@@ -8,7 +8,6 @@ import (
 	"io"
 	"strings"
 
-	"github.com/atas/nazar/core/config"
 	"github.com/atas/nazar/core/control"
 )
 
@@ -117,15 +116,12 @@ func (a *app) readCredential() (map[string]string, error) {
 // on stdout, nothing else, ever. --json changes only the failure path (a
 // Problem): no JSON kind carries a value.
 func (a *app) get(args []string) int {
-	pos, err := a.parse(a.flags("get"), args, 1)
+	name, err := a.nameArg(secretTarget, "get", args)
 	if err != nil {
 		return a.fail(err)
 	}
-	if !config.ValidSecretName(pos[0]) {
-		return a.usageError("get: invalid secret name %q", pos[0])
-	}
 	var v control.SecretValue
-	if err := a.call(control.CmdSecretGet, map[string]string{"name": pos[0]}, control.KindSecretValue, &v); err != nil {
+	if err := a.call(control.CmdSecretGet, map[string]string{"name": name}, control.KindSecretValue, &v); err != nil {
 		return a.fail(err)
 	}
 	value, err := base64.StdEncoding.DecodeString(v.ValueBase64)

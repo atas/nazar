@@ -158,14 +158,11 @@ func ruleIndex(cmd, what, v string) (string, error) {
 
 // sshKeyRules is `nazar ssh-key rules <name>`.
 func (a *app) sshKeyRules(args []string) int {
-	pos, err := a.parse(a.flags("ssh-key rules"), args, 1)
+	name, err := a.nameArg(keyTarget, "ssh-key rules", args)
 	if err != nil {
 		return a.fail(err)
 	}
-	if !config.ValidKeyName(pos[0]) {
-		return a.usageError("ssh-key rules: invalid key name %q", pos[0])
-	}
-	return request(a, control.CmdSSHKeyRules, control.KindSSHKeyRules, map[string]string{"name": pos[0]}, a.printRules)
+	return request(a, control.CmdSSHKeyRules, control.KindSSHKeyRules, map[string]string{"name": name}, a.printRules)
 }
 
 // printRules is the human view of a key's rules; every value is
@@ -221,6 +218,23 @@ type ruleTarget struct {
 	example, addExample, rulesCommand, helpExtra string
 	// entries asks nazar-agent for the target's entries, for completion.
 	entries func(*app) []entry
+}
+
+// checkName refuses a name that is not one of t's, as cmd's usage error.
+func (t ruleTarget) checkName(cmd, name string) error {
+	if !t.valid(name) {
+		return control.NewProblem(control.CodeUsage, "%s: invalid %s name %q", cmd, t.noun, name)
+	}
+	return nil
+}
+
+// nameArg is the one argument of cmd, a name of t's.
+func (a *app) nameArg(t ruleTarget, cmd string, args []string) (string, error) {
+	pos, err := a.parse(a.flags(cmd), args, 1)
+	if err != nil {
+		return "", err
+	}
+	return pos[0], t.checkName(cmd, pos[0])
 }
 
 // editArg is config.edit's arg that names t's entry.
@@ -397,8 +411,8 @@ func (a *app) ruleEdit(t ruleTarget, args []string) int {
 		return a.fail(err)
 	}
 	name := pos[0]
-	if !t.valid(name) {
-		return a.usageError("%s: invalid %s name %q", cmd, t.noun, name)
+	if err := t.checkName(cmd, name); err != nil {
+		return a.fail(err)
 	}
 	if t.noTo != "" && (f.to.set || f.noTo.set) {
 		return a.usageError("%s: %s", cmd, t.noTo)
@@ -435,8 +449,8 @@ func (a *app) sshKeySet(args []string) int {
 	if err != nil {
 		return a.fail(err)
 	}
-	if !config.ValidKeyName(pos[0]) {
-		return a.usageError("%s: invalid key name %q", cmd, pos[0])
+	if err := keyTarget.checkName(cmd, pos[0]); err != nil {
+		return a.fail(err)
 	}
 	if !pol.any() {
 		return a.usageError("%s: give at least one of --scope, --gate, --expire, --no-expire", cmd)
