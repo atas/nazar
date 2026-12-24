@@ -44,11 +44,11 @@ func (d *Daemon) keyAdvice(c *config.Config) []control.ConfigProblem {
 		if msg == "" {
 			continue
 		}
-		p := control.ConfigProblem{Severity: string(config.SevWarning), Message: msg}
+		path := ""
 		if _, ok := c.SSHAgent.Keys[k.Name]; ok {
-			p.Path = "ssh_agent.keys." + k.Name
+			path = "ssh_agent.keys." + k.Name
 		}
-		out = append(out, p)
+		out = append(out, warning(path, msg))
 	}
 	return out
 }

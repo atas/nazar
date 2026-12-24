@@ -586,8 +586,7 @@ func (d *Daemon) secretAdvice(c *config.Config) []control.ConfigProblem {
 	var out []control.ConfigProblem
 	for _, name := range c.SecretNames() {
 		if !stored[name] {
-			out = append(out, control.ConfigProblem{Severity: string(config.SevWarning), Path: "secrets." + name,
-				Message: fmt.Sprintf("secret %s is configured but not stored; run `nazar secret add %s`", name, name)})
+			out = append(out, warning("secrets."+name, fmt.Sprintf("secret %s is configured but not stored; run `nazar secret add %s`", name, name)))
 		}
 	}
 	return out

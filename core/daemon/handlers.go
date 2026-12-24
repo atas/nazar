@@ -571,9 +571,7 @@ func (d *Daemon) statusObj() control.Status {
 	}
 	st.Problems = append(problems(d.stager.LastProblems()), d.appProblems()...)
 	st.Problems = append(st.Problems, d.keyAdvice(d.stager.Active())...)
-	st.Problems = append(st.Problems, d.secretAdvice(d.stager.Active())...)
-	st.Problems = append(st.Problems, d.caAdvice(k8sKind, d.stager.Active())...)
-	st.Problems = append(st.Problems, d.caAdvice(awsKind, d.stager.Active())...)
+	st.Problems = append(st.Problems, d.storedAdvice(d.stager.Active())...)
 	st.Vault = d.vaultProblems()
 	for _, e := range d.cache.List() {
 		st.Approvals = append(st.Approvals, approvalObj(e))
@@ -661,6 +659,20 @@ func problems(ps config.Problems) []control.ConfigProblem {
 	return out
 }
 
+// warning is a warning about the config entry at path ("" when it is
+// about no one entry).
+func warning(path, msg string) control.ConfigProblem {
+	return control.ConfigProblem{Severity: string(config.SevWarning), Path: path, Message: msg}
+}
+
+// storedAdvice is the advice about what c configures and the vault does
+// not hold: secrets, then Kubernetes CAs, then AWS CAs.
+func (d *Daemon) storedAdvice(c *config.Config) []control.ConfigProblem {
+	out := d.secretAdvice(c)
+	out = append(out, d.caAdvice(k8sKind, c)...)
+	return append(out, d.caAdvice(awsKind, c)...)
+}
+
 // appProblems reports, as warnings, every app: matcher of the active
 // config that matches nothing or whose installed app no longer matches its
 // pin, each naming the fix (`nazar trust --app <id>`) when a command is
@@ -673,7 +685,7 @@ func (d *Daemon) appProblems() []control.ConfigProblem {
 		if p.Fix != "" {
 			msg += fmt.Sprintf("; run `%s`", p.Fix)
 		}
-		out = append(out, control.ConfigProblem{Severity: string(config.SevWarning), Message: msg})
+		out = append(out, warning("", msg))
 	}
 	return out
 }
@@ -686,9 +698,7 @@ func (d *Daemon) fileProblems(c *config.Config, probs config.Problems) []control
 	all := problems(probs)
 	all = append(all, d.keyAdvice(c)...)
 	if !probs.HasErrors() {
-		all = append(all, d.secretAdvice(c)...)
-		all = append(all, d.caAdvice(k8sKind, c)...)
-		all = append(all, d.caAdvice(awsKind, c)...)
+		all = append(all, d.storedAdvice(c)...)
 		all = append(all, d.pathAdvice(c)...)
 	}
 	out := []control.ConfigProblem{}
@@ -721,7 +731,7 @@ func (d *Daemon) configCheck(out control.Emitter) error {
 		ActiveHash: d.stager.Active().Hash, Problems: []control.ConfigProblem{}}
 	if data == nil {
 		res.Valid = true
-		res.Problems = append(res.Problems, control.ConfigProblem{Severity: string(config.SevWarning), Message: "no config file; every key is blocked"})
+		res.Problems = append(res.Problems, warning("", "no config file; every key is blocked"))
 	} else {
 		// The key advice judges the file checked (a staged edit included),
 		// not the active config; an invalid file gets its errors only, and

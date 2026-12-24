@@ -468,8 +468,8 @@ func (d *Daemon) caAdvice(k *caKind, c *config.Config) []control.ConfigProblem {
 	var out []control.ConfigProblem
 	for _, name := range k.names(c) {
 		if _, err := k.store(d).Get(name); errors.Is(err, k.errNotFound) {
-			out = append(out, control.ConfigProblem{Severity: string(config.SevWarning), Path: k.entry(name).String(),
-				Message: fmt.Sprintf("%s %s has no CA, %s; run `nazar %s forget %s`, then `nazar %s ca create %s`", k.called, name, k.noCA, k.cli, name, k.cli, name)})
+			out = append(out, warning(k.entry(name).String(),
+				fmt.Sprintf("%s %s has no CA, %s; run `nazar %s forget %s`, then `nazar %s ca create %s`", k.called, name, k.noCA, k.cli, name, k.cli, name)))
 		}
 	}
 	return out
