@@ -2,6 +2,17 @@ package fake
 
 import "github.com/atas/nazar/core/platform"
 
+// stdoutPipe is a scripted fd 1: the write end of a pipe.
+type stdoutPipe struct {
+	reader platform.ProcessRef // who holds the read end
+	// via: the shell between the writer and its reader that holds the
+	// write end on its fd 1 too (platform.StdoutThrough); zero for none.
+	via platform.ProcessRef
+	// foreign: another process holds the read end too, or a copy of the
+	// write end, or the reader inherited the read end.
+	foreign bool
+}
+
 // SetStdout scripts fd 1 of the live process writer (platform.Pipes): the
 // write end of a pipe whose read end reader holds; the zero reader makes
 // it no pipe anyone reads (a file, a terminal, a socket, closed), which
@@ -14,13 +25,11 @@ func (f *Fake) SetStdout(writer, reader platform.ProcessRef) {
 	if _, ok := f.procs[writer]; !ok {
 		panic("fake: SetStdout of an unknown process")
 	}
-	delete(f.foreign, writer)
-	delete(f.through, writer)
 	if reader.IsZero() {
 		delete(f.stdout, writer)
 		return
 	}
-	f.stdout[writer] = reader
+	f.stdout[writer] = stdoutPipe{reader: reader}
 }
 
 // SetStdoutThrough scripts that writer's fd 1 is the write end of a pipe
@@ -37,9 +46,7 @@ func (f *Fake) SetStdoutThrough(writer, via, reader platform.ProcessRef) {
 			panic("fake: SetStdoutThrough of an unknown process")
 		}
 	}
-	delete(f.foreign, writer)
-	f.stdout[writer] = reader
-	f.through[writer] = via
+	f.stdout[writer] = stdoutPipe{reader: reader, via: via}
 }
 
 // SetStdoutForeign scripts that writer's fd 1 pipe is not the writer's and
@@ -56,7 +63,9 @@ func (f *Fake) SetStdoutForeign(writer platform.ProcessRef) {
 	if _, ok := f.procs[writer]; !ok {
 		panic("fake: SetStdoutForeign of an unknown process")
 	}
-	f.foreign[writer] = true
+	p := f.stdout[writer]
+	p.foreign = true
+	f.stdout[writer] = p
 }
 
 // StdoutReadBy answers from StdoutFunc when set, else from what SetStdout
@@ -65,21 +74,7 @@ func (f *Fake) SetStdoutForeign(writer platform.ProcessRef) {
 // no shell between them holding the write end too; ErrNoProcess for a ref
 // that is not live.
 func (f *Fake) StdoutReadBy(writer, reader platform.ProcessRef) (bool, error) {
-	f.mu.Lock()
-	fn := f.StdoutFunc
-	_, wok := f.procs[writer]
-	_, rok := f.procs[reader]
-	got, piped := f.stdout[writer]
-	foreign := f.foreign[writer]
-	_, through := f.through[writer]
-	f.mu.Unlock()
-	if fn != nil {
-		return fn(writer, reader)
-	}
-	if !wok || !rok || writer.IsPIDOnly() || reader.IsPIDOnly() {
-		return false, platform.ErrNoProcess
-	}
-	return piped && got == reader && !foreign && !through, nil
+	return f.readBy(writer, reader)
 }
 
 // StdoutReadByThrough (platform.StdoutThrough) answers from StdoutFunc
@@ -87,22 +82,32 @@ func (f *Fake) StdoutReadBy(writer, reader platform.ProcessRef) (bool, error) {
 // full refs are live and SetStdoutThrough scripted exactly this via and
 // reader for writer; ErrNoProcess for a ref that is not live.
 func (f *Fake) StdoutReadByThrough(writer, via, reader platform.ProcessRef) (bool, error) {
+	return f.readBy(writer, reader, via)
+}
+
+// readBy is both answers: with no via, the pipe must have none.
+func (f *Fake) readBy(writer, reader platform.ProcessRef, via ...platform.ProcessRef) (bool, error) {
 	f.mu.Lock()
 	fn := f.StdoutFunc
-	_, wok := f.procs[writer]
-	_, vok := f.procs[via]
-	_, rok := f.procs[reader]
-	got, piped := f.stdout[writer]
-	foreign := f.foreign[writer]
-	gotVia, through := f.through[writer]
+	live := true
+	for _, ref := range append([]platform.ProcessRef{writer, reader}, via...) {
+		if _, ok := f.procs[ref]; !ok || ref.IsPIDOnly() {
+			live = false
+		}
+	}
+	p := f.stdout[writer]
 	f.mu.Unlock()
 	if fn != nil {
 		return fn(writer, reader)
 	}
-	if !wok || !vok || !rok || writer.IsPIDOnly() || via.IsPIDOnly() || reader.IsPIDOnly() {
+	if !live {
 		return false, platform.ErrNoProcess
 	}
-	return piped && through && got == reader && gotVia == via && !foreign, nil
+	want := stdoutPipe{reader: reader}
+	if len(via) > 0 {
+		want.via = via[0]
+	}
+	return p == want, nil
 }
 
 var (

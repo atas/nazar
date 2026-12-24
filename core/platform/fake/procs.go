@@ -78,7 +78,7 @@ func (f *Fake) Launch(parent platform.ProcessRef, p Proc) platform.ProcessRef {
 		f.apps[ref] = platform.AppInfo{Ref: ref, BundleID: p.App.BundleID, Name: p.App.Name, Code: p.Code}
 	}
 	if p.StdoutToParent {
-		f.stdout[ref] = parent
+		f.stdout[ref] = stdoutPipe{reader: parent}
 	}
 	resp := ref
 	if parent != f.Launchd {
@@ -110,7 +110,6 @@ func (f *Fake) Exit(ref platform.ProcessRef) {
 	delete(f.apps, ref)
 	delete(f.responsible, ref)
 	delete(f.stdout, ref)
-	delete(f.foreign, ref)
 	for r, p := range f.procs {
 		if p.Parent == ref {
 			p.Parent = f.Launchd
