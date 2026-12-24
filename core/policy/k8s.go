@@ -35,9 +35,7 @@ const (
 // blocked at check 1 or 2 never reads a rule. nil c is an unknown chain
 // with no parent.
 func (e *Engine) EvaluateK8s(name string, c *caller.Chain, got *cluster.Info) Outcome {
-	if c == nil {
-		c = &caller.Chain{Unknown: true}
-	}
+	c = caller.OrUnknown(c)
 	en := config.K8sEntry(name)
 	out := Outcome{Target: en.Target(), Key: name, Unknown: c.Unknown}
 	block := func(reason string) Outcome { return e.block(out, reason, c) }

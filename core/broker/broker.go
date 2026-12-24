@@ -224,9 +224,7 @@ func (b *Broker) timeout(eng *policy.Engine) time.Duration {
 // spec 4.6, and a panic on the way (a platform bug, say) is refused as
 // decision=error rather than taking the agent down or passing silently.
 func (b *Broker) Handle(req Request) (res Result) {
-	if req.Chain == nil {
-		req.Chain = &caller.Chain{Unknown: true}
-	}
+	req.Chain = caller.OrUnknown(req.Chain)
 	eng := b.o.Engine()
 	out := evaluate(eng, &req)
 	if req.Forwarded {
@@ -352,9 +350,7 @@ func (b *Broker) Handle(req Request) (res Result) {
 		// timeout old, so one the platform rejects is not stale but broken:
 		// it fails the request rather than prompting again.
 		if dropped {
-			sev := ev
-			sev.Decision, sev.Reason, sev.Time = audit.Error, reasonStale, b.o.Now()
-			b.o.Audit.Log(sev)
+			b.log(ev, audit.Error, reasonStale)
 		}
 	}
 	g, shared := b.flight.Do(key, func() gateResult {
@@ -392,6 +388,12 @@ func (b *Broker) Handle(req Request) (res Result) {
 	return finish(audit.Approved, "approved")
 }
 
+// log writes ev to the audit log as decided now: d, for reason.
+func (b *Broker) log(ev audit.Event, d audit.Decision, reason string) {
+	ev.Decision, ev.Reason, ev.Time = d, reason, b.o.Now()
+	b.o.Audit.Log(ev)
+}
+
 // approvalKey is the approval cache key of req under out (spec 4.3): the
 // policy's target, rule, scope and receiver, and the request's op.
 func approvalKey(req Request, out policy.Outcome) approval.Key {
@@ -411,13 +413,9 @@ const reasonStale = "remembered approval no longer accepted"
 // is logged and the block warning is not shown), no approval cache, no
 // prompt, and req.Do never runs.
 func (b *Broker) Refuse(req Request, reason string) Result {
-	if req.Chain == nil {
-		req.Chain = &caller.Chain{Unknown: true}
-	}
+	req.Chain = caller.OrUnknown(req.Chain)
 	target := req.Entry.Target()
-	ev := b.callerEvent(req, target)
-	ev.Decision, ev.Reason, ev.Time = audit.Blocked, reason, b.o.Now()
-	b.o.Audit.Log(ev)
+	b.log(b.callerEvent(req, target), audit.Blocked, reason)
 	return Result{Decision: audit.Blocked, Reason: reason, Outcome: policy.Outcome{Target: target, Key: req.Entry.Name}}
 }
 
@@ -444,9 +442,7 @@ func (b *Broker) Offer(chain *caller.Chain, keys []string) []bool {
 	if eng == nil || eng.Config() == nil {
 		return offered
 	}
-	if chain == nil {
-		chain = &caller.Chain{Unknown: true}
-	}
+	chain = caller.OrUnknown(chain)
 	outs := make([]policy.Outcome, len(keys))
 	var withheld []int
 	for i, k := range keys {
@@ -466,9 +462,7 @@ func (b *Broker) Offer(chain *caller.Chain, keys []string) []bool {
 	for _, i := range withheld {
 		req := Request{Entry: config.KeyEntry(keys[i]), Chain: chain, Summary: "asked which keys it may use", Operation: opListKeys}
 		b.warn(req, outs[i])
-		ev := b.event(req, outs[i])
-		ev.Decision, ev.Reason, ev.Time = audit.Blocked, outs[i].Reason, b.o.Now()
-		b.o.Audit.Log(ev)
+		b.log(b.event(req, outs[i]), audit.Blocked, outs[i].Reason)
 	}
 	return offered
 }

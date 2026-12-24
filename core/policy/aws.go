@@ -29,9 +29,7 @@ const (
 // 2: nothing in the request but the name addresses it. nil c is an unknown
 // chain with no parent.
 func (e *Engine) EvaluateAWS(name string, c *caller.Chain) Outcome {
-	if c == nil {
-		c = &caller.Chain{Unknown: true}
-	}
+	c = caller.OrUnknown(c)
 	en := config.AWSRef(name)
 	out := Outcome{Target: en.Target(), Key: name, Unknown: c.Unknown}
 	block := func(reason string) Outcome { return e.block(out, reason, c) }

@@ -73,7 +73,7 @@ func (d *Daemon) awsCredential(ctx context.Context, args map[string]string, peer
 	if err := d.usableCA(awsKind, name, fmt.Sprintf("nazar aws forget %s, then nazar aws ca create %s", name, name), peer); err != nil {
 		return err
 	}
-	peer = knownPeer(peer)
+	peer = caller.OrUnknown(peer)
 	serial, err := certs.NewSerial()
 	if err != nil {
 		return err

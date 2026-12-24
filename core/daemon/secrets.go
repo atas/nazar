@@ -338,7 +338,7 @@ func (d *Daemon) secretGet(name string, peer *caller.Chain, out control.Emitter)
 	if err := d.usableSecret(name, "nazar get", "", peer); err != nil {
 		return err
 	}
-	peer = knownPeer(peer)
+	peer = caller.OrUnknown(peer)
 	value, err := d.deliverValue(broker.Request{
 		Entry: config.SecretEntry(name), Delivery: config.DeliverStdout, Chain: peer, Receiver: peer.Parent(),
 		Summary: "nazar get " + name, Operation: "nazar get",
@@ -368,15 +368,6 @@ func (d *Daemon) usableSecret(name, op, hint string, peer *caller.Chain) error {
 		return control.NewProblem(control.CodeError, "secret %s can't be used: %s; fix: %s", name, d.vault.reason(secretItem, info.Name, info.Unreadable, info.Problem), d.vault.remedy(secretItem, name))
 	}
 	return nil
-}
-
-// knownPeer is peer, or the unknown chain when the control server resolved
-// none: the broker always judges a chain.
-func knownPeer(peer *caller.Chain) *caller.Chain {
-	if peer == nil {
-		return &caller.Chain{Unknown: true}
-	}
-	return peer
 }
 
 // deliverValue puts req, a request for secret name, through the broker and
@@ -554,7 +545,7 @@ func (d *Daemon) secretHelper(args map[string]string, peer *caller.Chain, out co
 	if err := d.usableSecret(name, "git credential", hint, peer); err != nil {
 		return err
 	}
-	peer = knownPeer(peer)
+	peer = caller.OrUnknown(peer)
 	value, err := d.deliverValue(broker.Request{
 		Entry: config.SecretEntry(name), Delivery: config.DeliverHelper, Chain: peer, Receiver: d.gitReceiver(peer),
 		Summary: "git credential for " + g.String(), Operation: "git credential", Destination: g.Host,

@@ -109,12 +109,7 @@ func (e *Engine) EvaluateSSH(key string, c *caller.Chain) Outcome {
 // nazar can't identify (nil, or no peer) makes the request one-shot. nil ask
 // is an unknown chain.
 func (e *Engine) EvaluateSecret(name string, d config.Delivery, ask, recv *caller.Chain) Outcome {
-	if ask == nil {
-		ask = &caller.Chain{Unknown: true}
-	}
-	if recv == nil {
-		recv = &caller.Chain{Unknown: true}
-	}
+	ask, recv = caller.OrUnknown(ask), caller.OrUnknown(recv)
 	out := Outcome{Target: "secret:" + name, Key: name, Unknown: ask.Unknown}
 	if !config.ValidSecretName(name) || e.caseVariant(name) {
 		return e.block(out, ReasonName, ask)

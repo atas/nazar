@@ -95,17 +95,21 @@ func (s *Server) handle(c *net.UnixConn) {
 		s.logf("agent: refusing connection: %s", errText(err))
 		return
 	}
-	chain := &caller.Chain{Unknown: true, Truncated: true}
+	chain := unknownChain()
 	err := unixsock.WithFD(c, func(fd int) error {
 		chain = s.Resolver.ResolveFD(fd)
 		return nil
 	})
 	if err != nil {
 		s.logf("agent: cannot identify peer: %s", errText(err))
-		chain = &caller.Chain{Unknown: true, Truncated: true}
+		chain = unknownChain()
 	}
 	s.ServeConn(c, chain)
 }
+
+// unknownChain is the chain of a peer that could not be identified at all,
+// as caller.Resolver.ResolveFD gives one.
+func unknownChain() *caller.Chain { return &caller.Chain{Unknown: true, Truncated: true} }
 
 // conn is per-connection protocol state.
 type conn struct {
@@ -140,7 +144,7 @@ func (c *conn) forwarded() bool {
 // or sends a malformed frame (empty or over agentproto.MaxMessageLen).
 func (s *Server) ServeConn(rw io.ReadWriter, chain *caller.Chain) {
 	if chain == nil {
-		chain = &caller.Chain{Unknown: true, Truncated: true}
+		chain = unknownChain()
 	}
 	st := &conn{}
 	for {

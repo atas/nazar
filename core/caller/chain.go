@@ -102,6 +102,15 @@ func Synthetic(info platform.ProcessInfo) *Chain {
 	return &Chain{Procs: []platform.ProcessInfo{p}, Synthetic: true}
 }
 
+// OrUnknown is c, or the unknown chain when there is none: whoever judges a
+// caller always judges a chain.
+func OrUnknown(c *Chain) *Chain {
+	if c == nil {
+		return &Chain{Unknown: true}
+	}
+	return c
+}
+
 // Peer returns the process connected to the socket (the receiver for ssh).
 func (c *Chain) Peer() (platform.ProcessInfo, bool) {
 	if len(c.Procs) == 0 {

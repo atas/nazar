@@ -97,7 +97,7 @@ func (d *Daemon) k8sCredential(args map[string]string, peer *caller.Chain, out c
 	if err := d.usableCA(k8sKind, name, fmt.Sprintf("nazar k8s ca create %s", name), peer); err != nil {
 		return err
 	}
-	peer = knownPeer(peer)
+	peer = caller.OrUnknown(peer)
 	dest := ""
 	if got != nil {
 		dest = got.Server // the audit log quotes it

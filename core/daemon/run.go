@@ -197,7 +197,7 @@ func (d *Daemon) secretRun(args map[string]string, peer *caller.Chain, out contr
 	if err != nil {
 		return err
 	}
-	peer = knownPeer(peer)
+	peer = caller.OrUnknown(peer)
 	cli, ok := peer.Peer()
 	if !ok || cli.Ref.IsZero() {
 		return d.runProblem(name, peer, control.CodeRefused, "the nazar CLI could not be identified")
