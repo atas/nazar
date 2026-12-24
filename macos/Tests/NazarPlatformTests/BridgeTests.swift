@@ -812,7 +812,7 @@ func call(_ d: Data, _ body: (UnsafePointer<UInt8>?, Int) -> Int32) -> Int32 {
     }
 
     /// CodeHash hashes exactly the absolute path Go named: a relative path
-    /// (it would resolve against Nazar.app's own working directory) and a
+    /// (it would resolve against nazar-agent's own working directory) and a
     /// path with an embedded NUL (C would see only the part before it) are
     /// never hashed.
     @Test func codeHashThroughTheTable() throws {

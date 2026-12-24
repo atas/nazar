@@ -56,10 +56,10 @@ final class FollowStream {
     }
 }
 
-/// The Approvals tab and the menu bar's count (spec 6.1): what is approved
+/// The Approvals tab (spec 6.1): what is approved
 /// right now, live from `nazar status --follow --json`, plus the config
 /// state that stream's first object carries (a staged change, vault items
-/// Nazar.app runs without). Revoke one or all.
+/// nazar-agent runs without). Revoke one or all.
 @MainActor
 public final class ApprovalsModel: ObservableObject {
     public let client: CLIClient
@@ -70,8 +70,8 @@ public final class ApprovalsModel: ObservableObject {
     @Published public private(set) var error: String?
     private let stream = FollowStream()
     /// When set, a stream that ended is started again after this many
-    /// seconds (the menu bar's count follows Nazar.app's core from its
-    /// start, before the control socket listens, and across hiccups).
+    /// seconds (the tab follows nazar-agent's core from its start, before
+    /// the control socket listens, and across hiccups).
     public var reconnectAfter: TimeInterval?
     /// How many times start() ran (tests).
     public var starts: Int { stream.generation }

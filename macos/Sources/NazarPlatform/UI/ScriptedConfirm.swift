@@ -1,7 +1,7 @@
 import Foundation
 
 /// A scripted `dialog` gate for tests, the seamed conformance run and the
-/// smoke host. Never used by Nazar.app.
+/// smoke host. Never used by nazar-agent.
 public final class ScriptedConfirmer: Confirmer, @unchecked Sendable {
     private let lock = NSLock()
     private let answers: ScriptedAnswers

@@ -3,7 +3,7 @@ import Security
 import Testing
 @testable import NazarPlatform
 
-// platform.Vault on a Keychain item whose access list trusts only Nazar.app
+// platform.Vault on a Keychain item whose access list trusts only nazar-agent
 // (spec 4.5 "Handle storage", 4.8, spike S5).
 //
 // Two kinds of test, and a hard line between them (AGENTS.md, hard rules;
@@ -697,7 +697,7 @@ struct EmptyHome {
 
     // Keychain Services dialogs are off for the whole process from the first
     // vault on (spec 4.5: no prompt out of context). The alternative is a
-    // "NazarApp wants to use your confidential information" Allow/Deny dialog
+    // "nazar-agent wants to use your confidential information" Allow/Deny dialog
     // from Nazar's own process at login, which is the one click a planted
     // config/approved or state/trust needs. The switch is observed through
     // the seam: this test never turns dialogs on to "prove" the vault turns
@@ -1009,7 +1009,7 @@ struct EmptyHome {
     // the login keychain securityd's partition check refuses the read from any
     // identity but the creator's with errSecAuthFailed (-25293), silently with
     // dialogs off (verified with two separately ad-hoc-signed helpers;
-    // the partition securityd derives for Nazar.app is left to a check by
+    // the partition securityd derives for nazar-agent is left to a check by
     // hand), and the vault reports it as a `.failed` that `nazar status` shows,
     // never as a dialog the user could mis-click.
     @Test func nazarShapedPlantIsAcceptedUnlessSecuritydRefusesIt() throws {

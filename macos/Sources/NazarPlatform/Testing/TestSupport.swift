@@ -3,8 +3,8 @@ import Foundation
 
 // Stand-ins for the human-facing and persistent parts of SwiftPlatform.
 // Used by unit tests, NazarConformanceHost and NazarSmokeHost.
-// NazarApp never uses them; scripts/check-app.sh fails the build if its
-// sources mention any of these names.
+// NazarAgent never uses them; scripts/check-agent.sh fails the build if
+// its sources mention any of these names.
 
 /// An in-memory VaultStore with the fake Vault's semantics
 /// (core/platform/fake/vault.go): a missing name is .notFound on get and

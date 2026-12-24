@@ -27,7 +27,7 @@ public enum Presentation {
         }
     }
 
-    /// The menu bar's line about approvals.
+    /// The Approvals tab's headline: how many approvals are current.
     public static func approvalsLine(_ count: Int) -> String {
         switch count {
         case 0: return "No current approvals"
@@ -56,7 +56,7 @@ public enum Presentation {
     /// The vault banner's headline.
     public static let vaultTitle = "Nazar can't read some of what it saved in the Keychain."
 
-    /// One vault item Nazar.app runs without, in plain words. The item name
+    /// One vault item nazar-agent runs without, in plain words. The item name
     /// comes from the Keychain (another program can plant one): it is shown
     /// through plain(), never interpreted.
     public static func vaultLine(_ v: VaultProblem) -> String {

@@ -5,7 +5,7 @@ import Security
 /// generic-password item per name (service = the vault's service, account
 /// = the name). Every item is created with an access list in which every
 /// authorization except ChangeACL trusts only the given applications
-/// (Nazar.app itself in production), so another process can neither read
+/// (nazar-agent itself in production), so another process can neither read
 /// nor rewrite a value without a Keychain dialog the user can deny.
 ///
 /// What this vault guarantees, and what it cannot:
@@ -49,7 +49,7 @@ import Security
 ///   `errSecAuthFailed` (-25293), which `get`/`put` report as `.failed`.
 ///   Verified with two separately ad-hoc-signed helpers on a
 ///   keychain under a temporary `Library/Keychains`; the exact partition
-///   securityd derives for Nazar.app is left to a check by hand.
+///   securityd derives for nazar-agent is left to a check by hand.
 ///   The vault itself accepts a Nazar-shaped plant from Nazar's own code
 ///   identity, and on a keychain outside `Library/Keychains` (no partition
 ///   entry) from anyone: it gives confidentiality and in-place integrity for
@@ -125,9 +125,9 @@ public final class KeychainVault: @unchecked Sendable {
     }
 
     /// Turns off Keychain Services dialogs for this process (idempotent, and
-    /// process-wide: nothing in Nazar.app wants one). With them on, a locked
+    /// process-wide: nothing in nazar-agent wants one). With them on, a locked
     /// keychain asks for its password and an item this process may not use
-    /// shows "NazarApp wants to use your confidential information" with an
+    /// shows "nazar-agent wants to use your confidential information" with an
     /// Allow button, from Nazar's own process; one click on a planted
     /// `config/approved` or `state/trust` installs an attacker's rules (spec
     /// 4.8, threat model 8). With them off both fail: `errSecInteractionNotAllowed`
@@ -167,7 +167,7 @@ public final class KeychainVault: @unchecked Sendable {
     /// keychain is not that file: `security default-keychain -d user -s
     /// <file>` is a plain preference any process of the user can write, and
     /// a vault that silently followed it would put every new key handle into
-    /// a keychain file whose password the attacker knows. Only Nazar.app
+    /// a keychain file whose password the attacker knows. Only nazar-agent
     /// calls this.
     public static func login(service: String = productionService) throws -> KeychainVault {
         try disableUserInteraction()

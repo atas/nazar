@@ -84,7 +84,7 @@ import Testing
         }
     }
 
-    /// Edge (test author): Nazar.app not running, or the CLI failing,
+    /// Edge (test author): nazar-agent not running, or the CLI failing,
     /// during an Add: reported as a failure, never retried, and the input
     /// is wiped all the same.
     @Test func aFailedAddIsReportedAndWiped() async throws {

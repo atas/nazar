@@ -1,5 +1,5 @@
 /*
- * nazar_bridge.h — the C ABI between Nazar.app (Swift) and the Go core
+ * nazar_bridge.h: the C ABI between nazar-agent (Swift) and the Go core
  * (spec 4.7, spike S11). This header is the single source of truth: Go's
  * cgo preamble includes it (bridge/, -I macos/Sources/CNazarBridge/include)
  * and Swift imports it through the CNazarBridge module.

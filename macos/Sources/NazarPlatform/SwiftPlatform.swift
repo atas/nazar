@@ -1,6 +1,6 @@
 import Foundation
 
-/// platform.Vault as the bridge sees it (KeychainVault in Nazar.app).
+/// platform.Vault as the bridge sees it (KeychainVault in nazar-agent).
 public protocol VaultStore: AnyObject {
     func get(_ name: String) throws -> Data
     func put(_ name: String, _ value: Data) throws
@@ -8,12 +8,12 @@ public protocol VaultStore: AnyObject {
     func list(prefix: String) throws -> [String]
 }
 
-/// audit.Sink as the bridge sees it (OSLogAuditSink in Nazar.app).
+/// audit.Sink as the bridge sees it (OSLogAuditSink in nazar-agent).
 public protocol AuditWriter: AnyObject {
     func write(unixNanos: Int64, line: String) throws
 }
 
-/// Shows the block warning (WarningCenter in Nazar.app).
+/// Shows the block warning (WarningCenter in nazar-agent).
 public protocol WarningShower: AnyObject {
     func show(_ w: WarningSpec)
 }
@@ -23,7 +23,7 @@ extension OSLogAuditSink: AuditWriter {}
 extension WarningCenter: WarningShower {}
 
 /// The Swift implementation of core/platform.Platform: one object per
-/// process, assembled from the parts below. Nazar.app builds it with the
+/// process, assembled from the parts below. nazar-agent builds it with the
 /// real parts; the conformance and smoke hosts swap the human-facing ones
 /// for scripted stand-ins.
 public final class SwiftPlatform: @unchecked Sendable {

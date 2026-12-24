@@ -3,7 +3,7 @@ import Foundation
 
 /// The Swift end of the C ABI (nazar_bridge.h). install() makes the one
 /// runtime of this process and returns the NazarCallbacks table to hand to
-/// NazarCoreStart (Nazar.app) or NazarRunConformance (the conformance host).
+/// NazarCoreStart (nazar-agent) or NazarRunConformance (the conformance host).
 ///
 /// Every callback: copies its inputs before use (they belong to Go), clears
 /// its NzBuf outputs first, fills them only on success with buffers from
@@ -251,7 +251,7 @@ let cbCodeHash: @convention(c) (UnsafePointer<UInt8>?, Int, UnsafeMutablePointer
     NB.answer(out) { _ in
         let path = try NB.text(pp, pn)
         // Only the absolute path Go named is ever hashed: a relative one
-        // would resolve against Nazar.app's own working directory, and C
+        // would resolve against nazar-agent's own working directory, and C
         // would see only the part of a path before an embedded NUL.
         guard path.hasPrefix("/"), !path.contains("\0") else { throw PlatformError.notFound }
         return try CodeSigning.cdhash(path: path)

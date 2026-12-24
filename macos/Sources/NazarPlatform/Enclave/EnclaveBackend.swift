@@ -5,7 +5,7 @@ import Security
 
 /// The key operations the EnclaveStore needs. SecureEnclaveBackend is the
 /// real one; SoftwareEnclaveBackend backs tests and the seamed conformance
-/// run, never Nazar.app.
+/// run, never nazar-agent.
 public protocol EnclaveBackend: AnyObject {
     /// whileLocked: the key also works while the Mac is locked, once the
     /// user has logged in (platform.AccessAfterFirstUnlock).

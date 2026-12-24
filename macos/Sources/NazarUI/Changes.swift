@@ -9,7 +9,7 @@ public enum ChangeResult: Equatable, Sendable {
     /// Staged, and the prompt could not be shown yet (another prompt is
     /// open, or the cooldown after a denied one runs): `config apply` asks.
     case stillStaged(String)
-    /// Nazar.app isn't running, or the command failed.
+    /// nazar-agent isn't running, or the command failed.
     case failed(String)
 
     public var text: String {
@@ -22,7 +22,7 @@ public enum ChangeResult: Equatable, Sendable {
 /// Runs the window's changes the way a person would in the terminal: one
 /// command, one Touch ID. A rule edit carries --allow-loosen-access
 /// (UIAction), so a loosening is written and the CLI at once asks for the
-/// login gate (Touch ID / Watch / password) on Nazar.app's own screen for
+/// login gate (Touch ID / Watch / password) on nazar-agent's own screen for
 /// exactly that change, bound inside the CLI to the change it staged: exit
 /// 0 once it is in force, 3 when denied (the change stays staged), 4 when
 /// the prompt could not be shown. A change left staged, or one made by

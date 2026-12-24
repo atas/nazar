@@ -1,6 +1,6 @@
 // NazarSmokeHost: the real Go core (build/libnazar-core.a) on the real Swift
 // platform, for end-to-end tests. Never shipped. Differences from
-// Nazar.app, each so that nothing needs a person or touches the user's data:
+// nazar-agent, each so that nothing needs a person or touches the user's data:
 //   - the Vault is a temporary keychain in --keychain-dir (deleted on exit;
 //     never under a Library/Keychains folder, never on the search list),
 //   - the login and dialog gates are scripted to allow,

@@ -10,7 +10,7 @@ public final class KeysModel: ObservableObject, RuleEditing {
     public let client: CLIClient
     public let changes: ChangeRunner
     @Published public private(set) var keys: [SSHKey] = []
-    /// When Nazar.app started: "last used" covers the time since.
+    /// When nazar-agent started: "last used" covers the time since.
     @Published public private(set) var since: Date?
     @Published public private(set) var error: String?
 

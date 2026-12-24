@@ -1,5 +1,5 @@
 /*
- * nazar_host_hooks.h — test-host only (never used by Nazar.app): what the
+ * nazar_host_hooks.h: test-host only (never used by nazar-agent): what the
  * conformance host gives the Go suite besides the NazarCallbacks table.
  * answer scripts the next login/dialog answer (seamed mode only);
  * live_buffers and bad_frees read Swift's BufferLedger at the end of the run.

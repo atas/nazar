@@ -167,7 +167,7 @@ import Testing
     /// With reconnectAfter set, a stream that ended starts again.
     @Test func approvalsReconnect() async throws {
         let (r, c, ch) = world()
-        r.streamExit = 5 // Nazar.app's control socket isn't listening yet
+        r.streamExit = 5 // nazar-agent's control socket isn't listening yet
         let m = ApprovalsModel(client: c, changes: ch)
         m.reconnectAfter = 0.05
         m.start()
@@ -367,7 +367,7 @@ import Testing
         #expect(!ch.busy && !ch.waitingForApproval)
     }
 
-    /// Nazar.app stopping between the list and the edit: a failure, never done.
+    /// nazar-agent stopping between the list and the edit: a failure, never done.
     @Test func editWhileUnavailableFails() async throws {
         let (r, c, ch) = world()
         r.on(["ssh-key", "list"], try Fixture.result("ssh-key-list", exit: 0))

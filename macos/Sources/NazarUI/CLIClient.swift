@@ -21,7 +21,7 @@ public struct CLIObject: Equatable, Sendable {
 
 /// How a command ended, by the CLI's stable exit codes (spec 6): 0 ok,
 /// 1 error, 2 usage, 3 refused (the gate wasn't passed), 4 staged (waiting
-/// for approval), 5 Nazar.app isn't running.
+/// for approval), 5 nazar-agent isn't running.
 public enum CLIOutcome: Equatable, Sendable {
     case ok([CLIObject])
     case staged([CLIObject])

@@ -60,7 +60,7 @@ public protocol Confirmer: AnyObject {
 /// mouse-down came after the panel had been the key window of the active
 /// app for `armDelay` without a break; Deny, Esc and the timeout answer
 /// false. Secure Event Input is on exactly while the dialog is up. All UI
-/// work runs on uiQueue (main in Nazar.app); confirm blocks only its calling
+/// work runs on uiQueue (main in nazar-agent); confirm blocks only its calling
 /// thread and must never be called on the main thread. A caller's deadline
 /// counts from its call, so time spent waiting for another dialog is used
 /// up.

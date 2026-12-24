@@ -2,7 +2,7 @@ import Foundation
 import LocalAuthentication
 
 /// A scripted login prompt for tests, the seamed conformance run and the
-/// smoke host. Never used by Nazar.app. Answers queued with
+/// smoke host. Never used by nazar-agent. Answers queued with
 /// `push` are used in order, then `defaultAnswer`.
 public final class ScriptedLoginEvaluator: LoginEvaluator, @unchecked Sendable {
     private let lock = NSLock()

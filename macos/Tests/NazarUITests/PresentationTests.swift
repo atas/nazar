@@ -7,7 +7,7 @@ import Testing
 // strings it derives from CLI objects, and a scan of the view sources for
 // the one rule about untrusted text (shown verbatim and cleaned, through
 // plain(), never as a Markdown-parsed literal with a value in it). No view
-// is instantiated, no window, status item or NSApp run loop is touched, and
+// is instantiated, no window or NSApp run loop is touched, and
 // nothing here reaches a keychain.
 @Suite struct PresentationTests {
     @Test func scopeHelpSaysHowLongAnApprovalLasts() {
@@ -492,8 +492,8 @@ import Testing
     }
 
     /// The window's models: one CLIClient and one ChangeRunner for every
-    /// tab, and making them runs nothing (the views and the menu bar start
-    /// the streams; a window that is never opened costs no CLI run).
+    /// tab, and making them runs nothing (the views start the streams; a
+    /// window that is never opened costs no CLI run).
     @MainActor @Test func modelsShareOneClientAndRunNothing() {
         let runner = FakeCLIRunner()
         let m = NazarModels(runner: runner)
@@ -700,8 +700,8 @@ import Testing
     }
 
     /// The window is a thin client: its views run CLI commands through the
-    /// models and put nothing on screen themselves (the app's NazarUIHost
-    /// owns the window and the status item); no process, no URL opening.
+    /// models and put nothing on screen themselves (the app, NazarUIApp,
+    /// owns the window); no process, no URL opening.
     @Test func viewsPutNothingOnScreenThemselves() throws {
         for (name, src) in try sources(Self.views) {
             let code = src.split(separator: "\n").map { Self.stripComment(String($0)) }.joined(separator: "\n")
