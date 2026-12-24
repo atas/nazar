@@ -26,13 +26,6 @@ type SSHD struct {
 // agentForwarding is sshd's AllowAgentForwarding.
 func StartSSHD(t testing.TB, dir, pubFile, knownHosts string, agentForwarding bool) *SSHD {
 	t.Helper()
-	write := func(name string, body []byte) string {
-		p := filepath.Join(dir, name)
-		if err := os.WriteFile(p, body, 0o600); err != nil {
-			t.Fatal(err)
-		}
-		return p
-	}
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -42,28 +35,12 @@ func StartSSHD(t testing.TB, dir, pubFile, knownHosts string, agentForwarding bo
 	if err != nil {
 		t.Fatal(err)
 	}
-	authorized := write("authorized_keys", pub)
-	l, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
+	authorized := filepath.Join(dir, "authorized_keys")
+	if err := os.WriteFile(authorized, pub, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	port := l.Addr().(*net.TCPAddr).Port
-	l.Close()
-	cfg := fmt.Sprintf("Port %d\nListenAddress 127.0.0.1\nHostKey %s\nAuthorizedKeysFile %s\nPidFile %s\nStrictModes no\nUsePAM no\nPasswordAuthentication no\nKbdInteractiveAuthentication no\n",
-		port, hostKey, authorized, filepath.Join(dir, "sshd.pid"))
-	if agentForwarding {
-		cfg += "AllowAgentForwarding yes\n"
-	}
-	cfg += "PerSourcePenalties no\nMaxStartups 100\n"
-	conf := write("sshd_config", []byte(cfg))
-	// PerSourcePenalties (OpenSSH 9.8 and later) keeps sshd from refusing
-	// the tests' many quick logins. An older sshd (Debian bookworm's 9.2,
-	// in the Linux test image) has no penalties and rejects the option as
-	// unknown, so there it goes.
-	if out, err := exec.Command("/usr/sbin/sshd", "-t", "-f", conf).CombinedOutput(); err != nil &&
-		bytes.Contains(out, []byte("Bad configuration option: PerSourcePenalties")) {
-		write("sshd_config", []byte(strings.Replace(cfg, "PerSourcePenalties no\n", "", 1)))
-	}
+	port := freePort(t)
+	conf := writeSSHDConfig(t, dir, sshdConfig(port, dir, hostKey, authorized, agentForwarding))
 	s := &SSHD{Port: port, HostPub: hostKey + ".pub", Cmd: exec.Command("/usr/sbin/sshd", "-D", "-e", "-f", conf)}
 	logPath := filepath.Join(dir, "sshd.log")
 	logf, err := os.Create(logPath)
@@ -71,12 +48,12 @@ func StartSSHD(t testing.TB, dir, pubFile, knownHosts string, agentForwarding bo
 		t.Fatal(err)
 	}
 	s.Cmd.Stdout, s.Cmd.Stderr = logf, logf
-	if err := s.Cmd.Start(); err != nil {
+	p, err := Start(s.Cmd)
+	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() {
-		s.Cmd.Process.Kill()
-		s.Cmd.Wait()
+		p.Stop(os.Kill, 0)
 		logf.Close()
 		if t.Failed() {
 			b, _ := os.ReadFile(logPath)
@@ -90,14 +67,68 @@ func StartSSHD(t testing.TB, dir, pubFile, knownHosts string, agentForwarding bo
 		}
 		return err == nil
 	})
-	hostPub, err := os.ReadFile(s.HostPub)
+	trustHost(t, knownHosts, port, s.HostPub)
+	return s
+}
+
+// freePort is a TCP port of 127.0.0.1 that nothing listened on just now.
+func freePort(t testing.TB) int {
+	t.Helper()
+	l, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(knownHosts, []byte(fmt.Sprintf("[127.0.0.1]:%d %s", port, hostPub)), 0o600); err != nil {
+	defer l.Close()
+	return l.Addr().(*net.TCPAddr).Port
+}
+
+// noPenalties is the sshd_config line that keeps sshd from refusing the
+// tests' many quick logins (OpenSSH 9.8 and later).
+const noPenalties = "PerSourcePenalties no\n"
+
+// sshdConfig is the sshd_config text: one port on 127.0.0.1, one host key,
+// one authorized_keys file and public key logins alone, with its pid file
+// in dir.
+func sshdConfig(port int, dir, hostKey, authorized string, agentForwarding bool) string {
+	cfg := fmt.Sprintf("Port %d\nListenAddress 127.0.0.1\nHostKey %s\nAuthorizedKeysFile %s\nPidFile %s\nStrictModes no\nUsePAM no\nPasswordAuthentication no\nKbdInteractiveAuthentication no\n",
+		port, hostKey, authorized, filepath.Join(dir, "sshd.pid"))
+	if agentForwarding {
+		cfg += "AllowAgentForwarding yes\n"
+	}
+	return cfg + noPenalties + "MaxStartups 100\n"
+}
+
+// writeSSHDConfig writes cfg as dir/sshd_config and returns the file. An
+// older sshd (Debian bookworm's 9.2, in the Linux test image) has no
+// penalties and rejects PerSourcePenalties as unknown (sshd -t says so), so
+// there the line goes.
+func writeSSHDConfig(t testing.TB, dir, cfg string) string {
+	t.Helper()
+	conf := filepath.Join(dir, "sshd_config")
+	write := func(body string) {
+		if err := os.WriteFile(conf, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(cfg)
+	if out, err := exec.Command("/usr/sbin/sshd", "-t", "-f", conf).CombinedOutput(); err != nil &&
+		bytes.Contains(out, []byte("Bad configuration option: PerSourcePenalties")) {
+		write(strings.Replace(cfg, noPenalties, "", 1))
+	}
+	return conf
+}
+
+// trustHost makes the host key in hostPub, of the sshd on port, the only
+// entry of knownHosts.
+func trustHost(t testing.TB, knownHosts string, port int, hostPub string) {
+	t.Helper()
+	key, err := os.ReadFile(hostPub)
+	if err != nil {
 		t.Fatal(err)
 	}
-	return s
+	if err := os.WriteFile(knownHosts, []byte(fmt.Sprintf("[127.0.0.1]:%d %s", port, key)), 0o600); err != nil {
+		t.Fatal(err)
+	}
 }
 
 // Keygen makes an ed25519 key with no passphrase at path, and its public
