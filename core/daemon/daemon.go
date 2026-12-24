@@ -962,13 +962,9 @@ func (d *Daemon) approveStagedShown(cl *loginClaim, hash string, peer *caller.Ch
 			return false, errHeld
 		}
 		shown = true
-		lines := append([]string{}, p.Diff.Changes...)
-		for _, f := range p.Diff.Loosening {
-			lines = append(lines, "loosens "+f.Target+": "+f.Why)
-		}
 		dec, reason = d.broker.Login(platform.Prompt{
 			Title:  "Allow this change to nazar's config?",
-			Lines:  lines,
+			Lines:  p.Diff.PromptLines(),
 			Reason: "approve a change to " + layout.ConfigFileTilde,
 		})
 		return dec == audit.Approved, nil

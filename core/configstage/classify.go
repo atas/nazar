@@ -32,6 +32,16 @@ func (d Diff) Loosens() bool { return len(d.Loosening) > 0 }
 // Empty reports whether nothing that matters changed.
 func (d Diff) Empty() bool { return len(d.Changes) == 0 && len(d.Loosening) == 0 }
 
+// PromptLines is the change as a prompt or a refusal lists it: what
+// changed, then one "loosens" line for each finding.
+func (d Diff) PromptLines() []string {
+	lines := append([]string{}, d.Changes...)
+	for _, f := range d.Loosening {
+		lines = append(lines, "loosens "+f.Target+": "+f.Why)
+	}
+	return lines
+}
+
 // unconfigured is the pseudo-key standing for keys with no config entry.
 const unconfigured = "(keys without an entry)"
 

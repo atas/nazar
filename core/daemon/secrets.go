@@ -1,7 +1,6 @@
 package daemon
 
 import (
-	"bytes"
 	"encoding/base64"
 	"errors"
 	"fmt"
@@ -226,19 +225,14 @@ func (d *Daemon) secretAdd(args map[string]string, peer *caller.Chain, out contr
 		return err
 	}
 	defer clear(value)
-	d.Reload()
-	data, err := d.readConfig()
+	data, active, err := d.approvedFile(func(staged *config.Config) error {
+		if _, ok := staged.Secrets[name]; ok {
+			return control.NewProblem(control.CodeStaged, "config.yaml has an entry for %q that isn't approved yet; run `nazar config apply`, then `nazar secret add %s` again", name, name)
+		}
+		return nil
+	})
 	if err != nil {
 		return err
-	}
-	active := d.stager.Active()
-	if pend, pending := d.stager.Pending(); pending || !sameContent(data, active) {
-		if pending {
-			if _, ok := pend.Config.Secrets[name]; ok {
-				return control.NewProblem(control.CodeStaged, "config.yaml has an entry for %q that isn't approved yet; run `nazar config apply`, then `nazar secret add %s` again", name, name)
-			}
-		}
-		return control.NewProblem(control.CodeStaged, "config.yaml has changes that aren't approved yet; run `nazar config check`")
 	}
 	switch taken, err := d.storedLike(name); {
 	case err != nil:
@@ -254,12 +248,8 @@ func (d *Daemon) secretAdd(args map[string]string, peer *caller.Chain, out contr
 	if hasEntry {
 		lines = append(lines, "for its entry in config.yaml (secrets."+name+"; its rules are kept)")
 	} else {
-		var rule *config.RuleSpec
-		if app := terminalApp(peer); app != "" {
-			r := defaultRule
-			r.Apps = []string{"app:" + app}
-			rule = &r
-		} else {
+		rule := ruleForPeer(peer, defaultRule)
+		if rule == nil {
 			lines = append(lines, "no rule yet: every caller is blocked until one is added (nazar secret rule add "+name+" …)")
 		}
 		newData, err := config.AddSecret(data, name, rule)
@@ -271,40 +261,30 @@ func (d *Daemon) secretAdd(args map[string]string, peer *caller.Chain, out contr
 			return err
 		}
 		p = &configPreview{data: newData, pending: pv}
-		lines = append(lines, pv.Diff.Changes...)
-		for _, f := range pv.Diff.Loosening {
-			lines = append(lines, "loosens "+f.Target+": "+f.Why)
-		}
+		lines = append(lines, pv.Diff.PromptLines()...)
 	}
 	target := "secret:" + name
-	cl, err := d.claimLogin(target, "add secret", "not added", peer)
+	cl, reason, err := d.askLogin("add secret", "not added", target, platform.Prompt{
+		Title:  fmt.Sprintf("Add secret %q?", name),
+		Lines:  lines,
+		Reason: fmt.Sprintf("add secret %q", name),
+	}, peer)
 	if err != nil {
 		return err
 	}
 	defer cl.close() // any return before cl.end(true) is an approval that applied nothing
-	dec, reason := d.broker.Login(platform.Prompt{
-		Title:  fmt.Sprintf("Add secret %q?", name),
-		Lines:  lines,
-		Reason: fmt.Sprintf("add secret %q", name),
-	})
-	if dec != audit.Approved {
-		cl.end(false)
-		d.logOp(target, dec, "add secret: "+reason, peer)
-		return control.NewProblem(control.CodeRefused, "not added: %s", reason)
-	}
 	d.reloadMu.Lock()
 	defer d.reloadMu.Unlock()
-	again, err := d.readConfig()
-	if err != nil {
+	switch same, err := d.unchangedSince(data); {
+	case err != nil:
 		d.logOp(target, audit.Error, "add secret: approved, but config.yaml could not be re-read after the prompt; nothing added: "+err.Error(), peer)
 		return err
-	}
-	if !bytes.Equal(again, data) {
+	case !same:
 		cl.end(false)
 		d.logOp(target, audit.Error, "add secret: approved, but config.yaml changed while the prompt was open; nothing added", peer)
 		return control.NewProblem(control.CodeStaged, "config.yaml changed while the prompt was open; run `nazar secret add` again")
 	}
-	d.logOp(target, dec, "add secret: "+reason, peer)
+	d.logOp(target, audit.Approved, "add secret: "+reason, peer)
 	// Approvals remembered for this name (a secret removed before, or a
 	// request for a name nothing was stored under) never cover the new
 	// value: they go before it exists.
@@ -315,18 +295,14 @@ func (d *Daemon) secretAdd(args map[string]string, peer *caller.Chain, out contr
 		return err
 	}
 	if p != nil {
-		if err := d.writeConfig(p.data); err != nil {
+		switch written, err := d.commitConfig(p.data, p.pending); {
+		case err != nil && !written:
 			d.logOp(target, audit.Error, "add secret: approved and stored, but config.yaml could not be updated: "+err.Error(), peer)
 			return fmt.Errorf("secret stored, but config.yaml could not be updated (the secret stays blocked until configured): %w", err)
-		}
-		if err := d.stager.ApplyAuthenticated(p.pending); err != nil {
+		case err != nil:
 			d.logOp(target, audit.Error, "add secret: approved and stored, but the new config.yaml could not be applied: "+err.Error(), peer)
 			return err
 		}
-		d.mu.Lock()
-		d.lastSeen = contentHash(p.data)
-		d.mu.Unlock()
-		d.prompts.forget() // the contents seen so far were changes against the old config
 	}
 	cl.end(true)
 	return out.Emit(d.secretObj(name, &info, d.stager.Active()))
@@ -359,21 +335,16 @@ func (d *Daemon) secretDelete(name string, peer *caller.Chain, out control.Emitt
 		return control.NewProblem(control.CodeError, "secret %s can't be deleted by this nazar-agent: %s; nothing was changed. To fix it: %s", name, d.vault.unreadable(), d.vault.secretRemedy(name))
 	}
 	target := "secret:" + name
-	cl, err := d.claimLogin(target, "delete secret", "not deleted", peer)
+	cl, reason, err := d.askLogin("delete secret", "not deleted", target, platform.Prompt{
+		Title:  fmt.Sprintf("Delete secret %q?", name),
+		Lines:  []string{d.deleted("This can't be undone;", "secret") + " config.yaml keeps its entry."},
+		Reason: fmt.Sprintf("delete secret %q", name),
+	}, peer)
 	if err != nil {
 		return err
 	}
 	defer cl.close() // any return before cl.end(true) is an approval that applied nothing
-	dec, reason := d.broker.Login(platform.Prompt{
-		Title:  fmt.Sprintf("Delete secret %q?", name),
-		Lines:  []string{d.deleted("This can't be undone;", "secret") + " config.yaml keeps its entry."},
-		Reason: fmt.Sprintf("delete secret %q", name),
-	})
-	d.logOp(target, dec, "delete secret: "+reason, peer)
-	if dec != audit.Approved {
-		cl.end(false)
-		return control.NewProblem(control.CodeRefused, "not deleted: %s", reason)
-	}
+	d.logOp(target, audit.Approved, "delete secret: "+reason, peer)
 	if err := d.secrets.Delete(name); err != nil {
 		d.logOp(target, audit.Error, "delete secret: approved, but the secret could not be deleted: "+err.Error(), peer)
 		return err

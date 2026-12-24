@@ -1,0 +1,134 @@
+package daemon
+
+import (
+	"bytes"
+
+	"github.com/atas/nazar/core/audit"
+	"github.com/atas/nazar/core/caller"
+	"github.com/atas/nazar/core/config"
+	"github.com/atas/nazar/core/configstage"
+	"github.com/atas/nazar/core/control"
+	"github.com/atas/nazar/core/platform"
+)
+
+// The steps every command that loosens access on its own login prompt
+// shares (ssh-key create and delete, secret add and rm, k8s and aws ca
+// create and forget): the file must be the approved config, the change is
+// previewed, the prompt is claimed and shown, the file is read again and
+// must not have changed, and only then is anything written and applied.
+
+// currentFile observes config.yaml and returns its bytes with the config
+// in force.
+func (d *Daemon) currentFile() ([]byte, *config.Config, error) {
+	d.Reload()
+	data, err := d.readConfig()
+	if err != nil {
+		return nil, nil, err
+	}
+	return data, d.stager.Active(), nil
+}
+
+// unapproved is the exit 4 refusal of a gated command when data is not
+// exactly the config in force (active) with nothing staged, or nil. staged,
+// when given, may word the refusal for the staged config (a create command
+// whose name it already has an entry for); nil from it is the plain one.
+func (d *Daemon) unapproved(data []byte, active *config.Config, staged func(*config.Config) error) error {
+	pend, pending := d.stager.Pending()
+	if !pending && sameContent(data, active) {
+		return nil
+	}
+	if pending && staged != nil {
+		if err := staged(pend.Config); err != nil {
+			return err
+		}
+	}
+	return control.NewProblem(control.CodeStaged, "config.yaml has changes that aren't approved yet; run `nazar config check`")
+}
+
+// approvedFile is currentFile for a command that needs the file to be the
+// approved config: anything else is unapproved's refusal.
+func (d *Daemon) approvedFile(staged func(*config.Config) error) ([]byte, *config.Config, error) {
+	data, active, err := d.currentFile()
+	if err != nil {
+		return nil, nil, err
+	}
+	if err := d.unapproved(data, active, staged); err != nil {
+		return nil, nil, err
+	}
+	return data, active, nil
+}
+
+// ruleForPeer is the one rule a create command writes for the terminal app
+// it was typed in: base for that app (terminalApp), or nil when there is
+// none.
+func ruleForPeer(peer *caller.Chain, base config.RuleSpec) *config.RuleSpec {
+	app := terminalApp(peer)
+	if app == "" {
+		return nil
+	}
+	base.Apps = []string{"app:" + app}
+	return &base
+}
+
+// askLogin claims the login prompt of a gated command (claimLogin) and
+// shows it. A prompt that was not approved is audited with its decision,
+// ends the claim as not applied and is exit 3, spelling refusal and the
+// reason. On approval nothing is audited yet: the caller defers the claim's
+// close at once, logs the approval (a create command only once the file
+// was read again), and ends the claim as applied once the change took
+// effect.
+func (d *Daemon) askLogin(op, refusal, target string, prompt platform.Prompt, peer *caller.Chain) (*loginClaim, string, error) {
+	cl, err := d.claimLogin(target, op, refusal, peer)
+	if err != nil {
+		return nil, "", err
+	}
+	approved := false
+	defer func() {
+		if !approved {
+			cl.close() // a refusal, or a panic under the prompt
+		}
+	}()
+	dec, reason := d.broker.Login(prompt)
+	if dec != audit.Approved {
+		d.logOp(target, dec, op+": "+reason, peer)
+		return nil, "", control.NewProblem(control.CodeRefused, "%s: %s", refusal, reason)
+	}
+	approved = true
+	return cl, reason, nil
+}
+
+// unchangedSince reads config.yaml again and reports whether it is still
+// data, the bytes the approved change was made from. The caller holds
+// reloadMu from before this read until its change is applied, so the poller
+// can neither stage the change the daemon is writing nor slip one in.
+func (d *Daemon) unchangedSince(data []byte) (bool, error) {
+	again, err := d.readConfig()
+	if err != nil {
+		return false, err
+	}
+	return bytes.Equal(again, data), nil
+}
+
+// commitConfig writes newData to config.yaml and puts it in force as the
+// approved change pv previews. written says whether the file was replaced,
+// so the caller can word (or undo) a failure of the second step.
+func (d *Daemon) commitConfig(newData []byte, pv configstage.Pending) (written bool, err error) {
+	if err := d.writeConfig(newData); err != nil {
+		return false, err
+	}
+	return true, d.applyWritten(newData, pv)
+}
+
+// applyWritten puts pv in force for a config.yaml that already holds
+// newData, and marks those bytes as seen so the poller does not stage them.
+// The caller holds reloadMu.
+func (d *Daemon) applyWritten(newData []byte, pv configstage.Pending) error {
+	if err := d.stager.ApplyAuthenticated(pv); err != nil {
+		return err
+	}
+	d.mu.Lock()
+	d.lastSeen = contentHash(newData)
+	d.mu.Unlock()
+	d.prompts.forget() // the contents seen so far were changes against the old config
+	return nil
+}

@@ -404,10 +404,7 @@ func (d *Daemon) configEdit(args map[string]string, peer *caller.Chain, out cont
 	}
 	if pv.Diff.Loosens() && args["allowLoosen"] != "true" {
 		p := control.NewProblem(control.CodeUsage, "%s", control.LoosensRefusal)
-		p.Details = append(p.Details, pv.Diff.Changes...)
-		for _, f := range pv.Diff.Loosening {
-			p.Details = append(p.Details, "loosens "+f.Target+": "+f.Why)
-		}
+		p.Details = append(p.Details, pv.Diff.PromptLines()...)
 		d.logOp("config", audit.Blocked, what+": refused: it loosens access and --allow-loosen-access was not given; nothing was changed", peer)
 		return p
 	}

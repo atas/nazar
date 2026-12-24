@@ -308,19 +308,14 @@ func (d *Daemon) sshKeyCreate(args map[string]string, peer *caller.Chain, out co
 	if err != nil {
 		return err
 	}
-	d.Reload()
-	data, err := d.readConfig()
+	data, active, err := d.approvedFile(func(staged *config.Config) error {
+		if _, ok := staged.SSHAgent.Keys[name]; ok {
+			return control.NewProblem(control.CodeStaged, "config.yaml has an entry for %q that isn't approved yet; run `nazar config apply`, then `nazar ssh-key create %s` again", name, name)
+		}
+		return nil
+	})
 	if err != nil {
 		return err
-	}
-	active := d.stager.Active()
-	if pend, pending := d.stager.Pending(); pending || !sameContent(data, active) {
-		if pending {
-			if _, ok := pend.Config.SSHAgent.Keys[name]; ok {
-				return control.NewProblem(control.CodeStaged, "config.yaml has an entry for %q that isn't approved yet; run `nazar config apply`, then `nazar ssh-key create %s` again", name, name)
-			}
-		}
-		return control.NewProblem(control.CodeStaged, "config.yaml has changes that aren't approved yet; run `nazar config check`")
 	}
 	if _, ok := active.SSHAgent.Keys[name]; ok {
 		return d.sshKeyRecreate(name, alwaysAsk, onlyWhenUnlocked, peer, out)
@@ -333,13 +328,12 @@ func (d *Daemon) sshKeyCreate(args map[string]string, peer *caller.Chain, out co
 		return err
 	}
 	var lines []string
-	if app := terminalApp(peer); app != "" {
-		r := defaultRule
-		if alwaysAsk {
-			r = alwaysAskRule
-		}
-		r.Apps = []string{"app:" + app}
-		if newData, err = config.AddRule(newData, config.KeyEntry(name), r, 0); err != nil {
+	base := defaultRule
+	if alwaysAsk {
+		base = alwaysAskRule
+	}
+	if r := ruleForPeer(peer, base); r != nil {
+		if newData, err = config.AddRule(newData, config.KeyEntry(name), *r, 0); err != nil {
 			return err
 		}
 	} else if alwaysAsk {
@@ -351,10 +345,7 @@ func (d *Daemon) sshKeyCreate(args map[string]string, peer *caller.Chain, out co
 	if err != nil {
 		return err
 	}
-	lines = append(lines, p.Diff.Changes...)
-	for _, f := range p.Diff.Loosening {
-		lines = append(lines, "loosens "+f.Target+": "+f.Why)
-	}
+	lines = append(lines, p.Diff.PromptLines()...)
 	// Spec 4.5: chip-level user presence only when the entry's policies say
 	// so, or --always-ask asks for it (the same test as under an existing
 	// entry).
@@ -367,57 +358,46 @@ func (d *Daemon) sshKeyCreate(args map[string]string, peer *caller.Chain, out co
 	access := createAccess(auth, onlyWhenUnlocked)
 	lines = append(lines, accessLine(access, d.traits), presenceLine(auth, d.traits))
 	target := "ssh:" + name
-	cl, err := d.claimLogin(target, "create key", "not created", peer)
+	cl, reason, err := d.askLogin("create key", "not created", target, platform.Prompt{
+		Title:  fmt.Sprintf("Create SSH key %q?", name),
+		Lines:  lines,
+		Reason: fmt.Sprintf("create SSH key %q", name),
+	}, peer)
 	if err != nil {
 		return err
 	}
 	defer cl.close() // any return before cl.end(true) is an approval that applied nothing
-	dec, reason := d.broker.Login(platform.Prompt{
-		Title:  fmt.Sprintf("Create SSH key %q?", name),
-		Lines:  lines,
-		Reason: fmt.Sprintf("create SSH key %q", name),
-	})
-	if dec != audit.Approved {
-		cl.end(false)
-		d.logOp(target, dec, "create key: "+reason, peer)
-		return control.NewProblem(control.CodeRefused, "not created: %s", reason)
-	}
 
 	// From here on the poller must not observe the file: the edit below is
 	// approved already, and the poller would otherwise stage it and ask
 	// again. The file must also still be what the user approved an edit of.
 	d.reloadMu.Lock()
 	defer d.reloadMu.Unlock()
-	again, err := d.readConfig()
-	if err != nil {
+	switch same, err := d.unchangedSince(data); {
+	case err != nil:
 		d.logOp(target, audit.Error, "create key: approved, but config.yaml could not be re-read after the prompt; nothing created: "+err.Error(), peer)
 		return err
-	}
-	if !bytes.Equal(again, data) {
+	case !same:
 		// The approval was of an edit to a file that is gone: it applied
 		// nothing, so for the throttle it is not an approval.
 		cl.end(false)
 		d.logOp(target, audit.Error, "create key: approved, but config.yaml changed while the prompt was open; nothing created", peer)
 		return control.NewProblem(control.CodeStaged, "config.yaml changed while the prompt was open; run `nazar ssh-key create` again")
 	}
-	d.logOp(target, dec, "create key: "+reason, peer)
+	d.logOp(target, audit.Approved, "create key: "+reason, peer)
 	info, err := d.keys.Create(name, auth, access)
 	if err != nil {
 		d.logOp(target, audit.Error, "create key: approved, but the key could not be created: "+err.Error(), peer)
 		return err
 	}
-	if err := d.writeConfig(newData); err != nil {
+	switch written, err := d.commitConfig(newData, p); {
+	case err != nil && !written:
 		d.logOp(target, audit.Error, "create key: approved and key created, but config.yaml could not be updated: "+err.Error(), peer)
 		return fmt.Errorf("key created, but config.yaml could not be updated (the key stays blocked until configured): %w", err)
-	}
-	if err := d.stager.ApplyAuthenticated(p); err != nil {
+	case err != nil:
 		d.logOp(target, audit.Error, "create key: approved and key created, but the new config.yaml could not be applied: "+err.Error(), peer)
 		return err
 	}
-	d.mu.Lock()
-	d.lastSeen = contentHash(newData)
-	d.mu.Unlock()
-	d.prompts.forget() // the contents seen so far were changes against the old config
 	cl.end(true)
 	return out.Emit(d.sshKey(info))
 }
@@ -429,14 +409,9 @@ func (d *Daemon) sshKeyCreate(args map[string]string, peer *caller.Chain, out co
 // never rewrites an entry, so any other is refused before the prompt. It
 // is checked here, on the config this function read, not by the caller.
 func (d *Daemon) sshKeyRecreate(name string, alwaysAsk, onlyWhenUnlocked bool, peer *caller.Chain, out control.Emitter) error {
-	d.Reload()
-	data, err := d.readConfig()
+	_, active, err := d.approvedFile(nil)
 	if err != nil {
 		return err
-	}
-	active := d.stager.Active()
-	if _, pending := d.stager.Pending(); pending || !sameContent(data, active) {
-		return control.NewProblem(control.CodeStaged, "config.yaml has changes that aren't approved yet; run `nazar config check`")
 	}
 	if _, ok := active.SSHAgent.Keys[name]; !ok {
 		return control.NewProblem(control.CodeError, "config.yaml no longer has an entry for %q", name)
@@ -506,26 +481,22 @@ func (d *Daemon) sshKeyDelete(name string, peer *caller.Chain, out control.Emitt
 	if info.Unreadable {
 		return control.NewProblem(control.CodeError, "SSH key %s can't be deleted by this nazar-agent: %s; nothing was changed. To fix it: %s", name, d.vault.unreadable(), d.vault.keyRemedy(name))
 	}
-	cl, err := d.claimLogin("ssh:"+name, "delete key", "not deleted", peer)
+	target := "ssh:" + name
+	cl, reason, err := d.askLogin("delete key", "not deleted", target, platform.Prompt{
+		Title:  fmt.Sprintf("Delete SSH key %q?", name),
+		Lines:  []string{info.Fingerprint, d.deleted(fmt.Sprintf("The key is destroyed in %s. This can't be undone.", d.traits.Chip), "key")},
+		Reason: fmt.Sprintf("delete SSH key %q", name),
+	}, peer)
 	if err != nil {
 		return err
 	}
 	defer cl.close() // any return before cl.end(true) is an approval that applied nothing
-	dec, reason := d.broker.Login(platform.Prompt{
-		Title:  fmt.Sprintf("Delete SSH key %q?", name),
-		Lines:  []string{info.Fingerprint, d.deleted(fmt.Sprintf("The key is destroyed in %s. This can't be undone.", d.traits.Chip), "key")},
-		Reason: fmt.Sprintf("delete SSH key %q", name),
-	})
-	d.logOp("ssh:"+name, dec, "delete key: "+reason, peer)
-	if dec != audit.Approved {
-		cl.end(false)
-		return control.NewProblem(control.CodeRefused, "not deleted: %s", reason)
-	}
+	d.logOp(target, audit.Approved, "delete key: "+reason, peer)
 	if err := d.keys.Delete(name); err != nil {
-		d.logOp("ssh:"+name, audit.Error, "delete key: approved, but the key could not be deleted: "+err.Error(), peer)
+		d.logOp(target, audit.Error, "delete key: approved, but the key could not be deleted: "+err.Error(), peer)
 		return err
 	}
-	d.cache.RevokeTarget("ssh:"+name, "key deleted")
+	d.cache.RevokeTarget(target, "key deleted")
 	cl.end(true)
 	return out.Emit(d.sshKey(info))
 }
