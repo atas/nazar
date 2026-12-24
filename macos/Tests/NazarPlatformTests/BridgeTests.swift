@@ -47,6 +47,11 @@ final class RecordingAudit: AuditWriter, @unchecked Sendable {
 
 struct SomeOtherError: Error {}
 
+/// Hands d to a callback as Go does: a pointer and a length.
+func call(_ d: Data, _ body: (UnsafePointer<UInt8>?, Int) -> Int32) -> Int32 {
+    d.withUnsafeBytes { body($0.bindMemory(to: UInt8.self).baseAddress, d.count) }
+}
+
 /// Calls the callbacks table exactly as Go does: inputs as pointers + length,
 /// outputs as NzBuf filled by Swift and handed back through free_buf.
 @Suite(.serialized) struct BridgeTests {
@@ -120,6 +125,43 @@ struct SomeOtherError: Error {}
             return d
         }
 
+        /// One call that fills an output buffer, as Go makes it: the buffer
+        /// starts stale; its bytes on NZ_OK (freed through the table), and
+        /// any other status must have left it cleared.
+        func output(sourceLocation: SourceLocation = #_sourceLocation, _ body: (inout NzBuf) -> Int32) -> (Int32, Data) {
+            var out = BridgeTests.stale()
+            let st = body(&out)
+            if st == NZ_OK { return (st, take(out)) }
+            #expect(BridgeTests.isClear(out), "status \(st) left an output behind", sourceLocation: sourceLocation)
+            return (st, Data())
+        }
+
+        func sign(_ handle: Data, _ msg: Data, approval: UInt64 = 0,
+                  sourceLocation: SourceLocation = #_sourceLocation) -> (Int32, Data) {
+            output(sourceLocation: sourceLocation) { out in
+                call(handle) { hp, hn in call(msg) { mp, mn in cb.sign(hp, hn, mp, mn, approval, &out) } }
+            }
+        }
+
+        func agree(_ handle: Data, _ peer: Data, approval: UInt64 = 0,
+                   sourceLocation: SourceLocation = #_sourceLocation) -> (Int32, Data) {
+            output(sourceLocation: sourceLocation) { out in
+                call(handle) { hp, hn in call(peer) { pp, pn in cb.key_agreement(hp, hn, pp, pn, approval, &out) } }
+            }
+        }
+
+        func vaultPut(_ name: Data, _ value: Data) -> Int32 {
+            call(name) { np, nn in call(value) { vp, vn in cb.vault_put(np, nn, vp, vn) } }
+        }
+
+        func vaultGet(_ name: Data, sourceLocation: SourceLocation = #_sourceLocation) -> (Int32, Data) {
+            output(sourceLocation: sourceLocation) { out in call(name) { cb.vault_get($0, $1, &out) } }
+        }
+
+        func vaultList(_ prefix: Data, sourceLocation: SourceLocation = #_sourceLocation) -> (Int32, Data) {
+            output(sourceLocation: sourceLocation) { out in call(prefix) { cb.vault_list($0, $1, &out) } }
+        }
+
         /// A new key through the table: (handle, X9.63 public key).
         func key(purpose: Int32 = 1, auth: Int32 = 0) -> (Data, Data) {
             var h = NzBuf(), pub = NzBuf()
@@ -127,10 +169,6 @@ struct SomeOtherError: Error {}
             precondition(st == NZ_OK, "create_key: \(st)")
             return (take(h), take(pub))
         }
-    }
-
-    func call(_ d: Data, _ body: (UnsafePointer<UInt8>?, Int) -> Int32) -> Int32 {
-        d.withUnsafeBytes { body($0.bindMemory(to: UInt8.self).baseAddress, d.count) }
     }
 
     static let prompt = Data(#"{"title":"t","lines":[],"commandLine":0,"unknown":false,"reason":"r","timeoutMillis":2000}"#.utf8)
@@ -147,16 +185,14 @@ struct SomeOtherError: Error {}
         var h = NzBuf(), pub = NzBuf()
         #expect(e.cb.create_key(1, 0, 0, &h, &pub) == NZ_OK)
         let handle = e.take(h), pk = e.take(pub)
-        var sig = NzBuf()
         let msg = Data("bridge".utf8)
-        let st = call(handle) { hp, hn in self.call(msg) { mp, mn in e.cb.sign(hp, hn, mp, mn, 0, &sig) } }
+        let (st, der) = e.sign(handle, msg)
         #expect(st == NZ_OK)
-        let der = e.take(sig)
         let key = try P256.Signing.PublicKey(x963Representation: pk)
         #expect(key.isValidSignature(try P256.Signing.ECDSASignature(derRepresentation: der), for: msg))
         #expect(call(handle) { e.cb.delete_key($0, $1) } == NZ_OK)
-        sig = NzBuf(ptr: UnsafeMutablePointer(bitPattern: 0x1), len: 99) // stale garbage must be cleared
-        #expect(call(handle) { hp, hn in self.call(msg) { mp, mn in e.cb.sign(hp, hn, mp, mn, 0, &sig) } } == NZ_NOT_FOUND)
+        var sig = NzBuf(ptr: UnsafeMutablePointer(bitPattern: 0x1), len: 99) // stale garbage must be cleared
+        #expect(call(handle) { hp, hn in call(msg) { mp, mn in e.cb.sign(hp, hn, mp, mn, 0, &sig) } } == NZ_NOT_FOUND)
         #expect(sig.ptr == nil && sig.len == 0)
         #expect(e.ledger.liveCount == 0 && e.ledger.badFrees == 0 && e.ledger.allocations == 3)
     }
@@ -204,14 +240,11 @@ struct SomeOtherError: Error {}
         let ka = e.take(h), kaPub = e.take(pub)
         b.locked = true
         let msg = Data("locked".utf8)
-        var out = NzBuf()
-        #expect(call(unlockedOnly) { hp, hn in self.call(msg) { mp, mn in e.cb.sign(hp, hn, mp, mn, 0, &out) } } == NZ_LOCKED && Self.isClear(out))
-        #expect(call(ka) { hp, hn in self.call(kaPub) { pp, pn in e.cb.key_agreement(hp, hn, pp, pn, 0, &out) } } == NZ_LOCKED)
-        #expect(call(whileLocked) { hp, hn in self.call(msg) { mp, mn in e.cb.sign(hp, hn, mp, mn, 0, &out) } } == NZ_OK)
-        _ = e.take(out)
+        #expect(e.sign(unlockedOnly, msg).0 == NZ_LOCKED)
+        #expect(e.agree(ka, kaPub).0 == NZ_LOCKED)
+        #expect(e.sign(whileLocked, msg).0 == NZ_OK)
         b.locked = false
-        #expect(call(unlockedOnly) { hp, hn in self.call(msg) { mp, mn in e.cb.sign(hp, hn, mp, mn, 0, &out) } } == NZ_OK)
-        _ = e.take(out)
+        #expect(e.sign(unlockedOnly, msg).0 == NZ_OK)
         #expect(e.ledger.liveCount == 0)
     }
 
@@ -257,15 +290,14 @@ struct SomeOtherError: Error {}
     @Test func vaultAndAudit() throws {
         let e = Env()
         let name = Data("ssh-key/github".utf8), value = Data("handle".utf8)
-        #expect(call(name) { np, nn in self.call(value) { vp, vn in e.cb.vault_put(np, nn, vp, vn) } } == NZ_OK)
-        var out = NzBuf()
-        #expect(call(name) { e.cb.vault_get($0, $1, &out) } == NZ_OK)
-        #expect(e.take(out) == value)
-        #expect(call(Data("ssh-key/".utf8)) { e.cb.vault_list($0, $1, &out) } == NZ_OK)
-        #expect(try Wire.decode([String].self, e.take(out)) == ["ssh-key/github"])
+        #expect(e.vaultPut(name, value) == NZ_OK)
+        #expect(e.vaultGet(name) == (Int32(NZ_OK), value))
+        let (st, names) = e.vaultList(Data("ssh-key/".utf8))
+        #expect(st == NZ_OK)
+        #expect(try Wire.decode([String].self, names) == ["ssh-key/github"])
         #expect(call(name) { e.cb.vault_delete($0, $1) } == NZ_OK)
         #expect(call(name) { e.cb.vault_delete($0, $1) } == NZ_NOT_FOUND)
-        #expect(call(name) { e.cb.vault_get($0, $1, &out) } == NZ_NOT_FOUND && out.ptr == nil)
+        #expect(e.vaultGet(name).0 == NZ_NOT_FOUND)
         #expect(call(Data("decision=allowed target=ssh:x".utf8)) { e.cb.write_audit(0, $0, $1) } == NZ_OK)
         #expect(e.audit.lines == ["decision=allowed target=ssh:x"])
         #expect(e.ledger.liveCount == 0)
@@ -350,25 +382,15 @@ struct SomeOtherError: Error {}
         #expect(Self.isClear(h) && Self.isClear(pub))
 
         let bogus = Data("NZK1".utf8) + [1, 0] + Data(repeating: 0xff, count: 33)
-        var out = Self.stale()
-        #expect(call(bogus) { hp, hn in e.cb.sign(hp, hn, nil, 0, 0, &out) } == NZ_NOT_FOUND && Self.isClear(out))
-        out = Self.stale()
+        #expect(e.output { out in call(bogus) { hp, hn in e.cb.sign(hp, hn, nil, 0, 0, &out) } }.0 == NZ_NOT_FOUND)
         let peer = P256.KeyAgreement.PrivateKey().publicKey.x963Representation
-        #expect(call(bogus) { hp, hn in self.call(peer) { pp, pn in e.cb.key_agreement(hp, hn, pp, pn, 0, &out) } } == NZ_NOT_FOUND)
-        #expect(Self.isClear(out))
-        out = Self.stale()
-        #expect(e.cb.process(-1, 0, &out) == NZ_NO_PROCESS && Self.isClear(out))
-        out = Self.stale()
-        #expect(call(Data("[]".utf8)) { e.cb.app_for($0, $1, &out) } == NZ_NOT_FOUND && Self.isClear(out))
-        out = Self.stale()
-        #expect(call(Data("/nonexistent/nazar-\(UUID())".utf8)) { e.cb.code_hash($0, $1, &out) } == NZ_NOT_FOUND)
-        #expect(Self.isClear(out))
-        out = Self.stale()
-        #expect(call(Data("not a bundle id\n".utf8)) { e.cb.installed_app($0, $1, &out) } == NZ_INVALID && Self.isClear(out))
-        out = Self.stale()
-        #expect(call(Data("missing".utf8)) { e.cb.vault_get($0, $1, &out) } == NZ_NOT_FOUND && Self.isClear(out))
-        out = Self.stale()
-        #expect(call(Data([0xc3, 0x28])) { e.cb.vault_list($0, $1, &out) } == NZ_INVALID && Self.isClear(out))
+        #expect(e.agree(bogus, peer).0 == NZ_NOT_FOUND)
+        #expect(e.output { out in e.cb.process(-1, 0, &out) }.0 == NZ_NO_PROCESS)
+        #expect(e.output { out in call(Data("[]".utf8)) { e.cb.app_for($0, $1, &out) } }.0 == NZ_NOT_FOUND)
+        #expect(e.output { out in call(Data("/nonexistent/nazar-\(UUID())".utf8)) { e.cb.code_hash($0, $1, &out) } }.0 == NZ_NOT_FOUND)
+        #expect(e.output { out in call(Data("not a bundle id\n".utf8)) { e.cb.installed_app($0, $1, &out) } }.0 == NZ_INVALID)
+        #expect(e.vaultGet(Data("missing".utf8)).0 == NZ_NOT_FOUND)
+        #expect(e.vaultList(Data([0xc3, 0x28])).0 == NZ_INVALID)
 
         var pid: Int64 = 5, gen: UInt64 = 6
         #expect(e.cb.peer_of(-1, &pid, &gen) == NZ_NO_PROCESS && pid == 0 && gen == 0)
@@ -397,9 +419,9 @@ struct SomeOtherError: Error {}
         #expect(e.cb.create_key(1, 0, 0, nil, &pub) == NZ_ERR && Self.isClear(pub))
         #expect(e.cb.create_key(1, 0, 0, &h, nil) == NZ_ERR && Self.isClear(h))
         let msg = Data("m".utf8)
-        #expect(call(signKey) { hp, hn in self.call(msg) { mp, mn in e.cb.sign(hp, hn, mp, mn, 0, nil) } } == NZ_ERR)
+        #expect(call(signKey) { hp, hn in call(msg) { mp, mn in e.cb.sign(hp, hn, mp, mn, 0, nil) } } == NZ_ERR)
         let peer = P256.KeyAgreement.PrivateKey().publicKey.x963Representation
-        #expect(call(kaKey) { hp, hn in self.call(peer) { pp, pn in e.cb.key_agreement(hp, hn, pp, pn, 0, nil) } } == NZ_ERR)
+        #expect(call(kaKey) { hp, hn in call(peer) { pp, pn in e.cb.key_agreement(hp, hn, pp, pn, 0, nil) } } == NZ_ERR)
         #expect(sw.signCalls == 0 && sw.agreeCalls == 0)
 
         e.login.defaultAnswer = true
@@ -417,7 +439,7 @@ struct SomeOtherError: Error {}
         #expect(call(Data("[]".utf8)) { e.cb.app_for($0, $1, nil) } == NZ_ERR)
         #expect(call(Data("/bin/sleep".utf8)) { e.cb.code_hash($0, $1, nil) } == NZ_ERR)
         #expect(call(Data("com.example.app".utf8)) { e.cb.installed_app($0, $1, nil) } == NZ_ERR)
-        _ = call(Data("n".utf8)) { np, nn in self.call(Data("v".utf8)) { vp, vn in e.cb.vault_put(np, nn, vp, vn) } }
+        _ = e.vaultPut(Data("n".utf8), Data("v".utf8))
         #expect(call(Data("n".utf8)) { e.cb.vault_get($0, $1, nil) } == NZ_ERR)
         #expect(call(Data("".utf8)) { e.cb.vault_list($0, $1, nil) } == NZ_ERR)
 
@@ -428,7 +450,7 @@ struct SomeOtherError: Error {}
     /// buffer: neither reaches free(3), and the real pointer still frees.
     @Test func freeBufIsSafeAgainstMisuse() throws {
         let e = Env()
-        _ = call(Data("n".utf8)) { np, nn in self.call(Data("12345678".utf8)) { vp, vn in e.cb.vault_put(np, nn, vp, vn) } }
+        _ = e.vaultPut(Data("n".utf8), Data("12345678".utf8))
         var out = NzBuf()
         #expect(call(Data("n".utf8)) { e.cb.vault_get($0, $1, &out) } == NZ_OK)
         let p = try #require(out.ptr)
@@ -449,30 +471,25 @@ struct SomeOtherError: Error {}
         let e = Env()
         let name = Data("n".utf8)
         let big = Data(count: NazarBridge.maxInput + 1)
-        #expect(call(name) { np, nn in self.call(big) { vp, vn in e.cb.vault_put(np, nn, vp, vn) } } == NZ_INVALID)
-        #expect(call(big) { np, nn in self.call(name) { vp, vn in e.cb.vault_put(np, nn, vp, vn) } } == NZ_INVALID)
-        #expect(call(name) { np, _ in self.call(name) { vp, vn in e.cb.vault_put(np, -1, vp, vn) } } == NZ_INVALID)
-        #expect(call(name) { np, nn in self.call(name) { vp, _ in e.cb.vault_put(np, nn, vp, Int.min) } } == NZ_INVALID)
+        #expect(e.vaultPut(name, big) == NZ_INVALID)
+        #expect(e.vaultPut(big, name) == NZ_INVALID)
+        #expect(call(name) { np, _ in call(name) { vp, vn in e.cb.vault_put(np, -1, vp, vn) } } == NZ_INVALID)
+        #expect(call(name) { np, nn in call(name) { vp, _ in e.cb.vault_put(np, nn, vp, Int.min) } } == NZ_INVALID)
         #expect(e.cb.vault_put(nil, 4, nil, 0) == NZ_INVALID)
         #expect(call(name) { np, nn in e.cb.vault_put(np, nn, nil, 8) } == NZ_INVALID)
         #expect(try e.vault.list(prefix: "").isEmpty)
 
         // Exactly maxInput is accepted.
         let edge = Data(repeating: 0xa5, count: NazarBridge.maxInput)
-        #expect(call(name) { np, nn in self.call(edge) { vp, vn in e.cb.vault_put(np, nn, vp, vn) } } == NZ_OK)
+        #expect(e.vaultPut(name, edge) == NZ_OK)
         #expect(try e.vault.get("n") == edge)
 
-        var out = Self.stale()
-        #expect(e.cb.vault_get(nil, 3, &out) == NZ_INVALID && Self.isClear(out))
+        #expect(e.output { out in e.cb.vault_get(nil, 3, &out) }.0 == NZ_INVALID)
         #expect(e.cb.vault_delete(nil, 3) == NZ_INVALID)
-        out = Self.stale()
-        #expect(e.cb.vault_list(nil, 3, &out) == NZ_INVALID && Self.isClear(out))
-        out = Self.stale()
-        #expect(e.cb.code_hash(nil, 3, &out) == NZ_INVALID && Self.isClear(out))
-        out = Self.stale()
-        #expect(e.cb.installed_app(nil, 3, &out) == NZ_INVALID && Self.isClear(out))
-        out = Self.stale()
-        #expect(e.cb.app_for(nil, 3, &out) == NZ_INVALID && Self.isClear(out))
+        #expect(e.output { out in e.cb.vault_list(nil, 3, &out) }.0 == NZ_INVALID)
+        #expect(e.output { out in e.cb.code_hash(nil, 3, &out) }.0 == NZ_INVALID)
+        #expect(e.output { out in e.cb.installed_app(nil, 3, &out) }.0 == NZ_INVALID)
+        #expect(e.output { out in e.cb.app_for(nil, 3, &out) }.0 == NZ_INVALID)
         #expect(e.cb.write_audit(0, nil, 3) == NZ_INVALID)
         #expect(call(big) { e.cb.write_audit(0, $0, $1) } == NZ_INVALID)
         #expect(e.audit.lines.isEmpty)
@@ -487,10 +504,8 @@ struct SomeOtherError: Error {}
         #expect(e.login.reasons.isEmpty && e.confirm.prompts.isEmpty && e.platform.approvals.liveCount == 0)
 
         let (handle, _) = e.key()
-        var sig = Self.stale()
-        #expect(call(handle) { hp, hn in e.cb.sign(hp, hn, nil, 3, 0, &sig) } == NZ_INVALID && Self.isClear(sig))
-        sig = Self.stale()
-        #expect(call(handle) { hp, _ in e.cb.sign(hp, -1, nil, 0, 0, &sig) } == NZ_INVALID && Self.isClear(sig))
+        #expect(e.output { sig in call(handle) { hp, hn in e.cb.sign(hp, hn, nil, 3, 0, &sig) } }.0 == NZ_INVALID)
+        #expect(e.output { sig in call(handle) { hp, _ in e.cb.sign(hp, -1, nil, 0, 0, &sig) } }.0 == NZ_INVALID)
         #expect(e.cb.delete_key(nil, 9) == NZ_INVALID)
         #expect(e.ledger.liveCount == 0)
     }
@@ -562,22 +577,16 @@ struct SomeOtherError: Error {}
         let e = Env(.init(backend: sw))
         let (handle, pk) = e.key(purpose: 1, auth: 1)
         let msg = Data("approve me".utf8)
-        func sign(_ approval: UInt64) -> (Int32, Data) {
-            var out = Self.stale()
-            let st = call(handle) { hp, hn in self.call(msg) { mp, mn in e.cb.sign(hp, hn, mp, mn, approval, &out) } }
-            if st != NZ_OK { #expect(Self.isClear(out)) }
-            return (st, st == NZ_OK ? e.take(out) : Data())
-        }
-        #expect(sign(0).0 == NZ_AUTH_REQUIRED)
-        #expect(sign(424_242).0 == NZ_AUTH_REQUIRED)
-        #expect(sign(.max).0 == NZ_AUTH_REQUIRED)
+        #expect(e.sign(handle, msg, approval: 0).0 == NZ_AUTH_REQUIRED)
+        #expect(e.sign(handle, msg, approval: 424_242).0 == NZ_AUTH_REQUIRED)
+        #expect(e.sign(handle, msg, approval: .max).0 == NZ_AUTH_REQUIRED)
         #expect(sw.signCalls == 0)
 
         e.login.push(true)
         var ref: UInt64 = 0
         #expect(call(Self.prompt) { e.cb.authenticate(1, $0, $1, &ref) } == NZ_OK && ref != 0)
         #expect(e.login.reasons == ["r"])
-        let (st, der) = sign(ref)
+        let (st, der) = e.sign(handle, msg, approval: ref)
         #expect(st == NZ_OK)
         let key = try P256.Signing.PublicKey(x963Representation: pk)
         #expect(key.isValidSignature(try P256.Signing.ECDSASignature(derRepresentation: der), for: msg))
@@ -586,7 +595,7 @@ struct SomeOtherError: Error {}
 
         e.cb.release_approval(ref)
         #expect(ctx.invalidated)
-        #expect(sign(ref).0 == NZ_AUTH_REQUIRED)
+        #expect(e.sign(handle, msg, approval: ref).0 == NZ_AUTH_REQUIRED)
         #expect(sw.signCalls == 1)
 
         // Refs are never reused.
@@ -597,9 +606,7 @@ struct SomeOtherError: Error {}
 
         // AuthNone: any approval value, no context.
         let (plain, _) = e.key(purpose: 1, auth: 0)
-        var out = NzBuf()
-        #expect(call(plain) { hp, hn in self.call(msg) { mp, mn in e.cb.sign(hp, hn, mp, mn, 999, &out) } } == NZ_OK)
-        _ = e.take(out)
+        #expect(e.sign(plain, msg, approval: 999).0 == NZ_OK)
         #expect((sw.contexts.last ?? nil) == nil)
         #expect(e.platform.approvals.liveCount == 0 && e.ledger.liveCount == 0)
     }
@@ -619,8 +626,7 @@ struct SomeOtherError: Error {}
             Data("NZK1".utf8) + [1, 2] + real.suffix(33),
         ]
         for c in cases {
-            var out = Self.stale()
-            #expect(call(c) { hp, hn in e.cb.sign(hp, hn, nil, 0, 7, &out) } == NZ_NOT_FOUND && Self.isClear(out))
+            #expect(e.output { out in call(c) { hp, hn in e.cb.sign(hp, hn, nil, 0, 7, &out) } }.0 == NZ_NOT_FOUND)
             #expect(call(c) { e.cb.delete_key($0, $1) } == NZ_NOT_FOUND)
         }
         #expect(sw.signCalls == 0 && e.ledger.liveCount == 0)
@@ -630,25 +636,19 @@ struct SomeOtherError: Error {}
         let e = Env()
         let (ka, pub) = e.key(purpose: 2)
         let peer = P256.KeyAgreement.PrivateKey()
-        var out = NzBuf()
         let pp = peer.publicKey.x963Representation
-        #expect(call(ka) { hp, hn in self.call(pp) { p, n in e.cb.key_agreement(hp, hn, p, n, 0, &out) } } == NZ_OK)
-        let secret = e.take(out)
+        let (st, secret) = e.agree(ka, pp)
+        #expect(st == NZ_OK)
         let want = try peer.sharedSecretFromKeyAgreement(with: P256.KeyAgreement.PublicKey(x963Representation: pub))
             .withUnsafeBytes { Data($0) }
         #expect(secret == want && secret.count == 32)
 
         // Purposes do not mix; a bad peer point is refused input.
         let (signKey, _) = e.key(purpose: 1)
-        out = Self.stale()
-        #expect(call(signKey) { hp, hn in self.call(pp) { p, n in e.cb.key_agreement(hp, hn, p, n, 0, &out) } } == NZ_INVALID)
-        #expect(Self.isClear(out))
-        out = Self.stale()
-        #expect(call(ka) { hp, hn in e.cb.sign(hp, hn, nil, 0, 0, &out) } == NZ_INVALID && Self.isClear(out))
+        #expect(e.agree(signKey, pp).0 == NZ_INVALID)
+        #expect(e.output { out in call(ka) { hp, hn in e.cb.sign(hp, hn, nil, 0, 0, &out) } }.0 == NZ_INVALID)
         for bad in [Data(count: 65), Data(pp.prefix(33)), Data(), Data([0x04]) + Data(repeating: 0xff, count: 64)] {
-            out = Self.stale()
-            #expect(call(ka) { hp, hn in self.call(bad) { p, n in e.cb.key_agreement(hp, hn, p, n, 0, &out) } } == NZ_INVALID)
-            #expect(Self.isClear(out))
+            #expect(e.agree(ka, bad).0 == NZ_INVALID)
         }
         #expect(e.ledger.liveCount == 0 && e.ledger.badFrees == 0)
     }
@@ -750,15 +750,13 @@ struct SomeOtherError: Error {}
         let badRefs: [(Int64, UInt64)] = [(me, gen + 1), (0, 0), (-1, 0), (Int64.min, 0), (Int64.max, gen),
                                           ((Int64(1) << 32) | me, gen), ((Int64(1) << 32) | me, 0), ((Int64(-1) << 32) | me, gen)]
         for (pid, g) in badRefs {
-            out = Self.stale()
-            #expect(e.cb.process(pid, g, &out) == NZ_NO_PROCESS && Self.isClear(out))
+            #expect(e.output { out in e.cb.process(pid, g, &out) }.0 == NZ_NO_PROCESS)
         }
 
         let s = try Sleeper()
         let sg = try #require(KernelProc.info(s.pid)?.generation)
         s.kill()
-        out = Self.stale()
-        #expect(e.cb.process(Int64(s.pid), sg, &out) == NZ_NO_PROCESS && Self.isClear(out))
+        #expect(e.output { out in e.cb.process(Int64(s.pid), sg, &out) }.0 == NZ_NO_PROCESS)
 
         var r: Int64 = 3
         let direct = ProcessResolver().responsibleFor(ProcessRef(pid: getpid(), generation: gen))
@@ -793,12 +791,11 @@ struct SomeOtherError: Error {}
         var pidOnly = rec
         pidOnly.generation = 0
         for bad in [forged, pidOnly] {
-            out = Self.stale()
-            #expect(call(try Wire.encode([bad])) { e.cb.app_for($0, $1, &out) } == NZ_NOT_FOUND && Self.isClear(out))
+            let doc = try Wire.encode([bad])
+            #expect(e.output { out in call(doc) { e.cb.app_for($0, $1, &out) } }.0 == NZ_NOT_FOUND)
         }
         let huge = Data("[".utf8) + Data(repeating: UInt8(ascii: " "), count: Wire.maxDocument) + Data("]".utf8)
-        out = Self.stale()
-        #expect(call(huge) { e.cb.app_for($0, $1, &out) } == NZ_INVALID && Self.isClear(out))
+        #expect(e.output { out in call(huge) { e.cb.app_for($0, $1, &out) } }.0 == NZ_INVALID)
         #expect(e.ledger.liveCount == 0)
     }
 
@@ -833,9 +830,7 @@ struct SomeOtherError: Error {}
 
         let relative = String(repeating: "../", count: 64) + "bin/sleep" // resolves to /bin/sleep from any cwd
         for bad in [relative, "bin/sleep", "/bin/sleep\0/etc/passwd", ""] {
-            out = Self.stale()
-            #expect(call(Data(bad.utf8)) { e.cb.code_hash($0, $1, &out) } != NZ_OK)
-            #expect(Self.isClear(out))
+            #expect(e.output { out in call(Data(bad.utf8)) { e.cb.code_hash($0, $1, &out) } }.0 != NZ_OK)
         }
         #expect(e.ledger.liveCount == 0)
     }
@@ -855,13 +850,10 @@ struct SomeOtherError: Error {}
         #expect(call(Data("com.example.app".utf8)) { e.cb.installed_app($0, $1, &out) } == NZ_OK)
         let b = try Wire.decode(AppBundleRecord.self, e.take(out))
         #expect(b == AppBundleRecord(bundleId: "com.example.app", path: "/Applications/E.app", code: teamA))
-        out = Self.stale()
-        #expect(call(Data("com.example.none".utf8)) { e.cb.installed_app($0, $1, &out) } == NZ_NOT_FOUND && Self.isClear(out))
-        out = Self.stale()
-        #expect(call(Data("com.example.two".utf8)) { e.cb.installed_app($0, $1, &out) } == NZ_AMBIGUOUS && Self.isClear(out))
+        #expect(e.output { out in call(Data("com.example.none".utf8)) { e.cb.installed_app($0, $1, &out) } }.0 == NZ_NOT_FOUND)
+        #expect(e.output { out in call(Data("com.example.two".utf8)) { e.cb.installed_app($0, $1, &out) } }.0 == NZ_AMBIGUOUS)
         for bad in [Data("com.example.app\n".utf8), Data(), Data([0xff, 0xfe]), Data("com.example.app\0x".utf8)] {
-            out = Self.stale()
-            #expect(call(bad) { e.cb.installed_app($0, $1, &out) } == NZ_INVALID && Self.isClear(out))
+            #expect(e.output { out in call(bad) { e.cb.installed_app($0, $1, &out) } }.0 == NZ_INVALID)
         }
         #expect(e.ledger.liveCount == 0)
     }
@@ -922,39 +914,33 @@ struct SomeOtherError: Error {}
 
     @Test func vaultEdgeCases() throws {
         let e = Env()
-        func put(_ n: Data, _ v: Data) -> Int32 { call(n) { np, nn in self.call(v) { vp, vn in e.cb.vault_put(np, nn, vp, vn) } } }
-        func get(_ n: Data) -> (Int32, Data) {
-            var out = NzBuf()
-            let st = call(n) { e.cb.vault_get($0, $1, &out) }
-            return (st, e.take(out))
-        }
         func list(_ p: String) throws -> Data {
-            var out = NzBuf()
-            #expect(call(Data(p.utf8)) { e.cb.vault_list($0, $1, &out) } == NZ_OK)
-            return e.take(out)
+            let (st, names) = e.vaultList(Data(p.utf8))
+            #expect(st == NZ_OK)
+            return names
         }
         // An empty value is a value.
-        #expect(put(Data("empty".utf8), Data()) == NZ_OK)
-        let (st, v) = get(Data("empty".utf8))
+        #expect(e.vaultPut(Data("empty".utf8), Data()) == NZ_OK)
+        let (st, v) = e.vaultGet(Data("empty".utf8))
         #expect(st == NZ_OK && v.isEmpty)
         // Binary values round-trip byte for byte; a put replaces.
         let bin = Data([0, 0xff, 0, 0x80, 0x0a])
-        #expect(put(Data("bin".utf8), Data("old".utf8)) == NZ_OK)
-        #expect(put(Data("bin".utf8), bin) == NZ_OK)
-        let g = get(Data("bin".utf8))
+        #expect(e.vaultPut(Data("bin".utf8), Data("old".utf8)) == NZ_OK)
+        #expect(e.vaultPut(Data("bin".utf8), bin) == NZ_OK)
+        let g = e.vaultGet(Data("bin".utf8))
         #expect(g.0 == NZ_OK && g.1 == bin)
         // Lists are JSON arrays, sorted, matched by literal prefix; none is [] (never null).
-        #expect(put(Data("ssh-key/b".utf8), Data([1])) == NZ_OK)
-        #expect(put(Data("ssh-key/a".utf8), Data([1])) == NZ_OK)
-        #expect(put(Data("ssh-keyX".utf8), Data([1])) == NZ_OK)
+        #expect(e.vaultPut(Data("ssh-key/b".utf8), Data([1])) == NZ_OK)
+        #expect(e.vaultPut(Data("ssh-key/a".utf8), Data([1])) == NZ_OK)
+        #expect(e.vaultPut(Data("ssh-keyX".utf8), Data([1])) == NZ_OK)
         #expect(try list("nothing/") == Data("[]".utf8))
         #expect(try Wire.decode([String].self, list("ssh-key/")) == ["ssh-key/a", "ssh-key/b"])
         #expect(try Wire.decode([String].self, list("")) == ["bin", "empty", "ssh-key/a", "ssh-key/b", "ssh-keyX"])
         #expect(try Wire.decode([String].self, list("ssh-key.")).isEmpty)
         // Names must be UTF-8.
         let badName = Data([0x73, 0xff])
-        #expect(put(badName, Data([1])) == NZ_INVALID)
-        #expect(get(badName).0 == NZ_INVALID)
+        #expect(e.vaultPut(badName, Data([1])) == NZ_INVALID)
+        #expect(e.vaultGet(badName).0 == NZ_INVALID)
         #expect(call(badName) { e.cb.vault_delete($0, $1) } == NZ_INVALID)
         #expect(try e.vault.list(prefix: "").count == 5)
         #expect(e.ledger.liveCount == 0 && e.ledger.badFrees == 0)
@@ -973,19 +959,16 @@ struct SomeOtherError: Error {}
         let n = Data("n".utf8)
         for (err, code) in cases {
             tv.error = err
-            var out = Self.stale()
-            #expect(call(n) { e.cb.vault_get($0, $1, &out) } == code && Self.isClear(out))
-            #expect(call(n) { np, nn in self.call(n) { vp, vn in e.cb.vault_put(np, nn, vp, vn) } } == code)
+            #expect(e.vaultGet(n).0 == code)
+            #expect(e.vaultPut(n, n) == code)
             #expect(call(n) { e.cb.vault_delete($0, $1) } == code)
-            out = Self.stale()
-            #expect(call(n) { e.cb.vault_list($0, $1, &out) } == code && Self.isClear(out))
+            #expect(e.vaultList(n).0 == code)
             ra.error = err
             #expect(call(n) { e.cb.write_audit(1, $0, $1) } == code)
         }
         tv.error = SomeOtherError()
         ra.error = SomeOtherError()
-        var out = Self.stale()
-        #expect(call(n) { e.cb.vault_get($0, $1, &out) } != NZ_OK && Self.isClear(out))
+        #expect(e.vaultGet(n).0 != NZ_OK)
         #expect(call(n) { e.cb.write_audit(1, $0, $1) } != NZ_OK)
 
         ra.error = nil
@@ -1010,12 +993,8 @@ struct SomeOtherError: Error {}
                 guard e.cb.create_key(1, 0, 0, &h, &pub) == NZ_OK else { failures.hit(); continue }
                 let handle = e.take(h)
                 _ = e.take(pub)
-                var sig = NzBuf()
-                let msg = Data("\(t)-\(i)".utf8)
-                if call(handle, { hp, hn in self.call(msg) { mp, mn in e.cb.sign(hp, hn, mp, mn, 0, &sig) } }) != NZ_OK { failures.hit() }
-                _ = e.take(sig)
-                let name = Data("k/\(t)/\(i)".utf8)
-                if call(name, { np, nn in self.call(handle) { vp, vn in e.cb.vault_put(np, nn, vp, vn) } }) != NZ_OK { failures.hit() }
+                if e.sign(handle, Data("\(t)-\(i)".utf8)).0 != NZ_OK { failures.hit() }
+                if e.vaultPut(Data("k/\(t)/\(i)".utf8), handle) != NZ_OK { failures.hit() }
             }
         }
         #expect(failures.count == 0)
