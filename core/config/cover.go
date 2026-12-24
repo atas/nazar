@@ -97,7 +97,7 @@ func (a MatcherSets) Covers(b MatcherSets) bool {
 // depend on b beyond one atom and are built once.
 type coverIndex struct {
 	sets     []ruleSets
-	coverAll []int // apps: any and open to: — covers every rule
+	coverAll []int // apps: any and open to:, so it covers every rule
 	// Per atom: rules whose apps:/to: contain it, and the subsets of those
 	// with an open to: / with apps: any.
 	postApps, postAppsOpen map[int32][]int
