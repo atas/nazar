@@ -1,7 +1,6 @@
 GO ?= go
 SWIFT ?= swift
-# Only directories that exist, so `make test` works while the tree grows.
-SRC_DIRS := $(wildcard core cmd internal test bridge loaders packaging)
+SRC_DIRS := core cmd internal test bridge loaders packaging
 PKGS := $(patsubst %,./%/...,$(filter-out test,$(SRC_DIRS)))
 SWIFTPKG := --package-path macos --scratch-path build/swift -Xlinker -L$(CURDIR)/build
 AGENT := build/nazar-agent.app
@@ -26,8 +25,8 @@ test: vet
 
 vet:
 	$(GO) vet $(PKGS)
-	@if [ -d test ]; then $(GO) vet -tags integration ./test/... ./cmd/nazar/; fi
-	@if [ -d test ]; then $(GO) vet -tags 'integration swiftplatform' ./test/...; fi
+	$(GO) vet -tags integration ./test/... ./cmd/nazar/
+	$(GO) vet -tags 'integration swiftplatform' ./test/...
 	@out="$$(gofmt -l $(SRC_DIRS))"; if [ -n "$$out" ]; then echo "gofmt needed:"; echo "$$out"; exit 1; fi
 
 # Type-check and vet the files the host OS never builds: peer_darwin.go (LOCAL_PEERCRED, the
@@ -36,10 +35,10 @@ vet:
 CROSS_PKGS := $(filter-out ./bridge/...,$(PKGS))
 vet-cross:
 	CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 $(GO) vet $(CROSS_PKGS)
-	@if [ -d test ]; then CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 $(GO) vet -tags integration ./test/...; fi
+	CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 $(GO) vet -tags integration ./test/...
 	CGO_ENABLED=0 GOOS=linux GOARCH=amd64 $(GO) vet $(CROSS_PKGS)
 	CGO_ENABLED=0 GOOS=linux GOARCH=amd64 $(GO) vet -tags 'linuxplatform linuxe2e' $(CROSS_PKGS)
-	@if [ -d test ]; then CGO_ENABLED=0 GOOS=linux GOARCH=amd64 $(GO) vet -tags 'linuxplatform linuxe2e' ./test/...; fi
+	CGO_ENABLED=0 GOOS=linux GOARCH=amd64 $(GO) vet -tags 'linuxplatform linuxe2e' ./test/...
 
 # The Linux suite in a container (test/linux): a software TPM (swtpm), the
 # container's own system bus with polkitd, OpenSSH, git and kubectl, run as
