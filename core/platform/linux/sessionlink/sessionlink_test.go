@@ -378,11 +378,16 @@ func TestOversizedLine(t *testing.T) {
 	}
 }
 
-// A line just under the cap is read: the cap is the reason above.
+// A line just under the cap is read: the cap is the reason above. The
+// prompt is a long one, as there: 2 MiB through a socket under the race
+// detector on a loaded machine can take longer than the short prompt
+// waits, and then the answer is late, not unread.
 func TestLineUnderTheCap(t *testing.T) {
 	w := newWorld(t)
 	h := w.dial()
-	ch := w.confirm(prompt)
+	long := prompt
+	long.Timeout = time.Minute
+	ch := w.confirm(long)
 	m := h.next()
 	head := fmt.Sprintf(`{"id":%d,"allow":true,"pad":"`, m.ID)
 	h.send(head + strings.Repeat("x", maxLine-len(head)-3) + `"}`)
