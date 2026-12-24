@@ -143,8 +143,7 @@ type LeafSpec struct {
 // Serial is a positive 127-bit serial; only NewSerial makes one.
 type Serial struct{ /* unexported *big.Int */ }
 func NewSerial() (Serial, error)
-func (s Serial) Hex() string     // 32 hex digits: the AWS role session name
-func (s Serial) Decimal() string // the Credential= of an X509 SigV4 header
+func (s Serial) Hex() string // 32 hex digits: the AWS role session name
 
 // Leaf is a minted certificate and its key. The key never leaves the
 // process; the caller drops it once used.
