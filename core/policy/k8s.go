@@ -35,32 +35,28 @@ const (
 // blocked at check 1 or 2 never reads a rule. nil c is an unknown chain
 // with no parent.
 func (e *Engine) EvaluateK8s(name string, c *caller.Chain, got *cluster.Info) Outcome {
-	c = caller.OrUnknown(c)
 	en := config.K8sEntry(name)
-	out := Outcome{Target: en.Target(), Key: name, Unknown: c.Unknown}
-	block := func(reason string) Outcome { return e.block(out, reason, c) }
+	c, out := start(en, c)
 	ctx := e.cfg.K8s[name]
 	// A kind other than ca-cert never parses; refusing it here is defence.
 	if ctx == nil || ctx.Credential != config.CredentialCACert {
-		return block(ReasonK8sContext)
+		return e.block(out, ReasonK8sContext, c)
 	}
 	if ctx.LeftoverClients {
-		return block(ReasonK8sLeftoverClients)
+		return e.block(out, ReasonK8sLeftoverClients, c)
 	}
-	// Check 1: chain[1] is a live, full record with an identity an
-	// approval can be remembered under.
-	if len(c.Procs) < 2 || !e.identified(c.Procs[1]) {
-		return block(ReasonK8sCaller)
+	client, ok := e.client(c)
+	if !ok {
+		return e.block(out, ReasonK8sCaller, c)
 	}
-	client := c.Procs[1]
 	// Check 2: the cluster the request names is the recorded one.
 	if got == nil {
 		out.Receiver = match.Identity(client)
-		return block(ReasonNoCluster)
+		return e.block(out, ReasonNoCluster, c)
 	}
 	if err := ctx.Cluster.Match(*got); err != nil {
 		out.Receiver = match.Identity(client)
-		return block(ReasonCluster + ": " + err.Error())
+		return e.block(out, ReasonCluster+": "+err.Error(), c)
 	}
 	// Check 3: the rules, on whoever called the client. The view keeps the
 	// chain's app and session; the CLI is never matched, nor is the client
@@ -83,6 +79,23 @@ func (e *Engine) credential(out Outcome, en config.Entry, c *caller.Chain, recei
 	out.Receiver = receiver
 	e.scope(&out, c)
 	return out
+}
+
+// start opens the decision of a k8s or aws credential request for entry
+// en: c as a chain (nil is an unknown one) and the outcome so far.
+func start(en config.Entry, c *caller.Chain) (*caller.Chain, Outcome) {
+	c = caller.OrUnknown(c)
+	return c, Outcome{Target: en.Target(), Key: en.Name, Unknown: c.Unknown}
+}
+
+// client is check 1 of k8s and aws: chain[1], the program that ran the
+// nazar CLI, is a live, full record with an identity an approval can be
+// remembered under (identified).
+func (e *Engine) client(c *caller.Chain) (platform.ProcessInfo, bool) {
+	if len(c.Procs) < 2 || !e.identified(c.Procs[1]) {
+		return platform.ProcessInfo{}, false
+	}
+	return c.Procs[1], true
 }
 
 // block is out blocked for reason, before any rule is read.

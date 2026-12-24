@@ -29,23 +29,19 @@ const (
 // 2: nothing in the request but the name addresses it. nil c is an unknown
 // chain with no parent.
 func (e *Engine) EvaluateAWS(name string, c *caller.Chain) Outcome {
-	c = caller.OrUnknown(c)
 	en := config.AWSRef(name)
-	out := Outcome{Target: en.Target(), Key: name, Unknown: c.Unknown}
-	block := func(reason string) Outcome { return e.block(out, reason, c) }
+	c, out := start(en, c)
 	entry := e.cfg.AWS[name]
 	if entry == nil {
-		return block(ReasonAWSEntry)
+		return e.block(out, ReasonAWSEntry, c)
 	}
 	if !entry.Connected() {
-		return block(ReasonAWSNotConnected)
+		return e.block(out, ReasonAWSNotConnected, c)
 	}
-	// Check 1: chain[1] is a live, full record with an identity an
-	// approval can be remembered under (as EvaluateK8s).
-	if len(c.Procs) < 2 || !e.identified(c.Procs[1]) {
-		return block(ReasonAWSCaller)
+	client, ok := e.client(c)
+	if !ok {
+		return e.block(out, ReasonAWSCaller, c)
 	}
-	client := c.Procs[1]
 	// Check 3: the rules, on whoever called that program (the program
 	// itself when launchd started it: caller.Chain.Callers); the scope is
 	// the full chain's (as EvaluateK8s). The CLI is never matched, so a
