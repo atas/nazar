@@ -221,7 +221,7 @@ says where Linux is weaker.
   launcher (`test/linux/as-agent.sh`, through sudo) starts the agent as `nazar` with
   `CAP_SYS_PTRACE` and nothing else, as the unit `nazar-agent@.service` is written to, and
   `test/linux/world.sh` makes a test's folders with install's owners and modes. Install itself is
-  tested through seams (`cmd/nazar/installlinux_test.go`), never on a machine.
+  tested through seams (`cmd/nazar/installlinux_test.go`, `installsystem_test.go`), never on a machine.
 - Keep the user surface small: one way to do a thing, short plain messages, no new flags or
   config keys unless they remove complexity elsewhere.
 

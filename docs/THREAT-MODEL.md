@@ -1669,5 +1669,5 @@ What it cannot undo:
 
 Verified in portable tests through seams, never on a machine: the refusal of links, of files that
 are not yours and of other names, the dropped approval, and that nobody is added to `tss`
-(`cmd/nazar/installlinux_test.go`). Not run: a migration of a real 0.1.6 install (docs/RELEASING.md,
+(`cmd/nazar/migratelinux_test.go`, `installsystem_test.go`). Not run: a migration of a real 0.1.6 install (docs/RELEASING.md,
 step 5).
