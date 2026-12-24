@@ -360,47 +360,37 @@ struct NewKeySheet: View {
     @State private var onlyWhenUnlocked = false
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            Text("New SSH key").font(.headline)
+        SheetForm(title: "New SSH key", width: 480) {
             Grid(alignment: .leadingFirstTextBaseline, horizontalSpacing: 12, verticalSpacing: 10) {
                 GridRow {
                     Text("Name").gridColumnAlignment(.trailing)
                     TextField("", text: $name, prompt: Text("github"))
                 }
             }
-            VStack(alignment: .leading, spacing: 2) {
-                Toggle(isOn: $alwaysAsk) { plain(Presentation.alwaysAskLabel) }
-                plain(Presentation.alwaysAskHelp).font(.caption).foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
+            HelpToggle(isOn: $alwaysAsk, label: Presentation.alwaysAskLabel, help: Presentation.alwaysAskHelp)
             VStack(alignment: .leading, spacing: 2) {
                 // Forced on, and disabled, while "always ask" is on.
                 Toggle(isOn: Binding(get: { alwaysAsk || onlyWhenUnlocked }, set: { onlyWhenUnlocked = $0 })) {
                     plain(Presentation.onlyWhenUnlockedLabel)
                 }
                 .disabled(alwaysAsk)
-                plain(alwaysAsk ? Presentation.onlyWhenUnlockedForced : Presentation.onlyWhenUnlockedHelp)
-                    .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                plain(alwaysAsk ? Presentation.onlyWhenUnlockedForced : Presentation.onlyWhenUnlockedHelp).sheetHelp()
             }
             if alwaysAsk {
                 Text("nazar asks for Touch ID / Watch / password once. The key starts blocked for every app; add rules on its page next, each with gate login and scope use.")
-                    .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    .sheetHelp()
             } else {
                 Text("nazar asks for Touch ID / Watch / password once. The key starts blocked for every app; add rules on its page next.")
-                    .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    .sheetHelp()
             }
-            HStack {
-                Spacer()
-                Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
-                Button("Create") {
-                    Task { await model.create(name: name, alwaysAsk: alwaysAsk, onlyWhenUnlocked: alwaysAsk || onlyWhenUnlocked); dismiss() }
-                }
-                    .keyboardShortcut(.defaultAction)
-                    .disabled(name.isEmpty)
+        } footer: {
+            Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
+            Button("Create") {
+                Task { await model.create(name: name, alwaysAsk: alwaysAsk, onlyWhenUnlocked: alwaysAsk || onlyWhenUnlocked); dismiss() }
             }
+                .keyboardShortcut(.defaultAction)
+                .disabled(name.isEmpty)
         }
-        .padding(20)
-        .frame(width: 480)
     }
 }
 
@@ -420,77 +410,79 @@ struct RuleSheet: View {
     var prompts: Bool { gate == "login" || gate == "dialog" }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            if isKeyGate {
-                Text("Default for callers no rule matches").font(.headline)
-            } else {
-                Text("Who may use it, and how they are asked.").font(.headline)
-            }
+        SheetForm(title: isKeyGate ? "Default for callers no rule matches" : "Who may use it, and how they are asked.", width: 560) {
             Grid(alignment: .leadingFirstTextBaseline, horizontalSpacing: 12, verticalSpacing: 10) {
-                if !isKeyGate {
-                    GridRow {
-                        Text("Apps").gridColumnAlignment(.trailing)
-                        VStack(alignment: .leading, spacing: 4) {
-                            TextField("", text: $appsField, prompt: Text("app:com.googlecode.iterm2"))
-                            Text("app:<bundle-id>, signed:<team>[:<id>], path:<path>, any or unknown; separate several with commas")
-                                .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                            if !namedApps.isEmpty {
-                                plain("Named in config.yaml: " + namedApps.joined(separator: ", "))
-                                    .font(.caption).foregroundStyle(.secondary)
-                            }
-                        }
-                    }
-                }
-                if !isKeyGate && edit.receivers {
-                    GridRow {
-                        Text("Receiver")
-                        VStack(alignment: .leading, spacing: 4) {
-                            TextField("", text: $toField, prompt: Text("optional"))
-                            Text("Only when the result goes to this program (to:)").font(.caption).foregroundStyle(.secondary)
-                        }
-                    }
-                }
-                GridRow {
-                    Text("Gate")
-                    Picker("", selection: $gate) {
-                        ForEach(isKeyGate ? Presentation.keyGates : Presentation.gates, id: \.self) { plain($0) }
-                    }
-                    .labelsHidden().fixedSize()
-                }
-                if prompts {
-                    GridRow {
-                        Text("Scope")
-                        VStack(alignment: .leading, spacing: 4) {
-                            Picker("", selection: $scope) { ForEach(Presentation.scopes, id: \.self) { plain($0) } }
-                                .labelsHidden().fixedSize()
-                            plain(Presentation.scopeHelp(scope)).font(.caption).foregroundStyle(.secondary)
-                        }
-                    }
-                    GridRow {
-                        Text("Expires")
-                        VStack(alignment: .leading, spacing: 4) {
-                            TextField("", text: $expire, prompt: Text("never"))
-                            Text("e.g. 8h or 7d").font(.caption).foregroundStyle(.secondary)
-                        }
-                    }
-                }
+                if !isKeyGate { appsRow }
+                if !isKeyGate && edit.receivers { receiverRow }
+                gateRow
+                if prompts { promptRows }
             }
             Text("A change that loosens access asks for Touch ID, Apple Watch or your password before it takes effect.")
                 .font(.caption).foregroundStyle(.secondary)
-            HStack {
-                Spacer()
-                Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
-                Button("Save") { Task { await save(); dismiss() } }
-                    .keyboardShortcut(.defaultAction)
-                    .disabled(!isKeyGate && Presentation.refs(appsField).isEmpty)
-            }
+        } footer: {
+            Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
+            Button("Save") { Task { await save(); dismiss() } }
+                .keyboardShortcut(.defaultAction)
+                .disabled(!isKeyGate && Presentation.refs(appsField).isEmpty)
         }
-        .padding(20)
-        .frame(width: 560)
         .onAppear {
             appsField = edit.draft.apps.joined(separator: ", ")
             toField = edit.draft.to.joined(separator: ", ")
             (scope, gate, expire) = (edit.draft.scope, edit.draft.gate, edit.draft.expire)
+        }
+    }
+
+    var appsRow: some View {
+        GridRow {
+            Text("Apps").gridColumnAlignment(.trailing)
+            VStack(alignment: .leading, spacing: 4) {
+                TextField("", text: $appsField, prompt: Text("app:com.googlecode.iterm2"))
+                Text("app:<bundle-id>, signed:<team>[:<id>], path:<path>, any or unknown; separate several with commas")
+                    .sheetHelp()
+                if !namedApps.isEmpty {
+                    plain("Named in config.yaml: " + namedApps.joined(separator: ", "))
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+            }
+        }
+    }
+
+    var receiverRow: some View {
+        GridRow {
+            Text("Receiver")
+            VStack(alignment: .leading, spacing: 4) {
+                TextField("", text: $toField, prompt: Text("optional"))
+                Text("Only when the result goes to this program (to:)").font(.caption).foregroundStyle(.secondary)
+            }
+        }
+    }
+
+    var gateRow: some View {
+        GridRow {
+            Text("Gate")
+            Picker("", selection: $gate) {
+                ForEach(isKeyGate ? Presentation.keyGates : Presentation.gates, id: \.self) { plain($0) }
+            }
+            .labelsHidden().fixedSize()
+        }
+    }
+
+    /// Scope and expiry: only for a gate that prompts.
+    @ViewBuilder var promptRows: some View {
+        GridRow {
+            Text("Scope")
+            VStack(alignment: .leading, spacing: 4) {
+                Picker("", selection: $scope) { ForEach(Presentation.scopes, id: \.self) { plain($0) } }
+                    .labelsHidden().fixedSize()
+                plain(Presentation.scopeHelp(scope)).font(.caption).foregroundStyle(.secondary)
+            }
+        }
+        GridRow {
+            Text("Expires")
+            VStack(alignment: .leading, spacing: 4) {
+                TextField("", text: $expire, prompt: Text("never"))
+                Text("e.g. 8h or 7d").font(.caption).foregroundStyle(.secondary)
+            }
         }
     }
 

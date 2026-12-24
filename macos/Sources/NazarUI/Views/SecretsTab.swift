@@ -120,8 +120,7 @@ struct AddSecretSheet: View {
     @State private var onlyWhenUnlocked = false
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            Text("New secret").font(.headline)
+        SheetForm(title: "New secret", width: 480) {
             Grid(alignment: .leadingFirstTextBaseline, horizontalSpacing: 12, verticalSpacing: 10) {
                 GridRow {
                     Text("Name").gridColumnAlignment(.trailing)
@@ -132,23 +131,15 @@ struct AddSecretSheet: View {
                     SecureField("", text: $value)
                 }
             }
-            VStack(alignment: .leading, spacing: 2) {
-                Toggle(isOn: $onlyWhenUnlocked) { plain(Presentation.onlyWhenUnlockedLabel) }
-                plain(Presentation.onlyWhenUnlockedHelp).font(.caption).foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
+            HelpToggle(isOn: $onlyWhenUnlocked, label: Presentation.onlyWhenUnlockedLabel, help: Presentation.onlyWhenUnlockedHelp)
             Text("nazar asks for Touch ID / Watch / password once. The secret starts blocked for every app; you add who may use it next. The value is never shown again.")
-                .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-            HStack {
-                Spacer()
-                Button("Cancel") { value = ""; dismiss() }.keyboardShortcut(.cancelAction)
-                Button("Add") { add() }
-                    .keyboardShortcut(.defaultAction)
-                    .disabled(name.isEmpty || value.isEmpty)
-            }
+                .sheetHelp()
+        } footer: {
+            Button("Cancel") { value = ""; dismiss() }.keyboardShortcut(.cancelAction)
+            Button("Add") { add() }
+                .keyboardShortcut(.defaultAction)
+                .disabled(name.isEmpty || value.isEmpty)
         }
-        .padding(20)
-        .frame(width: 480)
         .onDisappear { value = "" }
     }
 
