@@ -102,6 +102,17 @@ static OSStatus nz_check_peer(const audit_token_t *t, const char *req, size_t re
 	return st;
 }
 
+// nz_cstring copies s into a malloc'ed UTF-8 string (*out), which the
+// caller frees; on failure it returns errSecParam and leaves *out NULL.
+static OSStatus nz_cstring(CFStringRef s, char **out) {
+	CFIndex max = CFStringGetMaximumSizeForEncoding(CFStringGetLength(s), kCFStringEncodingUTF8) + 1;
+	*out = malloc((size_t)max);
+	if (*out && CFStringGetCString(s, *out, max, kCFStringEncodingUTF8)) return errSecSuccess;
+	free(*out);
+	*out = NULL;
+	return errSecParam;
+}
+
 // nz_designated writes the designated requirement of the code at path
 // into a malloc'ed string (*out); the caller frees it.
 static OSStatus nz_designated(const char *path, size_t pathLen, char **out) {
@@ -120,9 +131,7 @@ static OSStatus nz_designated(const char *path, size_t pathLen, char **out) {
 	st = SecRequirementCopyString(r, kSecCSDefaultFlags, &s);
 	CFRelease(r);
 	if (st != errSecSuccess) return st;
-	CFIndex max = CFStringGetMaximumSizeForEncoding(CFStringGetLength(s), kCFStringEncodingUTF8) + 1;
-	*out = malloc((size_t)max);
-	if (!*out || !CFStringGetCString(s, *out, max, kCFStringEncodingUTF8)) { free(*out); *out = NULL; st = errSecParam; }
+	st = nz_cstring(s, out);
 	CFRelease(s);
 	return st;
 }
@@ -145,11 +154,7 @@ static OSStatus nz_self_team(char **out) {
 	CFRelease(sc);
 	if (st != errSecSuccess) return st;
 	CFTypeRef team = CFDictionaryGetValue(info, kSecCodeInfoTeamIdentifier);
-	if (team && CFGetTypeID(team) == CFStringGetTypeID()) {
-		CFIndex max = CFStringGetMaximumSizeForEncoding(CFStringGetLength((CFStringRef)team), kCFStringEncodingUTF8) + 1;
-		*out = malloc((size_t)max);
-		if (!*out || !CFStringGetCString((CFStringRef)team, *out, max, kCFStringEncodingUTF8)) { free(*out); *out = NULL; st = errSecParam; }
-	}
+	if (team && CFGetTypeID(team) == CFStringGetTypeID()) st = nz_cstring((CFStringRef)team, out);
 	CFRelease(info);
 	return st;
 }
