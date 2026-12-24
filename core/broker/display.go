@@ -396,42 +396,20 @@ func (b *Broker) warn(req Request, out policy.Outcome) {
 	if who == "" {
 		who = c.Summary()
 	}
-	now := b.o.Now()
-	b.mu.Lock()
-	for k, st := range b.warns {
-		if now.Sub(st.first) >= b.o.WarnWindow {
-			delete(b.warns, k)
-		}
-	}
-	dedup := out.Target + "|" + who
-	st := b.warns[dedup]
-	if st == nil {
-		st = &warnState{first: now}
-		b.warns[dedup] = st
-	}
-	st.count++
-	count := st.count
-	id := fmt.Sprintf("%s|%d", dedup, st.first.UnixNano())
-	b.mu.Unlock()
+	id, count := b.countBlock(out.Target + "|" + who)
 
-	lines := append(b.requestLines(req, out), blockedWhy(out, c))
-	// No rule allows a method deliver: does not list. A secret's asker is
-	// always the nazar CLI, so a rule is drafted from the chain above it: a
-	// rule for the CLI would match every secret request from any script.
-	// A k8s or aws check (the program that ran nazar, the cluster, the
-	// entry) is no rule's to allow either. Their rules are judged above that
-	// program, so a rule is drafted from there.
-	suggest := ""
-	if e := req.Entry; out.Reason != policy.ReasonDelivery && !(e.IsK8s() && k8sCheck(out.Reason)) && !(e.IsAWS() && awsCheck(out.Reason)) {
+	// No rule allows a method deliver: does not list, nor a k8s or aws check
+	// (the program that ran nazar, the cluster, the entry): no rule is
+	// drafted for those.
+	why, suggest := credentialWhy(out, c), ""
+	check := why != ""
+	if !check {
+		why = blockedWhy(out, c)
+	}
+	lines := append(b.requestLines(req, out), why)
+	if !check && out.Reason != policy.ReasonDelivery {
 		lines = append(lines, "To allow it, add a rule to "+layout.ConfigFileTilde+".")
-		switch {
-		case e.IsK8s() || e.IsAWS():
-			suggest = SuggestRule(c.Callers())
-		case e.IsSecret():
-			suggest = SuggestRule(c.Parent())
-		default:
-			suggest = SuggestRule(c)
-		}
+		suggest = suggestion(req)
 	}
 	b.o.Platform.ShowWarning(platform.Warning{
 		ID:            id,
@@ -441,6 +419,55 @@ func (b *Broker) warn(req Request, out policy.Outcome) {
 		Count:         count,
 		SuggestedRule: suggest,
 	})
+}
+
+// countBlock counts one more block of key (the target and who asked) and
+// returns its warning's ID and how many times it has happened within
+// WarnWindow.
+func (b *Broker) countBlock(key string) (id string, count int) {
+	now := b.o.Now()
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	for k, st := range b.warns {
+		if now.Sub(st.first) >= b.o.WarnWindow {
+			delete(b.warns, k)
+		}
+	}
+	st := b.warns[key]
+	if st == nil {
+		st = &warnState{first: now}
+		b.warns[key] = st
+	}
+	st.count++
+	return fmt.Sprintf("%s|%d", key, st.first.UnixNano()), st.count
+}
+
+// suggestion is the rule the block warning drafts for req. A secret's asker
+// is always the nazar CLI, so a rule is drafted from the chain above it: a
+// rule for the CLI would match every secret request from any script. The
+// rules of a k8s or aws credential are judged above the program that ran
+// nazar, so a rule is drafted from there.
+func suggestion(req Request) string {
+	c := req.Chain
+	switch e := req.Entry; {
+	case e.IsK8s() || e.IsAWS():
+		return SuggestRule(c.Callers())
+	case e.IsSecret():
+		return SuggestRule(c.Parent())
+	}
+	return SuggestRule(c)
+}
+
+// credentialWhy is the block warning's line for a k8s or aws check that no
+// rule can allow (k8sWhy, awsWhy); "" for any other outcome.
+func credentialWhy(out policy.Outcome, c *caller.Chain) string {
+	switch {
+	case strings.HasPrefix(out.Target, "k8s:"):
+		return k8sWhy(out, c)
+	case strings.HasPrefix(out.Target, "aws:"):
+		return awsWhy(out)
+	}
+	return ""
 }
 
 // yamlPlainRE is the only shape a caller-derived value takes unquoted in a
@@ -546,21 +573,12 @@ func HomebrewOptPath(p string) string {
 	return opt
 }
 
-// blockedWhy is the block warning's reason line. An app whose running code
+// blockedWhy is the block warning's reason line for anything but a k8s or
+// aws check (credentialWhy). An app whose running code
 // no longer verifies (it updated itself on disk and was not restarted)
 // matches no app: rule and gets no session; the fix is a restart, not a
 // new rule, so the warning says so.
 func blockedWhy(out policy.Outcome, c *caller.Chain) string {
-	if strings.HasPrefix(out.Target, "k8s:") {
-		if why := k8sWhy(out, c); why != "" {
-			return why
-		}
-	}
-	if strings.HasPrefix(out.Target, "aws:") {
-		if why := awsWhy(out); why != "" {
-			return why
-		}
-	}
 	switch {
 	case out.Reason == policy.ReasonDelivery:
 		return "This secret's deliver: does not allow this method."

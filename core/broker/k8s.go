@@ -17,19 +17,13 @@ func k8sOp(context string) approval.Op {
 	return approval.Op{ID: "k8s:" + context, Text: "the Kubernetes credential for " + context}
 }
 
-// k8sCheck reports whether reason is a refusal of check 1 or 2, of an
-// unknown context or of one off for a leftover clients: line: no rule can
-// allow such a request, so the block warning drafts none.
-func k8sCheck(reason string) bool {
-	return reason == policy.ReasonK8sCaller || reason == policy.ReasonNoCluster || reason == policy.ReasonK8sContext ||
-		reason == policy.ReasonK8sLeftoverClients || strings.HasPrefix(reason, policy.ReasonCluster)
-}
-
 // unidentifiedWhy is the block warning's line for check 1 of k8s and aws.
 const unidentifiedWhy = "The program that ran nazar can't be identified (it may have exited), so nothing was handed to it."
 
-// k8sWhy is the block warning's line for such a refusal (k8s design 2.1,
-// 2.2); "" for any other outcome. c is the nazar CLI's chain, so its
+// k8sWhy is the block warning's line for a refusal of check 1 or 2, of an
+// unknown context or of one off for a leftover clients: line (k8s design
+// 2.1, 2.2): no rule can allow such a request, so the warning drafts none.
+// "" for any other outcome. c is the nazar CLI's chain, so its
 // parent is the program that asked.
 func k8sWhy(out policy.Outcome, c *caller.Chain) string {
 	client := "The program that ran nazar"
