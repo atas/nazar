@@ -454,12 +454,12 @@ func TestLoginGateWithNazarAsTheOnlyOwner(t *testing.T) {
 	pub := w.createKey("work")
 	w.approveConfig(keyConfig("work", "login", "use", sshPath))
 	s := w.startSSHD(pub)
-	before := len(w.pk.Messages())
+	before := w.loginPrompts()
 	w.q.Push(true)
 	w.wantLogin(s, pub)
-	msgs := w.pk.Messages()
-	if len(msgs)-before != 1 || !strings.Contains(msgs[len(msgs)-1], `"work"`) {
-		t.Fatalf("the login prompt and its text: %q", msgs[before:])
+	w.wantLoginPrompts(before, 1)
+	if msgs := w.pk.Messages(); !strings.Contains(msgs[len(msgs)-1], `"work"`) {
+		t.Fatalf("the login prompt's text: %q", msgs[before:])
 	}
 	w.q.Push(false)
 	w.wantRefused(s, pub)
@@ -475,16 +475,14 @@ func TestLoginGateWithNazarAsTheOnlyOwner(t *testing.T) {
 	}
 	defer system.Close()
 	subject := w.subject
-	shown := len(w.pk.Messages())
+	shown := w.loginPrompts()
 	w.q.Push(true)
 	err = polkit.New(system, os.Getuid(), func() (polkit.Subject, error) { return subject, nil }).Check(platform.Prompt{
 		Title: "a prompt nazar never wrote", Lines: []string{"type your password"}, Timeout: 5 * time.Second})
 	if err == nil {
 		t.Fatal("polkit authenticated a prompt whose text came from the test user")
 	}
-	if n := len(w.pk.Messages()); n != shown {
-		t.Fatalf("a prompt was raised for the test user's text: %q", w.pk.Messages()[shown:])
-	}
+	w.wantLoginPrompts(shown, 0) // none for the test user's text
 	w.wantNoPrompt("the test user's text")
 }
 
@@ -534,7 +532,22 @@ func TestConfigEdit(t *testing.T) {
 	w := newWorld(t)
 	pub := w.createKey("github")
 	s := w.startSSHD(pub)
+	checkEditRefusals(w)
+	checkLooseningEdit(w, s, pub)
+	checkTighteningEdit(w, s, pub)
+	// The edits are in the log as the CLI's.
+	w.wantLog([]string{"--target", "config"}, "nazar config edit")
+	// The copies the editor worked on are gone.
+	if left, _ := filepath.Glob(filepath.Join(w.home, "nazar-config-*")); len(left) != 0 {
+		t.Fatalf("editor copies left behind: %v", left)
+	}
+}
 
+// checkEditRefusals: the file can't be written directly, and without a
+// terminal there is no editor.
+func checkEditRefusals(w *world) {
+	t := w.t
+	t.Helper()
 	// The file can't be saved by an editor on the file itself.
 	if err := os.WriteFile(w.sys.ConfigFile(), []byte("apiVersion: nazar/v1\nkind: Config\n"), 0o640); !errors.Is(err, os.ErrPermission) {
 		t.Fatalf("the user wrote config.yaml directly: %v", err)
@@ -543,11 +556,16 @@ func TestConfigEdit(t *testing.T) {
 	if out, code := w.nazar("config", "edit"); code != control.ExitError || !strings.Contains(out, "terminal") {
 		t.Fatalf("config edit without a terminal: exit %d\n%s", code, out)
 	}
+}
 
-	// A loosening: the key gets a rule that lets every program use it with no gate.
+// checkLooseningEdit: the key gets a rule that lets every program use it
+// with no gate. It is staged, and in force once approved at the prompt.
+func checkLooseningEdit(w *world, s *sshd, pub string) {
+	t := w.t
+	t.Helper()
 	loose := "apiVersion: nazar/v1\nkind: Config\nssh_agent:\n  keys:\n    github:\n      rules:\n        - apps: [any]\n          gate: none\n"
 	active := w.configCheck().ActiveHash
-	prompts := len(w.pk.Messages())
+	prompts := w.loginPrompts()
 	out, code := w.editConfig(loose)
 	if code != control.ExitStaged || !strings.Contains(out, "staged") {
 		t.Fatalf("config edit of a loosening: exit %d, want %d (staged)\n%s", code, control.ExitStaged, out)
@@ -568,31 +586,26 @@ func TestConfigEdit(t *testing.T) {
 		c := w.configCheck()
 		return c.Staged == nil && c.ActiveHash != active
 	})
-	if n := len(w.pk.Messages()) - prompts; n != 1 {
-		t.Fatalf("%d login prompts for the loosening, want 1", n)
-	}
+	w.wantLoginPrompts(prompts, 1)
 	w.wantLogin(s, pub)
+}
 
-	// A tightening: the same rule now asks. In force at once, no prompt.
-	active = w.configCheck().ActiveHash
-	prompts = len(w.pk.Messages())
-	out, code = w.editConfig(keyConfig("github", "dialog", "use", sshPath))
+// checkTighteningEdit: the rule of checkLooseningEdit now asks. In force
+// at once, no prompt.
+func checkTighteningEdit(w *world, s *sshd, pub string) {
+	t := w.t
+	t.Helper()
+	active := w.configCheck().ActiveHash
+	prompts := w.loginPrompts()
+	out, code := w.editConfig(keyConfig("github", "dialog", "use", sshPath))
 	if code != control.ExitOK {
 		t.Fatalf("config edit of a tightening: exit %d\n%s", code, out)
 	}
 	if c := w.configCheck(); c.Staged != nil || c.ActiveHash == active {
 		t.Fatalf("after a tightening edit: staged %v, active %s (was %s)", c.Staged, c.ActiveHash, active)
 	}
-	if n := len(w.pk.Messages()) - prompts; n != 0 {
-		t.Fatalf("%d login prompts for a tightening, want none", n)
-	}
+	w.wantLoginPrompts(prompts, 0)
 	w.q.Push(false)
 	w.wantRefused(s, pub)
 	w.wantDialogs(1)
-	// The edits are in the log as the CLI's.
-	w.wantLog([]string{"--target", "config"}, "nazar config edit")
-	// The copies the editor worked on are gone.
-	if left, _ := filepath.Glob(filepath.Join(w.home, "nazar-config-*")); len(left) != 0 {
-		t.Fatalf("editor copies left behind: %v", left)
-	}
 }

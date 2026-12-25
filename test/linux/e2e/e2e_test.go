@@ -153,14 +153,12 @@ func TestAlwaysAskEnforcedByNazar(t *testing.T) {
 	}
 
 	s := w.startSSHD(pub)
-	before := len(w.pk.Messages())
+	before := w.loginPrompts()
 	for i := 0; i < 2; i++ {
 		w.q.Push(true)
 		w.wantLogin(s, pub)
 	}
-	if n := len(w.pk.Messages()) - before; n != 2 {
-		t.Fatalf("%d login prompts for two signatures, want 2:\n%s", n, strings.Join(w.pk.Messages(), "\n---\n"))
-	}
+	w.wantLoginPrompts(before, 2) // one for each signature
 	w.wantDialogs(0)
 	// A looser rule for the key is refused, naming the enforcer.
 	w.q.Push(true)

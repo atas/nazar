@@ -732,6 +732,18 @@ func (w *world) wantDialogs(n int) {
 	}
 }
 
+// loginPrompts is how many login prompts polkit has raised so far.
+func (w *world) loginPrompts() int { return len(w.pk.Messages()) }
+
+// wantLoginPrompts fails the test unless n login prompts were raised since
+// the count was since.
+func (w *world) wantLoginPrompts(since, n int) {
+	w.t.Helper()
+	if msgs := w.pk.Messages()[since:]; len(msgs) != n {
+		w.t.Fatalf("%d login prompts, want %d:\n%s", len(msgs), n, strings.Join(msgs, "\n---\n"))
+	}
+}
+
 // wantNoPrompt takes back the answer the test queued before a request that
 // must be refused before any prompt, and fails the test if a prompt took
 // it. what names the request.
