@@ -49,7 +49,7 @@ func identity(of url: URL) throws -> AppIdentity {
         let (v, s) = try fakeVault(trusted: [nazarID])
         let item = s.plant(service: v.service, account: "ssh-key/github", value: Data("handle".utf8),
                            entries: FakeKeychainStore.ownShape(trusted: [old]), creator: "nazar")
-        #expect(KeychainVault.refusal(of: item.entries, trusted: [nazarID]) == nil)
+        #expect(AccessRules.refusal(of: item.entries, trusted: [nazarID]) == nil)
         s.clearLog()
         #expect(try v.get("ssh-key/github") == Data("handle".utf8))
         #expect(s.calls == ["find", "accessList", "content"])
@@ -87,8 +87,8 @@ func identity(of url: URL) throws -> AppIdentity {
         let oldPath = "/opt/homebrew/Caskroom/nazar/0.1.0/nazar-agent.app/Contents/MacOS/nazar-agent"
         let forgedOld = moved(forgedID, to: oldPath)
         #expect(forgedOld != nazarID)
-        #expect(KeychainVault.refusal(of: FakeKeychainStore.ownShape(trusted: [forgedOld]), trusted: [nazarID]) != nil)
-        #expect(KeychainVault.refusal(of: FakeKeychainStore.ownShape(trusted: [moved(nazarID, to: oldPath), forgedID]),
+        #expect(AccessRules.refusal(of: FakeKeychainStore.ownShape(trusted: [forgedOld]), trusted: [nazarID]) != nil)
+        #expect(AccessRules.refusal(of: FakeKeychainStore.ownShape(trusted: [moved(nazarID, to: oldPath), forgedID]),
                                       trusted: [nazarID]) != nil)
         try requireKeychainDialogsOff()
     }
@@ -108,13 +108,13 @@ func identity(of url: URL) throws -> AppIdentity {
         #expect(ida.path != idb.path, "the two copies are recorded under their own paths")
         #expect(ida == idb, "one signature at two paths is one program")
         let own = FakeKeychainStore.ownShape(trusted: [ida])
-        #expect(KeychainVault.refusal(of: own, trusted: [idb]) == nil, "the copy at the new path owns the item")
+        #expect(AccessRules.refusal(of: own, trusted: [idb]) == nil, "the copy at the new path owns the item")
 
         try adHocSign(a.path, identifier: "dev.nazar.test.other")
         let resigned = try identity(of: a)
         #expect(resigned.path == ida.path, "same path")
         #expect(resigned != ida, "another signature at the same path is another program")
-        #expect(KeychainVault.refusal(of: own, trusted: [resigned]) == "item trusts another application (\(FakeKeychainStore.decryptGroup))")
+        #expect(AccessRules.refusal(of: own, trusted: [resigned]) == "item trusts another application (\(FakeKeychainStore.decryptGroup))")
         try requireKeychainDialogsOff()
     }
 }

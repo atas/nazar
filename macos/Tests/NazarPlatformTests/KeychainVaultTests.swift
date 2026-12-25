@@ -102,7 +102,7 @@ func ownItem(_ v: KeychainVault, _ account: String) throws -> AnyObject {
 }
 
 /// The access list of an item the vault created, read through the real store.
-func ownAccessList(_ v: KeychainVault, _ account: String) throws -> [KeychainVault.Entry] {
+func ownAccessList(_ v: KeychainVault, _ account: String) throws -> [AccessRules.Entry] {
     try v.store.accessList(of: try ownItem(v, account))
 }
 
@@ -148,18 +148,18 @@ func expectFailed<T>(prefix: String = "", containing part: String, _ what: Strin
 /// app), the ChangeACL entry trusts no application outside `trusted`, and a
 /// Decrypt entry and an Encrypt entry are present (SecAccessCreate leaves
 /// Encrypt open to any application). securityd's managed entries are skipped.
-func expectOnlyTrusted(_ entries: [KeychainVault.Entry], _ trusted: Set<AppIdentity>,
+func expectOnlyTrusted(_ entries: [AccessRules.Entry], _ trusted: Set<AppIdentity>,
                        sourceLocation: SourceLocation = #_sourceLocation) {
     var sawEncrypt = false
     var sawDecrypt = false
     var sawChange = false
     for e in entries {
-        if KeychainVault.isManaged(e.auths) { continue }
+        if AccessRules.isManaged(e.auths) { continue }
         guard let apps = e.apps else {
             Issue.record("ACL \(e.auths) is open to any application", sourceLocation: sourceLocation)
             continue
         }
-        if KeychainVault.isChangeACLOnly(e.auths) {
+        if AccessRules.isChangeACLOnly(e.auths) {
             #expect(apps.allSatisfy(trusted.contains), "ChangeACL trusts a foreign application", sourceLocation: sourceLocation)
             sawChange = true
             continue
@@ -172,7 +172,7 @@ func expectOnlyTrusted(_ entries: [KeychainVault.Entry], _ trusted: Set<AppIdent
     #expect(sawEncrypt, "no Encrypt entry", sourceLocation: sourceLocation)
     #expect(sawDecrypt, "no Decrypt entry", sourceLocation: sourceLocation)
     #expect(sawChange, "no bare ChangeACL entry", sourceLocation: sourceLocation)
-    #expect(KeychainVault.refusal(of: entries, trusted: trusted) == nil, sourceLocation: sourceLocation)
+    #expect(AccessRules.refusal(of: entries, trusted: trusted) == nil, sourceLocation: sourceLocation)
 }
 
 // MARK: - Helpers (in-memory)
@@ -189,7 +189,7 @@ let evilID = fakeID("Evil")
 /// (SecTrustedApplicationCreateFromRequirement puts any requirement under any path).
 let forgedID = AppIdentity(path: nazarID.path, requirement: Data("requirement-of-Evil".utf8))
 
-typealias Entry = KeychainVault.Entry
+typealias Entry = AccessRules.Entry
 
 /// A KeychainStore in memory, modelled on what the real store reads back
 /// (`ownItemsReadBackAsTheFakeModelsThem` pins the match): items with an
@@ -642,16 +642,16 @@ struct EmptyHome {
                 "real: \(real.map(\.auths)) modelled: \(modelled.map(\.auths))")
         #expect(real.count == modelled.count)
         for e in real {
-            if KeychainVault.isChangeACLOnly(e.auths) {
+            if AccessRules.isChangeACLOnly(e.auths) {
                 #expect(e.apps == [], "the owner entry trusts \(e.apps.map { "\($0.count) apps" } ?? "ANY")")
             } else {
                 #expect(e.apps == [me], "ACL \(e.auths)")
             }
         }
-        #expect(!real.contains { KeychainVault.isManaged($0.auths) })
-        #expect(KeychainVault.refusal(of: real, trusted: [me]) == nil)
-        #expect(KeychainVault.refusal(of: modelled, trusted: [me]) == nil)
-        #expect(real.map { KeychainVault.classify(auths: $0.auths, apps: $0.apps, trusted: [me]) }
+        #expect(!real.contains { AccessRules.isManaged($0.auths) })
+        #expect(AccessRules.refusal(of: real, trusted: [me]) == nil)
+        #expect(AccessRules.refusal(of: modelled, trusted: [me]) == nil)
+        #expect(real.map { AccessRules.classify(auths: $0.auths, apps: $0.apps, trusted: [me]) }
                     .allSatisfy { $0 == .trusted })
         // And the real store's own-item read goes through the same calls the
         // fake logs: a reference, the access list, then the content.
@@ -925,7 +925,7 @@ struct EmptyHome {
             let entries = shape.entries + (loginShaped ? FakeKeychainStore.managedEntries : [])
             let planted = s.plant(service: v.service, account: name, value: forged, entries: entries)
             // The shape is really hostile to the pure rule (else this test proves nothing).
-            #expect(KeychainVault.refusal(of: entries, trusted: [nazarID]) != nil, "\(shape) is Nazar's shape")
+            #expect(AccessRules.refusal(of: entries, trusted: [nazarID]) != nil, "\(shape) is Nazar's shape")
 
             s.clearLog()
             expectFailed(prefix: "vault \(name): ", containing: shape.reason, "\(shape): get of a planted item") {
@@ -962,7 +962,7 @@ struct EmptyHome {
         let (v, s) = try fakeVault()
         for shape in HostileShape.all {
             let item = s.plant(service: v.service, account: "x/\(shape.name)", value: Data(), entries: shape.entries)
-            let reason = try #require(KeychainVault.refusal(of: shape.entries, trusted: [nazarID]), "\(shape)")
+            let reason = try #require(AccessRules.refusal(of: shape.entries, trusted: [nazarID]), "\(shape)")
             #expect(throws: PlatformError.failed("vault x/\(shape.name): \(reason)"), "\(shape)") {
                 try v.checkAccess(of: item, "x/\(shape.name)")
             }
@@ -1019,7 +1019,7 @@ struct EmptyHome {
         // Outside Library/Keychains: byte-for-byte Nazar's shape, no creator to compare: read.
         let (v1, s1) = try fakeVault()
         s1.plant(service: v1.service, account: name, value: forged, entries: own, creator: "evil")
-        #expect(KeychainVault.refusal(of: own, trusted: [nazarID]) == nil)
+        #expect(AccessRules.refusal(of: own, trusted: [nazarID]) == nil)
         #expect(try v1.get(name) == forged) // documented, not a bug here
         // The login keychain: securityd's partition check, dialogs off.
         let (v2, s2) = try fakeVault()
@@ -1055,8 +1055,8 @@ struct EmptyHome {
         s.partitionCheck = true
         try v.put("ssh-key/a", Data("h".utf8))
         let entries = try #require(s.item(v.service, "ssh-key/a")).entries
-        #expect(entries.filter { KeychainVault.isManaged($0.auths) }.map(\.auths) == [[integrityAuth], [partitionAuth]])
-        #expect(entries.filter { KeychainVault.isManaged($0.auths) }.allSatisfy { $0.apps == nil })
+        #expect(entries.filter { AccessRules.isManaged($0.auths) }.map(\.auths) == [[integrityAuth], [partitionAuth]])
+        #expect(entries.filter { AccessRules.isManaged($0.auths) }.allSatisfy { $0.apps == nil })
         expectOnlyTrusted(entries, [nazarID])
         #expect(try v.get("ssh-key/a") == Data("h".utf8))
         try v.put("ssh-key/a", Data("h2".utf8))
@@ -1151,7 +1151,7 @@ struct EmptyHome {
     // other entry must trust exactly `trusted`.
     @Test(arguments: VaultRules.entries)
     func managedEntriesAreSkippedAndGrantsAreJudged(row: VaultRules.Verdict) {
-        #expect(KeychainVault.classify(auths: row.auths, apps: row.apps, trusted: row.trusted) == row.verdict)
+        #expect(AccessRules.classify(auths: row.auths, apps: row.apps, trusted: row.trusted) == row.verdict)
     }
 
     // The subset rule belongs to the BARE ChangeACL entry only. An entry
@@ -1160,14 +1160,14 @@ struct EmptyHome {
     // exactly `trusted` like any grant.
     @Test(arguments: VaultRules.bundled)
     func theSubsetRuleIsTheBareChangeACLEntrysOnly(row: VaultRules.Verdict) {
-        #expect(KeychainVault.classify(auths: row.auths, apps: row.apps, trusted: row.trusted) == row.verdict)
+        #expect(AccessRules.classify(auths: row.auths, apps: row.apps, trusted: row.trusted) == row.verdict)
     }
 
     // What the two rules above stand on: which entries are securityd's own,
     // which one is the bare ChangeACL entry, and that the forged identity
     // differs from Nazar's by its requirement alone.
     @Test func managedAndBareChangeACLEntriesAreToldApart() {
-        typealias V = KeychainVault
+        typealias V = AccessRules
         let (decrypt, change) = (decryptAuth, changeACLAuth)
         #expect(V.isManaged([integrityAuth]) && V.isManaged([partitionAuth]))
         #expect(!V.isManaged([partitionAuth, decrypt]))
@@ -1182,20 +1182,20 @@ struct EmptyHome {
     // item needs a Decrypt and an Encrypt entry trusting exactly `trusted`.
     @Test(arguments: VaultRules.items)
     func anItemNeedsADecryptAndAnEncryptEntryOfItsOwn(row: VaultRules.Refusal) {
-        #expect(KeychainVault.refusal(of: row.entries, trusted: [nazarID]) == row.refusal)
+        #expect(AccessRules.refusal(of: row.entries, trusted: [nazarID]) == row.refusal)
     }
 
     // Every hostile shape of the table is refused for the reason it says.
     @Test(arguments: HostileShape.all)
     func everyHostileShapeIsRefusedForItsReason(shape: HostileShape) {
-        #expect(KeychainVault.refusal(of: shape.entries, trusted: [nazarID])?.contains(shape.reason) == true)
+        #expect(AccessRules.refusal(of: shape.entries, trusted: [nazarID])?.contains(shape.reason) == true)
     }
 }
 
 /// The rows of the vault's two pure rules: an entry's verdict
-/// (KeychainVault.classify) and an item's refusal (KeychainVault.refusal).
+/// (AccessRules.classify) and an item's refusal (AccessRules.refusal).
 enum VaultRules {
-    typealias Verdict = (auths: [String], apps: [AppIdentity]?, trusted: Set<AppIdentity>, verdict: KeychainVault.EntryVerdict)
+    typealias Verdict = (auths: [String], apps: [AppIdentity]?, trusted: Set<AppIdentity>, verdict: AccessRules.Verdict)
     typealias Refusal = (entries: [Entry], refusal: String?)
 
     static let (integrity, partition) = (integrityAuth, partitionAuth)

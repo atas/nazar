@@ -20,7 +20,7 @@ import Security
 ///   password prompt instead of an application, or no Decrypt or no Encrypt
 ///   entry trusting Nazar at all) is never read and never written: get and
 ///   put fail with `.failed`, and the item is left as it is for the user to
-///   inspect (`checkAccess`, whose rule is the pure `refusal(of:trusted:)`).
+///   inspect (`checkAccess`, whose rule is the pure `AccessRules.refusal(of:trusted:)`).
 ///   The value of an item is only ever touched AFTER its access list passed;
 ///   the tests prove that order against an in-memory `KeychainStore` that
 ///   records every call.
@@ -159,104 +159,6 @@ public final class KeychainVault: @unchecked Sendable {
         }
     }
 
-    // MARK: Login keychain
-
-    /// The user's login keychain, opened by its canonical path
-    /// (`<home>/Library/Keychains/login.keychain-db`, home from the passwd
-    /// entry, never $HOME). Fails closed when the user-domain default
-    /// keychain is not that file: `security default-keychain -d user -s
-    /// <file>` is a plain preference any process of the user can write, and
-    /// a vault that silently followed it would put every new key handle into
-    /// a keychain file whose password the attacker knows. Only nazar-agent
-    /// calls this.
-    public static func login(service: String = productionService) throws -> KeychainVault {
-        try disableUserInteraction()
-        var kc: SecKeychain?
-        let st = SecKeychainCopyDomainDefault(.user, &kc)
-        guard st == errSecSuccess, let kc else { throw PlatformError.failed("default keychain: \(st)") }
-        return try login(service: service, home: try homeDirectory(), defaultKeychainPath: try path(of: kc),
-                         open: openKeychain)
-    }
-
-    /// The seam behind `login(service:)`: `home` is the user's home directory,
-    /// `defaultKeychainPath` the user-domain default keychain and `open` what
-    /// opens the checked path (`openKeychain` in production). Tests pass a
-    /// temporary home (with nothing inside it) and an `open` that records the
-    /// path and hands back a plain `TemporaryKeychain`, so nothing under a
-    /// `Library/Keychains` folder is ever created or opened by automation
-    /// (AGENTS.md, hard rules) and the real login keychain is never touched.
-    static func login(service: String, home: String, defaultKeychainPath: String,
-                      open: (String) throws -> SecKeychain) throws -> KeychainVault {
-        try disableUserInteraction()
-        let path = try checkedLoginKeychainPath(home: home, defaultKeychainPath: defaultKeychainPath)
-        return try KeychainVault(keychain: try open(path), service: service)
-    }
-
-    /// `SecKeychainOpen` of `path`.
-    static func openKeychain(_ path: String) throws -> SecKeychain {
-        var kc: SecKeychain?
-        let st = SecKeychainOpen(path, &kc)
-        guard st == errSecSuccess, let kc else { throw PlatformError.failed("login keychain \(path): \(st)") }
-        return kc
-    }
-
-    /// Where the login keychain of `home` lives.
-    static func loginKeychainPath(home: String) -> String {
-        (home.hasSuffix("/") ? String(home.dropLast()) : home) + "/Library/Keychains/login.keychain-db"
-    }
-
-    /// The login keychain path for `home`, after checking that
-    /// `defaultKeychainPath` is that file (symlinks resolved). Throws
-    /// `.failed` otherwise; nothing is opened.
-    static func checkedLoginKeychainPath(home: String, defaultKeychainPath: String) throws -> String {
-        let login = loginKeychainPath(home: home)
-        guard realPath(defaultKeychainPath) == realPath(login) else {
-            throw PlatformError.failed("default keychain is not the login keychain: \(defaultKeychainPath) (expected \(login))")
-        }
-        return login
-    }
-
-    /// The home directory from the passwd entry of the real uid, never from
-    /// $HOME (the environment is the caller's to set).
-    static func homeDirectory() throws -> String {
-        guard let pw = getpwuid(getuid()), let dir = pw.pointee.pw_dir, dir.pointee != 0 else {
-            throw PlatformError.failed("no home directory for uid \(getuid())")
-        }
-        return String(cString: dir)
-    }
-
-    private static func path(of keychain: SecKeychain) throws -> String {
-        var len = UInt32(PATH_MAX)
-        var buf = [CChar](repeating: 0, count: Int(PATH_MAX) + 1)
-        let st = SecKeychainGetPath(keychain, &len, &buf)
-        guard st == errSecSuccess else { throw PlatformError.failed("SecKeychainGetPath: \(st)") }
-        return String(cString: buf)
-    }
-
-    /// `path` with `.`/`..` removed and symlinks resolved along its longest
-    /// EXISTING prefix (`realpath(3)` of that prefix, so `/var` becomes
-    /// `/private/var`), with the rest appended as given. `realpath` alone
-    /// returns nothing for a path whose leaf does not exist, and Foundation's
-    /// `resolvingSymlinksInPath` leaves such a path untouched; this resolves
-    /// what can be resolved, so two spellings of one place compare equal
-    /// whether or not the file is there yet. The relative `path` "" is "".
-    static func realPath(_ path: String) -> String {
-        guard !path.isEmpty else { return path }
-        var url = URL(fileURLWithPath: path).standardizedFileURL
-        var tail: [String] = []
-        while true {
-            if let r = realpath(url.path, nil) {
-                defer { free(r) }
-                var out = URL(fileURLWithPath: String(cString: r))
-                for c in tail.reversed() { out.appendPathComponent(c) }
-                return out.path
-            }
-            guard url.pathComponents.count > 1 else { return URL(fileURLWithPath: path).standardizedFileURL.path }
-            tail.append(url.lastPathComponent)
-            url.deleteLastPathComponent()
-        }
-    }
-
     // MARK: Names
 
     /// `^[A-Za-z0-9][A-Za-z0-9._/-]{0,127}$` checked byte by byte: a regex
@@ -342,109 +244,8 @@ public final class KeychainVault: @unchecked Sendable {
 
     // MARK: Access lists
 
-    /// ACL entries securityd adds and maintains itself on every item in a
-    /// keychain under `Library/Keychains` (so on the login keychain, not on a
-    /// temporary one elsewhere): Integrity (a hash over the item's
-    /// attributes; a client cannot supply one) and PartitionID (which
-    /// code-signing partitions may use the item without a dialog; securityd
-    /// always appends one naming the creator's own partition). Neither grants
-    /// an application anything, and both read back as "any application", so
-    /// `checkAccess` skips entries that carry only these. Seen once by hand on
-    /// macOS 27 on a keychain under a temporary `Library/Keychains` folder;
-    /// automation never creates one there (AGENTS.md, hard rules), so the
-    /// skip is unit-tested on made-up entries (`classify`, the in-memory
-    /// store) and the real placement is left to a check by hand.
-    static let managedAuthorizations: Set<String> = [kSecACLAuthorizationIntegrity as String,
-                                                     kSecACLAuthorizationPartitionID as String]
-
-    /// True for an entry securityd manages: EVERY authorization it carries is
-    /// one of `managedAuthorizations` (and it carries at least one). An entry
-    /// mixing `PartitionID` with `Decrypt` or `Encrypt` (which any process can
-    /// plant with `SecACLUpdateAuthorizations`) is not managed: it grants that
-    /// access, and is judged like any other entry.
-    static func isManaged(_ auths: [String]) -> Bool {
-        !auths.isEmpty && auths.allSatisfy(managedAuthorizations.contains)
-    }
-
-    /// What `checkAccess` decides about one ACL entry.
-    enum EntryVerdict: Equatable {
-        /// securityd's own Integrity / PartitionID entry: ignored.
-        case managed
-        /// The shape this vault creates.
-        case trusted
-        /// Not Nazar's shape; the reason, as `checkAccess` reports it.
-        case refused(String)
-    }
-
-    /// True for the ChangeACL entry as SecAccessCreate makes it and as the
-    /// vault's own items read back: exactly [ChangeACL] and nothing else
-    /// (checked in memory: `["ACLAuthorizationChangeACL"]` with
-    /// no applications). An entry that carries ChangeACL NEXT TO another
-    /// authorization is not that entry: it is a grant of the other
-    /// authorization too, and is judged as one.
-    static func isChangeACLOnly(_ auths: [String]) -> Bool {
-        Set(auths) == [kSecACLAuthorizationChangeACL as String]
-    }
-
-    /// The per-entry rule of `checkAccess`, pure so hostile shapes can be
-    /// checked with made-up inputs (no keychain, no item): `auths` is the
-    /// entry's authorizations, `apps` the applications it trusts (nil = ANY
-    /// application), `trusted` the vault's applications. A managed entry is
-    /// skipped; an open entry is refused; the ChangeACL entry (exactly
-    /// [ChangeACL], `isChangeACLOnly`) may trust any subset of `trusted` (an
-    /// empty list means "ask the user", which this process never does);
-    /// every other entry, INCLUDING one that bundles ChangeACL with another
-    /// authorization, must trust exactly `trusted` (no extra, no missing, no
-    /// duplicate). The subset rule is confined to the bare ChangeACL entry
-    /// because `[ChangeACL, Decrypt]` with no applications is a Decrypt
-    /// grant answered by a password prompt (a `KeychainPromptAclSubject`,
-    /// the one subject the dialogs-off flag is not known to silence), not by
-    /// this process; an earlier version let it through.
-    static func classify(auths: [String], apps: [AppIdentity]?, trusted: Set<AppIdentity>) -> EntryVerdict {
-        if isManaged(auths) { return .managed }
-        guard let apps else { return .refused("item is open to any application (\(auths))") }
-        let ok: Bool
-        if isChangeACLOnly(auths) {
-            ok = apps.allSatisfy(trusted.contains)
-        } else {
-            ok = apps.count == trusted.count && Set(apps) == trusted
-        }
-        return ok ? .trusted : .refused("item trusts another application (\(auths))")
-    }
-
-    /// One ACL entry as `checkAccess` sees it: its authorizations and the
-    /// applications it trusts (nil = ANY application).
-    struct Entry: Equatable {
-        var auths: [String]
-        var apps: [AppIdentity]?
-    }
-
-    /// The whole-item rule of `checkAccess`, pure: the reason to refuse
-    /// `entries`, or nil when they have the shape this vault creates. Every
-    /// entry passes `classify`, and among the `.trusted` entries at least one
-    /// carries Decrypt and at least one carries Encrypt, so the item's read
-    /// and its in-place rewrite are both granted to exactly `trusted` (and
-    /// not left to some other subject securityd may find, such as a
-    /// password prompt). An item with no entries at all is refused.
-    static func refusal(of entries: [Entry], trusted: Set<AppIdentity>) -> String? {
-        var grantsDecrypt = false
-        var grantsEncrypt = false
-        for e in entries {
-            switch classify(auths: e.auths, apps: e.apps, trusted: trusted) {
-            case .managed: continue
-            case .refused(let why): return why
-            case .trusted:
-                if e.auths.contains(kSecACLAuthorizationDecrypt as String) { grantsDecrypt = true }
-                if e.auths.contains(kSecACLAuthorizationEncrypt as String) { grantsEncrypt = true }
-            }
-        }
-        if !grantsDecrypt { return "item has no Decrypt entry trusting this program" }
-        if !grantsEncrypt { return "item has no Encrypt entry trusting this program" }
-        return nil
-    }
-
     /// Fails unless the item's access list has the shape this vault creates
-    /// (`refusal`): every entry (other than securityd's `managedAuthorizations`)
+    /// (`AccessRules.refusal`): every entry (other than securityd's `managedAuthorizations`)
     /// names a finite application list (never "any application"); every
     /// entry except the bare ChangeACL entry trusts exactly `trusted`; the
     /// bare ChangeACL entry trusts nothing outside `trusted` (`classify`); and
@@ -466,7 +267,7 @@ public final class KeychainVault: @unchecked Sendable {
     func checkAccess(of item: AnyObject, _ name: String) throws {
         // On a locked keychain this is the first call to fail (-25293, seen on macOS 27).
         let entries = try mapped("access list", name) { try store.accessList(of: item) }
-        if let why = Self.refusal(of: entries, trusted: trustedIDs) {
+        if let why = AccessRules.refusal(of: entries, trusted: trustedIDs) {
             throw PlatformError.failed("vault \(name): \(why)")
         }
     }
