@@ -33,19 +33,7 @@ const readmePath = "../../docs/GUIDE.md"
 // use no quoting).
 func quickStartCommands(t *testing.T) [][]string {
 	t.Helper()
-	b, err := os.ReadFile(readmePath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	text := string(b)
-	start := strings.Index(text, "\n## Quick start\n")
-	if start < 0 {
-		t.Fatal("README has no Quick start section")
-	}
-	text = text[start+1:]
-	if end := strings.Index(text, "\n## "); end >= 0 {
-		text = text[:end]
-	}
+	text := section(t, readmePath, "## Quick start")
 	fence := regexp.MustCompile("(?s)```bash\n(.*?)```")
 	var create []string
 	var rules [][]string
