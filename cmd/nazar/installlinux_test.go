@@ -1,7 +1,6 @@
 package main
 
 import (
-	"errors"
 	"os"
 	"path/filepath"
 	"slices"
@@ -40,11 +39,7 @@ func TestLinuxInstallMakesTheHomeLinks(t *testing.T) {
 	if ents, _ := os.ReadDir(root); len(ents) != 4 {
 		t.Errorf("~/.nazar holds %d entries, want the four links", len(ents))
 	}
-	for _, p := range []string{l.oldUnitPath(), l.oldAutostartPath(), filepath.Join(l.home, "Library")} {
-		if _, err := os.Lstat(p); err == nil {
-			t.Errorf("%s was written", p)
-		}
-	}
+	l.gone(t, l.oldUnitPath(), l.oldAutostartPath(), filepath.Join(l.home, "Library"))
 	if len(l.launchctl) != 0 || len(l.sysctl) != 0 || len(l.sys) != 0 {
 		t.Fatalf("launchctl %q, system systemctl %q, commands %q", l.launchctl, l.sysctl, l.sys)
 	}
@@ -269,9 +264,7 @@ func TestLinuxInstallNeverClobbersTheUsersFiles(t *testing.T) {
 			t.Fatalf("%s: it changed: %v", name, err)
 		}
 		for _, p := range []string{layout.Root(l.home), filepath.Join(l.binDir(), "nazar")} {
-			if _, err := os.Lstat(p); err == nil {
-				t.Fatalf("%s: %s was written", name, p)
-			}
+			lstatGone(t, p, name)
 		}
 		if len(l.systemctl) != 0 {
 			t.Fatalf("%s: systemctl %q", name, l.systemctl)
@@ -282,9 +275,7 @@ func TestLinuxInstallNeverClobbersTheUsersFiles(t *testing.T) {
 func TestLinuxInstallNoLinks(t *testing.T) {
 	l := newInstalledLinux(t)
 	l.mustRun(t, "--json", "install", "--no-links")
-	if _, err := os.Lstat(l.binDir()); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("bin folder: %v", err)
-	}
+	lstatGone(t, l.binDir(), "bin folder")
 	inst := decodeOut[LinuxInstallation](t, l.harness)
 	if inst.Links == nil || len(inst.Links) != 0 || inst.PathHint != "" {
 		t.Fatalf("%s", l.out)
@@ -313,11 +304,7 @@ func TestLinuxInstallRemovesTheOldUserAgent(t *testing.T) {
 	if len(l.systemctl) == 0 || l.systemctl[0] != "disable --now nazar-agent.service" {
 		t.Fatalf("systemctl --user %q", l.systemctl)
 	}
-	for _, p := range []string{l.oldUnitPath(), l.oldAutostartPath()} {
-		if _, err := os.Lstat(p); !errors.Is(err, os.ErrNotExist) {
-			t.Errorf("%s: %v", p, err)
-		}
-	}
+	l.gone(t, l.oldUnitPath(), l.oldAutostartPath())
 	// An old agent that can't be stopped still runs: nothing changes.
 	l = newInstalledLinux(t)
 	testutil.WriteFile(t, l.oldUnitPath(), "[Service]\n", 0o644)
@@ -328,11 +315,7 @@ func TestLinuxInstallRemovesTheOldUserAgent(t *testing.T) {
 	if _, err := os.Lstat(l.oldUnitPath()); err != nil {
 		t.Errorf("the old unit went: %v", err)
 	}
-	for _, p := range []string{layout.Root(l.home), l.binDir()} {
-		if _, err := os.Lstat(p); err == nil {
-			t.Errorf("%s was written", p)
-		}
-	}
+	l.gone(t, layout.Root(l.home), l.binDir())
 	// No old unit: systemctl knows no such unit, and that is fine.
 	l = newInstalledLinux(t)
 	l.failOnCall = "disable --now nazar-agent.service"
@@ -397,9 +380,7 @@ func TestLinuxInstallReplacesOnlyLinks(t *testing.T) {
 	if b, err := os.ReadFile(filepath.Join(root, "notes.txt")); err != nil || string(b) != "mine" {
 		t.Fatalf("the user's file: %q %v", b, err)
 	}
-	if _, err := os.Lstat(root + ".v1"); err == nil {
-		t.Fatal("a folder of links was moved aside")
-	}
+	lstatGone(t, root+".v1", "a folder of links was moved aside")
 	// A real file where a link goes.
 	if err := os.Remove(filepath.Join(root, "log")); err != nil {
 		t.Fatal(err)
@@ -487,9 +468,7 @@ func TestLinuxUninstall(t *testing.T) {
 	if len(l.sysctl) != 0 || len(l.sys) != 0 {
 		t.Fatalf("system systemctl %q, commands %q", l.sysctl, l.sys)
 	}
-	if _, err := os.Lstat(root); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("~/.nazar: %v", err)
-	}
+	lstatGone(t, root, "~/.nazar")
 	wantNoLinks(t, l.binDir(), "nazar", "nazar-sign-git", "git-credential-nazar")
 	if _, err := os.Lstat(mine); err != nil {
 		t.Fatalf("another link went: %v", err)
@@ -537,9 +516,7 @@ func TestLinuxUninstallRemovesOnlyLinks(t *testing.T) {
 	if b, err := os.ReadFile(filepath.Join(root, "config", "config.yaml")); err != nil || string(b) != "mine" {
 		t.Fatalf("a real file went: %q %v", b, err)
 	}
-	if _, err := os.Lstat(filepath.Join(root, "keys")); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("the link stayed: %v", err)
-	}
+	lstatGone(t, filepath.Join(root, "keys"), "the link stayed")
 }
 
 // A foreign link in the bin folder is the user's, under uninstall too.
@@ -574,9 +551,7 @@ func TestLinuxUninstallKeepsWhatItCouldNotStop(t *testing.T) {
 		t.Fatal(err)
 	}
 	l.mustRun(t, "uninstall")
-	if _, err := os.Lstat(filepath.Join(l.binDir(), "nazar")); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("link: %v", err)
-	}
+	lstatGone(t, filepath.Join(l.binDir(), "nazar"), "link")
 }
 
 func TestLinuxUninstallRefuses(t *testing.T) {

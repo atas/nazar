@@ -1,7 +1,6 @@
 package main
 
 import (
-	"errors"
 	"fmt"
 	"io/fs"
 	"os"
@@ -140,12 +139,8 @@ func TestMigrationCopiesTheOldState(t *testing.T) {
 	testutil.WriteFile(t, filepath.Join(root, "vault", "aa.item"), "planted later", 0o600)
 	l.sys, l.probed = nil, nil
 	l.systemInstall()
-	if _, err := os.Lstat(marker); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("a second migration wrote the marker: %v", err)
-	}
-	if _, err := os.Lstat(filepath.Join(state, "vault", "aa.item")); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("a second migration copied an item: %v", err)
-	}
+	lstatGone(t, marker, "a second migration wrote the marker")
+	lstatGone(t, filepath.Join(state, "vault", "aa.item"), "a second migration copied an item")
 	if len(l.probed) != 0 || strings.Contains(l.out.String(), "migrated") {
 		t.Fatalf("migrated twice: probed %q\n%s", l.probed, l.out)
 	}
@@ -198,9 +193,7 @@ func TestMigrationReply(t *testing.T) {
 		t.Fatalf("exit %d %q", code, l.errb)
 	}
 	for _, p := range []string{filepath.Join(l.state(), "vault"), l.a.systemOf(l.uid).Migrated(), filepath.Join(l.state(), "config", "config.yaml")} {
-		if _, err := os.Lstat(p); !errors.Is(err, os.ErrNotExist) {
-			t.Fatalf("%s was written: %v", p, err)
-		}
+		lstatGone(t, p, "was written")
 	}
 	if len(l.sysctl) != 0 {
 		t.Fatalf("the agent was started: %q", l.sysctl)
@@ -232,9 +225,7 @@ func TestMigrationDoesNotFollowLinks(t *testing.T) {
 		testutil.Symlink(t, target, cfg)
 		l.systemInstall()
 		for _, rel := range []string{"vault/" + linked, "keys/evil.pub", "config/config.yaml"} {
-			if _, err := os.Lstat(filepath.Join(l.state(), rel)); !errors.Is(err, os.ErrNotExist) {
-				t.Errorf("%s was copied through a link (%v)", rel, err)
-			}
+			l.gone(t, filepath.Join(l.state(), rel))
 			if want := "  skipped " + filepath.Join(root, rel) + ": a link\n"; !strings.Contains(l.out.String(), want) {
 				t.Errorf("output lacks %q:\n%s", want, l.out)
 			}
@@ -268,9 +259,7 @@ func TestMigrationDoesNotFollowLinks(t *testing.T) {
 		}
 		l.systemInstall()
 		for _, rel := range []string{"vault/ddeeff.item", "keys/x.pub"} {
-			if _, err := os.Lstat(filepath.Join(l.state(), rel)); !errors.Is(err, os.ErrNotExist) {
-				t.Errorf("%s was copied through a linked folder (%v)", rel, err)
-			}
+			l.gone(t, filepath.Join(l.state(), rel))
 		}
 		if ents, _ := os.ReadDir(filepath.Join(l.state(), "vault")); len(ents) != 0 {
 			t.Errorf("the vault holds %d items", len(ents))
@@ -293,9 +282,7 @@ func TestMigrationDoesNotFollowLinks(t *testing.T) {
 		if strings.Contains(l.out.String(), "migrated") || len(l.probed) != 0 {
 			t.Fatalf("migrated through a linked ~/.nazar:\n%s", l.out)
 		}
-		if _, err := os.Lstat(filepath.Join(l.state(), "vault")); !errors.Is(err, os.ErrNotExist) {
-			t.Fatalf("a vault was made: %v", err)
-		}
+		lstatGone(t, filepath.Join(l.state(), "vault"), "a vault was made")
 	})
 }
 
@@ -315,9 +302,7 @@ func TestMigrationSkipsWhatIsNotTheUsersData(t *testing.T) {
 			t.Fatalf("output:\n%s", l.out)
 		}
 		for _, rel := range []string{"vault/" + itemKey, "vault/" + itemConfig, "config/config.yaml", "keys/github.pub", "keys/k8s-ca-prod.crt"} {
-			if _, err := os.Lstat(filepath.Join(l.state(), rel)); !errors.Is(err, os.ErrNotExist) {
-				t.Errorf("%s of another owner was copied (%v)", rel, err)
-			}
+			l.gone(t, filepath.Join(l.state(), rel))
 			if want := fmt.Sprintf("  skipped %s: owned by uid %d, not yours\n", filepath.Join(root, rel), os.Getuid()); !strings.Contains(l.out.String(), want) {
 				t.Errorf("output lacks %q:\n%s", want, l.out)
 			}
@@ -364,9 +349,7 @@ func TestMigrationSkipsWhatIsNotTheUsersData(t *testing.T) {
 			"vault/abcd.item":        "not a regular file",
 			"vault/f1f0.item":        "not a regular file",
 		} {
-			if _, err := os.Lstat(filepath.Join(l.state(), rel)); !errors.Is(err, os.ErrNotExist) {
-				t.Errorf("%s was copied (%v)", rel, err)
-			}
+			l.gone(t, filepath.Join(l.state(), rel))
 			if want := "  skipped " + filepath.Join(root, rel) + ": " + why + "\n"; !strings.Contains(l.out.String(), want) {
 				t.Errorf("output lacks %q", want)
 			}
@@ -430,9 +413,7 @@ func TestNoMigrationWithoutAnOldInstall(t *testing.T) {
 		t.Fatalf("migrated a folder of links:\n%s", l.out)
 	}
 	for _, p := range []string{filepath.Join(l.state(), "vault"), l.a.systemOf(l.uid).Migrated()} {
-		if _, err := os.Lstat(p); !errors.Is(err, os.ErrNotExist) {
-			t.Fatalf("%s: %v", p, err)
-		}
+		lstatGone(t, p, "a folder of links")
 	}
 }
 

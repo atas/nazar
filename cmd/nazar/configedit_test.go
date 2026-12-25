@@ -111,9 +111,7 @@ func TestLinuxConfigEditWritesAChange(t *testing.T) {
 	if len(f.edited) != 1 || filepath.Dir(f.edited[0]) != runtime {
 		t.Fatalf("the editor was given %v, want one file in $XDG_RUNTIME_DIR %s", f.edited, runtime)
 	}
-	if _, err := os.Lstat(f.edited[0]); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("the copy was left behind: %v", err)
-	}
+	lstatGone(t, f.edited[0], "the copy was left behind")
 	if ents, _ := os.ReadDir(runtime); len(ents) != 0 {
 		t.Fatalf("left in the runtime folder: %v", ents)
 	}
@@ -137,9 +135,7 @@ func TestLinuxConfigEditUnchangedWritesNothing(t *testing.T) {
 	if !strings.Contains(f.h.errb.String(), "no change") {
 		t.Fatalf("stderr %q does not say nothing changed", f.h.errb)
 	}
-	if _, err := os.Lstat(f.edited[0]); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("the copy was left behind: %v", err)
-	}
+	lstatGone(t, f.edited[0], "the copy was left behind")
 }
 
 // Without a terminal there is no editor to run: nothing is asked of the
@@ -170,9 +166,7 @@ func TestLinuxConfigEditEditorFails(t *testing.T) {
 	if len(f.written) != 0 {
 		t.Fatalf("written after a failed editor: %q", f.written)
 	}
-	if _, err := os.Lstat(f.edited[0]); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("the copy was left behind: %v", err)
-	}
+	lstatGone(t, f.edited[0], "the copy was left behind")
 }
 
 // When the agent refuses the write (the file changed meanwhile), the edit

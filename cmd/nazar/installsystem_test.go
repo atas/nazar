@@ -1,7 +1,6 @@
 package main
 
 import (
-	"errors"
 	"fmt"
 	"io/fs"
 	"os"
@@ -201,9 +200,7 @@ func TestInstallSystemOwnersAndModes(t *testing.T) {
 	if ents, _ := os.ReadDir(l.state()); len(ents) != 3 {
 		t.Errorf("the state folder holds %d entries, want config, keys and log", len(ents))
 	}
-	if _, err := os.Lstat(filepath.Join(l.state(), "vault")); !errors.Is(err, os.ErrNotExist) {
-		t.Errorf("install made the vault: %v", err)
-	}
+	l.gone(t, filepath.Join(l.state(), "vault"))
 	// No owner is a person: every file is root's or the nazar user's.
 	for _, o := range l.owners {
 		if o.uid != 0 && o.uid != testNazarUID {
@@ -370,9 +367,7 @@ func TestInstallSystemCommandFails(t *testing.T) {
 	if code := l.run("install", "--system"); code != control.ExitError {
 		t.Fatalf("exit %d", code)
 	}
-	if _, err := os.Lstat(l.sysRoot); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("wrote without an account: %v", err)
-	}
+	lstatGone(t, l.sysRoot, "wrote without an account")
 	for _, call := range []string{"daemon-reload", "enable --now nazar-agent@" + strconv.Itoa(l.uid) + ".service"} {
 		l := newLinuxInstall(t)
 		l.sysctlFail = call
@@ -474,9 +469,7 @@ func TestInstallSystemLinkSlots(t *testing.T) {
 		t.Fatalf("it changed: %q", b)
 	}
 	for _, p := range []string{l.lib(), l.sysPath("etc"), l.sysPath("var")} {
-		if _, err := os.Lstat(p); err == nil {
-			t.Fatalf("%s was written", p)
-		}
+		lstatGone(t, p, "was written")
 	}
 	if len(l.sys) != 0 || len(l.sysctl) != 0 {
 		t.Fatalf("commands %q, systemctl %q", l.sys, l.sysctl)
@@ -557,9 +550,7 @@ func TestUninstallSystem(t *testing.T) {
 		t.Fatalf("systemctl %q, want %q", l.sysctl, want)
 	}
 	for _, rel := range []string{testPolicyRel, testRuleRel, testAgentUnitRel, testSessionRel, testWantsRel, testAutostartRel, "usr/lib/nazar", "usr/local/bin/nazar", "usr/local/bin/git-credential-nazar"} {
-		if _, err := os.Lstat(l.sysPath(rel)); !errors.Is(err, os.ErrNotExist) {
-			t.Errorf("%s: %v", rel, err)
-		}
+		l.gone(t, l.sysPath(rel))
 	}
 	if tgt, err := os.Readlink(mine); err != nil || tgt != "/opt/other/nazar" {
 		t.Errorf("the admin's link: %q %v", tgt, err)

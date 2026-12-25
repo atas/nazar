@@ -263,14 +263,21 @@ func (l *linuxInstall) wantEntry(path string, mode fs.FileMode, owner string) {
 	}
 }
 
+// gone reports each of paths that exists (as anything, a link included)
+// and goes on: lstatGone for a list, without stopping the test.
+func (l *linuxInstall) gone(t *testing.T, paths ...string) {
+	t.Helper()
+	for _, p := range paths {
+		if _, err := os.Lstat(p); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("%s exists (%v)", p, err)
+		}
+	}
+}
+
 // userWroteNothing: no unit, no ~/.nazar, no links and no systemctl call.
 func (l *linuxInstall) userWroteNothing() {
 	l.t.Helper()
-	for _, p := range []string{filepath.Join(l.home, ".config"), layout.Root(l.home), filepath.Join(l.home, ".local")} {
-		if _, err := os.Lstat(p); !errors.Is(err, os.ErrNotExist) {
-			l.t.Errorf("%s was written (%v)", p, err)
-		}
-	}
+	l.gone(l.t, filepath.Join(l.home, ".config"), layout.Root(l.home), filepath.Join(l.home, ".local"))
 	if len(l.systemctl) != 0 {
 		l.t.Errorf("systemctl --user ran: %q", l.systemctl)
 	}
@@ -280,9 +287,7 @@ func (l *linuxInstall) userWroteNothing() {
 // owner set and no systemctl call.
 func (l *linuxInstall) systemWroteNothing() {
 	l.t.Helper()
-	if _, err := os.Lstat(l.sysRoot); !errors.Is(err, os.ErrNotExist) {
-		l.t.Errorf("wrote under the system root (%v)", err)
-	}
+	l.gone(l.t, l.sysRoot)
 	if len(l.sys) != 0 || len(l.sysctl) != 0 || len(l.owners) != 0 {
 		l.t.Errorf("commands %q, systemctl %q, %d owners set", l.sys, l.sysctl, len(l.owners))
 	}

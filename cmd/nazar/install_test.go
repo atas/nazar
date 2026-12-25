@@ -158,14 +158,6 @@ func TestLaunchAgentPlistEscapes(t *testing.T) {
 
 // ---- Edge and attack cases (test author) ----
 
-// lstatGone fails the test when path exists (as anything, a link included).
-func lstatGone(t *testing.T, path, what string) {
-	t.Helper()
-	if _, err := os.Lstat(path); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("%s: %s exists (%v)", what, path, err)
-	}
-}
-
 // The agent is exactly what spec 12 describes: it starts at login,
 // restarts only after a crash, runs in the GUI session as an interactive
 // process, and launches nothing but nazar-agent. No Sockets key: the app

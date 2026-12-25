@@ -99,6 +99,14 @@ func testExe(t *testing.T) string {
 	return exe
 }
 
+// lstatGone fails the test when path exists (as anything, a link included).
+func lstatGone(t *testing.T, path, what string) {
+	t.Helper()
+	if _, err := os.Lstat(path); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("%s: %s exists (%v)", what, path, err)
+	}
+}
+
 // fakeBundle makes <dir>/Nazar.app with empty Nazar and nazar executables
 // and returns its location with symlinks resolved.
 func fakeBundle(t *testing.T, dir string) appLocation {
