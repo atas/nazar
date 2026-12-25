@@ -426,14 +426,7 @@ func TestHelperComesBackAfterTheAgentRestarts(t *testing.T) {
 	}
 
 	w.startAgent()
-	w.waitFor("the helper to connect to the new agent", func() bool {
-		select {
-		case <-second.Exited:
-			t.Fatalf("the helper ended (exit %d) when the agent came back\n%s", second.Cmd.ProcessState.ExitCode(), w.read(w.helperLog))
-		default:
-		}
-		return w.helperConnections() > before
-	})
+	w.waitForHelper(before) // the helper is still there, and the new agent takes it
 	w.q.Push(true)
 	w.wantLogin(s, pub)
 	w.wantDialogs(1)

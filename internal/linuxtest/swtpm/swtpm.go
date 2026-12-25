@@ -55,10 +55,8 @@ func start(t testing.TB, sockDir, sockOpts string) (socket string) {
 	p := daemon.Start(t, cmd)
 
 	if !testutil.Poll(startTimeout, 20*time.Millisecond, func() bool {
-		select {
-		case <-p.Exited:
+		if p.Gone() {
 			t.Fatalf("swtpm exited before it listened (%v): %s", p.Err(), out.String())
-		default:
 		}
 		c, err := net.Dial("unix", socket)
 		if err != nil {

@@ -467,10 +467,8 @@ func (w *world) startAgent() {
 		}
 	})
 	w.waitFor("the agent's sockets", func() bool {
-		select {
-		case <-p.Exited:
+		if p.Gone() {
 			t.Fatalf("nazar-agent exited: %v\n%s", agent.ProcessState, w.read(w.agentLog))
-		default:
 		}
 		for _, p := range []string{w.sys.ControlSocket(), w.sys.AgentSocket(), w.sys.SessionSocket()} {
 			if _, err := os.Stat(p); err != nil {
@@ -498,12 +496,17 @@ func (w *world) startHelper() {
 	w.t.Helper()
 	before := w.helperConnections()
 	w.spawnHelper()
+	w.waitForHelper(before)
+}
+
+// waitForHelper waits until the agent has taken the helper: until it has
+// taken more helpers than before.
+func (w *world) waitForHelper(before int) {
+	w.t.Helper()
 	h := w.helper
-	w.waitFor("the session helper", func() bool {
-		select {
-		case <-h.Exited:
+	w.waitFor("the agent to take the session helper", func() bool {
+		if h.Gone() {
 			w.t.Fatalf("the session helper exited: %v\n%s", h.Cmd.ProcessState, w.read(w.helperLog))
-		default:
 		}
 		return w.helperConnections() > before
 	})
