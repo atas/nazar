@@ -1704,7 +1704,7 @@ an approval writes the record.
     `Reload()` and no `autoPrompt`; the CLI prints it and calls again with `hash =
     ConfigDiff.hash` (`Pending.Hash`), which the daemon passes to `Stager.Approve`, so a slot
     flip between the print and the dialog is `ErrStale`. The two daemon sites that start a
-    background prompt today, `configApply`'s blocked path (`handlers.go`, `d.autoPrompt`) and
+    background prompt today, `configApply`'s blocked path (`configcmd.go`, `d.autoPrompt`) and
     `Reload()` from the poller and `configCheck` (`daemon.go`, `autoPrompt`), **skip a
     `PinOnly` change**; the text-change behaviour is unchanged. Otherwise `vi server.js` from
     any process would put a Touch ID on the user's screen at the attacker's moment, and a pin

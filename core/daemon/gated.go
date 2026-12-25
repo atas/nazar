@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 
 	"github.com/atas/nazar/core/audit"
@@ -69,6 +70,28 @@ func ruleForPeer(peer *caller.Chain, base config.RuleSpec) *config.RuleSpec {
 	}
 	base.Apps = []string{"app:" + app}
 	return &base
+}
+
+// claimLogin claims the login prompt of a loosen command (target, for the
+// audit log; op names the command there) under the throttle. A
+// refusal is audited as blocked, with the caller's chain, and returned as
+// exit 3 (the gate was not passed) spelling refusal and the reason; a
+// vault that cannot record the opening prompt is exit 1. On success the
+// caller defers the claim's close at once, shows the prompt, and ends the
+// claim as applied only once the change took effect; any other return
+// leaves it to the deferred close, which counts as not applied.
+func (d *Daemon) claimLogin(target, op, refusal string, peer *caller.Chain) (*loginClaim, error) {
+	cl, err := d.prompts.claim(d.o.Now, false)
+	switch {
+	case err == nil:
+		return cl, nil
+	case errors.Is(err, errPromptOpen), errors.As(err, new(cooldownError)):
+		d.logOp(target, audit.Blocked, op+": not asked: "+err.Error(), peer)
+		return nil, control.NewProblem(control.CodeRefused, "%s: %v", refusal, err)
+	default:
+		d.logOp(target, audit.Error, op+": prompt not shown: the vault refused to record it", peer)
+		return nil, control.NewProblem(control.CodeError, "cannot record the approval prompt in the vault %s: %v", d.vault.cantRecord(), err)
+	}
 }
 
 // askLogin claims the login prompt of a gated command (claimLogin) and
