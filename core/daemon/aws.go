@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"path/filepath"
 	"reflect"
 	"time"
 
@@ -139,29 +138,4 @@ func shortDuration(d time.Duration) string {
 		return fmt.Sprintf("%dm", d/time.Minute)
 	}
 	return d.String()
-}
-
-// isShellC reports whether p is the system's shell running one command
-// line for a program (`/bin/sh -c "<command>"`, as the SDKs run
-// credential_process): sh, dash or bash under /bin or /usr/bin, by the
-// file the kernel reports, with -c and the command as its only arguments.
-// What the command is does not matter here: the pipe check says whether
-// the shell can read the output, and the rules are judged on the chain.
-func isShellC(p platform.ProcessInfo) bool {
-	return isSystemShell(p) && len(p.Args) == 3 && p.Args[1] == "-c"
-}
-
-// isSystemShell reports whether p runs the system's shell: sh, dash or
-// bash under /bin or /usr/bin, by the file the kernel reports (never
-// argv[0], which the caller chooses).
-func isSystemShell(p platform.ProcessInfo) bool {
-	dir, base := filepath.Split(p.Path)
-	if dir != "/bin/" && dir != "/usr/bin/" {
-		return false
-	}
-	switch base {
-	case "sh", "dash", "bash":
-		return true
-	}
-	return false
 }
