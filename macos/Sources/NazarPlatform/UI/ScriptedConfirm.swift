@@ -7,7 +7,10 @@ public final class ScriptedConfirmer: Confirmer, @unchecked Sendable {
     private let answers: ScriptedAnswers
     private var _prompts: [PromptSpec] = []
 
-    public init(defaultAnswer: Bool = false) { answers = ScriptedAnswers(defaultAnswer: defaultAnswer) }
+    public convenience init(defaultAnswer: Bool = false) { self.init(answers: ScriptedAnswers(defaultAnswer: defaultAnswer)) }
+
+    /// Answers from a queue another scripted gate may share.
+    public init(answers: ScriptedAnswers) { self.answers = answers }
 
     /// The answer once the pushed ones are used up.
     public var defaultAnswer: Bool {

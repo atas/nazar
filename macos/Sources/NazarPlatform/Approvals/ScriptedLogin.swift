@@ -12,7 +12,10 @@ public final class ScriptedLoginEvaluator: LoginEvaluator, @unchecked Sendable {
     private var _maxConcurrent = 0
     private var _delay: TimeInterval = 0
 
-    public init(defaultAnswer: Bool = false) { answers = ScriptedAnswers(defaultAnswer: defaultAnswer) }
+    public convenience init(defaultAnswer: Bool = false) { self.init(answers: ScriptedAnswers(defaultAnswer: defaultAnswer)) }
+
+    /// Answers from a queue another scripted gate may share.
+    public init(answers: ScriptedAnswers) { self.answers = answers }
 
     /// The answer when nothing is queued.
     public var defaultAnswer: Bool {

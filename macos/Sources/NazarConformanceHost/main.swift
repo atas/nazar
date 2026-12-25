@@ -36,25 +36,15 @@ if real, let session = CGSessionCopyCurrentDictionary() as? [String: Any],
     FileHandle.standardError.write(Data("warning: the screen is locked; Secure Enclave key generation will fail (unlock and rerun)\n".utf8))
 }
 
-/// One answer queue for both gates: conformance's Answer scripts "the next
-/// prompt", whichever gate it is. Unscripted prompts are denied.
-final class AnswerQueue: LoginEvaluator, Confirmer, @unchecked Sendable {
-    private let answers = ScriptedAnswers()
-    var asked: Int { answers.asked }
-    func push(_ allow: Bool) { answers.push(allow) }
-    func evaluate(reason: String, timeout: TimeInterval) throws -> AuthContext {
-        guard answers.next() else { throw PlatformError.denied }
-        return ScriptedAuthContext()
-    }
-    func answer(_ prompt: PromptSpec) throws -> ConfirmOutcome { answers.next() ? .allowed : .denied }
-}
-
-let answers = AnswerQueue()
+// One answer queue for both gates: conformance's Answer scripts "the next
+// prompt", whichever gate it is. Unscripted prompts are denied.
+let answers = ScriptedAnswers()
 let ledger = BufferLedger()
 let backend: EnclaveBackend = real ? NoUserPresenceBackend(SecureEnclaveBackend()) : SoftwareEnclaveBackend()
 // The exec watcher reads through the platform's own resolver.
 let resolver = ProcessResolver()
-let platform = SwiftPlatform.testPlatform(backend: backend, login: answers, dialog: answers,
+let platform = SwiftPlatform.testPlatform(backend: backend, login: ScriptedLoginEvaluator(answers: answers),
+                                          dialog: ScriptedConfirmer(answers: answers),
                                           resolver: resolver, execs: ExecWatcher(resolver: resolver))
 let callbacks = NazarBridge.install(NazarBridge.Runtime(
     platform: platform, vault: MemoryVault(), audit: MemoryAudit(), ledger: ledger,
