@@ -347,6 +347,9 @@ func TestForwardedAgentPromptsEveryTime(t *testing.T) {
 	}
 }
 
+// sshAdd runs ssh-add with arguments against a world's agent.
+type sshAdd func(args ...string) (string, int)
+
 func TestAgentRefusesKeyManagement(t *testing.T) {
 	w := newWorld(t, testd.Script{Chain: "iterm", Auth: "allow"})
 	pub := w.createKey("itest")
@@ -358,6 +361,38 @@ func TestAgentRefusesKeyManagement(t *testing.T) {
 		t.Helper()
 		return w.run([]string{"SSH_AUTH_SOCK=" + w.sock, "SSH_ASKPASS=" + askpass, "SSH_ASKPASS_REQUIRE=force", "DISPLAY=none"}, "/usr/bin/ssh-add", args...)
 	}
+	wantListed(t, run, pub)
+	throwaway := filepath.Join(w.home, "throwaway")
+	testutil.Keygen(t, throwaway)
+	for _, c := range []struct {
+		name string
+		args []string
+	}{
+		{"ADD_IDENTITY", []string{throwaway}},
+		{"REMOVE_IDENTITY", []string{"-d", pub}},
+		{"REMOVE_ALL", []string{"-D"}},
+		{"LOCK", []string{"-x"}},
+		{"UNLOCK", []string{"-X"}},
+	} {
+		if out, code := run(c.args...); code == 0 {
+			t.Fatalf("%s must be refused: %s", c.name, out)
+		}
+	}
+	// Nothing changed: the one nazar key, unlocked, no throwaway key.
+	if out, _ := run("-l"); strings.Count(out, "(ECDSA)") != 1 || strings.Contains(out, "ED25519") || !strings.Contains(out, "itest (ECDSA)") {
+		t.Fatalf("key set changed: %s", out)
+	}
+	if _, err := os.Stat(throwaway); err != nil {
+		t.Fatal(err)
+	}
+	wantNoPrivateKeyIn(t, w.home, throwaway)
+	w.wantNothingOffered(run)
+}
+
+// wantListed fails the test unless ssh-add lists the key itest, and with
+// -L the public key of the file pub.
+func wantListed(t *testing.T, run sshAdd, pub string) {
+	t.Helper()
 	if out, code := run("-l"); code != 0 || !strings.Contains(out, "itest (ECDSA)") {
 		t.Fatalf("ssh-add -l: %d %s", code, out)
 	}
@@ -372,33 +407,14 @@ func TestAgentRefusesKeyManagement(t *testing.T) {
 	if out, code := run("-L"); code != 0 || !strings.Contains(out, pf[1]) {
 		t.Fatalf("ssh-add -L does not list the exported key: %d %s", code, out)
 	}
-	throwaway := filepath.Join(w.home, "throwaway")
-	testutil.Keygen(t, throwaway)
-	if out, code := run(throwaway); code == 0 {
-		t.Fatalf("ADD_IDENTITY must be refused: %s", out)
-	}
-	if out, code := run("-d", pub); code == 0 {
-		t.Fatalf("REMOVE_IDENTITY must be refused: %s", out)
-	}
-	if out, code := run("-D"); code == 0 {
-		t.Fatalf("REMOVE_ALL must be refused: %s", out)
-	}
-	if out, code := run("-x"); code == 0 {
-		t.Fatalf("LOCK must be refused: %s", out)
-	}
-	if out, code := run("-X"); code == 0 {
-		t.Fatalf("UNLOCK must be refused: %s", out)
-	}
-	// Nothing changed: the one nazar key, unlocked, no throwaway key.
-	if out, _ := run("-l"); strings.Count(out, "(ECDSA)") != 1 || strings.Contains(out, "ED25519") || !strings.Contains(out, "itest (ECDSA)") {
-		t.Fatalf("key set changed: %s", out)
-	}
-	if _, err := os.Stat(throwaway); err != nil {
-		t.Fatal(err)
-	}
-	// The key's private half never lands in a plain file (spec 3, 4.5).
-	filepath.Walk(w.home, func(p string, fi os.FileInfo, err error) error {
-		if err != nil || !fi.Mode().IsRegular() || strings.HasPrefix(p, throwaway) {
+}
+
+// wantNoPrivateKeyIn checks that no plain file under home holds a private
+// key (spec 3, 4.5), but for the files whose path starts with skip.
+func wantNoPrivateKeyIn(t *testing.T, home, skip string) {
+	t.Helper()
+	filepath.Walk(home, func(p string, fi os.FileInfo, err error) error {
+		if err != nil || !fi.Mode().IsRegular() || strings.HasPrefix(p, skip) {
 			return nil
 		}
 		if b, err := os.ReadFile(p); err == nil && bytes.Contains(b, []byte("PRIVATE KEY")) {
@@ -406,11 +422,16 @@ func TestAgentRefusesKeyManagement(t *testing.T) {
 		}
 		return nil
 	})
-	// Milestone 7: a program outside every rule is offered nothing, and
-	// that is reported where ssh stops: a blocked audit line per key with
-	// operation "list keys" and the policy's reason. The key's own gate
-	// (login, from create) applies to every caller, so give itest a rule
-	// for iterm alone: everything else falls to the block fallback.
+}
+
+// wantNothingOffered is Milestone 7: a program outside every rule is
+// offered nothing, and that is reported where ssh stops: a blocked audit
+// line per key with operation "list keys" and the policy's reason. The
+// key's own gate (login, from create) applies to every caller, so itest
+// gets a rule for iterm alone: everything else falls to the block fallback.
+func (w *world) wantNothingOffered(run sshAdd) {
+	t := w.t
+	t.Helper()
 	w.approveConfig(itermRule)
 	if out, code := run("-l"); code != 0 || !strings.Contains(out, "itest (ECDSA)") {
 		t.Fatalf("ssh-add -l from the tab its rule names: %d %s", code, out)
