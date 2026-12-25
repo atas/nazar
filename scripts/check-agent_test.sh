@@ -118,6 +118,17 @@ sign_bundle() {
     sign_cli "$1"
     sign_adhoc "$1"
 }
+# agent_signed_as <codesign args...> and cli_signed_as <codesign args...>:
+# refuse_signed's sign commands. $B is signed the default way but for the
+# agent's, or the CLI's, signature, which is made with the arguments.
+agent_signed_as() {
+    sign_cli "$B"
+    sign_adhoc "$B" "$@"
+}
+cli_signed_as() {
+    sign_cli "$B" "$@"
+    sign_adhoc "$B"
+}
 
 # ------------------------------------------------- part 1: the bundle check
 
@@ -239,9 +250,8 @@ good_bundle "$B"
 printf 'x' >>"$B/Contents/MacOS/nazar-agent"
 expect_fail "nazar-agent modified after signing is refused" "$R" "$B" "codesign --verify failed"
 
-unsigned_bundle "$B"
-sign_adhoc "$B" # the CLI never signed on its own
-expect_fail "a CLI without its own signature is refused" "$R" "$B" "CLI signing identifier is not dev.nazar.cli"
+# The CLI never signed on its own.
+refuse_signed "a CLI without its own signature is refused" "CLI signing identifier is not dev.nazar.cli" sign_adhoc "$B"
 
 # nazar run's loaders: exactly the repository's two files, plain
 # files in plain folders, sealed with the bundle.
@@ -308,46 +318,23 @@ else
 fi
 
 # The agent's signature
-unsigned_bundle "$B"
-sign_cli "$B"
-sign_adhoc "$B" --options runtime --identifier dev.nazar
-expect_fail "agent signing identifier dev.nazar (the old Nazar.app) is refused" "$R" "$B" "agent signing identifier is not dev.nazar.agent"
+refuse_signed "agent signing identifier dev.nazar (the old Nazar.app) is refused" "agent signing identifier is not dev.nazar.agent" agent_signed_as --options runtime --identifier dev.nazar
 
-unsigned_bundle "$B"
-sign_cli "$B"
-sign_adhoc "$B" --options runtime --identifier devXnazarXagent
-expect_fail "agent signing identifier devXnazarXagent is refused (no regex match)" "$R" "$B" "agent signing identifier is not dev.nazar.agent"
+refuse_signed "agent signing identifier devXnazarXagent is refused (no regex match)" "agent signing identifier is not dev.nazar.agent" agent_signed_as --options runtime --identifier devXnazarXagent
 
-unsigned_bundle "$B"
-sign_cli "$B"
-sign_adhoc "$B" --identifier dev.nazar.agent
-expect_fail "agent without the hardened runtime is refused" "$R" "$B" "agent lacks the hardened runtime"
+refuse_signed "agent without the hardened runtime is refused" "agent lacks the hardened runtime" agent_signed_as --identifier dev.nazar.agent
 
-unsigned_bundle "$B"
-sign_cli "$B"
-sign_adhoc "$B" --options runtime --entitlements "$bin/get-task-allow.plist"
-expect_fail "agent with get-task-allow is refused" "$R" "$B" "agent has entitlements"
+refuse_signed "agent with get-task-allow is refused" "agent has entitlements" agent_signed_as --options runtime --entitlements "$bin/get-task-allow.plist"
 
 # The CLI's signature
-unsigned_bundle "$B"
-sign_cli "$B" --options runtime # identifier defaults to the file name
-sign_adhoc "$B"
-expect_fail "CLI signed as 'nazar' is refused" "$R" "$B" "CLI signing identifier is not dev.nazar.cli"
+# Signed with no identifier, it defaults to the file name.
+refuse_signed "CLI signed as 'nazar' is refused" "CLI signing identifier is not dev.nazar.cli" cli_signed_as --options runtime
 
-unsigned_bundle "$B"
-sign_cli "$B" --options runtime --identifier dev.nazar.agent
-sign_adhoc "$B"
-expect_fail "CLI signed as dev.nazar.agent (the agent's identity) is refused" "$R" "$B" "CLI signing identifier is not dev.nazar.cli"
+refuse_signed "CLI signed as dev.nazar.agent (the agent's identity) is refused" "CLI signing identifier is not dev.nazar.cli" cli_signed_as --options runtime --identifier dev.nazar.agent
 
-unsigned_bundle "$B"
-sign_cli "$B" --identifier dev.nazar.cli
-sign_adhoc "$B"
-expect_fail "CLI without the hardened runtime is refused" "$R" "$B" "CLI lacks the hardened runtime"
+refuse_signed "CLI without the hardened runtime is refused" "CLI lacks the hardened runtime" cli_signed_as --identifier dev.nazar.cli
 
-unsigned_bundle "$B"
-sign_cli "$B" --options runtime --identifier dev.nazar.cli --entitlements "$bin/get-task-allow.plist"
-sign_adhoc "$B"
-expect_fail "CLI with get-task-allow is refused" "$R" "$B" "CLI has entitlements"
+refuse_signed "CLI with get-task-allow is refused" "CLI has entitlements" cli_signed_as --options runtime --identifier dev.nazar.cli --entitlements "$bin/get-task-allow.plist"
 
 # No menu bar item and no SwiftUI in the agent (Milestone 6).
 refuse_bundle "nazar-agent using NSStatusBar (a menu bar item) is refused" "nazar-agent has a menu bar item (NSStatusBar)" swap_exe app-statusbar nazar-agent

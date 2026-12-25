@@ -116,6 +116,16 @@ C
         sign_bundle "$B" || true
         expect_fail "$name" "$R" "$B" "$msg"
     }
+    # refuse_signed <name> <message> <sign command...>: the bundle $B,
+    # built the default way and signed by the command, must be refused
+    # with the message.
+    refuse_signed() {
+        local name=$1 msg=$2
+        shift 2
+        unsigned_bundle "$B"
+        "$@"
+        expect_fail "$name" "$R" "$B" "$msg"
+    }
     # swap_exe <file in $bin> <name in Contents/MacOS>: a refuse_bundle change.
     swap_exe() { cp "$bin/$1" "$B/Contents/MacOS/$2"; }
 }

@@ -191,17 +191,11 @@ good_bundle "$B"
 plutil -replace NazarDevCLICDHash -string "$(printf '%040d' 0)" "$B/Contents/Info.plist"
 expect_fail "a pin edited after signing is refused" "$R" "$B" "codesign --verify failed"
 
-unsigned_bundle "$B"
-sign_adhoc "$B" --options runtime --identifier dev.nazar.agent
-expect_fail "signing identifier dev.nazar.agent is refused" "$R" "$B" "Nazar UI signing identifier is not dev.nazar.ui"
+refuse_signed "signing identifier dev.nazar.agent is refused" "Nazar UI signing identifier is not dev.nazar.ui" sign_adhoc "$B" --options runtime --identifier dev.nazar.agent
 
-unsigned_bundle "$B"
-sign_adhoc "$B" --identifier dev.nazar.ui
-expect_fail "no hardened runtime is refused" "$R" "$B" "Nazar UI lacks the hardened runtime"
+refuse_signed "no hardened runtime is refused" "Nazar UI lacks the hardened runtime" sign_adhoc "$B" --identifier dev.nazar.ui
 
-unsigned_bundle "$B"
-sign_adhoc "$B" --options runtime --entitlements "$bin/get-task-allow.plist"
-expect_fail "get-task-allow is refused" "$R" "$B" "Nazar UI has entitlements"
+refuse_signed "get-task-allow is refused" "Nazar UI has entitlements" sign_adhoc "$B" --options runtime --entitlements "$bin/get-task-allow.plist"
 
 # The binary
 refuse_bundle "an x86_64-only NazarUI is refused" "NazarUI has no arm64 LC_UUID" swap_exe app-x86_64 NazarUI
