@@ -6,6 +6,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"strings"
 	"testing"
 	"time"
 )
@@ -13,7 +14,7 @@ import (
 // StartChild starts cmd with a pipe on its stdin and one on its stdout,
 // and its stderr on the test's when cmd names none. It returns cmd, the
 // write end of its stdin and a reader of its stdout, for the line a child
-// prints once it is ready. At cleanup the stdin is closed and the child
+// prints once it is ready (WaitLine). At cleanup the stdin is closed and the child
 // killed and reaped.
 func StartChild(t testing.TB, cmd *exec.Cmd) (*exec.Cmd, io.WriteCloser, *bufio.Reader) {
 	t.Helper()
@@ -37,6 +38,31 @@ func StartChild(t testing.TB, cmd *exec.Cmd) (*exec.Cmd, io.WriteCloser, *bufio.
 		cmd.Wait()
 	})
 	return cmd, stdin, bufio.NewReader(stdout)
+}
+
+// ReadLine reads one line of r, without the space around it. ok is false
+// when none came within timeout; a reader that ended gives what it had.
+func ReadLine(r *bufio.Reader, timeout time.Duration) (line string, ok bool) {
+	got := make(chan string, 1)
+	go func() {
+		s, _ := r.ReadString('\n')
+		got <- strings.TrimSpace(s)
+	}()
+	select {
+	case line = <-got:
+		return line, true
+	case <-time.After(timeout):
+		return "", false
+	}
+}
+
+// WaitLine fails the test unless the next line of r is want: the line a
+// child prints once it is ready.
+func WaitLine(t testing.TB, r *bufio.Reader, want string) {
+	t.Helper()
+	if line, ok := ReadLine(r, 30*time.Second); !ok || line != want {
+		t.Fatalf("the child printed %q, want %q", line, want)
+	}
 }
 
 // WaitExe waits until /proc/<pid>/exe names path: until the process runs

@@ -41,9 +41,7 @@ func startExecChild(t *testing.T) *execChild {
 	c.cmd.Env, c.cmd.Dir = c.env, "/"
 	_, in, out := testutil.StartChild(t, c.cmd)
 	c.in = in
-	if _, err := io.ReadFull(out, make([]byte, 3)); err != nil {
-		t.Fatalf("the child did not start: %v", err)
-	}
+	testutil.WaitLine(t, out, "ok")
 	c.ref = fullRef(t, c.cmd.Process.Pid)
 	return c
 }
@@ -206,9 +204,7 @@ func TestExecInAnotherMountNamespaceIsAnExecOfNothing(t *testing.T) {
 	unshare := userNamespaces(t)
 	sleep := testutil.SleepPath()
 	cmd, in, out := testutil.StartChild(t, exec.Command(unshare, "-rm", "sh", "-c", "echo ok; read x; exec "+sleep+" 600"))
-	if _, err := io.ReadFull(out, make([]byte, 3)); err != nil {
-		t.Fatal(err)
-	}
+	testutil.WaitLine(t, out, "ok")
 	p := New()
 	ref := fullRef(t, cmd.Process.Pid)
 	ch := watch(t, p, ref)
@@ -223,9 +219,7 @@ func TestExecInAnotherMountNamespaceIsAnExecOfNothing(t *testing.T) {
 func TestExecInThisMountNamespaceIsReported(t *testing.T) {
 	sleep := testutil.SleepPath()
 	cmd, in, out := testutil.StartChild(t, exec.Command("sh", "-c", "echo ok; read x; exec "+sleep+" 600"))
-	if _, err := io.ReadFull(out, make([]byte, 3)); err != nil {
-		t.Fatal(err)
-	}
+	testutil.WaitLine(t, out, "ok")
 	p := New()
 	ref := fullRef(t, cmd.Process.Pid)
 	ch := watch(t, p, ref)

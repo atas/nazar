@@ -31,9 +31,7 @@ func startControlChildAt(t *testing.T, sock string) {
 	cmd := exec.Command(self)
 	cmd.Env = append(os.Environ(), controlChildEnv+"="+sock)
 	_, _, stdout := testutil.StartChild(t, cmd)
-	if line, err := stdout.ReadString('\n'); err != nil || strings.TrimSpace(line) != "ok" {
-		t.Fatalf("control child: %q, %v", line, err)
-	}
+	testutil.WaitLine(t, stdout, "ok")
 }
 
 // childRequests is what the stub server in the child was sent.

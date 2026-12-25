@@ -10,14 +10,13 @@ import (
 	"io"
 	"os"
 	"os/exec"
-	"strings"
 	"sync"
 	"syscall"
 	"testing"
-	"time"
 
 	"github.com/atas/nazar/core/platform"
 	"github.com/atas/nazar/core/platform/conformance"
+	"github.com/atas/nazar/internal/testutil"
 	"golang.org/x/sys/unix"
 )
 
@@ -267,18 +266,6 @@ func (c *Children) whenReady(t *testing.T, cmd *exec.Cmd) *exec.Cmd {
 	c.Start(cmd)
 	c.keep(out)
 	c.keep(errp)
-	ready := make(chan string, 1)
-	go func() {
-		line, _ := bufio.NewReader(errp).ReadString('\n')
-		ready <- line
-	}()
-	select {
-	case line := <-ready:
-		if strings.TrimSpace(line) != "ready" {
-			t.Fatalf("%s: %q on stderr, want ready", cmd.Path, line)
-		}
-	case <-time.After(10 * time.Second):
-		t.Fatalf("%s did not get ready", cmd.Path)
-	}
+	testutil.WaitLine(t, bufio.NewReader(errp), "ready")
 	return cmd
 }

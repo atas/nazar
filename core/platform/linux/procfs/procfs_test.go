@@ -1186,9 +1186,7 @@ func TestExecBetweenReadlinkAndHash(t *testing.T) {
 	cmd := exec.Command(a)
 	cmd.Env = append(os.Environ(), childEnv+"=exec", "NAZAR_PROCFS_EXEC="+b)
 	_, stdin, stdout := testutil.StartChild(t, cmd)
-	if line, err := stdout.ReadString('\n'); err != nil || strings.TrimSpace(line) != "ok" {
-		t.Fatalf("child: %q, %v", line, err)
-	}
+	testutil.WaitLine(t, stdout, "ok")
 	ref := fullRef(t, cmd.Process.Pid)
 	if info, err := New().Process(ref); err != nil || info.Path != a {
 		t.Fatalf("Process(before the exec) = %q, %v; want Path %q", info.Path, err, a)

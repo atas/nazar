@@ -39,9 +39,7 @@ read x`
 				t.Fatal(err)
 			}
 		}
-		if line, err := out.ReadString('\n'); err != nil || line != "ok\n" {
-			t.Fatalf("the child's step failed: %q, %v", line, err)
-		}
+		testutil.WaitLine(t, out, "ok")
 	}
 	step(false) // in its namespace
 	m := mountinfo{fmt.Sprintf("/proc/%d/mountinfo", cmd.Process.Pid)}

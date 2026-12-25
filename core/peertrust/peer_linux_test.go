@@ -83,9 +83,7 @@ func startPeer(t *testing.T, dir string) peer {
 		t.Fatalf("the child did not connect: %v", err)
 	}
 	t.Cleanup(func() { conn.Close() })
-	if line, err := stdout.ReadString('\n'); err != nil || strings.TrimSpace(line) != "ok" {
-		t.Fatalf("child: %q, %v", line, err)
-	}
+	testutil.WaitLine(t, stdout, "ok")
 	return peer{conn: conn, pid: cmd.Process.Pid, exe: exe}
 }
 

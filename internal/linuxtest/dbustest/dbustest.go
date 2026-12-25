@@ -12,7 +12,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"strings"
 	"testing"
 	"time"
 
@@ -73,21 +72,14 @@ func start(t testing.TB, dir string) (address string) {
 	w.Close()
 
 	// dbus-daemon prints the address once it listens.
-	line := make(chan string, 1)
-	go func() {
-		s, _ := bufio.NewReader(r).ReadString('\n')
-		line <- strings.TrimSpace(s)
-	}()
-	select {
-	case address = <-line:
-		if address != "" {
-			return address
-		}
-		daemon.Stop(p)
-		t.Fatalf("dbustest: dbus-daemon printed no address (%v): %s", p.Err(), stderr.String())
-	case <-time.After(startTimeout):
+	address, ok := testutil.ReadLine(bufio.NewReader(r), startTimeout)
+	if !ok {
 		daemon.Stop(p)
 		t.Fatalf("dbustest: dbus-daemon did not listen within %v: %s", startTimeout, stderr.String())
 	}
-	return ""
+	if address == "" {
+		daemon.Stop(p)
+		t.Fatalf("dbustest: dbus-daemon printed no address (%v): %s", p.Err(), stderr.String())
+	}
+	return address
 }
