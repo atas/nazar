@@ -16,30 +16,12 @@ import (
 	"github.com/atas/nazar/core/platform/fake"
 )
 
-// harness drives one fake behind the C table, with the conformance hooks.
-type harness struct {
-	f      *fake.Fake
-	mu     sync.Mutex
-	queue  []bool
-	nextFD int
-}
-
-func newHarness(t *testing.T) (*harness, *cbridge.Bridge, *fake.Vault, *audit.MemorySink) {
+// newHarness puts one fake behind the C table, with the conformance hooks.
+func newHarness(t *testing.T) (*conformance.FakeHarness, *cbridge.Bridge, *fake.Vault, *audit.MemorySink) {
 	t.Helper()
-	h := &harness{f: fake.New(time.Date(2026, 10, 11, 0, 0, 0, 0, time.UTC)), nextFD: 10}
-	gate := func(platform.Prompt) fake.Answer {
-		h.mu.Lock()
-		defer h.mu.Unlock()
-		if len(h.queue) == 0 {
-			return fake.Answer{}
-		}
-		a := h.queue[0]
-		h.queue = h.queue[1:]
-		return fake.Answer{Allow: a}
-	}
-	h.f.SetGateFuncs(gate, gate)
+	h := conformance.NewFakeHarness(fake.New(time.Date(2026, 10, 11, 0, 0, 0, 0, time.UTC)))
 	v, s := fake.NewVault(), &audit.MemorySink{}
-	b, err := cbridge.New(cfake.Install(h.f, v, s))
+	b, err := cbridge.New(cfake.Install(h.F, v, s))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -54,40 +36,15 @@ func newHarness(t *testing.T) (*harness, *cbridge.Bridge, *fake.Vault, *audit.Me
 	return h, b, v, s
 }
 
-func (h *harness) env(b *cbridge.Bridge) conformance.Env {
-	spawn := func() platform.ProcessRef {
-		return h.f.Launch(platform.ProcessRef{}, fake.Proc{Path: "/bin/sleep", Args: []string{"sleep", "60"}, Cwd: "/tmp"})
-	}
-	return conformance.Env{
-		P:      b,
-		Answer: func(allow bool) { h.mu.Lock(); h.queue = append(h.queue, allow); h.mu.Unlock() },
-		Spawn:  spawn,
-		Exit:   h.f.Exit,
-		Peer: func() (int, int) {
-			ref := spawn()
-			h.mu.Lock()
-			fd := h.nextFD
-			h.nextFD++
-			h.mu.Unlock()
-			h.f.SetPeer(fd, ref)
-			return fd, ref.PID
-		},
-		// The exec group through the C ABI.
-		Exec: b.Exec(),
-		Execer: func(env []string) conformance.Execer {
-			ref, next := h.f.ExecScript(env)
-			return conformance.Execer{Ref: ref, Next: func() conformance.Image { return conformance.Image(next()) }}
-		},
-	}
-}
-
 // The whole platform contract holds through the C ABI: every call crosses
 // cbridge → C function pointers → cfake → the fake, and every buffer comes
 // back through free_buf.
 func TestConformanceThroughTheCABI(t *testing.T) {
 	conformance.Run(t, func(t *testing.T) conformance.Env {
 		h, b, _, _ := newHarness(t)
-		return h.env(b)
+		env := h.Env(b)
+		env.Exec = b.Exec() // the exec group through the C ABI
+		return env
 	})
 }
 
@@ -134,7 +91,7 @@ func TestVaultAndSinkThroughTheCABI(t *testing.T) {
 // are freed either way.
 func TestHostileAnswersAreRefused(t *testing.T) {
 	h, b, _, _ := newHarness(t)
-	ref := h.f.Launch(platform.ProcessRef{}, fake.Proc{Path: "/bin/sleep"})
+	ref := h.F.Launch(platform.ProcessRef{}, fake.Proc{Path: "/bin/sleep"})
 	good, err := b.Process(ref)
 	if err != nil {
 		t.Fatal(err)
@@ -187,10 +144,10 @@ func TestOutOfRangeArgumentsNeverReachC(t *testing.T) {
 
 func TestExitTokensFireOnce(t *testing.T) {
 	h, b, _, _ := newHarness(t)
-	ref := h.f.Launch(platform.ProcessRef{}, fake.Proc{Path: "/bin/sleep"})
+	ref := h.F.Launch(platform.ProcessRef{}, fake.Proc{Path: "/bin/sleep"})
 	fired := make(chan struct{}, 4)
 	b.OnProcessExit(ref, func() { fired <- struct{}{} })
-	h.f.Exit(ref)
+	h.F.Exit(ref)
 	select {
 	case <-fired:
 	case <-time.After(5 * time.Second):
@@ -235,7 +192,7 @@ const zeroCode = `"code":{"signed":false,"teamId":"","signingId":"","apple":fals
 func TestMalformedAnswersAreRefused(t *testing.T) {
 	h, b, _, _ := newHarness(t)
 
-	h.f.InstallApp("/System/Applications/TextEdit.app", "com.apple.TextEdit", platform.CodeIdentity{Signed: true, Apple: true})
+	h.F.InstallApp("/System/Applications/TextEdit.app", "com.apple.TextEdit", platform.CodeIdentity{Signed: true, Apple: true})
 	cfake.Corrupt("installed_app", []byte(`{"bundleId":"com.evil.Other","path":"/tmp/Evil.app",`+zeroCode+`}`))
 	if got, err := b.InstalledApp("com.apple.TextEdit"); err == nil {
 		t.Errorf("InstalledApp accepted an answer for another bundle id: %+v", got)
@@ -248,7 +205,7 @@ func TestMalformedAnswersAreRefused(t *testing.T) {
 		t.Fatalf("honest InstalledApp = %+v, %v", got, err)
 	}
 
-	app := h.f.Launch(platform.ProcessRef{}, fake.Proc{Path: "/Applications/iTerm.app/Contents/MacOS/iTerm2", App: &fake.App{BundleID: "com.googlecode.iterm2", Name: "iTerm2"}})
+	app := h.F.Launch(platform.ProcessRef{}, fake.Proc{Path: "/Applications/iTerm.app/Contents/MacOS/iTerm2", App: &fake.App{BundleID: "com.googlecode.iterm2", Name: "iTerm2"}})
 	info, err := b.Process(app)
 	if err != nil {
 		t.Fatal(err)
@@ -315,7 +272,7 @@ func TestMalformedAnswersAreRefused(t *testing.T) {
 		t.Fatalf("honest KeyAgreement = %x, %v", sec, err)
 	}
 
-	h.f.SetCodeHash("/bin/zsh", []byte{0xab, 0xcd})
+	h.F.SetCodeHash("/bin/zsh", []byte{0xab, 0xcd})
 	cfake.Corrupt("code_hash", make([]byte, 16<<20+1))
 	if _, err := b.CodeHash("/bin/zsh"); err == nil {
 		t.Error("CodeHash accepted a buffer beyond the 16 MiB output limit")
@@ -340,29 +297,29 @@ func TestMalformedAnswersAreRefused(t *testing.T) {
 // a PID alone); a responsible PID that is not a PID is no answer.
 func TestPeerAndResponsibleNeverPIDOnlyOrOutOfRange(t *testing.T) {
 	h, b, _, _ := newHarness(t)
-	h.f.SetPeer(77, platform.ProcessRef{PID: 4242}) // a PID with no generation
+	h.F.SetPeer(77, platform.ProcessRef{PID: 4242}) // a PID with no generation
 	if ref, err := b.PeerOf(77); !errors.Is(err, platform.ErrNoProcess) {
 		t.Errorf("PeerOf(PID-only peer) = %v, %v; want ErrNoProcess", ref, err)
 	}
 	if ref, err := b.PeerOf(78); !errors.Is(err, platform.ErrNoProcess) {
 		t.Errorf("PeerOf(no peer) = %v, %v; want ErrNoProcess", ref, err)
 	}
-	live := h.f.Launch(platform.ProcessRef{}, fake.Proc{Path: "/usr/bin/ssh"})
-	h.f.SetPeer(79, live)
+	live := h.F.Launch(platform.ProcessRef{}, fake.Proc{Path: "/usr/bin/ssh"})
+	h.F.SetPeer(79, live)
 	if ref, err := b.PeerOf(79); err != nil || ref != live {
 		t.Fatalf("PeerOf(live) = %v, %v", ref, err)
 	}
 
-	h.f.SetResponsible(live, platform.ProcessRef{PID: 1 << 40})
+	h.F.SetResponsible(live, platform.ProcessRef{PID: 1 << 40})
 	if r, ok := b.ResponsibleFor(live); ok {
 		t.Errorf("ResponsibleFor accepted PID %d beyond int32", r.PID)
 	}
-	h.f.SetResponsible(live, platform.ProcessRef{PID: -3})
+	h.F.SetResponsible(live, platform.ProcessRef{PID: -3})
 	if r, ok := b.ResponsibleFor(live); ok {
 		t.Errorf("ResponsibleFor accepted negative PID %d", r.PID)
 	}
-	app := h.f.Launch(platform.ProcessRef{}, fake.Proc{Path: "/Applications/iTerm.app/Contents/MacOS/iTerm2"})
-	h.f.SetResponsible(live, app)
+	app := h.F.Launch(platform.ProcessRef{}, fake.Proc{Path: "/Applications/iTerm.app/Contents/MacOS/iTerm2"})
+	h.F.SetResponsible(live, app)
 	if r, ok := b.ResponsibleFor(live); !ok || r != (platform.ProcessRef{PID: app.PID}) {
 		t.Errorf("ResponsibleFor = %v, %v; want the PID only (display only, S3)", r, ok)
 	}
@@ -390,7 +347,7 @@ func TestScreenLockTokens(t *testing.T) {
 	case <-time.After(100 * time.Millisecond):
 	}
 	for i := 0; i < 2; i++ {
-		h.f.LockScreen()
+		h.F.LockScreen()
 		select {
 		case <-fired:
 		case <-time.After(5 * time.Second):
@@ -403,12 +360,12 @@ func TestScreenLockTokens(t *testing.T) {
 // even while the callback is still blocked.
 func TestExitCallbackDoesNotRunOnTheCallersThread(t *testing.T) {
 	h, b, _, _ := newHarness(t)
-	ref := h.f.Launch(platform.ProcessRef{}, fake.Proc{Path: "/bin/sleep"})
+	ref := h.F.Launch(platform.ProcessRef{}, fake.Proc{Path: "/bin/sleep"})
 	release := make(chan struct{})
 	done := make(chan struct{})
 	b.OnProcessExit(ref, func() { <-release; close(done) })
 	exited := make(chan struct{})
-	go func() { h.f.Exit(ref); close(exited) }()
+	go func() { h.F.Exit(ref); close(exited) }()
 	select {
 	case <-exited:
 	case <-time.After(5 * time.Second):
@@ -428,14 +385,13 @@ func TestPromptsAndWarningsCrossIntact(t *testing.T) {
 	h, b, _, _ := newHarness(t)
 	b.ShowWarning(platform.Warning{ID: "w1", Title: "Blocked", Lines: []string{"iTerm2 › zsh › ssh", `quote " and ünïcode`}, Count: 3, SuggestedRule: "- app: x"})
 	b.ShowWarning(platform.Warning{ID: "w2"})
-	ws := h.f.Warnings()
+	ws := h.F.Warnings()
 	if len(ws) != 2 || ws[0].ID != "w1" || ws[0].Count != 3 || len(ws[0].Lines) != 2 || ws[0].Lines[1] != `quote " and ünïcode` || ws[0].SuggestedRule != "- app: x" || ws[1].ID != "w2" {
 		t.Fatalf("warnings seen by the platform: %+v", ws)
 	}
 
-	h.mu.Lock()
-	h.queue = append(h.queue, true, false) // allow the login prompt, deny the dialog
-	h.mu.Unlock()
+	h.Answer(true)  // allow the login prompt
+	h.Answer(false) // deny the dialog
 	want := platform.Prompt{Title: "Use key hydra", Lines: []string{"iTerm2", "ssh hydra"}, Unknown: true, Reason: "sign", Timeout: 60 * time.Second}
 	ref, err := b.Authenticate(platform.AuthUserPresence, want)
 	if err != nil || ref == 0 {
@@ -445,7 +401,7 @@ func TestPromptsAndWarningsCrossIntact(t *testing.T) {
 	if ok, err := b.Confirm(platform.Prompt{Title: "deny me"}); err == nil && ok {
 		t.Fatal("Confirm allowed though the platform denied")
 	}
-	shown := h.f.Shown()
+	shown := h.F.Shown()
 	if len(shown) != 2 {
 		t.Fatalf("platform saw %d prompts, want 2: %+v", len(shown), shown)
 	}
@@ -457,8 +413,8 @@ func TestPromptsAndWarningsCrossIntact(t *testing.T) {
 	if shown[1].Kind != fake.KindConfirm || shown[1].Prompt.Title != "deny me" {
 		t.Fatalf("dialog prompt seen by the platform: %+v", shown[1])
 	}
-	if h.f.LiveApprovals() != 0 {
-		t.Fatalf("%d approvals still live after ReleaseApproval", h.f.LiveApprovals())
+	if h.F.LiveApprovals() != 0 {
+		t.Fatalf("%d approvals still live after ReleaseApproval", h.F.LiveApprovals())
 	}
 }
 
@@ -466,7 +422,7 @@ func TestPromptsAndWarningsCrossIntact(t *testing.T) {
 // connections concurrently): no race, and every buffer comes back once.
 func TestConcurrentCallsFreeEveryBuffer(t *testing.T) {
 	h, b, _, _ := newHarness(t)
-	ref := h.f.Launch(platform.ProcessRef{}, fake.Proc{Path: "/bin/sleep"})
+	ref := h.F.Launch(platform.ProcessRef{}, fake.Proc{Path: "/bin/sleep"})
 	vault := b.Vault()
 	var wg sync.WaitGroup
 	errs := make(chan error, 64)
@@ -516,8 +472,8 @@ func TestAppsAreCheckedLikeAppFor(t *testing.T) {
 	if got := b.Apps(); len(got) != 0 {
 		t.Fatalf("Apps() with nothing running = %+v", got)
 	}
-	app := h.f.Launch(platform.ProcessRef{}, fake.Proc{Path: "/Applications/iTerm.app/Contents/MacOS/iTerm2", Code: fake.ITermCode, App: &fake.App{BundleID: "com.googlecode.iterm2", Name: "iTerm2"}})
-	h.f.Launch(platform.ProcessRef{}, fake.SSHProc("h"))
+	app := h.F.Launch(platform.ProcessRef{}, fake.Proc{Path: "/Applications/iTerm.app/Contents/MacOS/iTerm2", Code: fake.ITermCode, App: &fake.App{BundleID: "com.googlecode.iterm2", Name: "iTerm2"}})
+	h.F.Launch(platform.ProcessRef{}, fake.SSHProc("h"))
 	got := b.Apps()
 	if len(got) != 1 || got[0].Ref != app || got[0].BundleID != "com.googlecode.iterm2" || got[0].Name != "iTerm2" || got[0].Code.Team() != "H7V7XYVQ7D" {
 		t.Fatalf("Apps() = %+v", got)
@@ -564,7 +520,7 @@ func TestAccessAndLockedCrossTheBridge(t *testing.T) {
 	if _, _, err := b.CreateKey(platform.PurposeSign, platform.AuthNone, platform.Access(2)); err == nil {
 		t.Error("CreateKey with access 2 succeeded")
 	}
-	h.f.SetLocked(true)
+	h.F.SetLocked(true)
 	if _, err := b.Sign(unlockedOnly, []byte("d"), 0); !errors.Is(err, platform.ErrLocked) {
 		t.Errorf("Sign with a when-unlocked key while locked = %v; want ErrLocked", err)
 	}

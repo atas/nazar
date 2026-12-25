@@ -93,98 +93,30 @@ import (
 
 var t0 = time.Date(2026, 10, 4, 0, 0, 0, 0, time.UTC)
 
-// fakeHarness drives one fresh fake through the Env hooks, and keeps the
-// PID → live ref table some broken variants need.
+// fakeHarness is a conformance.FakeHarness on a fresh fake, with the
+// stdout hook and what the broken variants need to know of the fake.
 type fakeHarness struct {
-	f *fake.Fake
+	*conformance.FakeHarness
 
-	mu     sync.Mutex
-	queue  []bool
-	live   map[int]platform.ProcessRef
-	nextFD int
+	mu sync.Mutex
 	// stdouts is how the stdout hook set up fd 1 of each writer it made.
 	stdouts map[platform.ProcessRef]conformance.StdoutCase
 }
 
 func newFakeHarness(t *testing.T) *fakeHarness {
-	h := &fakeHarness{f: fake.New(t0), live: map[int]platform.ProcessRef{}, nextFD: 10, stdouts: map[platform.ProcessRef]conformance.StdoutCase{}}
-	h.live[h.f.Launchd.PID] = h.f.Launchd
-	// One answer queue shared by both gates: Answer scripts "the next prompt".
-	gate := func(platform.Prompt) fake.Answer {
-		h.mu.Lock()
-		defer h.mu.Unlock()
-		if len(h.queue) == 0 {
-			return fake.Answer{} // unscripted: deny
-		}
-		a := h.queue[0]
-		h.queue = h.queue[1:]
-		return fake.Answer{Allow: a}
-	}
-	h.f.SetGateFuncs(gate, gate)
-	return h
+	return &fakeHarness{FakeHarness: conformance.NewFakeHarness(fake.New(t0)), stdouts: map[platform.ProcessRef]conformance.StdoutCase{}}
 }
 
-func (h *fakeHarness) answer(allow bool) {
-	h.mu.Lock()
-	h.queue = append(h.queue, allow)
-	h.mu.Unlock()
-}
-
-func (h *fakeHarness) spawn() platform.ProcessRef {
-	ref := h.f.Launch(platform.ProcessRef{}, fake.Proc{Path: "/bin/sleep", Args: []string{"sleep", "60"}, Cwd: "/tmp"})
-	h.mu.Lock()
-	h.live[ref.PID] = ref
-	h.mu.Unlock()
-	return ref
-}
-
-func (h *fakeHarness) exit(ref platform.ProcessRef) {
-	h.f.Exit(ref)
-	h.mu.Lock()
-	if h.live[ref.PID] == ref {
-		delete(h.live, ref.PID)
-	}
-	h.mu.Unlock()
-}
-
-func (h *fakeHarness) peer() (int, int) {
-	ref := h.spawn()
-	h.mu.Lock()
-	fd := h.nextFD
-	h.nextFD++
-	h.mu.Unlock()
-	h.f.SetPeer(fd, ref)
-	return fd, ref.PID
-}
-
+// occupant is the live process that holds pid, as the fake knows it.
 func (h *fakeHarness) occupant(pid int) (platform.ProcessRef, bool) {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	r, ok := h.live[pid]
-	return r, ok
-}
-
-func (h *fakeHarness) execer(env []string) conformance.Execer {
-	ref, next := h.f.ExecScript(env)
-	h.mu.Lock()
-	h.live[ref.PID] = ref
-	h.mu.Unlock()
-	return conformance.Execer{Ref: ref, Next: func() conformance.Image { return conformance.Image(next()) }}
-}
-
-// launch starts a fake process under parent and records it as live.
-func (h *fakeHarness) launch(parent platform.ProcessRef, p fake.Proc) platform.ProcessRef {
-	ref := h.f.Launch(parent, p)
-	h.mu.Lock()
-	h.live[ref.PID] = ref
-	h.mu.Unlock()
-	return ref
+	info, err := h.F.Process(platform.ProcessRef{PID: pid})
+	return info.Ref, err == nil
 }
 
 // stdout is the conformance Stdout hook on the fake: each case scripted
 // as the conformance host sets it up with real processes.
 func (h *fakeHarness) stdout(t *testing.T, c conformance.StdoutCase) (platform.ProcessRef, platform.ProcessRef) {
-	reader := h.spawn()
+	reader := h.Spawn()
 	sleep := fake.Proc{Path: "/bin/sleep", Args: []string{"sleep", "600"}, Cwd: "/"}
 	// set records that w's fd 1 is set up as c.
 	set := func(w platform.ProcessRef, c conformance.StdoutCase) platform.ProcessRef {
@@ -196,36 +128,36 @@ func (h *fakeHarness) stdout(t *testing.T, c conformance.StdoutCase) (platform.P
 	switch c {
 	case conformance.StdoutPiped, conformance.StdoutGone:
 		sleep.StdoutToParent = true
-		w := set(h.launch(reader, sleep), c)
+		w := set(h.F.Launch(reader, sleep), c)
 		if c == conformance.StdoutGone {
-			h.exit(w)
+			h.Exit(w)
 		}
 		return w, reader
 	case conformance.StdoutSharedReadEnd, conformance.StdoutSharedWriteEnd:
 		sleep.StdoutToParent = true
-		w := set(h.launch(reader, sleep), c)
-		h.launch(reader, fake.Proc{Path: "/bin/sleep", Args: []string{"sleep", "600"}, Cwd: "/"})
-		h.f.SetStdoutForeign(w)
+		w := set(h.F.Launch(reader, sleep), c)
+		h.F.Launch(reader, fake.Proc{Path: "/bin/sleep", Args: []string{"sleep", "600"}, Cwd: "/"})
+		h.F.SetStdoutForeign(w)
 		return w, reader
 	case conformance.StdoutInheritedReadEnd:
 		sleep.StdoutToParent = true
-		w := set(h.launch(reader, sleep), c)
-		h.f.SetStdoutForeign(w)
+		w := set(h.F.Launch(reader, sleep), c)
+		h.F.SetStdoutForeign(w)
 		return w, reader
 	case conformance.StdoutPipedElsewhere:
-		w := set(h.launch(reader, sleep), c)
-		cat := h.launch(reader, fake.Proc{Path: "/bin/cat", StdoutToParent: true})
-		h.f.SetStdout(w, cat)
+		w := set(h.F.Launch(reader, sleep), c)
+		cat := h.F.Launch(reader, fake.Proc{Path: "/bin/cat", StdoutToParent: true})
+		h.F.SetStdout(w, cat)
 		return w, reader
 	case conformance.StdoutRelayed:
-		w := set(h.launch(reader, fake.Proc{Path: "/bin/bash", Args: []string{"bash", "-c", "exec > >(exec /bin/cat); exec /bin/sleep 600"}, StdoutToParent: true}), c)
-		cat := set(h.launch(w, fake.Proc{Path: "/bin/cat"}), conformance.StdoutPiped)
-		h.f.SetStdout(cat, reader)
-		h.f.SetStdout(w, cat)
-		h.f.Exec(w, sleep, nil)
+		w := set(h.F.Launch(reader, fake.Proc{Path: "/bin/bash", Args: []string{"bash", "-c", "exec > >(exec /bin/cat); exec /bin/sleep 600"}, StdoutToParent: true}), c)
+		cat := set(h.F.Launch(w, fake.Proc{Path: "/bin/cat"}), conformance.StdoutPiped)
+		h.F.SetStdout(cat, reader)
+		h.F.SetStdout(w, cat)
+		h.F.Exec(w, sleep, nil)
 		return w, reader
 	case conformance.StdoutFile, conformance.StdoutTerminal, conformance.StdoutSocket, conformance.StdoutReadEnd, conformance.StdoutClosed:
-		return set(h.launch(reader, sleep), c), reader
+		return set(h.F.Launch(reader, sleep), c), reader
 	}
 	t.Fatalf("unknown stdout case %q", c)
 	return platform.ProcessRef{}, platform.ProcessRef{}
@@ -250,12 +182,9 @@ func (h *fakeHarness) isPiped(w platform.ProcessRef) bool {
 }
 
 func (h *fakeHarness) env(p platform.Platform) conformance.Env {
-	env := conformance.Env{P: p, Answer: h.answer, Spawn: h.spawn, Exit: h.exit, Peer: h.peer}
-	if x, ok := p.(platform.Exec); ok {
-		env.Exec, env.Execer = x, h.execer
-	}
+	env := h.Env(p)
 	if m, ok := p.(platform.Mounts); ok {
-		env.Mounts, env.Mount = m, func(*testing.T) { h.f.MountChange() }
+		env.Mounts, env.Mount = m, func(*testing.T) { h.F.MountChange() }
 	}
 	if x, ok := p.(platform.Pipes); ok {
 		env.Pipes, env.Stdout = x, h.stdout
@@ -268,7 +197,7 @@ func (h *fakeHarness) env(p platform.Platform) conformance.Env {
 func TestFakeConforms(t *testing.T) {
 	conformance.Run(t, func(t *testing.T) conformance.Env {
 		h := newFakeHarness(t)
-		return h.env(h.f)
+		return h.env(h.F)
 	})
 }
 
@@ -277,7 +206,7 @@ func TestFakeConforms(t *testing.T) {
 // suite, and the skipped parts are skipped, not failed.
 func TestSuiteRunsWithOnlyThePlatform(t *testing.T) {
 	conformance.Run(t, func(t *testing.T) conformance.Env {
-		return conformance.Env{P: newFakeHarness(t).f}
+		return conformance.Env{P: newFakeHarness(t).F}
 	})
 }
 
@@ -381,41 +310,41 @@ var describe = map[string]string{
 }
 
 var variants = map[string]func(h *fakeHarness) platform.Platform{
-	"none":                   func(h *fakeHarness) platform.Platform { return h.f },
-	"release-noop":           func(h *fakeHarness) platform.Platform { return releaseNoop{h.f} },
-	"reuse-refs":             func(h *fakeHarness) platform.Platform { return newReuseRefs(h.f) },
-	"unknown-ref-approves":   func(h *fakeHarness) platform.Platform { return newTracked(h.f, modeSubstitute) },
-	"panic-unknown-ref":      func(h *fakeHarness) platform.Platform { return newTracked(h.f, modePanic) },
-	"denied-nonzero-ref":     func(h *fakeHarness) platform.Platform { return deniedNonzero{h.f} },
-	"presence-downgraded":    func(h *fakeHarness) platform.Platform { return presenceDowngraded{h.f} },
-	"delete-noop":            func(h *fakeHarness) platform.Platform { return deleteNoop{h.f} },
-	"delete-keeps-agreement": func(h *fakeHarness) platform.Platform { return newDeleteKeepsAgreement(h.f) },
-	"confirm-always-true":    func(h *fakeHarness) platform.Platform { return confirmAlwaysTrue{h.f} },
-	"process-by-pid-only":    func(h *fakeHarness) platform.Platform { return processByPID{h.f, h} },
-	"peer-pid-only":          func(h *fakeHarness) platform.Platform { return peerPIDOnly{h.f} },
-	"zero-ref-resolves":      func(h *fakeHarness) platform.Platform { return zeroRefResolves{h.f} },
-	"exit-fires-twice":       func(h *fakeHarness) platform.Platform { return exitTwice{h.f} },
-	"exit-never-if-gone":     func(h *fakeHarness) platform.Platform { return exitNeverIfGone{h.f} },
-	"appfor-trusts-record":   func(h *fakeHarness) platform.Platform { return appForTrustsRecord{h.f} },
-	"exec-after-cancel":      func(h *fakeHarness) platform.Platform { return execNoCancel{h.f} },
+	"none":                   func(h *fakeHarness) platform.Platform { return h.F },
+	"release-noop":           func(h *fakeHarness) platform.Platform { return releaseNoop{h.F} },
+	"reuse-refs":             func(h *fakeHarness) platform.Platform { return newReuseRefs(h.F) },
+	"unknown-ref-approves":   func(h *fakeHarness) platform.Platform { return newTracked(h.F, modeSubstitute) },
+	"panic-unknown-ref":      func(h *fakeHarness) platform.Platform { return newTracked(h.F, modePanic) },
+	"denied-nonzero-ref":     func(h *fakeHarness) platform.Platform { return deniedNonzero{h.F} },
+	"presence-downgraded":    func(h *fakeHarness) platform.Platform { return presenceDowngraded{h.F} },
+	"delete-noop":            func(h *fakeHarness) platform.Platform { return deleteNoop{h.F} },
+	"delete-keeps-agreement": func(h *fakeHarness) platform.Platform { return newDeleteKeepsAgreement(h.F) },
+	"confirm-always-true":    func(h *fakeHarness) platform.Platform { return confirmAlwaysTrue{h.F} },
+	"process-by-pid-only":    func(h *fakeHarness) platform.Platform { return processByPID{h.F, h} },
+	"peer-pid-only":          func(h *fakeHarness) platform.Platform { return peerPIDOnly{h.F} },
+	"zero-ref-resolves":      func(h *fakeHarness) platform.Platform { return zeroRefResolves{h.F} },
+	"exit-fires-twice":       func(h *fakeHarness) platform.Platform { return exitTwice{h.F} },
+	"exit-never-if-gone":     func(h *fakeHarness) platform.Platform { return exitNeverIfGone{h.F} },
+	"appfor-trusts-record":   func(h *fakeHarness) platform.Platform { return appForTrustsRecord{h.F} },
+	"exec-after-cancel":      func(h *fakeHarness) platform.Platform { return execNoCancel{h.F} },
 	"exec-stale-env": func(h *fakeHarness) platform.Platform {
-		return &execStale{Fake: h.f, last: map[platform.ProcessRef][]string{}}
+		return &execStale{Fake: h.F, last: map[platform.ProcessRef][]string{}}
 	},
-	"exec-hidden-empty":        func(h *fakeHarness) platform.Platform { return execHiddenEmpty{h.f} },
-	"exec-any-generation":      func(h *fakeHarness) platform.Platform { return execAnyGeneration{h.f, h} },
-	"exec-late-event":          func(h *fakeHarness) platform.Platform { return execLateEvent{h.f} },
-	"mounts-never-seen":        func(h *fakeHarness) platform.Platform { return mountsNeverSeen{h.f} },
-	"mounts-forgotten":         func(h *fakeHarness) platform.Platform { return mountsForgotten{h.f} },
-	"mounts-from-the-past":     func(h *fakeHarness) platform.Platform { return newMountsFromThePast(h.f) },
-	"mounts-open-on-stop":      func(h *fakeHarness) platform.Platform { return mountsOpenOnStop{h.f} },
-	"sign-prefix":              func(h *fakeHarness) platform.Platform { return signPrefix{h.f} },
-	"pipes-any-reader":         func(h *fakeHarness) platform.Platform { return pipesAnyReader{h.f, h} },
-	"pipes-parent-is-enough":   func(h *fakeHarness) platform.Platform { return pipesParentIsEnough{h.f} },
-	"pipes-never":              func(h *fakeHarness) platform.Platform { return pipesNever{h.f} },
-	"pipes-by-pid":             func(h *fakeHarness) platform.Platform { return pipesByPID{h.f, h} },
-	"pipes-shared-read-end":    func(h *fakeHarness) platform.Platform { return pipesSharedReadEnd{h.f, h} },
-	"pipes-inherited-read-end": func(h *fakeHarness) platform.Platform { return pipesInheritedReadEnd{h.f, h} },
-	"pipes-shared-write-end":   func(h *fakeHarness) platform.Platform { return pipesSharedWriteEnd{h.f, h} },
+	"exec-hidden-empty":        func(h *fakeHarness) platform.Platform { return execHiddenEmpty{h.F} },
+	"exec-any-generation":      func(h *fakeHarness) platform.Platform { return execAnyGeneration{h.F, h} },
+	"exec-late-event":          func(h *fakeHarness) platform.Platform { return execLateEvent{h.F} },
+	"mounts-never-seen":        func(h *fakeHarness) platform.Platform { return mountsNeverSeen{h.F} },
+	"mounts-forgotten":         func(h *fakeHarness) platform.Platform { return mountsForgotten{h.F} },
+	"mounts-from-the-past":     func(h *fakeHarness) platform.Platform { return newMountsFromThePast(h.F) },
+	"mounts-open-on-stop":      func(h *fakeHarness) platform.Platform { return mountsOpenOnStop{h.F} },
+	"sign-prefix":              func(h *fakeHarness) platform.Platform { return signPrefix{h.F} },
+	"pipes-any-reader":         func(h *fakeHarness) platform.Platform { return pipesAnyReader{h.F, h} },
+	"pipes-parent-is-enough":   func(h *fakeHarness) platform.Platform { return pipesParentIsEnough{h.F} },
+	"pipes-never":              func(h *fakeHarness) platform.Platform { return pipesNever{h.F} },
+	"pipes-by-pid":             func(h *fakeHarness) platform.Platform { return pipesByPID{h.F, h} },
+	"pipes-shared-read-end":    func(h *fakeHarness) platform.Platform { return pipesSharedReadEnd{h.F, h} },
+	"pipes-inherited-read-end": func(h *fakeHarness) platform.Platform { return pipesInheritedReadEnd{h.F, h} },
+	"pipes-shared-write-end":   func(h *fakeHarness) platform.Platform { return pipesSharedWriteEnd{h.F, h} },
 }
 
 // ---- broken variants ------------------------------------------------------
@@ -778,7 +707,7 @@ func TestSkipUserPresenceKeysCreatesNone(t *testing.T) {
 	var counters []*presenceCounter
 	conformance.Run(t, func(t *testing.T) conformance.Env {
 		h := newFakeHarness(t)
-		c := &presenceCounter{Fake: h.f}
+		c := &presenceCounter{Fake: h.F}
 		counters = append(counters, c)
 		env := h.env(c)
 		env.SkipUserPresenceKeys = true
