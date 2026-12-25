@@ -114,11 +114,14 @@ type Kind struct { /* unexported: tag "k8s", prefix "k8s-ca/", noun "context", v
 func NewKind(tag, prefix, noun, subject string, valid func(string) bool) *Kind
 
 // The kind's errors, with the texts core/k8s has today for k8s.
-func (k *Kind) ErrExists() error      // "<tag>: a CA of that name exists"
-func (k *Kind) ErrNotFound() error    // "<tag>: no CA of that name"
-func (k *Kind) ErrInvalidName() error // "<tag>: invalid <noun> name"
-func (k *Kind) ErrUnreadable() error  // "<tag>: the vault refused to return the CA record"
-func (k *Kind) ErrBroken() error      // "<tag>: the CA record is unusable"
+type Errors struct {
+	Exists      error // "<tag>: a CA of that name exists"
+	NotFound    error // "<tag>: no CA of that name"
+	InvalidName error // "<tag>: invalid <noun> name"
+	Unreadable  error // "<tag>: the vault refused to return the CA record"
+	Broken      error // "<tag>: the CA record is unusable"
+}
+func (k *Kind) Errors() Errors
 
 func NewStore(k *Kind, p platform.Platform, v platform.Vault, now func() time.Time) *Store
 func (s *Store) Create(name string, access platform.Access) (*CA, error)
