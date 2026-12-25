@@ -89,6 +89,16 @@ func newHarness(t *testing.T) *harness {
 	return h
 }
 
+// testExe is this test binary's file.
+func testExe(t *testing.T) string {
+	t.Helper()
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return exe
+}
+
 // fakeBundle makes <dir>/Nazar.app with empty Nazar and nazar executables
 // and returns its location with symlinks resolved.
 func fakeBundle(t *testing.T, dir string) appLocation {

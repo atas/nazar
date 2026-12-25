@@ -124,10 +124,7 @@ func TestMachoUUIDOfThisTestBinary(t *testing.T) {
 	if runtime.GOOS != "darwin" {
 		t.Skip("the test binary is Mach-O only on macOS")
 	}
-	exe, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
+	exe := testExe(t)
 	u, err := machoUUID(exe)
 	if err != nil || len(u) != 36 || strings.ToUpper(u) != u || strings.Count(u, "-") != 4 {
 		t.Fatalf("machoUUID = %q, %v", u, err)
