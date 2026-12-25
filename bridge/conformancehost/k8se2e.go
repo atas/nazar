@@ -22,9 +22,6 @@ package main
 import (
 	"bytes"
 	"crypto/x509"
-	"encoding/base64"
-	"encoding/json"
-	"encoding/pem"
 	"io"
 	"os"
 	"os/exec"
@@ -123,36 +120,16 @@ func newK8sWorld(t *testing.T, b *cbridge.Bridge, kubectl string) *k8sWorld {
 func (w *k8sWorld) createHydraCA(t *testing.T, kubectl string) *x509.Certificate {
 	t.Helper()
 	seed := filepath.Join(w.tmp, "seed-kubeconfig")
-	if err := os.WriteFile(seed, []byte("apiVersion: v1\nkind: Config\nclusters:\n- name: hydra-admin\n  cluster:\n    server: "+w.srv.URL+
-		"\n    certificate-authority-data: "+base64.StdEncoding.EncodeToString(w.srv.CAPEM)+"\n"), 0o600); err != nil {
+	if err := os.WriteFile(seed, []byte(w.srv.SeedKubeconfig()), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	cmd := w.command(w.cli, "--json", "k8s", "ca", "create", "hydra", w.srv.URL)
 	cmd.Env = append(cmd.Env, "KUBECONFIG="+seed, "PATH="+filepath.Dir(kubectl)+":/usr/bin:/bin")
 	out, errs, code := testutil.RunCmd(t, cmd, time.Minute)
-	var setup struct {
-		Context struct {
-			CA struct {
-				CertFile string `json:"certFile"`
-			} `json:"ca"`
-		} `json:"context"`
-	}
-	if code != 0 || json.Unmarshal([]byte(out), &setup) != nil || setup.Context.CA.CertFile == "" {
+	if code != 0 {
 		t.Fatalf("k8s ca create: exit %d %s %s", code, out, errs)
 	}
-	certPEM, err := os.ReadFile(setup.Context.CA.CertFile)
-	if err != nil {
-		t.Fatal(err)
-	}
-	block, _ := pem.Decode(certPEM)
-	if block == nil {
-		t.Fatalf("%s holds no PEM certificate", setup.Context.CA.CertFile)
-	}
-	caCert, err := x509.ParseCertificate(block.Bytes)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return caCert
+	return k8stest.CreatedCA(t, out)
 }
 
 // cliEnv is the environment of every process the test starts: the test
@@ -176,34 +153,13 @@ func (w *k8sWorld) command(name string, args ...string) *exec.Cmd {
 // runs command args, and returns its path.
 func (w *k8sWorld) kubeconfig(t *testing.T, command string, args ...string) string {
 	t.Helper()
-	q := make([]string, len(args))
-	for i, a := range args {
-		q[i] = strconv.Quote(a) // a YAML double-quoted scalar
-	}
-	body := "apiVersion: v1\nkind: Config\nclusters:\n- name: hydra\n  cluster:\n    server: " + w.srv.URL +
-		"\n    certificate-authority-data: " + base64.StdEncoding.EncodeToString(w.srv.CAPEM) +
-		"\nusers:\n- name: hydra\n  user:\n    exec:\n      apiVersion: client.authentication.k8s.io/v1\n" +
-		"      command: " + strconv.Quote(command) + "\n      args: [" + strings.Join(q, ", ") + "]\n" +
-		"      provideClusterInfo: true\n      interactiveMode: Never\n" +
-		"      env:\n      - {name: NAZAR_TEST_CONTROL_SOCKET, value: " + strconv.Quote(w.sock) + "}\n" +
-		"contexts:\n- name: hydra\n  context: {cluster: hydra, user: hydra}\ncurrent-context: hydra\n"
+	body := k8stest.Kubeconfig(k8stest.ExecEntry{Name: "hydra", Server: w.srv.URL, CAPEM: w.srv.CAPEM,
+		Command: command, Args: args, ProvideClusterInfo: true, Env: []string{"NAZAR_TEST_CONTROL_SOCKET=" + w.sock}})
 	p := filepath.Join(t.TempDir(), "kubeconfig")
 	if err := os.WriteFile(p, []byte(body), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	return p
-}
-
-// execInfo is the KUBERNETES_EXEC_INFO kubectl sends for the test server.
-func (w *k8sWorld) execInfo(t *testing.T) string {
-	t.Helper()
-	b, err := json.Marshal(map[string]any{"apiVersion": "client.authentication.k8s.io/v1", "kind": "ExecCredential",
-		"spec": map[string]any{"interactive": false,
-			"cluster": map[string]any{"server": w.srv.URL, "certificate-authority-data": w.srv.CAPEM}}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	return string(b)
 }
 
 // runKubectl runs `kubectl get --raw` of the pods through kc (the verb
@@ -369,7 +325,7 @@ func (w *k8sWorld) pythonParent(t *testing.T) {
 	}
 	before := w.counts()
 	cmd := w.command("/usr/bin/python3", "-I", "-c", pyRunsCLI, w.cli)
-	cmd.Env = append(cmd.Env, "KUBERNETES_EXEC_INFO="+w.execInfo(t))
+	cmd.Env = append(cmd.Env, "KUBERNETES_EXEC_INFO="+w.srv.ExecInfo(t))
 	out, errs, code := testutil.RunCmd(t, cmd, time.Minute)
 	now := w.counts()
 	if code != 0 || !strings.Contains(out, "BEGIN CERTIFICATE") || now.dialogs != before.dialogs+1 || now.signs <= before.signs {
@@ -412,7 +368,7 @@ func (w *k8sWorld) startOrphan(t *testing.T, gate string) (pid int, stdout *os.F
 	errFile = filepath.Join(t.TempDir(), "stderr")
 	cmd := w.command("/bin/sh", "-c",
 		`/bin/sh -c 'while [ ! -e "$1" ]; do sleep 0.05; done; exec "$0" k8s credential hydra' "$0" "$1" & echo $!`, w.cli, gate)
-	cmd.Env = append(cmd.Env, "KUBERNETES_EXEC_INFO="+w.execInfo(t))
+	cmd.Env = append(cmd.Env, "KUBERNETES_EXEC_INFO="+w.srv.ExecInfo(t))
 	r, pw, err := os.Pipe()
 	if err != nil {
 		t.Fatal(err)

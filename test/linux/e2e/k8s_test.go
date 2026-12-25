@@ -3,10 +3,6 @@
 package e2e
 
 import (
-	"crypto/x509"
-	"encoding/base64"
-	"encoding/json"
-	"encoding/pem"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -31,36 +27,15 @@ func setUpHydra(w *world, srv *k8stest.Server, nazar func(args ...string) (strin
 		t.Fatalf("no kubectl at %s, and the test image has one: %v", kubectlPath, err)
 	}
 	kc := filepath.Join(w.home, "kubeconfig")
-	seed := "apiVersion: v1\nkind: Config\nclusters:\n- name: hydra-admin\n  cluster:\n    server: " + srv.URL +
-		"\n    certificate-authority-data: " + base64.StdEncoding.EncodeToString(srv.CAPEM) + "\n"
-	if err := os.WriteFile(kc, []byte(seed), 0o600); err != nil {
+	if err := os.WriteFile(kc, []byte(srv.SeedKubeconfig()), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	w.q.Push(true)
 	out, code := nazar("--json", "k8s", "ca", "create", "hydra", srv.URL)
-	var setup struct {
-		Context struct {
-			CA struct {
-				CertFile string `json:"certFile"`
-			} `json:"ca"`
-		} `json:"context"`
-	}
-	if code != 0 || json.Unmarshal([]byte(out), &setup) != nil || setup.Context.CA.CertFile == "" {
+	if code != 0 {
 		t.Fatalf("k8s ca create: exit %d\n%s", code, out)
 	}
-	certPEM, err := os.ReadFile(setup.Context.CA.CertFile)
-	if err != nil {
-		t.Fatal(err)
-	}
-	block, _ := pem.Decode(certPEM)
-	if block == nil {
-		t.Fatalf("%s holds no PEM certificate", setup.Context.CA.CertFile)
-	}
-	caCert, err := x509.ParseCertificate(block.Bytes)
-	if err != nil {
-		t.Fatal(err)
-	}
-	srv.TrustClientCA(caCert)
+	srv.TrustClientCA(k8stest.CreatedCA(t, out))
 	pin, err := k8stest.PinOf(cluster.Info{Server: srv.URL, CAData: srv.CAPEM})
 	if err != nil {
 		t.Fatal(err)
@@ -119,17 +94,9 @@ func wantRelayRefused(w *world, srv *k8stest.Server) {
 	t := w.t
 	t.Helper()
 	shown := w.dialogs()
-	info, err := json.Marshal(map[string]any{
-		"apiVersion": "client.authentication.k8s.io/v1", "kind": "ExecCredential",
-		"spec": map[string]any{"interactive": false, "cluster": map[string]any{
-			"server": srv.URL, "certificate-authority-data": base64.StdEncoding.EncodeToString(srv.CAPEM)}},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
 	requests := len(srv.Seen())
 	w.q.Push(true)
-	out, code := w.run("", []string{"KUBERNETES_EXEC_INFO=" + string(info)}, "/bin/sh", "-c", filepath.Join(bin, "nazar")+" k8s credential hydra | tee /dev/null")
+	out, code := w.run("", []string{"KUBERNETES_EXEC_INFO=" + srv.ExecInfo(t)}, "/bin/sh", "-c", filepath.Join(bin, "nazar")+" k8s credential hydra | tee /dev/null")
 	if strings.Contains(out, "PRIVATE KEY") || strings.Contains(out, "clientKeyData") || !strings.Contains(out, "the plugin's output does not go straight to the program that ran it") {
 		t.Fatalf("relayed through tee: exit %d\n%s", code, out)
 	}

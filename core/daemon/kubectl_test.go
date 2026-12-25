@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
-	"encoding/base64"
 	"net"
 	"os"
 	"os/exec"
@@ -81,36 +80,10 @@ func newDecoy(t *testing.T) *decoy {
 
 func kubeconfig(t *testing.T, server string, ca []byte, nazar string, provideClusterInfo bool, dec *decoy) string {
 	t.Helper()
-	pci := "true"
-	if !provideClusterInfo {
-		pci = "false"
-	}
-	body := `apiVersion: v1
-kind: Config
-clusters:
-- name: hydra
-  cluster:
-    server: ` + server + `
-    certificate-authority-data: ` + base64.StdEncoding.EncodeToString(ca) + `
-users:
-- name: hydra
-  user:
-    exec:
-      apiVersion: client.authentication.k8s.io/v1
-      command: ` + nazar + `
-      args: [k8s, credential, hydra]
-      provideClusterInfo: ` + pci + `
-      interactiveMode: Never
-      env:
-      - {name: HOME, value: ` + dec.dir + `}
-      - {name: NAZAR_CONTROL_SOCKET, value: ` + filepath.Join(dec.dir, "sock") + `}
-      - {name: NAZAR_CONFIG, value: ` + filepath.Join(dec.dir, "config.yaml") + `}
-      - {name: NAZAR_TEST_PEER, value: same-user}
-contexts:
-- name: hydra
-  context: {cluster: hydra, user: hydra}
-current-context: hydra
-`
+	body := k8stest.Kubeconfig(k8stest.ExecEntry{Name: "hydra", Server: server, CAPEM: ca,
+		Command: nazar, Args: []string{"k8s", "credential", "hydra"}, ProvideClusterInfo: provideClusterInfo,
+		Env: []string{"HOME=" + dec.dir, "NAZAR_CONTROL_SOCKET=" + filepath.Join(dec.dir, "sock"),
+			"NAZAR_CONFIG=" + filepath.Join(dec.dir, "config.yaml"), "NAZAR_TEST_PEER=same-user"}})
 	p := filepath.Join(t.TempDir(), "kubeconfig")
 	if err := os.WriteFile(p, []byte(body), 0o600); err != nil {
 		t.Fatal(err)
