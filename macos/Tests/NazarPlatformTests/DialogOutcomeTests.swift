@@ -73,9 +73,7 @@ extension BridgeTests {
             var parts = Env.Parts()
             parts.dialog = OutcomeConfirmer(o)
             let e = Env(parts)
-            var allowed: Int32 = -7
-            #expect(call(Self.prompt) { e.cb.confirm($0, $1, &allowed) } == NZ_OK)
-            #expect(allowed == o.rawValue)
+            #expect(e.confirm(Self.prompt) == (Int32(NZ_OK), o.rawValue))
         }
     }
 }

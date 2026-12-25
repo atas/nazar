@@ -158,10 +158,49 @@ func call(_ d: Data, _ body: (UnsafePointer<UInt8>?, Int) -> Int32) -> Int32 {
             output(sourceLocation: sourceLocation) { out in call(prefix) { cb.vault_list($0, $1, &out) } }
         }
 
+        func vaultDelete(_ name: Data) -> Int32 { call(name) { cb.vault_delete($0, $1) } }
+
+        func deleteKey(_ handle: Data) -> Int32 { call(handle) { cb.delete_key($0, $1) } }
+
+        func audit(_ unixNanos: Int64, _ line: Data) -> Int32 { call(line) { cb.write_audit(unixNanos, $0, $1) } }
+
+        func warn(_ warning: Data) { _ = call(warning) { cb.show_warning($0, $1); return 0 } }
+
+        func process(_ pid: Int64, _ generation: UInt64, sourceLocation: SourceLocation = #_sourceLocation) -> (Int32, Data) {
+            output(sourceLocation: sourceLocation) { out in cb.process(pid, generation, &out) }
+        }
+
+        func appFor(_ chain: Data, sourceLocation: SourceLocation = #_sourceLocation) -> (Int32, Data) {
+            output(sourceLocation: sourceLocation) { out in call(chain) { cb.app_for($0, $1, &out) } }
+        }
+
+        func codeHash(_ path: Data, sourceLocation: SourceLocation = #_sourceLocation) -> (Int32, Data) {
+            output(sourceLocation: sourceLocation) { out in call(path) { cb.code_hash($0, $1, &out) } }
+        }
+
+        func installedApp(_ bundleID: Data, sourceLocation: SourceLocation = #_sourceLocation) -> (Int32, Data) {
+            output(sourceLocation: sourceLocation) { out in call(bundleID) { cb.installed_app($0, $1, &out) } }
+        }
+
+        /// The login gate: its status and the approval ref, which starts
+        /// stale and is 0 unless the gate allowed.
+        func authenticate(_ policy: Int32, _ prompt: Data) -> (Int32, UInt64) {
+            var ref: UInt64 = 0xdead
+            let st = call(prompt) { cb.authenticate(policy, $0, $1, &ref) }
+            return (st, ref)
+        }
+
+        /// The dialog gate: its status and `allowed`, which starts stale.
+        func confirm(_ prompt: Data) -> (Int32, Int32) {
+            var allowed: Int32 = -7
+            let st = call(prompt) { cb.confirm($0, $1, &allowed) }
+            return (st, allowed)
+        }
+
         /// A new key through the table: (handle, X9.63 public key).
-        func key(purpose: Int32 = 1, auth: Int32 = 0) -> (Data, Data) {
+        func key(purpose: Int32 = 1, auth: Int32 = 0, access: Int32 = 0) -> (Data, Data) {
             var h = NzBuf(), pub = NzBuf()
-            let st = cb.create_key(purpose, auth, 0, &h, &pub)
+            let st = cb.create_key(purpose, auth, access, &h, &pub)
             precondition(st == NZ_OK, "create_key: \(st)")
             return (take(h), take(pub))
         }
@@ -178,18 +217,14 @@ func call(_ d: Data, _ body: (UnsafePointer<UInt8>?, Int) -> Int32) -> Int32 {
     @Test func keysRoundTripAndEveryBufferIsFreed() throws {
         let e = Env()
         #expect(e.cb.abi_version == NAZAR_ABI_VERSION)
-        var h = NzBuf(), pub = NzBuf()
-        #expect(e.cb.create_key(1, 0, 0, &h, &pub) == NZ_OK)
-        let handle = e.take(h), pk = e.take(pub)
+        let (handle, pk) = e.key()
         let msg = Data("bridge".utf8)
         let (st, der) = e.sign(handle, msg)
         #expect(st == NZ_OK)
         let key = try P256.Signing.PublicKey(x963Representation: pk)
         #expect(key.isValidSignature(try P256.Signing.ECDSASignature(derRepresentation: der), for: msg))
-        #expect(call(handle) { e.cb.delete_key($0, $1) } == NZ_OK)
-        var sig = NzBuf(ptr: UnsafeMutablePointer(bitPattern: 0x1), len: 99) // stale garbage must be cleared
-        #expect(call(handle) { hp, hn in call(msg) { mp, mn in e.cb.sign(hp, hn, mp, mn, 0, &sig) } } == NZ_NOT_FOUND)
-        #expect(sig.ptr == nil && sig.len == 0)
+        #expect(e.deleteKey(handle) == NZ_OK)
+        #expect(e.sign(handle, msg).0 == NZ_NOT_FOUND) // the stale output is cleared
         #expect(e.ledger.liveCount == 0 && e.ledger.badFrees == 0 && e.ledger.allocations == 3)
     }
 
@@ -198,22 +233,17 @@ func call(_ d: Data, _ body: (UnsafePointer<UInt8>?, Int) -> Int32) -> Int32 {
         var h = NzBuf(), pub = NzBuf()
         #expect(e.cb.create_key(3, 0, 0, &h, &pub) == NZ_INVALID && h.ptr == nil)
         #expect(e.cb.create_key(1, 0, 0, nil, &pub) == NZ_ERR)
-        #expect(e.cb.create_key(1, 1, 0, &h, &pub) == NZ_OK)
-        let handle = e.take(h)
-        _ = e.take(pub)
-        var sig = NzBuf()
-        #expect(call(handle) { hp, hn in e.cb.sign(hp, hn, nil, 0, 0, &sig) } == NZ_AUTH_REQUIRED)
-        var info = NzBuf()
-        #expect(e.cb.process(-1, 0, &info) == NZ_NO_PROCESS)
-        #expect(e.cb.process(Int64(Int32.max) + 1, 0, &info) == NZ_NO_PROCESS)
+        let (handle, _) = e.key(auth: 1)
+        #expect(e.sign(handle, Data()).0 == NZ_AUTH_REQUIRED)
+        #expect(e.process(-1, 0).0 == NZ_NO_PROCESS)
+        #expect(e.process(Int64(Int32.max) + 1, 0).0 == NZ_NO_PROCESS)
         var r: Int64 = 7
         #expect(e.cb.responsible_for(0, 0, &r) == NZ_NOT_FOUND && r == 0)
-        var app = NzBuf()
-        #expect(call(Data("not json".utf8)) { e.cb.app_for($0, $1, &app) } == NZ_INVALID)
-        #expect(call(Data("[]".utf8)) { e.cb.app_for($0, $1, &app) } == NZ_NOT_FOUND)
-        var cd = NzBuf()
-        #expect(call(Data("/nonexistent/x".utf8)) { e.cb.code_hash($0, $1, &cd) } == NZ_NOT_FOUND)
-        #expect(call(Data([0xff, 0xfe])) { e.cb.code_hash($0, $1, &cd) } == NZ_INVALID)
+        #expect(e.appFor(Data("not json".utf8)).0 == NZ_INVALID)
+        #expect(e.appFor(Data("[]".utf8)).0 == NZ_NOT_FOUND)
+        #expect(e.codeHash(Data("/nonexistent/x".utf8)).0 == NZ_NOT_FOUND)
+        #expect(e.codeHash(Data([0xff, 0xfe])).0 == NZ_INVALID)
+        var sig = NzBuf()
         #expect(e.cb.sign(nil, 5, nil, 0, 0, &sig) == NZ_INVALID) // NULL with a length
         #expect(e.ledger.liveCount == 0)
     }
@@ -226,14 +256,9 @@ func call(_ d: Data, _ body: (UnsafePointer<UInt8>?, Int) -> Int32) -> Int32 {
         let e = Env(Env.Parts(backend: b))
         var h = NzBuf(), pub = NzBuf()
         #expect(e.cb.create_key(1, 0, 2, &h, &pub) == NZ_INVALID && Self.isClear(h))
-        #expect(e.cb.create_key(1, 0, 0, &h, &pub) == NZ_OK)
-        let unlockedOnly = e.take(h)
-        _ = e.take(pub)
-        #expect(e.cb.create_key(1, 0, 1, &h, &pub) == NZ_OK)
-        let whileLocked = e.take(h)
-        _ = e.take(pub)
-        #expect(e.cb.create_key(2, 0, 0, &h, &pub) == NZ_OK)
-        let ka = e.take(h), kaPub = e.take(pub)
+        let (unlockedOnly, _) = e.key()
+        let (whileLocked, _) = e.key(access: 1)
+        let (ka, kaPub) = e.key(purpose: 2)
         b.locked = true
         let msg = Data("locked".utf8)
         #expect(e.sign(unlockedOnly, msg).0 == NZ_LOCKED)
@@ -248,30 +273,28 @@ func call(_ d: Data, _ body: (UnsafePointer<UInt8>?, Int) -> Int32) -> Int32 {
         let e = Env()
         let prompt = Data(#"{"title":"t","lines":[],"commandLine":0,"unknown":false,"reason":"r","timeoutMillis":2000}"#.utf8)
         e.login.push(true)
-        var ref: UInt64 = 0
-        #expect(call(prompt) { e.cb.authenticate(1, $0, $1, &ref) } == NZ_OK && ref != 0)
+        let (st, ref) = e.authenticate(1, prompt)
+        #expect(st == NZ_OK && ref != 0)
         e.login.push(false)
-        var ref2: UInt64 = 9
-        #expect(call(prompt) { e.cb.authenticate(1, $0, $1, &ref2) } == NZ_DENIED && ref2 == 0)
+        #expect(e.authenticate(1, prompt) == (Int32(NZ_DENIED), 0))
         e.cb.release_approval(ref)
         e.cb.release_approval(ref)
         e.cb.release_approval(0)
         #expect(e.platform.approvals.liveCount == 0)
         e.confirm.push(true)
-        var allowed: Int32 = 0
-        #expect(call(prompt) { e.cb.confirm($0, $1, &allowed) } == NZ_OK && allowed == 1)
-        #expect(call(Data("{".utf8)) { e.cb.confirm($0, $1, &allowed) } == NZ_INVALID && allowed == 0)
-        _ = call(Data(#"{"id":"w","title":"Blocked","lines":["l"],"commandLine":0,"count":2,"suggestedRule":""}"#.utf8)) { e.cb.show_warning($0, $1); return 0 }
-        _ = call(Data("garbage".utf8)) { e.cb.show_warning($0, $1); return 0 }
+        #expect(e.confirm(prompt) == (Int32(NZ_OK), 1))
+        #expect(e.confirm(Data("{".utf8)) == (Int32(NZ_INVALID), 0))
+        e.warn(Data(#"{"id":"w","title":"Blocked","lines":["l"],"commandLine":0,"count":2,"suggestedRule":""}"#.utf8))
+        e.warn(Data("garbage".utf8))
         #expect(e.warnings.shown.map(\.id) == ["w"])
     }
 
     @Test func processesAndExitEvents() throws {
         let e = Env()
         let s = try Sleeper()
-        var info = NzBuf()
-        #expect(e.cb.process(Int64(s.pid), 0, &info) == NZ_OK)
-        let rec = try Wire.decode(ProcessRecord.self, e.take(info))
+        let (st, info) = e.process(Int64(s.pid), 0)
+        #expect(st == NZ_OK)
+        let rec = try Wire.decode(ProcessRecord.self, info)
         #expect(rec.pid == s.pid && rec.generation != 0 && rec.args == ["/bin/sleep", "60"])
         e.cb.watch_exit(Int64(s.pid), rec.generation, 77)
         e.cb.watch_exit(-5, 1, 78) // not a process: fires promptly
@@ -289,10 +312,10 @@ func call(_ d: Data, _ body: (UnsafePointer<UInt8>?, Int) -> Int32) -> Int32 {
         let (st, names) = e.vaultList(Data("ssh-key/".utf8))
         #expect(st == NZ_OK)
         #expect(try Wire.decode([String].self, names) == ["ssh-key/github"])
-        #expect(call(name) { e.cb.vault_delete($0, $1) } == NZ_OK)
-        #expect(call(name) { e.cb.vault_delete($0, $1) } == NZ_NOT_FOUND)
+        #expect(e.vaultDelete(name) == NZ_OK)
+        #expect(e.vaultDelete(name) == NZ_NOT_FOUND)
         #expect(e.vaultGet(name).0 == NZ_NOT_FOUND)
-        #expect(call(Data("decision=allowed target=ssh:x".utf8)) { e.cb.write_audit(0, $0, $1) } == NZ_OK)
+        #expect(e.audit(0, Data("decision=allowed target=ssh:x".utf8)) == NZ_OK)
         #expect(e.audit.lines == ["decision=allowed target=ssh:x"])
         #expect(e.ledger.liveCount == 0)
     }
@@ -376,13 +399,13 @@ func call(_ d: Data, _ body: (UnsafePointer<UInt8>?, Int) -> Int32) -> Int32 {
         #expect(Self.isClear(h) && Self.isClear(pub))
 
         let bogus = Data("NZK1".utf8) + [1, 0] + Data(repeating: 0xff, count: 33)
-        #expect(e.output { out in call(bogus) { hp, hn in e.cb.sign(hp, hn, nil, 0, 0, &out) } }.0 == NZ_NOT_FOUND)
+        #expect(e.sign(bogus, Data()).0 == NZ_NOT_FOUND)
         let peer = P256.KeyAgreement.PrivateKey().publicKey.x963Representation
         #expect(e.agree(bogus, peer).0 == NZ_NOT_FOUND)
-        #expect(e.output { out in e.cb.process(-1, 0, &out) }.0 == NZ_NO_PROCESS)
-        #expect(e.output { out in call(Data("[]".utf8)) { e.cb.app_for($0, $1, &out) } }.0 == NZ_NOT_FOUND)
-        #expect(e.output { out in call(Data("/nonexistent/nazar-\(UUID())".utf8)) { e.cb.code_hash($0, $1, &out) } }.0 == NZ_NOT_FOUND)
-        #expect(e.output { out in call(Data("not a bundle id\n".utf8)) { e.cb.installed_app($0, $1, &out) } }.0 == NZ_INVALID)
+        #expect(e.process(-1, 0).0 == NZ_NO_PROCESS)
+        #expect(e.appFor(Data("[]".utf8)).0 == NZ_NOT_FOUND)
+        #expect(e.codeHash(Data("/nonexistent/nazar-\(UUID())".utf8)).0 == NZ_NOT_FOUND)
+        #expect(e.installedApp(Data("not a bundle id\n".utf8)).0 == NZ_INVALID)
         #expect(e.vaultGet(Data("missing".utf8)).0 == NZ_NOT_FOUND)
         #expect(e.vaultList(Data([0xc3, 0x28])).0 == NZ_INVALID)
 
@@ -390,10 +413,8 @@ func call(_ d: Data, _ body: (UnsafePointer<UInt8>?, Int) -> Int32) -> Int32 {
         #expect(e.cb.peer_of(-1, &pid, &gen) == NZ_NO_PROCESS && pid == 0 && gen == 0)
         var r: Int64 = 9
         #expect(e.cb.responsible_for(Int64(Int32.max), 1, &r) == NZ_NOT_FOUND && r == 0)
-        var ref: UInt64 = 42
-        #expect(call(Data("{}".utf8)) { e.cb.authenticate(1, $0, $1, &ref) } == NZ_INVALID && ref == 0)
-        var allowed: Int32 = 1
-        #expect(call(Data("[]".utf8)) { e.cb.confirm($0, $1, &allowed) } == NZ_INVALID && allowed == 0)
+        #expect(e.authenticate(1, Data("{}".utf8)) == (Int32(NZ_INVALID), 0))
+        #expect(e.confirm(Data("[]".utf8)) == (Int32(NZ_INVALID), 0))
 
         #expect(e.ledger.allocations == 0 && e.ledger.liveCount == 0 && e.ledger.badFrees == 0)
     }
@@ -485,7 +506,7 @@ func call(_ d: Data, _ body: (UnsafePointer<UInt8>?, Int) -> Int32) -> Int32 {
         #expect(e.output { out in e.cb.installed_app(nil, 3, &out) }.0 == NZ_INVALID)
         #expect(e.output { out in e.cb.app_for(nil, 3, &out) }.0 == NZ_INVALID)
         #expect(e.cb.write_audit(0, nil, 3) == NZ_INVALID)
-        #expect(call(big) { e.cb.write_audit(0, $0, $1) } == NZ_INVALID)
+        #expect(e.audit(0, big) == NZ_INVALID)
         #expect(e.audit.lines.isEmpty)
 
         e.login.defaultAnswer = true
@@ -577,8 +598,8 @@ func call(_ d: Data, _ body: (UnsafePointer<UInt8>?, Int) -> Int32) -> Int32 {
         #expect(sw.signCalls == 0)
 
         e.login.push(true)
-        var ref: UInt64 = 0
-        #expect(call(Self.prompt) { e.cb.authenticate(1, $0, $1, &ref) } == NZ_OK && ref != 0)
+        let (ast, ref) = e.authenticate(1, Self.prompt)
+        #expect(ast == NZ_OK && ref != 0)
         #expect(e.login.reasons == ["r"])
         let (st, der) = e.sign(handle, msg, approval: ref)
         #expect(st == NZ_OK)
@@ -594,8 +615,8 @@ func call(_ d: Data, _ body: (UnsafePointer<UInt8>?, Int) -> Int32) -> Int32 {
 
         // Refs are never reused.
         e.login.push(true)
-        var ref2: UInt64 = 0
-        #expect(call(Self.prompt) { e.cb.authenticate(0, $0, $1, &ref2) } == NZ_OK && ref2 != 0 && ref2 != ref)
+        let (st2, ref2) = e.authenticate(0, Self.prompt)
+        #expect(st2 == NZ_OK && ref2 != 0 && ref2 != ref)
         e.cb.release_approval(ref2)
 
         // AuthNone: any approval value, no context.
@@ -620,8 +641,8 @@ func call(_ d: Data, _ body: (UnsafePointer<UInt8>?, Int) -> Int32) -> Int32 {
             Data("NZK1".utf8) + [1, 2] + real.suffix(33),
         ]
         for c in cases {
-            #expect(e.output { out in call(c) { hp, hn in e.cb.sign(hp, hn, nil, 0, 7, &out) } }.0 == NZ_NOT_FOUND)
-            #expect(call(c) { e.cb.delete_key($0, $1) } == NZ_NOT_FOUND)
+            #expect(e.sign(c, Data(), approval: 7).0 == NZ_NOT_FOUND)
+            #expect(e.deleteKey(c) == NZ_NOT_FOUND)
         }
         #expect(sw.signCalls == 0 && e.ledger.liveCount == 0)
     }
@@ -640,7 +661,7 @@ func call(_ d: Data, _ body: (UnsafePointer<UInt8>?, Int) -> Int32) -> Int32 {
         // Purposes do not mix; a bad peer point is refused input.
         let (signKey, _) = e.key(purpose: 1)
         #expect(e.agree(signKey, pp).0 == NZ_INVALID)
-        #expect(e.output { out in call(ka) { hp, hn in e.cb.sign(hp, hn, nil, 0, 0, &out) } }.0 == NZ_INVALID)
+        #expect(e.sign(ka, Data()).0 == NZ_INVALID)
         for bad in [Data(count: 65), Data(pp.prefix(33)), Data(), Data([0x04]) + Data(repeating: 0xff, count: 64)] {
             #expect(e.agree(ka, bad).0 == NZ_INVALID)
         }
@@ -656,9 +677,7 @@ func call(_ d: Data, _ body: (UnsafePointer<UInt8>?, Int) -> Int32) -> Int32 {
         #expect(e.cb.create_key(1, 1, 0, &h, &pub) == NZ_INVALID && Self.isClear(h) && Self.isClear(pub))
         #expect(e.cb.create_key(2, 1, 0, &h, &pub) == NZ_INVALID && Self.isClear(h) && Self.isClear(pub))
         #expect(e.ledger.allocations == 0)
-        #expect(e.cb.create_key(1, 0, 0, &h, &pub) == NZ_OK)
-        _ = e.take(h)
-        _ = e.take(pub)
+        _ = e.key()
         #expect(e.ledger.liveCount == 0)
     }
 
@@ -671,22 +690,18 @@ func call(_ d: Data, _ body: (UnsafePointer<UInt8>?, Int) -> Int32) -> Int32 {
         let e = Env()
         let full = Data(#"{"title":"Allow ssh?","lines":["a","b"],"commandLine":0,"unknown":true,"reason":"why","timeoutMillis":1500}"#.utf8)
         e.confirm.push(false)
-        var allowed: Int32 = 1
-        #expect(call(full) { e.cb.confirm($0, $1, &allowed) } == NZ_OK && allowed == 0)
+        #expect(e.confirm(full) == (Int32(NZ_OK), 0))
         #expect(e.confirm.prompts == [PromptSpec(title: "Allow ssh?", lines: ["a", "b"], unknown: true, reason: "why", timeoutMillis: 1500)])
 
         let missing = Data(#"{"title":"t","lines":[],"unknown":false,"reason":"r"}"#.utf8) // no timeoutMillis
         let wrongType = Data(#"{"title":"t","lines":"x","unknown":false,"reason":"r","timeoutMillis":1}"#.utf8)
         for bad in [missing, wrongType, Data("null".utf8), Data([0xff])] {
-            allowed = 1
-            #expect(call(bad) { e.cb.confirm($0, $1, &allowed) } == NZ_INVALID && allowed == 0)
-            var ref: UInt64 = 5
-            #expect(call(bad) { e.cb.authenticate(1, $0, $1, &ref) } == NZ_INVALID && ref == 0)
+            #expect(e.confirm(bad) == (Int32(NZ_INVALID), 0))
+            #expect(e.authenticate(1, bad) == (Int32(NZ_INVALID), 0))
         }
         e.login.defaultAnswer = true
         for policy: Int32 in [-1, 2, .max, .min] {
-            var ref: UInt64 = 5
-            #expect(call(Self.prompt) { e.cb.authenticate(policy, $0, $1, &ref) } == NZ_INVALID && ref == 0)
+            #expect(e.authenticate(policy, Self.prompt) == (Int32(NZ_INVALID), 0))
         }
         #expect(e.confirm.prompts.count == 1 && e.login.reasons.isEmpty && e.platform.approvals.liveCount == 0)
     }
@@ -694,13 +709,11 @@ func call(_ d: Data, _ body: (UnsafePointer<UInt8>?, Int) -> Int32) -> Int32 {
     @Test func aFailingDialogReturnsItsStatus() {
         let dialog = ThrowingConfirmer(.denied)
         let e = Env(.init(dialog: dialog))
-        var allowed: Int32 = 1
-        #expect(call(Self.prompt) { e.cb.confirm($0, $1, &allowed) } == NZ_DENIED && allowed == 0)
+        #expect(e.confirm(Self.prompt) == (Int32(NZ_DENIED), 0))
         #expect(dialog.calls == 1)
         let failing = ThrowingConfirmer(.failed("no window"))
         let e2 = Env(.init(dialog: failing))
-        allowed = 1
-        #expect(call(Self.prompt) { e2.cb.confirm($0, $1, &allowed) } == NZ_ERR && allowed == 0)
+        #expect(e2.confirm(Self.prompt) == (Int32(NZ_ERR), 0))
     }
 
     // MARK: callers
@@ -711,9 +724,9 @@ func call(_ d: Data, _ body: (UnsafePointer<UInt8>?, Int) -> Int32) -> Int32 {
         var pid: Int64 = 0, gen: UInt64 = 0
         #expect(e.cb.peer_of(f.conn, &pid, &gen) == NZ_OK)
         #expect(pid == Int64(f.nc.processIdentifier) && gen != 0 && gen == KernelProc.info(Int32(pid))?.generation)
-        var info = NzBuf()
-        #expect(e.cb.process(pid, gen, &info) == NZ_OK)
-        let rec = try Wire.decode(ProcessRecord.self, e.take(info))
+        let (st, info) = e.process(pid, gen)
+        #expect(st == NZ_OK)
+        let rec = try Wire.decode(ProcessRecord.self, info)
         #expect(rec.path == "/usr/bin/nc" && rec.generation == gen)
         f.killPeer()
         pid = 5; gen = 6
@@ -734,23 +747,22 @@ func call(_ d: Data, _ body: (UnsafePointer<UInt8>?, Int) -> Int32) -> Int32 {
         let e = Env()
         let me = Int64(getpid())
         let gen = try #require(KernelProc.info(getpid())?.generation)
-        var out = NzBuf()
-        #expect(e.cb.process(me, 0, &out) == NZ_OK)
-        let rec = try Wire.decode(ProcessRecord.self, e.take(out))
+        let (pst, info) = e.process(me, 0)
+        #expect(pst == NZ_OK)
+        let rec = try Wire.decode(ProcessRecord.self, info)
         #expect(rec.pid == getpid() && rec.generation == gen && rec.uid == Int64(getuid()))
-        #expect(e.cb.process(me, gen, &out) == NZ_OK)
-        _ = e.take(out)
+        #expect(e.process(me, gen).0 == NZ_OK)
         // Out of Int32 range is never truncated to a PID (1 << 32 | me would otherwise name this process).
         let badRefs: [(Int64, UInt64)] = [(me, gen + 1), (0, 0), (-1, 0), (Int64.min, 0), (Int64.max, gen),
                                           ((Int64(1) << 32) | me, gen), ((Int64(1) << 32) | me, 0), ((Int64(-1) << 32) | me, gen)]
         for (pid, g) in badRefs {
-            #expect(e.output { out in e.cb.process(pid, g, &out) }.0 == NZ_NO_PROCESS)
+            #expect(e.process(pid, g).0 == NZ_NO_PROCESS)
         }
 
         let s = try Sleeper()
         let sg = try #require(KernelProc.info(s.pid)?.generation)
         s.kill()
-        #expect(e.output { out in e.cb.process(Int64(s.pid), sg, &out) }.0 == NZ_NO_PROCESS)
+        #expect(e.process(Int64(s.pid), sg).0 == NZ_NO_PROCESS)
 
         var r: Int64 = 3
         let direct = ProcessResolver().responsibleFor(ProcessRef(pid: getpid(), generation: gen))
@@ -773,11 +785,12 @@ func call(_ d: Data, _ body: (UnsafePointer<UInt8>?, Int) -> Int32) -> Int32 {
     /// forged or PID-only record is no app; oversized JSON is refused.
     @Test func appForThroughTheTable() throws {
         let e = Env(.init(resolver: ProcessResolver(gui: AllApps())))
-        var out = NzBuf()
-        #expect(e.cb.process(Int64(getpid()), 0, &out) == NZ_OK)
-        let rec = try Wire.decode(ProcessRecord.self, e.take(out))
-        #expect(call(try Wire.encode([rec])) { e.cb.app_for($0, $1, &out) } == NZ_OK)
-        let app = try Wire.decode(AppRecord.self, e.take(out))
+        let (pst, info) = e.process(Int64(getpid()), 0)
+        #expect(pst == NZ_OK)
+        let rec = try Wire.decode(ProcessRecord.self, info)
+        let (ast, found) = e.appFor(try Wire.encode([rec]))
+        #expect(ast == NZ_OK)
+        let app = try Wire.decode(AppRecord.self, found)
         #expect(app.pid == getpid() && app.generation == rec.generation && app.bundleId == "com.example.claimed")
 
         var forged = rec
@@ -786,10 +799,10 @@ func call(_ d: Data, _ body: (UnsafePointer<UInt8>?, Int) -> Int32) -> Int32 {
         pidOnly.generation = 0
         for bad in [forged, pidOnly] {
             let doc = try Wire.encode([bad])
-            #expect(e.output { out in call(doc) { e.cb.app_for($0, $1, &out) } }.0 == NZ_NOT_FOUND)
+            #expect(e.appFor(doc).0 == NZ_NOT_FOUND)
         }
         let huge = Data("[".utf8) + Data(repeating: UInt8(ascii: " "), count: Wire.maxDocument) + Data("]".utf8)
-        #expect(e.output { out in call(huge) { e.cb.app_for($0, $1, &out) } }.0 == NZ_INVALID)
+        #expect(e.appFor(huge).0 == NZ_INVALID)
         #expect(e.ledger.liveCount == 0)
     }
 
@@ -817,14 +830,13 @@ func call(_ d: Data, _ body: (UnsafePointer<UInt8>?, Int) -> Int32) -> Int32 {
     /// never hashed.
     @Test func codeHashThroughTheTable() throws {
         let e = Env()
-        var out = NzBuf()
-        #expect(call(Data("/bin/sleep".utf8)) { e.cb.code_hash($0, $1, &out) } == NZ_OK)
-        let h = e.take(out)
+        let (st, h) = e.codeHash(Data("/bin/sleep".utf8))
+        #expect(st == NZ_OK)
         #expect(h == (try CodeSigning.cdhash(path: "/bin/sleep")) && h.count == 20)
 
         let relative = String(repeating: "../", count: 64) + "bin/sleep" // resolves to /bin/sleep from any cwd
         for bad in [relative, "bin/sleep", "/bin/sleep\0/etc/passwd", ""] {
-            #expect(e.output { out in call(Data(bad.utf8)) { e.cb.code_hash($0, $1, &out) } }.0 != NZ_OK)
+            #expect(e.codeHash(Data(bad.utf8)).0 != NZ_OK)
         }
         #expect(e.ledger.liveCount == 0)
     }
@@ -840,14 +852,14 @@ func call(_ d: Data, _ body: (UnsafePointer<UInt8>?, Int) -> Int32) -> Int32 {
         let apps = InstalledApps(locator: loc, inspect: { url in codes[url.path].map { (bundleId: $0.0, code: $0.1) } },
                                  roots: ["/Applications/"])
         let e = Env(.init(installed: apps))
-        var out = NzBuf()
-        #expect(call(Data("com.example.app".utf8)) { e.cb.installed_app($0, $1, &out) } == NZ_OK)
-        let b = try Wire.decode(AppBundleRecord.self, e.take(out))
+        let (st, found) = e.installedApp(Data("com.example.app".utf8))
+        #expect(st == NZ_OK)
+        let b = try Wire.decode(AppBundleRecord.self, found)
         #expect(b == AppBundleRecord(bundleId: "com.example.app", path: "/Applications/E.app", code: teamA))
-        #expect(e.output { out in call(Data("com.example.none".utf8)) { e.cb.installed_app($0, $1, &out) } }.0 == NZ_NOT_FOUND)
-        #expect(e.output { out in call(Data("com.example.two".utf8)) { e.cb.installed_app($0, $1, &out) } }.0 == NZ_AMBIGUOUS)
+        #expect(e.installedApp(Data("com.example.none".utf8)).0 == NZ_NOT_FOUND)
+        #expect(e.installedApp(Data("com.example.two".utf8)).0 == NZ_AMBIGUOUS)
         for bad in [Data("com.example.app\n".utf8), Data(), Data([0xff, 0xfe]), Data("com.example.app\0x".utf8)] {
-            #expect(e.output { out in call(bad) { e.cb.installed_app($0, $1, &out) } }.0 == NZ_INVALID)
+            #expect(e.installedApp(bad).0 == NZ_INVALID)
         }
         #expect(e.ledger.liveCount == 0)
     }
@@ -880,8 +892,7 @@ func call(_ d: Data, _ body: (UnsafePointer<UInt8>?, Int) -> Int32) -> Int32 {
         e.cb.watch_screen_lock(11)
         e.cb.watch_screen_lock(12)
         for _ in 0..<2 {
-            DistributedNotificationCenter.default().postNotificationName(Notification.Name(e.lockName), object: nil,
-                                                                        userInfo: nil, deliverImmediately: true)
+            post(e.lockName)
         }
         #expect(e.locks.wait(for: 4))
         #expect(e.lockTokens.value.sorted() == [11, 11, 12, 12])
@@ -890,9 +901,9 @@ func call(_ d: Data, _ body: (UnsafePointer<UInt8>?, Int) -> Int32) -> Int32 {
     @Test func warningsDecodeEveryFieldAndIgnoreBadInput() {
         let e = Env()
         let w = Data(#"{"id":"ssh:x","title":"Blocked","lines":["a","b"],"commandLine":2,"count":3,"suggestedRule":"rule: x"}"#.utf8)
-        _ = call(w) { e.cb.show_warning($0, $1); return 0 }
-        _ = call(Data(#"{"id":"m","title":"t","lines":[],"count":1}"#.utf8)) { e.cb.show_warning($0, $1); return 0 } // no suggestedRule
-        _ = call(Data([0xff, 0x7b])) { e.cb.show_warning($0, $1); return 0 }
+        e.warn(w)
+        e.warn(Data(#"{"id":"m","title":"t","lines":[],"count":1}"#.utf8)) // no suggestedRule
+        e.warn(Data([0xff, 0x7b]))
         e.cb.show_warning(nil, 12)
         e.cb.show_warning(nil, 0)
         #expect(e.warnings.shown == [WarningSpec(id: "ssh:x", title: "Blocked", lines: ["a", "b"], commandLine: 2, count: 3, suggestedRule: "rule: x")])
@@ -929,7 +940,7 @@ func call(_ d: Data, _ body: (UnsafePointer<UInt8>?, Int) -> Int32) -> Int32 {
         let badName = Data([0x73, 0xff])
         #expect(e.vaultPut(badName, Data([1])) == NZ_INVALID)
         #expect(e.vaultGet(badName).0 == NZ_INVALID)
-        #expect(call(badName) { e.cb.vault_delete($0, $1) } == NZ_INVALID)
+        #expect(e.vaultDelete(badName) == NZ_INVALID)
         #expect(try e.vault.list(prefix: "").count == 5)
         #expect(e.ledger.liveCount == 0 && e.ledger.badFrees == 0)
     }
@@ -949,20 +960,20 @@ func call(_ d: Data, _ body: (UnsafePointer<UInt8>?, Int) -> Int32) -> Int32 {
             tv.error = err
             #expect(e.vaultGet(n).0 == code)
             #expect(e.vaultPut(n, n) == code)
-            #expect(call(n) { e.cb.vault_delete($0, $1) } == code)
+            #expect(e.vaultDelete(n) == code)
             #expect(e.vaultList(n).0 == code)
             ra.error = err
-            #expect(call(n) { e.cb.write_audit(1, $0, $1) } == code)
+            #expect(e.audit(1, n) == code)
         }
         tv.error = SomeOtherError()
         ra.error = SomeOtherError()
         #expect(e.vaultGet(n).0 != NZ_OK)
-        #expect(call(n) { e.cb.write_audit(1, $0, $1) } != NZ_OK)
+        #expect(e.audit(1, n) != NZ_OK)
 
         ra.error = nil
-        #expect(call(Data("line one".utf8)) { e.cb.write_audit(1_700_000_000_123_456_789, $0, $1) } == NZ_OK)
-        #expect(call(Data("".utf8)) { e.cb.write_audit(.min, $0, $1) } == NZ_OK)
-        #expect(call(Data([0x61, 0xff])) { e.cb.write_audit(5, $0, $1) } == NZ_INVALID)
+        #expect(e.audit(1_700_000_000_123_456_789, Data("line one".utf8)) == NZ_OK)
+        #expect(e.audit(.min, Data("".utf8)) == NZ_OK)
+        #expect(e.audit(5, Data([0x61, 0xff])) == NZ_INVALID)
         #expect(ra.entries.map { $0.0 } == [1_700_000_000_123_456_789, .min] && ra.entries.map { $0.1 } == ["line one", ""])
         #expect(e.ledger.allocations == 0)
     }
@@ -977,10 +988,7 @@ func call(_ d: Data, _ body: (UnsafePointer<UInt8>?, Int) -> Int32) -> Int32 {
         let failures = Counter()
         DispatchQueue.concurrentPerform(iterations: threads) { t in
             for i in 0..<rounds {
-                var h = NzBuf(), pub = NzBuf()
-                guard e.cb.create_key(1, 0, 0, &h, &pub) == NZ_OK else { failures.hit(); continue }
-                let handle = e.take(h)
-                _ = e.take(pub)
+                let (handle, _) = e.key()
                 if e.sign(handle, Data("\(t)-\(i)".utf8)).0 != NZ_OK { failures.hit() }
                 if e.vaultPut(Data("k/\(t)/\(i)".utf8), handle) != NZ_OK { failures.hit() }
             }
