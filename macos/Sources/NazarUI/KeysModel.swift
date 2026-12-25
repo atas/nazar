@@ -10,8 +10,6 @@ public final class KeysModel: ObservableObject, RuleEditing {
     public let client: CLIClient
     public let changes: ChangeRunner
     @Published public private(set) var keys: [SSHKey] = []
-    /// When nazar-agent started: "last used" covers the time since.
-    @Published public private(set) var since: Date?
     @Published public private(set) var error: String?
 
     public init(client: CLIClient, changes: ChangeRunner) {
@@ -21,7 +19,7 @@ public final class KeysModel: ObservableObject, RuleEditing {
 
     public func refresh() async {
         let (l, why) = await client.read(.listKeys, Kind.sshKeyList, as: SSHKeyList.self, orElse: "could not read the key list")
-        if let l { (keys, since) = (l.items, l.since) }
+        if let l { keys = l.items }
         error = why
     }
 
