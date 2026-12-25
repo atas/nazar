@@ -94,37 +94,60 @@ func (d *Daemon) claimLogin(target, op, refusal string, peer *caller.Chain) (*lo
 	}
 }
 
-// askLogin claims the login prompt of a gated command (claimLogin) and
-// shows it (showLogin). On approval the caller defers the claim's close at
-// once, logs the approval (a create command only once the file was read
-// again), and ends the claim as applied once the change took effect.
-func (d *Daemon) askLogin(op, refusal, target string, prompt platform.Prompt, peer *caller.Chain) (*loginClaim, string, error) {
-	cl, err := d.claimLogin(target, op, refusal, peer)
+// gatedOp is one gated command at work: op names it in the audit log,
+// refusal is what a refused prompt says was not done ("not created"),
+// target and peer are the audit line's. A command builds it once.
+type gatedOp struct {
+	d                   *Daemon
+	op, refusal, target string
+	peer                *caller.Chain
+}
+
+// log audits text for the command with decision dec.
+func (g gatedOp) log(dec audit.Decision, text string) {
+	g.d.logOp(g.target, dec, g.op+": "+text, g.peer)
+}
+
+// approved audits the approved prompt with the gate's reason.
+func (g gatedOp) approved(reason string) { g.log(audit.Approved, reason) }
+
+// failed audits a step that failed after the approval: text says what
+// could not be done.
+func (g gatedOp) failed(text string, err error) {
+	g.log(audit.Error, "approved, but "+text+": "+err.Error())
+}
+
+// ask claims the login prompt of the command (claimLogin) and shows it
+// (show). On approval the caller defers the claim's close at once, logs
+// the approval (a create command only once the file was read again), and
+// ends the claim as applied once the change took effect.
+func (g gatedOp) ask(prompt platform.Prompt) (*loginClaim, string, error) {
+	cl, err := g.d.claimLogin(g.target, g.op, g.refusal, g.peer)
 	if err != nil {
 		return nil, "", err
 	}
-	reason, err := d.showLogin(cl, op, refusal, target, prompt, peer)
+	reason, err := g.show(cl, prompt)
 	if err != nil {
 		return nil, "", err
 	}
 	return cl, reason, nil
 }
 
-// showLogin shows the login prompt that cl claimed. A prompt that was not
-// approved is audited with its decision (op names the command there), ends
-// the claim as not applied and is exit 3, spelling refusal and the reason.
-// On approval nothing is audited yet and the claim stays open.
-func (d *Daemon) showLogin(cl *loginClaim, op, refusal, target string, prompt platform.Prompt, peer *caller.Chain) (string, error) {
+// show shows the login prompt that cl claimed. A prompt that was not
+// approved is audited with its decision, ends the claim as not applied and
+// is exit 3, spelling refusal and the reason. On approval nothing is
+// audited yet and the claim stays open.
+func (g gatedOp) show(cl *loginClaim, prompt platform.Prompt) (string, error) {
 	approved := false
 	defer func() {
 		if !approved {
 			cl.close() // a refusal, or a panic under the prompt
 		}
 	}()
-	dec, reason := d.broker.Login(prompt)
+	dec, reason := g.d.broker.Login(prompt)
 	if dec != audit.Approved {
-		d.logOp(target, dec, op+": "+reason, peer)
-		return "", control.NewProblem(control.CodeRefused, "%s: %s", refusal, reason)
+		g.log(dec, reason)
+		return "", control.NewProblem(control.CodeRefused, "%s: %s", g.refusal, reason)
 	}
 	approved = true
 	return reason, nil
@@ -142,39 +165,39 @@ func (d *Daemon) unchangedSince(data []byte) (bool, error) {
 	return bytes.Equal(again, data), nil
 }
 
-// recheckApproved is what follows the approved prompt of a command that
-// creates something (ssh-key create, secret add, ca create), called with
-// reloadMu held: config.yaml must still be data, the bytes the approved
-// edit was made from, and only then is the approval audited. A file that
-// can't be read again, or that changed, is audited as an error saying
-// nothing was verb ("created"); the changed one is exit 4, ending in again,
-// the command to run again. The approval of an edit to a file that is gone
+// recheck is what follows the approved prompt of a command that creates
+// something (ssh-key create, secret add, ca create), called with reloadMu
+// held: config.yaml must still be data, the bytes the approved edit was
+// made from, and only then is the approval audited. A file that can't be
+// read again, or that changed, is audited as an error saying nothing was
+// verb ("created"); the changed one is exit 4, ending in again, the
+// command to run again. The approval of an edit to a file that is gone
 // applied nothing, so for the throttle it is not an approval.
-func (d *Daemon) recheckApproved(cl *loginClaim, data []byte, op, verb, target, again, reason string, peer *caller.Chain) error {
-	switch same, err := d.unchangedSince(data); {
+func (g gatedOp) recheck(cl *loginClaim, data []byte, verb, again, reason string) error {
+	switch same, err := g.d.unchangedSince(data); {
 	case err != nil:
-		d.logOp(target, audit.Error, op+": approved, but config.yaml could not be re-read after the prompt; nothing "+verb+": "+err.Error(), peer)
+		g.failed("config.yaml could not be re-read after the prompt; nothing "+verb, err)
 		return err
 	case !same:
 		cl.end(false)
-		d.logOp(target, audit.Error, op+": approved, but config.yaml changed while the prompt was open; nothing "+verb, peer)
+		g.log(audit.Error, "approved, but config.yaml changed while the prompt was open; nothing "+verb)
 		return control.NewProblem(control.CodeStaged, "config.yaml changed while the prompt was open; %s", again)
 	}
-	d.logOp(target, audit.Approved, op+": "+reason, peer)
+	g.approved(reason)
 	return nil
 }
 
-// commitCreated is commitConfig for the entry of a noun ("key") that was
-// just made (past: "created"), with both failures audited: did is what the
+// commit is commitConfig for the entry of a noun ("key") that was just
+// made (past: "created"), with both failures audited: did is what the
 // audit line says was done ("key created"). The item stays, blocked, when
 // the file could not be written.
-func (d *Daemon) commitCreated(p configPreview, op, did, noun, past, target string, peer *caller.Chain) error {
-	switch written, err := d.commitConfig(p.data, p.pending); {
+func (g gatedOp) commit(p configPreview, did, noun, past string) error {
+	switch written, err := g.d.commitConfig(p.data, p.pending); {
 	case err != nil && !written:
-		d.logOp(target, audit.Error, op+": approved and "+did+", but config.yaml could not be updated: "+err.Error(), peer)
+		g.log(audit.Error, "approved and "+did+", but config.yaml could not be updated: "+err.Error())
 		return fmt.Errorf("%s %s, but config.yaml could not be updated (the %s stays blocked until configured): %w", noun, past, noun, err)
 	case err != nil:
-		d.logOp(target, audit.Error, op+": approved and "+did+", but the new config.yaml could not be applied: "+err.Error(), peer)
+		g.log(audit.Error, "approved and "+did+", but the new config.yaml could not be applied: "+err.Error())
 		return err
 	}
 	return nil

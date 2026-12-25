@@ -224,18 +224,19 @@ func (d *Daemon) secretAdd(args map[string]string, peer *caller.Chain, out contr
 		return err
 	}
 	target := config.SecretEntry(name).Target()
-	cl, reason, err := d.askLogin("add secret", "not added", target, platform.Prompt{
+	g := gatedOp{d: d, op: "add secret", refusal: "not added", target: target, peer: peer}
+	cl, reason, err := g.ask(platform.Prompt{
 		Title:  fmt.Sprintf("Add secret %q?", name),
 		Lines:  lines,
 		Reason: fmt.Sprintf("add secret %q", name),
-	}, peer)
+	})
 	if err != nil {
 		return err
 	}
 	defer cl.close() // any return before cl.end(true) is an approval that applied nothing
 	d.reloadMu.Lock()
 	defer d.reloadMu.Unlock()
-	if err := d.recheckApproved(cl, data, "add secret", "added", target, "run `nazar secret add` again", reason, peer); err != nil {
+	if err := g.recheck(cl, data, "added", "run `nazar secret add` again", reason); err != nil {
 		return err
 	}
 	// Approvals remembered for this name (a secret removed before, or a
@@ -244,11 +245,11 @@ func (d *Daemon) secretAdd(args map[string]string, peer *caller.Chain, out contr
 	d.cache.RevokeTarget(target, "secret added")
 	info, err := d.secrets.Add(name, value, access)
 	if err != nil {
-		d.logOp(target, audit.Error, "add secret: approved, but the secret could not be stored: "+err.Error(), peer)
+		g.failed("the secret could not be stored", err)
 		return err
 	}
 	if p != nil {
-		if err := d.commitCreated(*p, "add secret", "stored", "secret", "stored", target, peer); err != nil {
+		if err := g.commit(*p, "stored", "secret", "stored"); err != nil {
 			return err
 		}
 	}

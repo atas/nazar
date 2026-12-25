@@ -173,22 +173,22 @@ func (d *Daemon) deleteItem(s deleteSpec, name string, peer *caller.Chain, out c
 	if unreadable {
 		return control.NewProblem(control.CodeError, "%s %s can't be deleted by this nazar-agent: %s; nothing was changed. To fix it: %s", title, name, d.vault.unreadable(), d.vault.remedy(s.kind, name))
 	}
-	target := s.entry.Target()
-	cl, reason, err := d.askLogin("delete "+noun, "not deleted", target, platform.Prompt{
+	g := gatedOp{d: d, op: "delete " + noun, refusal: "not deleted", target: s.entry.Target(), peer: peer}
+	cl, reason, err := g.ask(platform.Prompt{
 		Title:  fmt.Sprintf("Delete %s %q?", title, name),
 		Lines:  s.lines(),
 		Reason: fmt.Sprintf("delete %s %q", title, name),
-	}, peer)
+	})
 	if err != nil {
 		return err
 	}
 	defer cl.close() // any return before cl.end(true) is an approval that applied nothing
-	d.logOp(target, audit.Approved, "delete "+noun+": "+reason, peer)
+	g.approved(reason)
 	if err := s.delete(); err != nil {
-		d.logOp(target, audit.Error, "delete "+noun+": approved, but the "+noun+" could not be deleted: "+err.Error(), peer)
+		g.failed("the "+noun+" could not be deleted", err)
 		return err
 	}
-	d.cache.RevokeTarget(target, noun+" deleted")
+	d.cache.RevokeTarget(g.target, noun+" deleted")
 	cl.end(true)
 	return out.Emit(s.obj())
 }

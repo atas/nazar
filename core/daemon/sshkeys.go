@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/atas/nazar/core/audit"
 	"github.com/atas/nazar/core/caller"
 	"github.com/atas/nazar/core/config"
 	"github.com/atas/nazar/core/control"
@@ -176,12 +175,12 @@ func (d *Daemon) sshKeyCreate(args map[string]string, peer *caller.Chain, out co
 	if err != nil {
 		return err
 	}
-	target := config.KeyEntry(name).Target()
-	cl, reason, err := d.askLogin("create key", "not created", target, platform.Prompt{
+	g := gatedOp{d: d, op: "create key", refusal: "not created", target: config.KeyEntry(name).Target(), peer: peer}
+	cl, reason, err := g.ask(platform.Prompt{
 		Title:  fmt.Sprintf("Create SSH key %q?", name),
 		Lines:  n.lines,
 		Reason: fmt.Sprintf("create SSH key %q", name),
-	}, peer)
+	})
 	if err != nil {
 		return err
 	}
@@ -192,15 +191,15 @@ func (d *Daemon) sshKeyCreate(args map[string]string, peer *caller.Chain, out co
 	// again. The file must also still be what the user approved an edit of.
 	d.reloadMu.Lock()
 	defer d.reloadMu.Unlock()
-	if err := d.recheckApproved(cl, data, "create key", "created", target, "run `nazar ssh-key create` again", reason, peer); err != nil {
+	if err := g.recheck(cl, data, "created", "run `nazar ssh-key create` again", reason); err != nil {
 		return err
 	}
 	info, err := d.keys.Create(name, n.auth, n.access)
 	if err != nil {
-		d.logOp(target, audit.Error, "create key: approved, but the key could not be created: "+err.Error(), peer)
+		g.failed("the key could not be created", err)
 		return err
 	}
-	if err := d.commitCreated(n.configPreview, "create key", "key created", "key", "created", target, peer); err != nil {
+	if err := g.commit(n.configPreview, "key created", "key", "created"); err != nil {
 		return err
 	}
 	cl.end(true)
@@ -304,28 +303,31 @@ func (d *Daemon) sshKeyRecreate(name string, alwaysAsk, onlyWhenUnlocked bool, p
 	}
 	access := createAccess(auth, onlyWhenUnlocked)
 	target := config.KeyEntry(name).Target()
-	cl, err := d.claimLogin(target, "create key", "not created", peer)
+	// The claim is audited as create key, the prompt and what follows it
+	// as create key again.
+	g := gatedOp{d: d, op: "create key again", refusal: "not created", target: target, peer: peer}
+	cl, err := d.claimLogin(target, "create key", g.refusal, peer)
 	if err != nil {
 		return err
 	}
 	defer cl.close() // any return before cl.end(true) is an approval that applied nothing
-	reason, err := d.showLogin(cl, "create key again", "not created", target, platform.Prompt{
+	reason, err := g.show(cl, platform.Prompt{
 		Title: fmt.Sprintf("Create SSH key %q?", name),
 		Lines: []string{"for its entry in config.yaml (ssh_agent.keys." + name + "; its rules are kept)",
 			"a previous key of this name stops working", accessLine(access, d.traits), presenceLine(auth, d.traits)},
 		Reason: fmt.Sprintf("create SSH key %q", name),
-	}, peer)
+	})
 	if err != nil {
 		return err
 	}
-	d.logOp(target, audit.Approved, "create key again: "+reason, peer)
+	g.approved(reason)
 	// Approvals remembered for the old key never sign with the new one:
 	// they go before the key exists, and again once it does, so none made
 	// for the old key's name in between survives either.
 	d.cache.RevokeTarget(target, "key created again")
 	info, err := d.keys.Create(name, auth, access)
 	if err != nil {
-		d.logOp(target, audit.Error, "create key again: approved, but the key could not be created: "+err.Error(), peer)
+		g.failed("the key could not be created", err)
 		return err
 	}
 	d.cache.RevokeTarget(target, "key created again")

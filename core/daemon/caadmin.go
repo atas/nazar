@@ -189,7 +189,7 @@ type caSetup struct {
 // that fails undoes the ones before it.
 func (d *Daemon) createCA(k *caKind, s caSetup, peer *caller.Chain, out control.Emitter) error {
 	name, target := s.name, k.entry(s.name).Target()
-	op := "set up " + k.called
+	g := gatedOp{d: d, op: "set up " + k.called, refusal: "not set up", target: target, peer: peer}
 	data, active, err := d.currentFile()
 	if err != nil {
 		return err
@@ -209,22 +209,22 @@ func (d *Daemon) createCA(k *caKind, s caSetup, peer *caller.Chain, out control.
 	if err != nil {
 		return err
 	}
-	cl, reason, err := d.askLogin(op, "not set up", target, platform.Prompt{
+	cl, reason, err := g.ask(platform.Prompt{
 		Title:  fmt.Sprintf("Set up %s %q?", k.title, name),
 		Lines:  s.lines(rule, pv.Diff.PromptLines()),
 		Reason: fmt.Sprintf("set up the %s %q", k.title, name),
-	}, peer)
+	})
 	if err != nil {
 		return err
 	}
 	defer cl.close() // any return before cl.end(true) is an approval that applied nothing
 	d.reloadMu.Lock()
 	defer d.reloadMu.Unlock()
-	if err := d.recheckApproved(cl, data, op, "made", target, "nothing was made; run `nazar "+k.cli+" ca create` again", reason, peer); err != nil {
+	if err := g.recheck(cl, data, "made", "nothing was made; run `nazar "+k.cli+" ca create` again", reason); err != nil {
 		return err
 	}
 	d.cache.RevokeTarget(target, k.called+" set up")
-	if err := d.makeCA(k, s, configPreview{data: newData, pending: pv}, data, peer); err != nil {
+	if err := d.makeCA(g, k, s, configPreview{data: newData, pending: pv}, data); err != nil {
 		return err
 	}
 	cl.end(true)
@@ -267,22 +267,21 @@ func (d *Daemon) caSetUp(k *caKind, s caSetup, data []byte, active *config.Confi
 
 // makeCA makes the approved entry: its CA in the vault, its certificate
 // file and its config entry p (config.yaml held data before). Each step
-// that fails undoes the ones before it, and is logged. The caller holds
-// reloadMu.
-func (d *Daemon) makeCA(k *caKind, s caSetup, p configPreview, data []byte, peer *caller.Chain) error {
-	name, target, store := s.name, k.entry(s.name).Target(), k.store(d)
-	op := "set up " + k.called
+// that fails undoes the ones before it, and is logged as g's. The caller
+// holds reloadMu.
+func (d *Daemon) makeCA(g gatedOp, k *caKind, s caSetup, p configPreview, data []byte) error {
+	name, store := s.name, k.store(d)
 	var undo []func()
 	failed := func(what string, err error) error {
 		for i := len(undo) - 1; i >= 0; i-- {
 			undo[i]()
 		}
-		d.logOp(target, audit.Error, op+": approved, but "+what+"; nothing kept: "+err.Error(), peer)
+		g.failed(what+"; nothing kept", err)
 		return fmt.Errorf("%s; nothing was kept: %w", what, err)
 	}
 	ca, err := store.Create(name, s.access)
 	if err != nil {
-		d.logOp(target, audit.Error, op+": approved, but the CA could not be made: "+err.Error(), peer)
+		g.failed("the CA could not be made", err)
 		return d.caProblem(k, name, err)
 	}
 	undo = append(undo, func() {
@@ -383,7 +382,7 @@ func (d *Daemon) caNames(k *caKind, c *config.Config) ([]string, error) {
 // nazar-agent does not touch; reply is the answer once all is gone.
 func (d *Daemon) forgetCA(k *caKind, name, last string, reply func() any, peer *caller.Chain, out control.Emitter) error {
 	target, store := k.entry(name).Target(), k.store(d)
-	op := "forget " + k.called
+	g := gatedOp{d: d, op: "forget " + k.called, refusal: "not forgotten", target: target, peer: peer}
 	data, active, err := d.currentFile()
 	if err != nil {
 		return err
@@ -413,29 +412,29 @@ func (d *Daemon) forgetCA(k *caKind, name, last string, reply func() any, peer *
 	if configured {
 		lines = append(lines, "config.yaml loses "+k.entry(name).String()+".")
 	}
-	cl, reason, err := d.askLogin(op, "not forgotten", target, platform.Prompt{
+	cl, reason, err := g.ask(platform.Prompt{
 		Title:  fmt.Sprintf("Forget %s %q?", k.title, name),
 		Lines:  append(lines, last),
 		Reason: fmt.Sprintf("forget the %s %q", k.title, name),
-	}, peer)
+	})
 	if err != nil {
 		return err
 	}
 	defer cl.close() // any return before cl.end(true) is an approval that applied nothing
-	d.logOp(target, audit.Approved, op+": "+reason, peer)
+	g.approved(reason)
 	d.reloadMu.Lock()
 	defer d.reloadMu.Unlock()
 	if configured {
 		if same, err := d.unchangedSince(data); err != nil || !same {
 			cl.end(false)
-			d.logOp(target, audit.Error, op+": approved, but config.yaml changed while the prompt was open; nothing changed", peer)
+			g.log(audit.Error, "approved, but config.yaml changed while the prompt was open; nothing changed")
 			return control.NewProblem(control.CodeStaged, "config.yaml changed while the prompt was open; run `nazar %s forget %s` again", k.cli, name)
 		}
 	}
 	d.cache.RevokeTarget(target, k.called+" forgotten")
 	if hasCA {
 		if err := store.Delete(name); err != nil {
-			d.logOp(target, audit.Error, op+": approved, but the CA could not be deleted: "+err.Error(), peer)
+			g.failed("the CA could not be deleted", err)
 			return d.caProblem(k, name, err)
 		}
 		if err := os.Remove(d.caFile(k, name)); err != nil && !errors.Is(err, os.ErrNotExist) {
@@ -444,7 +443,7 @@ func (d *Daemon) forgetCA(k *caKind, name, last string, reply func() any, peer *
 	}
 	if configured {
 		if err := d.writeConfig(newData); err != nil {
-			d.logOp(target, audit.Error, op+": the CA is gone, but config.yaml could not be updated: "+err.Error(), peer)
+			g.log(audit.Error, "the CA is gone, but config.yaml could not be updated: "+err.Error())
 			return err
 		}
 		pv, err := d.stager.Preview(newData)
@@ -452,7 +451,7 @@ func (d *Daemon) forgetCA(k *caKind, name, last string, reply func() any, peer *
 			err = d.applyWritten(newData, pv)
 		}
 		if err != nil {
-			d.logOp(target, audit.Error, op+": the CA is gone, but the new config.yaml could not be applied: "+err.Error(), peer)
+			g.log(audit.Error, "the CA is gone, but the new config.yaml could not be applied: "+err.Error())
 			return err
 		}
 	}
