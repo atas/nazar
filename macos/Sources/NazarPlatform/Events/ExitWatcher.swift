@@ -36,7 +36,7 @@ public final class ExitWatcher: @unchecked Sendable {
     public func watch(_ ref: ProcessRef, _ fired: @escaping @Sendable () -> Void) {
         // Not a full ref: never a kqueue watch on pid 0, -1 or a PID-only
         // ref (it names no single instance), so fire promptly.
-        guard ref.pid > 0, ref.generation != 0 else {
+        guard ref.isFull else {
             queue.async(execute: fired)
             return
         }

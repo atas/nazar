@@ -67,7 +67,7 @@ public final class ExecWatcher: @unchecked Sendable {
     public func watch(_ ref: ProcessRef, token: UInt64, fired: @escaping Fired) throws {
         try queue.sync {
             drain()
-            guard ref.pid > 0, ref.generation != 0 else { throw PlatformError.noProcess }
+            guard ref.isFull else { throw PlatformError.noProcess }
             if var w = watches[ref.pid] {
                 if w.ref == ref {
                     w.fired[token] = fired
@@ -107,7 +107,7 @@ public final class ExecWatcher: @unchecked Sendable {
     public func environment(_ ref: ProcessRef) throws -> [String] {
         try queue.sync {
             guard drain() else { throw PlatformError.unreadable } // an exec may be pending unread
-            guard ref.pid > 0, ref.generation != 0, KernelProc.live(ref) != nil else { throw PlatformError.noProcess }
+            guard ref.isFull, KernelProc.live(ref) != nil else { throw PlatformError.noProcess }
             guard let w = watches[ref.pid], w.ref == ref, let env = w.environment else { throw PlatformError.unreadable }
             return env
         }

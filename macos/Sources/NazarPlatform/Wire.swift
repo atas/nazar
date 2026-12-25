@@ -15,6 +15,11 @@ public struct ProcessRef: Hashable, Sendable {
         self.pid = pid
         self.generation = generation
     }
+
+    /// Whether this ref names one instance. A PID-only ref (generation 0)
+    /// names whatever process holds the PID, so it is never watched and
+    /// never an app; neither is pid 0 or -1.
+    public var isFull: Bool { pid > 0 && generation != 0 }
 }
 
 /// platform.CodeIdentity.

@@ -125,7 +125,7 @@ public final class ProcessResolver: @unchecked Sendable {
     /// app, and the returned code identity is read fresh). PID-only records
     /// name no instance and are never an app.
     public func appFor(_ chain: [ProcessRecord]) -> AppRecord? {
-        for rec in chain where rec.pid > 0 && rec.generation != 0 {
+        for rec in chain where rec.ref.isFull {
             guard let fresh = try? process(rec.ref), fresh.ref == rec.ref,
                   let app = gui.app(pid: rec.pid), KernelProc.live(rec.ref) != nil
             else { continue }
