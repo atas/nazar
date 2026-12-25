@@ -244,21 +244,48 @@ approval lasts (--scope); callers no rule matches get the key's own gate (ssh-ke
 // ruleCmd is `<cmd> rule add|set|remove` for keys, secrets, k8s contexts
 // and aws entries; its flags mirror ruleEdit's FlagSets.
 func (t *tree) ruleCmd(target ruleTarget) *cobra.Command {
-	a := t.a
-	what, extra := target.noun, target.helpExtra
-	noTo := target.noTo != ""
-	toMeta := " [--to M[,M]]"
-	setToMeta := " [--to M[,M] | --no-to]"
-	matchers := matcherHelpText
-	if noTo {
-		toMeta, setToMeta = "", ""
-		matchers = strings.Replace(matchers, "--apps and --to take", "--apps takes", 1)
+	what := target.noun
+	return newGroup("rule", "Add, change or remove a "+what+"'s rules",
+		"Add, change or remove a "+what+"'s rules (nazar "+target.cmd+" rule add|set|remove)."+target.helpExtra,
+		t.ruleAddCmd(target), t.ruleSetCmd(target), t.ruleRemoveCmd(target))
+}
+
+// ruleMatchers is the matcher help of rule add and rule set; a target
+// without to: gets it for --apps alone.
+func ruleMatchers(target ruleTarget) string {
+	if target.noTo != "" {
+		return strings.Replace(matcherHelpText, "--apps and --to take", "--apps takes", 1)
 	}
-	cmdPath := "nazar " + target.cmd + " rule"
-	loosen := loosenHelp
-	setExample := "  " + cmdPath + " set " + target.example + " 2 --gate login\n  " + cmdPath + " set " + target.example + " 1 --expire 8h"
-	removeExample := "  " + cmdPath + " remove " + target.example + " 2"
-	ruleNumber := func(_ *cobra.Command, args []string, _ string) ([]cobra.Completion, cobra.ShellCompDirective) {
+	return matcherHelpText
+}
+
+// ruleFlags declares the flags rule add and rule set (set) share.
+func (t *tree) ruleFlags(c *cobra.Command, target ruleTarget, set bool) {
+	a := t.a
+	noTo := target.noTo != ""
+	c.Flags().StringArray("apps", nil, "who asks: `M[,M]`, matchers as above")
+	c.Flags().StringArray("to", nil, "who receives the result: `M[,M]` (for a key, the process on the agent socket, normally ssh)")
+	t.policyFlags(c, gateUsage, a.gateCompletions())
+	c.Flags().Bool("no-expire", false, "remove the rule's expire")
+	if set || noTo {
+		c.Flags().Bool("no-to", false, "remove the rule's to:, so any receiver matches")
+	}
+	if noTo {
+		_ = c.Flags().MarkHidden("to") // registered to be refused with the reason
+		_ = c.Flags().MarkHidden("no-to")
+	}
+	if !set {
+		_ = c.Flags().MarkHidden("no-expire") // for rule set; add refuses it with the reason
+	}
+	t.flagComp(c, "apps", a.completeMatchers)
+	t.flagComp(c, "to", a.completeMatchers)
+}
+
+// ruleNumberArg completes a name of target, then the numbers of its rules,
+// and nothing after them.
+func (t *tree) ruleNumberArg(target ruleTarget) cobra.CompletionFunc {
+	a := t.a
+	return func(_ *cobra.Command, args []string, _ string) ([]cobra.Completion, cobra.ShellCompDirective) {
 		switch len(args) {
 		case 0:
 			return a.names(target), cobra.ShellCompDirectiveNoFileComp
@@ -267,34 +294,24 @@ func (t *tree) ruleCmd(target ruleTarget) *cobra.Command {
 		}
 		return nil, cobra.ShellCompDirectiveNoFileComp
 	}
-	ruleFlags := func(c *cobra.Command, set bool) {
-		c.Flags().StringArray("apps", nil, "who asks: `M[,M]`, matchers as above")
-		c.Flags().StringArray("to", nil, "who receives the result: `M[,M]` (for a key, the process on the agent socket, normally ssh)")
-		t.policyFlags(c, gateUsage, a.gateCompletions())
-		c.Flags().Bool("no-expire", false, "remove the rule's expire")
-		if set || noTo {
-			c.Flags().Bool("no-to", false, "remove the rule's to:, so any receiver matches")
-		}
-		if noTo {
-			_ = c.Flags().MarkHidden("to") // registered to be refused with the reason
-			_ = c.Flags().MarkHidden("no-to")
-		}
-		if !set {
-			_ = c.Flags().MarkHidden("no-expire") // for rule set; add refuses it with the reason
-		}
-		t.flagComp(c, "apps", a.completeMatchers)
-		t.flagComp(c, "to", a.completeMatchers)
-	}
+}
 
+func (t *tree) ruleAddCmd(target ruleTarget) *cobra.Command {
+	a := t.a
+	what := target.noun
+	toMeta := " [--to M[,M]]"
+	if target.noTo != "" {
+		toMeta = ""
+	}
 	add := newCmd("add <"+what+"> --apps M[,M]"+toMeta+" --gate G [--scope S] [--expire D] [--at N] [--allow-loosen-access]", "Add a rule for a "+what, `
 Add a rule for a `+what+`: the apps it matches (--apps), what has to happen (--gate) and how long
 one approval lasts (--scope, default use). Rules are tried in order, first match wins; --at N
 puts the new rule at number N (default: after the others).
 
-`+matchers+extra+"\n"+loosen,
+`+ruleMatchers(target)+target.helpExtra+"\n"+loosenHelp,
 		target.addExample)
 	add.ValidArgsFunction = t.nameArg(target)
-	ruleFlags(add, false)
+	t.ruleFlags(add, target, false)
 	add.Flags().String("at", "", "put the rule at number `N` (first match wins; default: last)")
 	t.flagComp(add, "at", func(_ *cobra.Command, args []string, _ string) ([]cobra.Completion, cobra.ShellCompDirective) {
 		if len(args) == 0 {
@@ -302,26 +319,39 @@ puts the new rule at number N (default: after the others).
 		}
 		return a.ruleNumbers(target, args[0]), cobra.ShellCompDirectiveNoFileComp
 	})
+	t.editFlags(add)
+	return add
+}
 
-	set := newCmd("set <"+what+"> <n> [--apps M[,M]]"+setToMeta+" [--scope S] [--gate G] [--expire D | --no-expire] [--allow-loosen-access]", "Change rule n of a "+what, `
+func (t *tree) ruleSetCmd(target ruleTarget) *cobra.Command {
+	what := target.noun
+	toMeta := " [--to M[,M] | --no-to]"
+	if target.noTo != "" {
+		toMeta = ""
+	}
+	cmdPath := "nazar " + target.cmd + " rule"
+	set := newCmd("set <"+what+"> <n> [--apps M[,M]]"+toMeta+" [--scope S] [--gate G] [--expire D | --no-expire] [--allow-loosen-access]", "Change rule n of a "+what, `
 Change rule n of a `+what+` (numbered from 1, as `+target.rulesCommand+` shows them): only
 the flags you give change.
 
-`+matchers+extra+"\n"+loosen, setExample)
-	set.ValidArgsFunction = ruleNumber
-	ruleFlags(set, true)
+`+ruleMatchers(target)+target.helpExtra+"\n"+loosenHelp,
+		"  "+cmdPath+" set "+target.example+" 2 --gate login\n  "+cmdPath+" set "+target.example+" 1 --expire 8h")
+	set.ValidArgsFunction = t.ruleNumberArg(target)
+	t.ruleFlags(set, target, true)
+	t.editFlags(set)
+	return set
+}
 
+func (t *tree) ruleRemoveCmd(target ruleTarget) *cobra.Command {
+	what := target.noun
 	remove := newCmd("remove <"+what+"> <n> [--allow-loosen-access]", "Remove rule n of a "+what, `
 Remove rule n of a `+what+` (numbered from 1, as `+target.rulesCommand+` shows them).
 Removing a rule normally tightens access and applies at once; when it loosens (a later, looser
-rule then matches), it is made only with --allow-loosen-access, as a rule add.`, removeExample)
-	remove.ValidArgsFunction = ruleNumber
-
-	for _, c := range []*cobra.Command{add, set, remove} {
-		t.editFlags(c)
-	}
-	return newGroup("rule", "Add, change or remove a "+what+"'s rules", "Add, change or remove a "+what+"'s rules ("+cmdPath+" add|set|remove)."+extra,
-		add, set, remove)
+rule then matches), it is made only with --allow-loosen-access, as a rule add.`,
+		"  nazar "+target.cmd+" rule remove "+target.example+" 2")
+	remove.ValidArgsFunction = t.ruleNumberArg(target)
+	t.editFlags(remove)
+	return remove
 }
 
 func (t *tree) secretCmd() *cobra.Command {

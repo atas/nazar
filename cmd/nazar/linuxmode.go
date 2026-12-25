@@ -125,8 +125,8 @@ func (a *app) usageText() string {
 	).Replace(wordsFor(a.traits()).Replace(usage))
 }
 
-// linuxHelp puts the command tree's help in Linux words, and says that
-// ui is not there.
+// linuxHelp puts the command tree's help in Linux words, and gives the
+// commands that differ there their own text (linuxHelpOf).
 func (a *app) linuxHelp(root *cobra.Command) {
 	r := wordsFor(a.traits())
 	var visit func(c *cobra.Command)
@@ -135,47 +135,59 @@ func (a *app) linuxHelp(root *cobra.Command) {
 		for _, fs := range []*pflag.FlagSet{c.Flags(), c.PersistentFlags()} {
 			fs.VisitAll(func(f *pflag.Flag) { f.Usage = r.Replace(f.Usage) })
 		}
-		switch c.CommandPath() {
-		case "nazar log":
-			c.Long = "Show nazar's entries in its audit log, " + layout.AuditLog("~") + ": every request, who asked,\n" +
-				"and what was decided. Only nazar-agent writes that file."
-		case "nazar log summary":
-			c.Long = strings.ReplaceAll(c.Long, "the macOS log", "the audit log")
-		case "nazar ui":
-			c.Short, c.Long, c.Example = uiOnLinux, uiOnLinux+": everything Nazar UI does is a nazar command.", ""
-		case "nazar install":
-			c.Use = "install [--bin-dir DIR | --no-links | --system]"
-			c.Short = "Install nazar on this machine (with sudo and --system), then your links and session helper"
-			c.Long = "Install has two parts. With sudo and --system it installs nazar on this machine: the programs in\n" +
-				"/usr/lib/nazar, the system user nazar that nazar-agent runs as, the systemd unit\n" +
-				"nazar-agent@<uid>.service, the polkit action and the udev rule that gives the TPM to the tss group.\n" +
-				"It makes your state folder /var/lib/nazar/<uid>, copies an old ~/.nazar into it, and starts your\n" +
-				"agent. Run it once per user, and again after every upgrade. It adds nobody to a group: only the\n" +
-				"nazar user reads the vault and reaches the TPM.\n\n" +
-				"Then run it as yourself, with no sudo: it makes ~/.nazar (four links to your config, public keys,\n" +
-				"log and sockets), the links nazar, nazar-sign-git and git-credential-nazar in the bin folder, and\n" +
-				"starts nazar-session.service, the helper that shows nazar's dialogs in your session. Run it again\n" +
-				"to repair the setup. It never touches keys, config or shell startup files. The helper is started\n" +
-				"at login by graphical-session.target, or by the autostart entry\n" +
-				"/etc/xdg/autostart/nazar-session.desktop where the desktop does not activate that target; install\n" +
-				"warns then.\n\n" +
-				"After a move from the older per-user agent, every key is blocked until you run nazar config apply."
-			c.Example = "  sudo /path/to/nazar install --system\n  nazar install"
-		case "nazar uninstall":
-			c.Use = "uninstall [--bin-dir DIR | --system]"
-			c.Short = "Remove your nazar links, or with sudo and --system nazar from this machine"
-			c.Long = "Stop nazar-session.service and remove the links in ~/.nazar and the links in the bin folder that\n" +
-				"point at a nazar CLI. Your agent keeps running: it is the machine's.\n\n" +
-				"With sudo and --system it stops and disables every nazar-agent@<uid>.service and removes the\n" +
-				"programs, the systemd units, the polkit action and the udev rule, for every user of this machine.\n" +
-				"It keeps /var/lib/nazar (every user's keys, secrets and config), the nazar user and the tss group."
-			c.Example = "  nazar uninstall\n  sudo /path/to/nazar uninstall --system"
+		if own := linuxHelpOf[c.CommandPath()]; own != nil {
+			own(c)
 		}
 		for _, s := range c.Commands() {
 			visit(s)
 		}
 	}
 	visit(root)
+}
+
+// linuxHelpOf is the help of the commands that are not the same on Linux,
+// by command path: each sets what differs, after the Linux words are in.
+// ui is not there.
+var linuxHelpOf = map[string]func(c *cobra.Command){
+	"nazar log": func(c *cobra.Command) {
+		c.Long = "Show nazar's entries in its audit log, " + layout.AuditLog("~") + ": every request, who asked,\n" +
+			"and what was decided. Only nazar-agent writes that file."
+	},
+	"nazar log summary": func(c *cobra.Command) {
+		c.Long = strings.ReplaceAll(c.Long, "the macOS log", "the audit log")
+	},
+	"nazar ui": func(c *cobra.Command) {
+		c.Short, c.Long, c.Example = uiOnLinux, uiOnLinux+": everything Nazar UI does is a nazar command.", ""
+	},
+	"nazar install": func(c *cobra.Command) {
+		c.Use = "install [--bin-dir DIR | --no-links | --system]"
+		c.Short = "Install nazar on this machine (with sudo and --system), then your links and session helper"
+		c.Long = "Install has two parts. With sudo and --system it installs nazar on this machine: the programs in\n" +
+			"/usr/lib/nazar, the system user nazar that nazar-agent runs as, the systemd unit\n" +
+			"nazar-agent@<uid>.service, the polkit action and the udev rule that gives the TPM to the tss group.\n" +
+			"It makes your state folder /var/lib/nazar/<uid>, copies an old ~/.nazar into it, and starts your\n" +
+			"agent. Run it once per user, and again after every upgrade. It adds nobody to a group: only the\n" +
+			"nazar user reads the vault and reaches the TPM.\n\n" +
+			"Then run it as yourself, with no sudo: it makes ~/.nazar (four links to your config, public keys,\n" +
+			"log and sockets), the links nazar, nazar-sign-git and git-credential-nazar in the bin folder, and\n" +
+			"starts nazar-session.service, the helper that shows nazar's dialogs in your session. Run it again\n" +
+			"to repair the setup. It never touches keys, config or shell startup files. The helper is started\n" +
+			"at login by graphical-session.target, or by the autostart entry\n" +
+			"/etc/xdg/autostart/nazar-session.desktop where the desktop does not activate that target; install\n" +
+			"warns then.\n\n" +
+			"After a move from the older per-user agent, every key is blocked until you run nazar config apply."
+		c.Example = "  sudo /path/to/nazar install --system\n  nazar install"
+	},
+	"nazar uninstall": func(c *cobra.Command) {
+		c.Use = "uninstall [--bin-dir DIR | --system]"
+		c.Short = "Remove your nazar links, or with sudo and --system nazar from this machine"
+		c.Long = "Stop nazar-session.service and remove the links in ~/.nazar and the links in the bin folder that\n" +
+			"point at a nazar CLI. Your agent keeps running: it is the machine's.\n\n" +
+			"With sudo and --system it stops and disables every nazar-agent@<uid>.service and removes the\n" +
+			"programs, the systemd units, the polkit action and the udev rule, for every user of this machine.\n" +
+			"It keeps /var/lib/nazar (every user's keys, secrets and config), the nazar user and the tss group."
+		c.Example = "  nazar uninstall\n  sudo /path/to/nazar uninstall --system"
+	},
 }
 
 // approval is what approving a staged change asks for.
