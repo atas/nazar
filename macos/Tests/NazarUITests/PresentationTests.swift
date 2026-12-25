@@ -214,7 +214,7 @@ import Testing
         let l = try Fixture.first("ssh-key-list", kind: Kind.sshKeyList, as: SSHKeyList.self)
         let p = try #require(l.items[0].policy)
         #expect(p.rules.allSatisfy(Presentation.editable))
-        let src = try String(contentsOf: Self.views.appendingPathComponent("NazarWindowView.swift"), encoding: .utf8)
+        let src = try String(contentsOf: Self.views.appendingPathComponent("RuleSheet.swift"), encoding: .utf8)
         #expect(src.contains("let canEdit = Presentation.editable(r)"))
         #expect(src.contains("guard canEdit else { return }"))
         #expect(src.contains(".disabled(!canEdit)"))
@@ -229,7 +229,7 @@ import Testing
         #expect(src.contains("struct RuleRows<Model: RuleEditing>: View") && secrets.contains("RuleRows(") && !secrets.contains("Button(\"Edit…\")"))
         for (name, view) in try sources(Self.views) {
             #expect(!view.contains("kind: .change("), "\(name)")
-            #expect(!view.contains("changeEdit(") || name == "NazarWindowView.swift", "\(name)")
+            #expect(!view.contains("changeEdit(") || name == "RuleSheet.swift", "\(name)")
         }
     }
 
@@ -421,8 +421,9 @@ import Testing
     /// receiver), and the sheet hides the row and saves no receiver for it.
     @MainActor @Test func pagesShareTheRuleEditorAndTheLogView() throws {
         func read(_ f: String) throws -> String { try String(contentsOf: Self.views.appendingPathComponent(f), encoding: .utf8) }
-        let window = try read("NazarWindowView.swift"), secrets = try read("SecretsTab.swift"), k8s = try read("K8sTab.swift")
-        #expect(window.contains("struct RecentActivity: View") && window.contains("struct RuleRows<Model: RuleEditing>: View"))
+        let rules = try read("RuleSheet.swift"), logs = try read("LogViews.swift"), keys = try read("KeysTab.swift")
+        let secrets = try read("SecretsTab.swift"), k8s = try read("K8sTab.swift")
+        #expect(logs.contains("struct RecentActivity: View") && rules.contains("struct RuleRows<Model: RuleEditing>: View"))
         for (name, src) in [("SecretsTab.swift", secrets), ("K8sTab.swift", k8s)] {
             #expect(src.contains("RecentActivity(log: model.activityLog"), "\(name)")
             #expect(!src.contains("Text(\"Last 24 hours\")") && !src.contains("Button(\"Edit…\")") && !src.contains("struct RuleSheet"), "\(name)")
@@ -430,7 +431,10 @@ import Testing
         #expect(k8s.contains("RuleRows(") && !k8s.contains("RuleEdit(") && !secrets.contains("RuleEdit("))
         // The only other RuleEdit a view makes is the key's own gate, which
         // has no apps or receivers at all.
-        #expect(window.components(separatedBy: "RuleEdit(").count == 2 && window.contains("RuleEdit(kind: .keyGate"))
+        #expect(keys.components(separatedBy: "RuleEdit(").count == 2 && keys.contains("RuleEdit(kind: .keyGate"))
+        for f in ["NazarWindowView.swift", "Banners.swift", "RuleSheet.swift", "LogViews.swift"] {
+            #expect(!(try read(f)).contains("RuleEdit("), "\(f)")
+        }
         let editing = try UISources.text(UISources.root.appendingPathComponent("RuleEditing.swift"))
         #expect(editing.components(separatedBy: "RuleEdit(").count == 3
             && editing.components(separatedBy: "receivers: h.ruleOwner.receivers)").count == 3)
@@ -445,7 +449,7 @@ import Testing
         let keyRule = try #require(key.policy?.rules.first)
         let (_, k) = world { KeysModel(client: $0, changes: $1) }
         #expect(k.addEdit(to: key).receivers && k.changeEdit(of: key, keyRule).receivers)
-        #expect(window.contains("if !isKeyGate && edit.receivers {") && window.contains("to: edit.receivers ? Presentation.refs(toField) : []"))
+        #expect(rules.contains("if !isKeyGate && edit.receivers {") && rules.contains("to: edit.receivers ? Presentation.refs(toField) : []"))
     }
 
     // MARK: Kubernetes edge and attack cases (test author)
@@ -682,7 +686,9 @@ import Testing
     /// a String value.
     @Test func untrustedTextGoesThroughPlain() throws {
         let views = try sources(Self.views)
-        #expect(views.contains { $0.0 == "Presentation.swift" } && views.contains { $0.0 == "NazarWindowView.swift" })
+        for f in ["Presentation.swift", "NazarWindowView.swift", "Banners.swift", "KeysTab.swift", "RuleSheet.swift", "LogViews.swift"] {
+            #expect(views.contains { $0.0 == f }, "\(f)")
+        }
         var verbatim = 0
         for (name, src) in views {
             let r = Self.scan(name, src)
