@@ -302,11 +302,7 @@ public final class ProcessCLIRunner: CLIRunner, @unchecked Sendable {
         }
         let group = DispatchGroup()
         if let input {
-            group.enter()
-            DispatchQueue.global().async {
-                child.writeInput(input)
-                group.leave()
-            }
+            DispatchQueue.global().async(group: group) { child.writeInput(input) }
         }
         let killAt = DispatchTime.now() + limits.run
         let readUntil = Deadline(killAt + limits.drain)
@@ -324,16 +320,8 @@ public final class ProcessCLIRunner: CLIRunner, @unchecked Sendable {
     /// and in group; what was read is there once the group is done.
     private static func startReaders(_ child: SpawnedChild, until: Deadline, _ group: DispatchGroup) -> (stdout: Collected, stderr: Collected) {
         let stdout = Collected(), stderr = Collected()
-        group.enter()
-        DispatchQueue.global().async {
-            stdout.data = readAll(child.stdout, limit: maxOutput, until: until)
-            group.leave()
-        }
-        group.enter()
-        DispatchQueue.global().async {
-            stderr.data = readAll(child.stderr, limit: 1 << 20, until: until)
-            group.leave()
-        }
+        DispatchQueue.global().async(group: group) { stdout.data = readAll(child.stdout, limit: maxOutput, until: until) }
+        DispatchQueue.global().async(group: group) { stderr.data = readAll(child.stderr, limit: 1 << 20, until: until) }
         return (stdout, stderr)
     }
 
