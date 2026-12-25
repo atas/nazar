@@ -185,8 +185,7 @@ final class RecordingBackend: EnclaveBackend, @unchecked Sendable {
                                            dialog: ScriptedConfirmer(), screenLockName: name)
         let c = Counter()
         p.screenLocks.register { c.hit() }
-        DistributedNotificationCenter.default().postNotificationName(Notification.Name(name), object: nil, userInfo: nil,
-                                                                    deliverImmediately: true)
+        post(name)
         #expect(c.wait(for: 1))
     }
 

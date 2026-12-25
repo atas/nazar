@@ -258,12 +258,6 @@ final class Counter: Sendable {
 @Suite struct ScreenLockWatcherTests {
     static func testName() -> String { "dev.nazar.test.screenlock.\(UUID().uuidString)" }
 
-    static func post(_ name: String) {
-        precondition(name != ScreenLockWatcher.systemName, "tests never post the system's screen-lock notification")
-        DistributedNotificationCenter.default().postNotificationName(Notification.Name(name), object: nil, userInfo: nil,
-                                                                    deliverImmediately: true)
-    }
-
     // MARK: core behaviour
 
     @Test func everyHandlerRunsOnEveryLock() {
@@ -273,8 +267,7 @@ final class Counter: Sendable {
         w.register { a.hit() }
         w.register { b.hit() }
         for _ in 0..<2 {
-            DistributedNotificationCenter.default().postNotificationName(Notification.Name(name), object: nil, userInfo: nil,
-                                                                        deliverImmediately: true)
+            post(name)
         }
         #expect(a.wait(for: 2) && b.wait(for: 2))
     }
@@ -293,7 +286,7 @@ final class Counter: Sendable {
         let w = ScreenLockWatcher(name: name)
         let a = Counter()
         w.register { a.hit() }
-        Self.post(name)
+        post(name)
         #expect(a.wait(for: 1))
         Thread.sleep(forTimeInterval: 0.3)
         #expect(a.count == 1)
@@ -309,8 +302,8 @@ final class Counter: Sendable {
         let a = Counter(), b = Counter()
         w.register { a.hit() }
         o.register { b.hit() }
-        Self.post(other)
-        Self.post(mine + ".unlocked")
+        post(other)
+        post(mine + ".unlocked")
         #expect(b.wait(for: 1))
         Thread.sleep(forTimeInterval: 0.3)
         #expect(a.count == 0 && b.count == 1)
@@ -324,12 +317,12 @@ final class Counter: Sendable {
         let w = ScreenLockWatcher(name: name)
         let early = Counter(), late = Counter()
         w.register { early.hit() }
-        Self.post(name)
+        post(name)
         #expect(early.wait(for: 1))
         w.register { late.hit() }
         Thread.sleep(forTimeInterval: 0.2)
         #expect(late.count == 0)
-        Self.post(name)
+        post(name)
         #expect(early.wait(for: 2) && late.wait(for: 1))
         Thread.sleep(forTimeInterval: 0.2)
         #expect(early.count == 2 && late.count == 1)
@@ -342,7 +335,7 @@ final class Counter: Sendable {
         let slow = Counter(), fast = Counter()
         w.register { Thread.sleep(forTimeInterval: 3); slow.hit() }
         w.register { fast.hit() }
-        Self.post(name)
+        post(name)
         #expect(fast.wait(for: 1, timeout: 1.5))
         #expect(slow.count == 0)
         withExtendedLifetime(w) {}
@@ -360,9 +353,9 @@ final class Counter: Sendable {
         let start = Date()
         w.register {}
         #expect(Date().timeIntervalSince(start) < 0.5)
-        Self.post(name)
+        post(name)
         #expect(outer.wait(for: 1))
-        Self.post(name)
+        post(name)
         #expect(outer.wait(for: 2) && inner.wait(for: 1))
     }
 
@@ -373,7 +366,7 @@ final class Counter: Sendable {
         let w = ScreenLockWatcher(name: name)
         let done = DispatchSemaphore(value: 0)
         w.register { done.signal() }
-        Self.post(name)
+        post(name)
         #expect(done.wait(timeout: .now() + 5) == .success)
         withExtendedLifetime(w) {}
     }
@@ -385,10 +378,10 @@ final class Counter: Sendable {
         do {
             let w = ScreenLockWatcher(name: name)
             w.register { a.hit() }
-            Self.post(name)
+            post(name)
             #expect(a.wait(for: 1))
         }
-        Self.post(name)
+        post(name)
         Thread.sleep(forTimeInterval: 0.3)
         _ = a.wait(for: 2, timeout: 0.3)
         #expect(a.count == 1)

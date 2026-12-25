@@ -212,8 +212,7 @@ final class Execs: Sendable {
         w.source.suspend()
         defer { w.source.resume() }
         c.next()
-        let end = Date().addingTimeInterval(5)
-        while KernelProc.args(c.pid) != [p] && Date() < end { Thread.sleep(forTimeInterval: 0.005) }
+        waitUntil { KernelProc.args(c.pid) == [p] }
         Thread.sleep(forTimeInterval: 0.05)
         #expect(try w.environment(c.ref) == ["A=1"])
         #expect(seen.all.count == 2)
@@ -272,8 +271,7 @@ final class Execs: Sendable {
         w.source.suspend()
         defer { w.source.resume() }
         c.next()
-        let end = Date().addingTimeInterval(5)
-        while KernelProc.args(c.pid) != [p, p] && Date() < end { Thread.sleep(forTimeInterval: 0.005) }
+        waitUntil { KernelProc.args(c.pid) == [p, p] }
         Thread.sleep(forTimeInterval: 0.05)
         w.failPolls([EINTR])
         #expect(try w.environment(c.ref) == ["A=1"])
@@ -294,16 +292,14 @@ final class Execs: Sendable {
         var resumed = false
         defer { if !resumed { w.source.resume() } }
         c.next()
-        let end = Date().addingTimeInterval(5)
-        while KernelProc.args(c.pid) != [p, p] && Date() < end { Thread.sleep(forTimeInterval: 0.005) }
+        waitUntil { KernelProc.args(c.pid) == [p, p] }
         c.kill() // reaped: the read at the event fails
         w.source.resume()
         resumed = true
         let got = seen.wait(for: 1)
         try #require(got.count == 1, "the exec was not reported")
         #expect(got[0].ref == c.ref && got[0].path == "" && got[0].args.isEmpty && got[0].code == CodeIdentity())
-        let gone = Date().addingTimeInterval(5)
-        while w.watching != 0 && Date() < gone { Thread.sleep(forTimeInterval: 0.01) }
+        waitUntil { w.watching == 0 }
         #expect(w.watching == 0)
     }
 
@@ -313,8 +309,7 @@ final class Execs: Sendable {
         let w = try watcher(), seen = Execs()
         try w.watch(c.ref, token: 1, fired: seen.fired)
         c.kill()
-        let end = Date().addingTimeInterval(5)
-        while w.watching != 0 && Date() < end { Thread.sleep(forTimeInterval: 0.01) }
+        waitUntil { w.watching == 0 }
         #expect(w.watching == 0 && seen.all.isEmpty)
     }
 }

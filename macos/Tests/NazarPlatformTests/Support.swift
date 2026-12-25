@@ -83,6 +83,14 @@ final class RawChild {
     deinit { reap() }
 }
 
+/// Posts the distributed notification `name`, as the system posts its
+/// screen-lock one. Tests never post the system's own.
+func post(_ name: String) {
+    precondition(name != ScreenLockWatcher.systemName, "tests never post the system's screen-lock notification")
+    DistributedNotificationCenter.default().postNotificationName(Notification.Name(name), object: nil, userInfo: nil,
+                                                                deliverImmediately: true)
+}
+
 extension KernelProc {
     /// The arguments (KERN_PROCARGS2 through ProcArgs), or [] when
     /// unreadable (another user's process) or absent.
