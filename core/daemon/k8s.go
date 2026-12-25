@@ -39,12 +39,12 @@ func (d *Daemon) refuseCredentialNotCLI(k *caKind, req control.Request, peer *ca
 func (d *Daemon) usableCA(k *caKind, name, makes string, peer *caller.Chain) error {
 	target := k.entry(name).Target()
 	switch _, err := k.store(d).Get(name); {
-	case errors.Is(err, k.errNotFound):
+	case errors.Is(err, k.errs.NotFound):
 		d.logOp(target, audit.Blocked, k.credOp+": the "+k.noun+" has no CA", peer)
 		return control.NewProblem(control.CodeRefused, "refused: %s has no CA; %s makes one", name, makes)
 	case err != nil:
 		d.logOp(target, audit.Error, k.credOp+": the "+k.noun+"'s CA is unusable: "+err.Error(), peer)
-		return control.NewProblem(control.CodeError, "the CA of %s can't be used by this nazar-agent; fix: %s", name, d.vault.fix(&k.item, name, errors.Is(err, k.errBroken)))
+		return control.NewProblem(control.CodeError, "the CA of %s can't be used by this nazar-agent; fix: %s", name, d.vault.fix(&k.item, name, errors.Is(err, k.errs.Broken)))
 	}
 	return nil
 }

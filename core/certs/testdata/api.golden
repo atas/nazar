@@ -27,21 +27,30 @@ type CAInfo struct {
 	Problem     string
 }
 
+type Errors struct {
+	// Exists: a CA of that name, ignoring letter case, exists or can't be
+	// read.
+	Exists error
+	// NotFound: no CA of that name.
+	NotFound error
+	// InvalidName: a name the kind never makes.
+	InvalidName error
+	// Unreadable: the Vault refused to return the record (an item of
+	// another signature of the agent, a locked keychain; main spec 9). Such
+	// a record is never deleted by the store.
+	Unreadable error
+	// Broken: the record reads but can't be used (it names another entry,
+	// its certificate does not parse, is not a CA, or is not its key's).
+	Broken error
+}
+
 type Kind struct {
 	// contains filtered or unexported fields
 }
 
 func NewKind(tag, prefix, noun, subject string, valid func(string) bool) *Kind
 
-func (k *Kind) ErrBroken() error
-
-func (k *Kind) ErrExists() error
-
-func (k *Kind) ErrInvalidName() error
-
-func (k *Kind) ErrNotFound() error
-
-func (k *Kind) ErrUnreadable() error
+func (k *Kind) Errors() Errors
 
 type Leaf struct {
 	Cert *x509.Certificate

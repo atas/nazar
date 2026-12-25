@@ -16,17 +16,17 @@ const VaultPrefix = "k8s-ca/"
 var kind = certs.NewKind("k8s", VaultPrefix, "context", "nazar k8s CA ", config.ValidK8sContextName)
 
 var (
-	ErrExists      = kind.ErrExists()
-	ErrNotFound    = kind.ErrNotFound()
-	ErrInvalidName = kind.ErrInvalidName()
+	ErrExists      = kind.Errors().Exists
+	ErrNotFound    = kind.Errors().NotFound
+	ErrInvalidName = kind.Errors().InvalidName
 	// ErrUnreadable: the Vault refused to return the record (an item of
 	// another signature of the agent, a locked keychain; spec 9). Such a
 	// record is never deleted by the store.
-	ErrUnreadable = kind.ErrUnreadable()
+	ErrUnreadable = kind.Errors().Unreadable
 	// ErrBroken: the record reads but can't be used (it names another
 	// context, its certificate does not parse, is not a CA, or is not its
 	// key's).
-	ErrBroken = kind.ErrBroken()
+	ErrBroken = kind.Errors().Broken
 )
 
 // NewCAStore returns the store of the k8s contexts' CAs over p and v

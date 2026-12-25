@@ -83,15 +83,15 @@ func TestKindErrorTexts(t *testing.T) {
 		testKind(): {"test: a CA of that name exists", "test: no CA of that name", "test: invalid entry name",
 			"test: the vault refused to return the CA record", "test: the CA record is unusable"},
 	} {
-		got := [5]string{k.ErrExists().Error(), k.ErrNotFound().Error(), k.ErrInvalidName().Error(), k.ErrUnreadable().Error(), k.ErrBroken().Error()}
+		got := [5]string{k.Errors().Exists.Error(), k.Errors().NotFound.Error(), k.Errors().InvalidName.Error(), k.Errors().Unreadable.Error(), k.Errors().Broken.Error()}
 		if got != want {
 			t.Errorf("%q, want %q", got, want)
 		}
-		if k.ErrNotFound() != k.ErrNotFound() {
+		if k.Errors().NotFound != k.Errors().NotFound {
 			t.Error("a kind's errors are values: errors.Is matches them")
 		}
 	}
-	if k8sKind().ErrNotFound() == k8sKind().ErrNotFound() {
+	if k8sKind().Errors().NotFound == k8sKind().Errors().NotFound {
 		t.Error("each kind has its own errors")
 	}
 }
@@ -139,23 +139,23 @@ func TestStoreCreateGetDelete(t *testing.T) {
 			t.Fatalf("list %+v %v", list, err)
 		}
 		for _, again := range []string{"hydra", "HYDRA"} {
-			if _, err := s.Create(again, platform.AccessWhenUnlocked); !errors.Is(err, k.ErrExists()) && !errors.Is(err, k.ErrInvalidName()) {
+			if _, err := s.Create(again, platform.AccessWhenUnlocked); !errors.Is(err, k.Errors().Exists) && !errors.Is(err, k.Errors().InvalidName) {
 				t.Fatalf("create %s again: %v", again, err)
 			}
 		}
-		if _, err := s.Create("a/b", platform.AccessWhenUnlocked); !errors.Is(err, k.ErrInvalidName()) {
+		if _, err := s.Create("a/b", platform.AccessWhenUnlocked); !errors.Is(err, k.Errors().InvalidName) {
 			t.Fatalf("an invalid name: %v", err)
 		}
 		if err := s.Delete("hydra"); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := s.Get("hydra"); !errors.Is(err, k.ErrNotFound()) {
+		if _, err := s.Get("hydra"); !errors.Is(err, k.Errors().NotFound) {
 			t.Fatalf("after delete: %v", err)
 		}
 		if _, err := p.Fake.Sign(ca.Handle, []byte("x"), 0); !errors.Is(err, platform.ErrNotFound) {
 			t.Fatalf("the enclave key must be gone: %v", err)
 		}
-		if err := s.Delete("hydra"); !errors.Is(err, k.ErrNotFound()) {
+		if err := s.Delete("hydra"); !errors.Is(err, k.Errors().NotFound) {
 			t.Fatalf("a second delete: %v", err)
 		}
 	})
@@ -239,13 +239,13 @@ func TestStoreBrokenAndUnreadableRecords(t *testing.T) {
 			"leaf":    "holds a certificate that is not a CA",
 		} {
 			_, err := s.Get(name)
-			if want := k.tag + ": the CA record is unusable: " + k.prefix + name + " " + why; !errors.Is(err, k.ErrBroken()) || err.Error() != want {
+			if want := k.tag + ": the CA record is unusable: " + k.prefix + name + " " + why; !errors.Is(err, k.Errors().Broken) || err.Error() != want {
 				t.Errorf("%s: %v, want %q", name, err, want)
 			}
 		}
 		v.FailGetOf = map[string]error{k.prefix + "other": errors.New("errSecInteractionNotAllowed")}
 		_, err = s.Get("other")
-		if want := k.tag + ": the vault refused to return the CA record: " + k.prefix + "other: errSecInteractionNotAllowed"; !errors.Is(err, k.ErrUnreadable()) || err.Error() != want {
+		if want := k.tag + ": the vault refused to return the CA record: " + k.prefix + "other: errSecInteractionNotAllowed"; !errors.Is(err, k.Errors().Unreadable) || err.Error() != want {
 			t.Fatalf("unreadable: %v", err)
 		}
 		_ = v.Vault.Put(k.prefix+"a:b", []byte("{}"))
@@ -285,7 +285,7 @@ func TestStoreBrokenAndUnreadableRecords(t *testing.T) {
 			}
 		}
 		nd, nv := len(p.Deleted), v.Trace.Count("Delete ")
-		if err := s.Delete("other"); !errors.Is(err, k.ErrUnreadable()) || len(p.Deleted) != nd || v.Trace.Count("Delete ") != nv {
+		if err := s.Delete("other"); !errors.Is(err, k.Errors().Unreadable) || len(p.Deleted) != nd || v.Trace.Count("Delete ") != nv {
 			t.Fatalf("delete of unreadable: %v", err)
 		}
 		v.FailGetOf = nil
@@ -344,7 +344,7 @@ func TestStoreDeleteKeepsTheKeyBesideAnUnreadableRecord(t *testing.T) {
 		if len(p.Deleted) != 0 {
 			t.Fatal("a key another record may carry must not be deleted")
 		}
-		if _, err := s.Get("hydra"); !errors.Is(err, k.ErrNotFound()) {
+		if _, err := s.Get("hydra"); !errors.Is(err, k.Errors().NotFound) {
 			t.Fatalf("the item goes: %v", err)
 		}
 	})
@@ -371,7 +371,7 @@ func TestStoreKeepsAccess(t *testing.T) {
 		m := v.Vault.Record(t, k.prefix+"hydra")
 		m["access"] = 9
 		v.Vault.PutRecord(t, k.prefix+"hydra", m)
-		if _, err := s.Get("hydra"); !errors.Is(err, k.ErrBroken()) {
+		if _, err := s.Get("hydra"); !errors.Is(err, k.Errors().Broken) {
 			t.Fatalf("access 9: %v", err)
 		}
 	})
@@ -402,7 +402,7 @@ func TestStoreCreateIsSerialised(t *testing.T) {
 			switch {
 			case err == nil:
 				ok++
-			case !errors.Is(err, k.ErrExists()):
+			case !errors.Is(err, k.Errors().Exists):
 				t.Fatal(err)
 			}
 		}
@@ -439,7 +439,7 @@ func TestStoreListsForeignItems(t *testing.T) {
 		if strings.Join(names, ",") != "a:b,alpha,zeta" {
 			t.Fatalf("listed in order, foreign items included: %v", names)
 		}
-		if _, err := s.Get("a:b"); !errors.Is(err, k.ErrInvalidName()) {
+		if _, err := s.Get("a:b"); !errors.Is(err, k.Errors().InvalidName) {
 			t.Fatalf("Get of a foreign name: %v", err)
 		}
 	})
@@ -457,17 +457,17 @@ func TestKindsNeverCross(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := ts.Get("hydra"); !errors.Is(err, tk.ErrNotFound()) {
+	if _, err := ts.Get("hydra"); !errors.Is(err, tk.Errors().NotFound) {
 		t.Fatalf("the test kind reads k8s's record: %v", err)
 	}
-	if err := ts.Delete("hydra"); !errors.Is(err, tk.ErrNotFound()) {
+	if err := ts.Delete("hydra"); !errors.Is(err, tk.Errors().NotFound) {
 		t.Fatalf("the test kind deletes k8s's record: %v", err)
 	}
 	tc, err := ts.Create("hydra", platform.AccessWhenUnlocked)
 	if err != nil {
 		t.Fatalf("a name of another kind is free: %v", err)
 	}
-	if _, err := ks.Create("HYDRA", platform.AccessWhenUnlocked); !errors.Is(err, kk.ErrExists()) {
+	if _, err := ks.Create("HYDRA", platform.AccessWhenUnlocked); !errors.Is(err, kk.Errors().Exists) {
 		t.Fatalf("case-folded within a kind: %v", err)
 	}
 	if tc.Cert.Subject.CommonName != "nazar test CA hydra" || kc.Cert.Subject.CommonName != "nazar k8s CA hydra" || bytes.Equal(tc.Handle, kc.Handle) {

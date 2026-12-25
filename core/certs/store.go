@@ -107,7 +107,7 @@ func (ca *CA) Info() CAInfo {
 func (s *Store) Create(name string, access platform.Access) (ca *CA, err error) {
 	k := s.k
 	if !k.valid(name) {
-		return nil, k.errInvalidName
+		return nil, k.errs.InvalidName
 	}
 	if !access.Valid() {
 		return nil, fmt.Errorf("%s: unknown access %v", k.tag, access)
@@ -163,7 +163,7 @@ func (s *Store) free(name string) error {
 	}
 	for _, n := range names {
 		if strings.EqualFold(strings.TrimPrefix(n, k.prefix), name) {
-			return k.errExists
+			return k.errs.Exists
 		}
 	}
 	return nil
@@ -216,21 +216,21 @@ func (k *Kind) selfSign(tmpl *x509.Certificate, pub *ecdsa.PublicKey, sg crypto.
 func (s *Store) Get(name string) (*CA, error) {
 	k := s.k
 	if !k.valid(name) {
-		return nil, k.errInvalidName
+		return nil, k.errs.InvalidName
 	}
 	raw, err := s.v.Get(k.prefix + name)
 	if errors.Is(err, platform.ErrNotFound) {
-		return nil, k.errNotFound
+		return nil, k.errs.NotFound
 	}
 	if err != nil {
-		return nil, fmt.Errorf("%w: %s%s: %v", k.errUnreadable, k.prefix, name, err)
+		return nil, fmt.Errorf("%w: %s%s: %v", k.errs.Unreadable, k.prefix, name, err)
 	}
 	return k.decode(name, raw)
 }
 
 func (k *Kind) decode(name string, raw []byte) (*CA, error) {
 	broken := func(why string) (*CA, error) {
-		return nil, fmt.Errorf("%w: %s%s %s", k.errBroken, k.prefix, name, why)
+		return nil, fmt.Errorf("%w: %s%s %s", k.errs.Broken, k.prefix, name, why)
 	}
 	var rec caRecord
 	if err := json.Unmarshal(raw, &rec); err != nil {
@@ -280,12 +280,12 @@ func (s *Store) List() ([]CAInfo, error) {
 		name := strings.TrimPrefix(item, k.prefix)
 		ca, err := s.Get(name)
 		switch {
-		case errors.Is(err, k.errNotFound):
+		case errors.Is(err, k.errs.NotFound):
 			continue // gone meanwhile
-		case errors.Is(err, k.errInvalidName):
+		case errors.Is(err, k.errs.InvalidName):
 			out = append(out, CAInfo{Name: name, Broken: true, Problem: "not a CA nazar made: its name is not " + k.article() + " " + k.noun + " name"})
 		case err != nil:
-			out = append(out, CAInfo{Name: name, Broken: true, Unreadable: errors.Is(err, k.errUnreadable), Problem: err.Error()})
+			out = append(out, CAInfo{Name: name, Broken: true, Unreadable: errors.Is(err, k.errs.Unreadable), Problem: err.Error()})
 		default:
 			out = append(out, ca.Info())
 		}
@@ -303,12 +303,12 @@ func (s *Store) List() ([]CAInfo, error) {
 func (s *Store) Delete(name string) error {
 	k := s.k
 	if !k.valid(name) {
-		return k.errNotFound
+		return k.errs.NotFound
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	ca, err := s.Get(name)
-	if errors.Is(err, k.errNotFound) || errors.Is(err, k.errUnreadable) {
+	if errors.Is(err, k.errs.NotFound) || errors.Is(err, k.errs.Unreadable) {
 		return err
 	}
 	if err == nil {

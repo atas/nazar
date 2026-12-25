@@ -20,14 +20,14 @@ const VaultPrefix = "aws-ca/"
 var kind = certs.NewKind("aws", VaultPrefix, "entry", "nazar aws CA ", config.ValidAWSName)
 
 var (
-	ErrExists      = kind.ErrExists()
-	ErrNotFound    = kind.ErrNotFound()
-	ErrInvalidName = kind.ErrInvalidName()
+	ErrExists      = kind.Errors().Exists
+	ErrNotFound    = kind.Errors().NotFound
+	ErrInvalidName = kind.Errors().InvalidName
 	// ErrUnreadable: the Vault refused to return the record (spec 9); such
 	// a record is never deleted by the store.
-	ErrUnreadable = kind.ErrUnreadable()
+	ErrUnreadable = kind.Errors().Unreadable
 	// ErrBroken: the record reads but can't be used.
-	ErrBroken = kind.ErrBroken()
+	ErrBroken = kind.Errors().Broken
 )
 
 // NewCAStore returns the store of the aws entries' CAs over p and v.

@@ -28,15 +28,14 @@ import (
 
 // caKind describes one kind of entry that has a CA.
 type caKind struct {
-	item  itemKind // its CA records in the vault
-	cli   string   // "k8s", "aws": the command noun and the certificate file's prefix
-	store func(*Daemon) *certs.Store
-	// The store's sentinel errors.
-	errNotFound, errBroken, errUnreadable error
-	objKind                               string                         // the kind of its control.K8sCA
-	entry                                 func(name string) config.Entry // its entry in config.yaml
-	names                                 func(*config.Config) []string  // the configured entries
-	remove                                func(data []byte, name string) ([]byte, error)
+	item    itemKind // its CA records in the vault
+	cli     string   // "k8s", "aws": the command noun and the certificate file's prefix
+	store   func(*Daemon) *certs.Store
+	errs    certs.Errors                   // the store's NotFound, Broken and Unreadable
+	objKind string                         // the kind of its control.K8sCA
+	entry   func(name string) config.Entry // its entry in config.yaml
+	names   func(*config.Config) []string  // the configured entries
+	remove  func(data []byte, name string) ([]byte, error)
 
 	noun    string // "context", "entry"
 	called  string // how messages name one: "context", "aws entry"
@@ -65,7 +64,7 @@ var k8sKind = &caKind{
 		effect: func(name string) string { return "kubectl gets no credential for context " + name },
 	},
 	cli: "k8s", store: func(d *Daemon) *certs.Store { return d.k8sCA },
-	errNotFound: k8s.ErrNotFound, errBroken: k8s.ErrBroken, errUnreadable: k8s.ErrUnreadable,
+	errs:    certs.Errors{NotFound: k8s.ErrNotFound, Broken: k8s.ErrBroken, Unreadable: k8s.ErrUnreadable},
 	objKind: control.KindK8sCA, entry: config.K8sEntry, names: (*config.Config).K8sNames, remove: config.RemoveK8sContext,
 	noun: "context", called: "context", aCalled: "a context", title: "Kubernetes context",
 	finish:  " to finish its setup",
@@ -88,7 +87,7 @@ var awsKind = &caKind{
 		effect: func(name string) string { return "the AWS CLI and SDKs get no credential for aws entry " + name },
 	},
 	cli: "aws", store: func(d *Daemon) *certs.Store { return d.awsCA },
-	errNotFound: aws.ErrNotFound, errBroken: aws.ErrBroken, errUnreadable: aws.ErrUnreadable,
+	errs:    certs.Errors{NotFound: aws.ErrNotFound, Broken: aws.ErrBroken, Unreadable: aws.ErrUnreadable},
 	objKind: control.KindAWSCA, entry: config.AWSRef, names: (*config.Config).AWSNames, remove: config.RemoveAWSEntry,
 	noun: "entry", called: "aws entry", aCalled: "an aws entry", title: "AWS entry",
 	outlive: "Sessions it gave", noCA: "so it gets no credential",
@@ -121,11 +120,11 @@ func writePublic(path string, data []byte) error {
 // caProblem turns a CA store error into a refusal with the spec 9 remedy.
 func (d *Daemon) caProblem(k *caKind, name string, err error) error {
 	switch {
-	case errors.Is(err, k.errNotFound):
+	case errors.Is(err, k.errs.NotFound):
 		return control.NewProblem(control.CodeError, "%s has no CA; nazar %s ca create %s makes one", name, k.cli, name)
-	case errors.Is(err, k.errBroken):
+	case errors.Is(err, k.errs.Broken):
 		return control.NewProblem(control.CodeError, "the CA record of %s reads but can't be used; nothing was changed. To fix it: %s", name, d.vault.fix(&k.item, name, true))
-	case errors.Is(err, k.errUnreadable):
+	case errors.Is(err, k.errs.Unreadable):
 		return control.NewProblem(control.CodeError, "the CA of %s can't be used by this nazar-agent: %s; nothing was changed. To fix it: %s", name, d.vault.caUnreadable(), d.vault.remedy(&k.item, name))
 	}
 	return err
@@ -134,9 +133,9 @@ func (d *Daemon) caProblem(k *caKind, name string, err error) error {
 // listedError is the store error a listed record stands for.
 func (k *caKind) listedError(i certs.CAInfo) error {
 	if i.Unreadable {
-		return k.errUnreadable
+		return k.errs.Unreadable
 	}
-	return k.errBroken
+	return k.errs.Broken
 }
 
 // findCA looks for a CA of name among the records, ignoring letter case as
@@ -340,12 +339,12 @@ func (d *Daemon) caStatus(k *caKind, name string, configured bool) caStatus {
 	case err == nil:
 		co := d.caObj(k, ca)
 		return caStatus{ca: &co, pem: string(ca.CertPEM()), state: control.CAStateNoEntry, remedy: again}
-	case errors.Is(err, k.errNotFound) && configured:
+	case errors.Is(err, k.errs.NotFound) && configured:
 		return caStatus{state: control.CAStateNoCA, remedy: again}
-	case errors.Is(err, k.errNotFound):
+	case errors.Is(err, k.errs.NotFound):
 		return caStatus{state: control.CAStateAbsent}
 	}
-	return caStatus{state: control.CAStateCAUnusable, broken: true, reason: err.Error(), remedy: d.vault.fix(&k.item, name, errors.Is(err, k.errBroken))}
+	return caStatus{state: control.CAStateCAUnusable, broken: true, reason: err.Error(), remedy: d.vault.fix(&k.item, name, errors.Is(err, k.errs.Broken))}
 }
 
 // reply is the CA for a reply; ca create's (setup) carries the certificate,
@@ -431,9 +430,9 @@ func (d *Daemon) forgetPlan(k *caKind, name string) (data, newData []byte, confi
 	}
 	configured = slices.Contains(k.names(active), name)
 	_, caErr := k.store(d).Get(name)
-	hasCA = caErr == nil || errors.Is(caErr, k.errBroken)
+	hasCA = caErr == nil || errors.Is(caErr, k.errs.Broken)
 	switch {
-	case errors.Is(caErr, k.errUnreadable):
+	case errors.Is(caErr, k.errs.Unreadable):
 		return nil, nil, false, false, d.caProblem(k, name, caErr)
 	case !configured && !hasCA:
 		return nil, nil, false, false, control.NewProblem(control.CodeError, "no %s %s or CA named %s", k.cli, k.noun, name)
@@ -501,7 +500,7 @@ func (d *Daemon) caAdvice(k *caKind, c *config.Config) []control.ConfigProblem {
 	}
 	var out []control.ConfigProblem
 	for _, name := range k.names(c) {
-		if _, err := k.store(d).Get(name); errors.Is(err, k.errNotFound) {
+		if _, err := k.store(d).Get(name); errors.Is(err, k.errs.NotFound) {
 			out = append(out, warning(k.entry(name).String(),
 				fmt.Sprintf("%s %s has no CA, %s; run `nazar %s forget %s`, then `nazar %s ca create %s`", k.called, name, k.noCA, k.cli, name, k.cli, name)))
 		}
