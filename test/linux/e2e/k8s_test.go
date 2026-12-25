@@ -12,7 +12,6 @@ import (
 	"github.com/atas/nazar/core/k8s/cluster"
 	"github.com/atas/nazar/core/k8s/k8stest"
 	"github.com/atas/nazar/internal/testutil"
-	"github.com/atas/nazar/loaders"
 )
 
 // setUpHydra sets the k8s context hydra up against srv: a kubeconfig that
@@ -170,16 +169,11 @@ func (w *world) install(version string, extra ...byte) string {
 	}
 	testutil.CopyFile(t, filepath.Join(bin, "nazar"), filepath.Join(dir, "nazar"), extra...)
 	testutil.CopyFile(t, filepath.Join(bin, "nazar-agent"), filepath.Join(dir, "nazar-agent"))
-	if err := loaders.Install(filepath.Join(dir, "loaders")); err != nil {
-		t.Fatal(err)
-	}
-	if err := writeRecord(dir, filepath.Join(dir, "nazar"), filepath.Join(dir, "nazar-agent")); err != nil {
+	if err := finishInstall(dir); err != nil {
 		t.Fatal(err)
 	}
 	os.Remove(link)
-	if err := os.Symlink(filepath.Join(dir, "nazar"), link); err != nil {
-		t.Fatal(err)
-	}
+	testutil.Symlink(t, filepath.Join(dir, "nazar"), link)
 	sudo(t, worldPath, "lib", w.name, dir)
 	return dir
 }

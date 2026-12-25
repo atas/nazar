@@ -193,11 +193,7 @@ func buildInstall(dir string) error {
 			return err
 		}
 	}
-	// The loaders and the record, as the system install writes them.
-	if err := loaders.Install(filepath.Join(dir, "loaders")); err != nil {
-		return err
-	}
-	if err := writeRecord(dir, filepath.Join(dir, "nazar"), filepath.Join(dir, "nazar-agent")); err != nil {
+	if err := finishInstall(dir); err != nil {
 		return err
 	}
 	bin = dir
@@ -219,14 +215,18 @@ func withRealOwner(suite func() int) (int, error) {
 	return suite(), nil
 }
 
-// writeRecord writes the install record for the programs at cli and agent
-// into dir.
-func writeRecord(dir, cli, agent string) error {
+// finishInstall writes into dir the loaders (dir/loaders) and the install
+// record for dir/nazar and dir/nazar-agent, as the system install writes
+// them.
+func finishInstall(dir string) error {
+	if err := loaders.Install(filepath.Join(dir, "loaders")); err != nil {
+		return err
+	}
 	rec := peertrust.Record{AgentUID: agentUID}
 	for _, b := range []struct {
 		path string
 		bin  *peertrust.Binary
-	}{{cli, &rec.CLI}, {agent, &rec.Agent}} {
+	}{{filepath.Join(dir, "nazar"), &rec.CLI}, {filepath.Join(dir, "nazar-agent"), &rec.Agent}} {
 		sum, err := peertrust.HashFile(b.path)
 		if err != nil {
 			return err
