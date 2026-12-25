@@ -24,6 +24,7 @@ import (
 	"github.com/atas/nazar/internal/linuxtest/dbustest"
 	"github.com/atas/nazar/internal/linuxtest/fakelogind"
 	"github.com/atas/nazar/internal/linuxtest/fakenotify"
+	"github.com/atas/nazar/internal/linuxtest/fakepolkitd"
 	"github.com/atas/nazar/internal/linuxtest/swtpm"
 )
 
@@ -92,13 +93,6 @@ func TestDisplaySubjectNoSession(t *testing.T) {
 	})
 }
 
-// authorityReply is CheckAuthorization's return value, (bba{ss}).
-type authorityReply struct {
-	IsAuthorized bool
-	IsChallenge  bool
-	Details      map[string]string
-}
-
 // defaultSubjectPlatform is a Platform from New with no Subject, its polkit
 // and logind on one private bus with fakelogind, and the stand-in for
 // polkitd that approves. The channel gets the subject of each check.
@@ -109,19 +103,12 @@ func defaultSubjectPlatform(t *testing.T) (*Platform, *fakelogind.Logind, <-chan
 	l := fakelogind.Serve(t, connect(), uid)
 
 	asked := make(chan polkit.Subject, 8)
-	server := connect()
-	err := server.ExportMethodTable(map[string]any{
-		"CheckAuthorization": func(s polkit.Subject, _ string, _ map[string]string, _ uint32, _ string) (authorityReply, *dbus.Error) {
+	fakepolkitd.Serve(t, connect(), map[string]any{
+		"CheckAuthorization": func(s polkit.Subject, _ string, _ map[string]string, _ uint32, _ string) (fakepolkitd.Reply, *dbus.Error) {
 			asked <- s
-			return authorityReply{IsAuthorized: true}, nil
+			return fakepolkitd.Reply{IsAuthorized: true}, nil
 		},
-	}, "/org/freedesktop/PolicyKit1/Authority", "org.freedesktop.PolicyKit1.Authority")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if r, err := server.RequestName("org.freedesktop.PolicyKit1", dbus.NameFlagDoNotQueue); err != nil || r != dbus.RequestNameReplyPrimaryOwner {
-		t.Fatalf("own polkit's name: %v, %v", r, err)
-	}
+	})
 
 	tr, err := linuxudstpm.Open(swtpm.Start(t))
 	if err != nil {

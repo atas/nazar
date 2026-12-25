@@ -51,9 +51,11 @@ const (
 	// user the agent runs as (design 15.4). No person owns it.
 	Owner = "unix-user:nazar"
 
-	busName      = "org.freedesktop.PolicyKit1"
-	objectPath   = dbus.ObjectPath("/org/freedesktop/PolicyKit1/Authority")
-	iface        = "org.freedesktop.PolicyKit1.Authority"
+	// BusName, ObjectPath and Iface are polkitd's Authority on the system bus.
+	BusName    = "org.freedesktop.PolicyKit1"
+	ObjectPath = dbus.ObjectPath("/org/freedesktop/PolicyKit1/Authority")
+	Iface      = "org.freedesktop.PolicyKit1.Authority"
+
 	errCancelled = "org.freedesktop.PolicyKit1.Error.Cancelled"
 	// polkitd's refusal of details from a caller that does not own the action.
 	errNotAuthorized = "org.freedesktop.PolicyKit1.Error.NotAuthorized"
@@ -325,12 +327,12 @@ func (a *Authority) Check(p platform.Prompt) error {
 	// Unique per connection, which is what polkit keys cancellations by.
 	cancellationID := fmt.Sprintf("nazar-%d-%d", os.Getpid(), a.serial.Add(1))
 	details := map[string]string{PromptDetail: PromptText(p)}
-	obj := a.conn.Object(busName, objectPath)
+	obj := a.conn.Object(BusName, ObjectPath)
 	// Ended on return, so a check polkit never answers is not left pending
 	// on the connection.
 	ctx, stop := context.WithCancel(context.Background())
 	defer stop()
-	call := obj.GoWithContext(ctx, iface+".CheckAuthorization", 0, make(chan *dbus.Call, 1),
+	call := obj.GoWithContext(ctx, Iface+".CheckAuthorization", 0, make(chan *dbus.Call, 1),
 		subject, ActionID, details, allowUserInteraction, cancellationID)
 
 	timer := time.NewTimer(p.Timeout)
@@ -348,7 +350,7 @@ func (a *Authority) Check(p platform.Prompt) error {
 	// cannot hold Check past it.
 	grace, done := context.WithTimeout(context.Background(), cancelGrace)
 	defer done()
-	obj.GoWithContext(grace, iface+".CancelCheckAuthorization", 0, make(chan *dbus.Call, 1), cancellationID)
+	obj.GoWithContext(grace, Iface+".CancelCheckAuthorization", 0, make(chan *dbus.Call, 1), cancellationID)
 	select {
 	case <-call.Done:
 	case <-grace.Done():

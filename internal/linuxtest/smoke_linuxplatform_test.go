@@ -14,6 +14,7 @@ import (
 
 	"github.com/godbus/dbus/v5"
 
+	"github.com/atas/nazar/core/platform/linux/polkit"
 	"github.com/atas/nazar/internal/linuxtest/answers"
 	"github.com/atas/nazar/internal/linuxtest/container"
 	"github.com/atas/nazar/internal/linuxtest/dbustest"
@@ -43,11 +44,11 @@ func TestSystemBusHasPolkit(t *testing.T) {
 	defer conn.Close()
 
 	var owner string
-	if err := conn.BusObject().Call("org.freedesktop.DBus.GetNameOwner", 0, "org.freedesktop.PolicyKit1").Store(&owner); err != nil {
-		t.Fatalf("org.freedesktop.PolicyKit1 has no owner: %v", err)
+	if err := conn.BusObject().Call("org.freedesktop.DBus.GetNameOwner", 0, polkit.BusName).Store(&owner); err != nil {
+		t.Fatalf("%s has no owner: %v", polkit.BusName, err)
 	}
 	if owner == "" {
-		t.Fatal("org.freedesktop.PolicyKit1: empty owner")
+		t.Fatalf("%s: empty owner", polkit.BusName)
 	}
 
 	a, err := polkitagent.FindAction(conn, "dev.nazar.authenticate")

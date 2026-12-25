@@ -29,10 +29,7 @@ import (
 )
 
 const (
-	authorityName = "org.freedesktop.PolicyKit1"
-	authorityPath = dbus.ObjectPath("/org/freedesktop/PolicyKit1/Authority")
-	authorityIfc  = "org.freedesktop.PolicyKit1.Authority"
-	agentIface    = "org.freedesktop.PolicyKit1.AuthenticationAgent"
+	agentIface = "org.freedesktop.PolicyKit1.AuthenticationAgent"
 	// agentPath is passed as a string: polkit's interface types the
 	// agent's object path `s`, not `o`.
 	agentPath    = dbus.ObjectPath("/dev/nazar/test/PolkitAgent")
@@ -74,13 +71,13 @@ func Register(t testing.TB, system *dbus.Conn, subject polkit.Subject, user, pas
 	if err := system.Export(a, agentPath, agentIface); err != nil {
 		t.Fatalf("polkitagent: export: %v", err)
 	}
-	authority := system.Object(authorityName, authorityPath)
-	if err := authority.Call(authorityIfc+".RegisterAuthenticationAgent", 0, subject, "C", string(agentPath)).Err; err != nil {
+	authority := system.Object(polkit.BusName, polkit.ObjectPath)
+	if err := authority.Call(polkit.Iface+".RegisterAuthenticationAgent", 0, subject, "C", string(agentPath)).Err; err != nil {
 		system.Export(nil, agentPath, agentIface)
 		t.Fatalf("polkitagent: RegisterAuthenticationAgent: %v", err)
 	}
 	t.Cleanup(func() {
-		authority.Call(authorityIfc+".UnregisterAuthenticationAgent", 0, subject, string(agentPath))
+		authority.Call(polkit.Iface+".UnregisterAuthenticationAgent", 0, subject, string(agentPath))
 		system.Export(nil, agentPath, agentIface)
 	})
 	return a
@@ -241,7 +238,7 @@ type Action struct {
 // FindAction asks polkitd, on conn (the system bus), for the action id.
 func FindAction(conn *dbus.Conn, id string) (Action, error) {
 	var actions []Action
-	if err := conn.Object(authorityName, authorityPath).Call(authorityIfc+".EnumerateActions", 0, "").Store(&actions); err != nil {
+	if err := conn.Object(polkit.BusName, polkit.ObjectPath).Call(polkit.Iface+".EnumerateActions", 0, "").Store(&actions); err != nil {
 		return Action{}, fmt.Errorf("EnumerateActions: %w", err)
 	}
 	for _, a := range actions {
