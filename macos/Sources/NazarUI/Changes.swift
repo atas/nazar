@@ -33,10 +33,9 @@ public enum ChangeResult: Equatable, Sendable {
 @MainActor
 public final class ChangeRunner: ObservableObject {
     public let client: CLIClient
+    /// One change at a time on screen. While busy, the window says a change
+    /// may be waiting for the gate: any change that runs may be.
     @Published public private(set) var busy = false
-    /// What the window says while a change may be waiting for the gate:
-    /// any change that runs may be.
-    public var waitingForApproval: Bool { busy }
     @Published public private(set) var last: ChangeResult?
 
     public init(client: CLIClient) { self.client = client }
@@ -46,29 +45,19 @@ public final class ChangeRunner: ObservableObject {
     /// It is wiped when this returns, whatever the outcome.
     @discardableResult
     public func perform(_ action: UIAction, input: CLIInput? = nil, done: String) async -> ChangeResult {
-        await run { await self.outcome(action, input: input, done: done) }
-    }
-
-    /// One change at a time on screen: busy while body runs, and its
-    /// result is the last one.
-    private func run(_ body: () async -> ChangeResult) async -> ChangeResult {
         busy = true
         defer { busy = false }
-        let r = await body()
-        last = r
-        return r
-    }
-
-    private func outcome(_ action: UIAction, input: CLIInput?, done: String) async -> ChangeResult {
         let out = await client.call(action, input: input)
         input?.wipe() // the run has ended: nothing writes it any more
-        return Self.result(of: out, done: done)
+        let r = Self.result(of: out, done: done)
+        last = r
+        return r
     }
 
     /// `nazar config apply` for the change staged in config.yaml (the one
     /// the banner shows): the CLI shows and binds exactly that change.
     public func approve(done: String = "Approved and applied") async -> ChangeResult {
-        await run { Self.result(of: await self.client.call(.configApply), done: done) }
+        await perform(.configApply, done: done)
     }
 
     /// How a run ended, by its exit code: 0 in force; 3 denied at the gate

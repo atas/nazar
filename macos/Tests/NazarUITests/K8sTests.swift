@@ -80,7 +80,7 @@ import Testing
             let hydra = try #require(m.contexts.first, "\(fixture)")
             #expect(await m.forget(hydra) == want, "\(fixture)")
             #expect(r.calls == [["--json", "k8s", "list"], ["--json", "k8s", "forget", "hydra"], ["--json", "k8s", "list"]], "\(fixture)")
-            #expect(!m.changes.busy && !m.changes.waitingForApproval, "\(fixture)")
+            #expect(!m.changes.busy, "\(fixture)")
         }
     }
 

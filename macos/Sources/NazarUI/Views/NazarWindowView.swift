@@ -57,7 +57,7 @@ public struct NazarWindowView: View {
     /// nothing, the client-side findings of `nazar status`, the result of
     /// the last change.
     @ViewBuilder var banners: some View {
-        if changes.waitingForApproval {
+        if changes.busy {
             Banner(color: .orange) {
                 Text("Needs approval: confirm with Touch ID, Apple Watch or your Mac password in the nazar prompt.")
             }

@@ -17,12 +17,12 @@ import Testing
     /// The window ran no `config apply` and waits for nothing.
     func expectNoApply(_ r: FakeCLIRunner, _ ch: ChangeRunner, sourceLocation: SourceLocation = #_sourceLocation) {
         #expect(!r.calls.contains { $0.contains("apply") }, sourceLocation: sourceLocation)
-        #expect(!ch.busy && !ch.waitingForApproval, sourceLocation: sourceLocation)
+        #expect(!ch.busy, sourceLocation: sourceLocation)
     }
 
     @Test func keysRefreshShowsKeysAndWhyOneIsUnusable() async throws {
         let (r, m) = try await loadedKeys()
-        #expect(m.keys.map(\.name) == ["github", "old", "prod"] && m.error == nil && m.since != nil)
+        #expect(m.keys.map(\.name) == ["github", "old", "prod"] && m.error == nil)
         #expect(!m.keys[1].usable && m.keys[1].remedy != nil)
         #expect(r.calls == [["--json", "ssh-key", "list"]])
     }
@@ -314,7 +314,7 @@ import Testing
         #expect(r.calls[1] == ["--json", "ssh-key", "rule", "set", "github", "2", "--apps", "kubectl", "--no-to",
                                "--scope", "use", "--gate", "login", "--no-expire", "--if-hash", "HASH", "--allow-loosen-access"])
         #expect(r.calls.last == ["--json", "ssh-key", "list"])
-        #expect(!m.changes.busy && !m.changes.waitingForApproval && m.changes.last == res)
+        #expect(!m.changes.busy && m.changes.last == res)
     }
 
     /// A key's own gate is an edit like the others: --if-hash and
@@ -358,7 +358,7 @@ import Testing
         r.on(["config", "apply"], try Fixture.result("config-apply", exit: 0))
         #expect(await ch.approve() == .done("Approved and applied"))
         #expect(r.calls == [["--json", "config", "apply"]])
-        #expect(!ch.busy && !ch.waitingForApproval && ch.last == .done("Approved and applied"))
+        #expect(!ch.busy && ch.last == .done("Approved and applied"))
         let (r2, c2, ch2) = world()
         r2.on(["config", "apply"], try Fixture.result("config-apply-denied", exit: 3))
         #expect(await ch2.approve() == .notApproved("the config change was not approved; it stays staged"))

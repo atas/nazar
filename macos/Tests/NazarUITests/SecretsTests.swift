@@ -80,7 +80,7 @@ import Testing
             #expect(await m.add(name: "LATER", value: input) == want, "\(fixture)")
             #expect(r.calls == [["--json", "secret", "add", "LATER"], ["--json", "secret", "list"]], "\(fixture)")
             #expect(r.inputs == [Data(Self.value.utf8), nil] && input.isWiped && argsHoldNoValue(r), "\(fixture)")
-            #expect(!m.changes.busy && !m.changes.waitingForApproval)
+            #expect(!m.changes.busy)
         }
     }
 
