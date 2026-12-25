@@ -64,7 +64,7 @@ func newUIWorld(t *testing.T) *uiWorld {
 	t.Helper()
 	h := newHarness(t)
 	f := fake.New(fixtureT0)
-	f.InstallApp("/Applications/iTerm.app", "com.googlecode.iterm2", fake.ITermCode)
+	f.InstallITerm()
 	tab := f.ITermTab(platform.ProcessRef{}, fake.SSHProc("git@github.com"))
 	f.SetDefaultPeer(tab.Peer())
 	f.SetDefaults(fake.Answer{Allow: true}, fake.Answer{Allow: true})

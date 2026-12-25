@@ -1,6 +1,11 @@
 package fake
 
-import "github.com/atas/nazar/core/platform"
+import (
+	"crypto/sha256"
+	"os"
+
+	"github.com/atas/nazar/core/platform"
+)
 
 // Well-known identities used across tests (values from spec 4.2 and spike S3).
 var (
@@ -16,6 +21,25 @@ var (
 	AWSCode      = platform.CodeIdentity{Signed: true, TeamID: "94KV3E626L", SigningID: "aws", CDHash: []byte{0xa5}}
 	KubectlCode  = platform.CodeIdentity{Signed: true, TeamID: "KUBETEAM01", SigningID: "kubectl", CDHash: []byte{0x0c}}
 )
+
+// FileCodeHash is a CodeHashFunc that hashes the real file at path: the
+// first 20 bytes of its SHA-256, the length of a cdhash.
+func FileCodeHash(path string) ([]byte, error) {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	sum := sha256.Sum256(b)
+	return sum[:20], nil
+}
+
+// InstallITerm installs iTerm2 with its real team, as on a typical Mac:
+// app: team pins come from the INSTALLED app when a config is approved
+// (spec 4.2), so a test that approves `app: com.googlecode.iterm2` gets a
+// working matcher.
+func (f *Fake) InstallITerm() {
+	f.InstallApp("/Applications/iTerm.app", "com.googlecode.iterm2", ITermCode)
+}
 
 // Chain is the shape spike S3 observed for a command in an iTerm2 tab:
 // iTerm2 → iTermServer → /usr/bin/login (root) → bash (login shell) → extra

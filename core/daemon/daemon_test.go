@@ -2,7 +2,6 @@ package daemon
 
 import (
 	"context"
-	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -104,17 +103,8 @@ func startWith(t *testing.T, mod func(f *fake.Fake, o *Options)) *env {
 		t.Fatal(err)
 	}
 	f := fake.New(time.Now())
-	f.CodeHashFunc = func(p string) ([]byte, error) {
-		b, err := os.ReadFile(p)
-		if err != nil {
-			return nil, err
-		}
-		s := sha256.Sum256(b)
-		return s[:20], nil
-	}
-	// app: team pins come from the INSTALLED app when a config change is
-	// approved (spec 4.2), so iTerm2 is installed, as on a typical Mac.
-	f.InstallApp("/Applications/iTerm.app", "com.googlecode.iterm2", fake.ITermCode)
+	f.CodeHashFunc = fake.FileCodeHash
+	f.InstallITerm()
 	tab := f.ITermTab(platform.ProcessRef{}, fake.SSHProc("git@github.com"))
 	f.SetDefaultPeer(tab.Peer())
 	sink := &audit.MemorySink{}
