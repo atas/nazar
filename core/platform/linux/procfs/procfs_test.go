@@ -3,7 +3,6 @@
 package procfs
 
 import (
-	"bufio"
 	"bytes"
 	"crypto/sha256"
 	"errors"
@@ -105,24 +104,8 @@ func startChild(t *testing.T, exe, mode string, args []string, env ...string) (*
 	}
 	cmd := exec.Command(exe, args...)
 	cmd.Env = append(os.Environ(), append([]string{childEnv + "=" + mode}, env...)...)
-	stdin, err := cmd.StdinPipe()
-	if err != nil {
-		t.Fatal(err)
-	}
-	stdout, err := cmd.StdoutPipe()
-	if err != nil {
-		t.Fatal(err)
-	}
-	cmd.Stderr = os.Stderr
-	if err := cmd.Start(); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() {
-		stdin.Close()
-		cmd.Process.Kill()
-		cmd.Wait()
-	})
-	line, err := bufio.NewReader(stdout).ReadString('\n')
+	_, _, out := testutil.StartChild(t, cmd)
+	line, err := out.ReadString('\n')
 	if err != nil {
 		t.Fatalf("child %s: no first line: %v", mode, err)
 	}
@@ -144,21 +127,12 @@ func startSleep(t *testing.T, exe string) *exec.Cmd {
 		cmd.Process.Kill()
 		cmd.Wait()
 	})
-	// Under a binfmt_misc emulator (Rosetta in an amd64 container on a
-	// Mac) the child first runs the emulator's stub, which then re-execs
-	// the program: the same pid and start, another exe link for a moment.
-	// On a real Linux the first look is the program.
 	want, err := filepath.EvalSymlinks(exe)
 	if err != nil {
 		t.Fatal(err)
 	}
-	for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(5 * time.Millisecond) {
-		if got := readLink(Path(cmd.Process.Pid, "exe")); got == want {
-			return cmd
-		} else if time.Now().After(deadline) {
-			t.Fatalf("child %d runs %q, want %q", cmd.Process.Pid, got, want)
-		}
-	}
+	testutil.WaitExe(t, cmd.Process.Pid, want)
+	return cmd
 }
 
 func fullRef(t *testing.T, pid int) platform.ProcessRef {
@@ -1237,20 +1211,8 @@ func TestExecBetweenReadlinkAndHash(t *testing.T) {
 	}
 	cmd := exec.Command(a)
 	cmd.Env = append(os.Environ(), childEnv+"=exec", "NAZAR_PROCFS_EXEC="+b)
-	stdin, err := cmd.StdinPipe()
-	if err != nil {
-		t.Fatal(err)
-	}
-	stdout, err := cmd.StdoutPipe()
-	if err != nil {
-		t.Fatal(err)
-	}
-	cmd.Stderr = os.Stderr
-	if err := cmd.Start(); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { stdin.Close(); cmd.Process.Kill(); cmd.Wait() })
-	if line, err := bufio.NewReader(stdout).ReadString('\n'); err != nil || strings.TrimSpace(line) != "ok" {
+	_, stdin, stdout := testutil.StartChild(t, cmd)
+	if line, err := stdout.ReadString('\n'); err != nil || strings.TrimSpace(line) != "ok" {
 		t.Fatalf("child: %q, %v", line, err)
 	}
 	ref := fullRef(t, cmd.Process.Pid)
@@ -1262,11 +1224,7 @@ func TestExecBetweenReadlinkAndHash(t *testing.T) {
 		if _, err := stdin.Write([]byte{'\n'}); err != nil {
 			t.Error(err)
 		}
-		for deadline := time.Now().Add(5 * time.Second); readLink(Path(ref.PID, "exe")) != b; time.Sleep(5 * time.Millisecond) {
-			if time.Now().After(deadline) {
-				t.Fatalf("child %d did not exec %q", ref.PID, b)
-			}
-		}
+		testutil.WaitExe(t, ref.PID, b)
 	}
 	info, err := p.Process(ref)
 	if err != nil {
@@ -1324,11 +1282,7 @@ func TestBindMountedPathIsNotReported(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { cmd.Process.Kill(); cmd.Wait() })
-	for deadline := time.Now().Add(5 * time.Second); readLink(Path(cmd.Process.Pid, "exe")) != sleep; time.Sleep(5 * time.Millisecond) {
-		if time.Now().After(deadline) {
-			t.Fatalf("child %d runs %q, want %q", cmd.Process.Pid, readLink(Path(cmd.Process.Pid, "exe")), sleep)
-		}
-	}
+	testutil.WaitExe(t, cmd.Process.Pid, sleep)
 	p := New()
 	info, err := p.Process(fullRef(t, cmd.Process.Pid))
 	if err != nil {
@@ -1367,20 +1321,8 @@ func TestBindMountedManagerIsNotTheTop(t *testing.T) {
 	testutil.CopyFile(t, self, manager)
 	cmd := exec.Command(unshare, "-rm", "sh", "-c", "mount --bind "+manager+" "+tail+" && exec "+tail+" --user")
 	cmd.Env = append(os.Environ(), childEnv+"=manager")
-	stdin, err := cmd.StdinPipe()
-	if err != nil {
-		t.Fatal(err)
-	}
-	stdout, err := cmd.StdoutPipe()
-	if err != nil {
-		t.Fatal(err)
-	}
-	cmd.Stderr = os.Stderr
-	if err := cmd.Start(); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { stdin.Close(); cmd.Process.Kill(); cmd.Wait() })
-	line, err := bufio.NewReader(stdout).ReadString('\n')
+	_, _, stdout := testutil.StartChild(t, cmd)
+	line, err := stdout.ReadString('\n')
 	if err != nil {
 		t.Fatalf("manager: no first line: %v", err)
 	}

@@ -61,13 +61,7 @@ func waitExe(t *testing.T, pid int, exe string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(time.Millisecond) {
-		if got := readLink(Path(pid, "exe")); got == want {
-			return
-		} else if time.Now().After(deadline) {
-			t.Fatalf("process %d runs %q, want %q", pid, got, want)
-		}
-	}
+	testutil.WaitExe(t, pid, want)
 }
 
 // What environ reads is what /proc/<pid>/environ shows: every variable,

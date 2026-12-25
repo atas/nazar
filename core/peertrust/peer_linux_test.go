@@ -3,7 +3,6 @@
 package peertrust
 
 import (
-	"bufio"
 	"errors"
 	"fmt"
 	"io"
@@ -77,30 +76,14 @@ func startPeer(t *testing.T, dir string) peer {
 	t.Cleanup(func() { l.Close() })
 	cmd := exec.Command(exe)
 	cmd.Env = append(os.Environ(), childEnv+"=hold", sockEnv+"="+sock)
-	stdin, err := cmd.StdinPipe()
-	if err != nil {
-		t.Fatal(err)
-	}
-	stdout, err := cmd.StdoutPipe()
-	if err != nil {
-		t.Fatal(err)
-	}
-	cmd.Stderr = os.Stderr
-	if err := cmd.Start(); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() {
-		stdin.Close()
-		cmd.Process.Kill()
-		cmd.Wait()
-	})
+	_, _, stdout := testutil.StartChild(t, cmd)
 	l.SetDeadline(time.Now().Add(30 * time.Second))
 	conn, err := l.AcceptUnix()
 	if err != nil {
 		t.Fatalf("the child did not connect: %v", err)
 	}
 	t.Cleanup(func() { conn.Close() })
-	if line, err := bufio.NewReader(stdout).ReadString('\n'); err != nil || strings.TrimSpace(line) != "ok" {
+	if line, err := stdout.ReadString('\n'); err != nil || strings.TrimSpace(line) != "ok" {
 		t.Fatalf("child: %q, %v", line, err)
 	}
 	return peer{conn: conn, pid: cmd.Process.Pid, exe: exe}

@@ -93,14 +93,8 @@ func startRunning(t *testing.T, want string, argv ...string) *exec.Cmd {
 		cmd.Process.Kill()
 		cmd.Wait()
 	})
-	link := filepath.Join("/proc", strconv.Itoa(cmd.Process.Pid), "exe")
-	for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(5 * time.Millisecond) {
-		if got, _ := os.Readlink(link); got == want {
-			return cmd
-		} else if time.Now().After(deadline) {
-			t.Fatalf("child %d runs %q, want %q", cmd.Process.Pid, got, want)
-		}
-	}
+	testutil.WaitExe(t, cmd.Process.Pid, want)
+	return cmd
 }
 
 // infoOf is the live record of pid, as core/caller would hold it.

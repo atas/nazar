@@ -25,7 +25,7 @@ import (
 // exactly the startup environment env (plus the mode variable).
 type execChild struct {
 	cmd *exec.Cmd
-	in  io.WriteCloser
+	in  io.Writer
 	ref platform.ProcessRef
 	env []string
 }
@@ -39,18 +39,8 @@ func startExecChild(t *testing.T) *execChild {
 	c := &execChild{env: []string{childEnv + "=execs", "A=one", "B=two words", "C=ü=x"}}
 	c.cmd = exec.Command(exe)
 	c.cmd.Env, c.cmd.Dir = c.env, "/"
-	if c.in, err = c.cmd.StdinPipe(); err != nil {
-		t.Fatal(err)
-	}
-	out, err := c.cmd.StdoutPipe()
-	if err != nil {
-		t.Fatal(err)
-	}
-	c.cmd.Stderr = os.Stderr
-	if err := c.cmd.Start(); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { c.in.Close(); c.cmd.Process.Kill(); c.cmd.Wait() })
+	_, in, out := testutil.StartChild(t, c.cmd)
+	c.in = in
 	if _, err := io.ReadFull(out, make([]byte, 3)); err != nil {
 		t.Fatalf("the child did not start: %v", err)
 	}
@@ -217,20 +207,7 @@ func TestExecWatchExitIsNotAnExec(t *testing.T) {
 func TestExecInAnotherMountNamespaceIsAnExecOfNothing(t *testing.T) {
 	unshare := userNamespaces(t)
 	sleep := testutil.SleepPath()
-	cmd := exec.Command(unshare, "-rm", "sh", "-c", "echo ok; read x; exec "+sleep+" 600")
-	in, err := cmd.StdinPipe()
-	if err != nil {
-		t.Fatal(err)
-	}
-	out, err := cmd.StdoutPipe()
-	if err != nil {
-		t.Fatal(err)
-	}
-	cmd.Stderr = os.Stderr
-	if err := cmd.Start(); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { in.Close(); cmd.Process.Kill(); cmd.Wait() })
+	cmd, in, out := testutil.StartChild(t, exec.Command(unshare, "-rm", "sh", "-c", "echo ok; read x; exec "+sleep+" 600"))
 	if _, err := io.ReadFull(out, make([]byte, 3)); err != nil {
 		t.Fatal(err)
 	}
@@ -247,13 +224,7 @@ func TestExecInAnotherMountNamespaceIsAnExecOfNothing(t *testing.T) {
 // above fails for the namespace and nothing else.
 func TestExecInThisMountNamespaceIsReported(t *testing.T) {
 	sleep := testutil.SleepPath()
-	cmd := exec.Command("sh", "-c", "echo ok; read x; exec "+sleep+" 600")
-	in, _ := cmd.StdinPipe()
-	out, _ := cmd.StdoutPipe()
-	if err := cmd.Start(); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { in.Close(); cmd.Process.Kill(); cmd.Wait() })
+	cmd, in, out := testutil.StartChild(t, exec.Command("sh", "-c", "echo ok; read x; exec "+sleep+" 600"))
 	if _, err := io.ReadFull(out, make([]byte, 3)); err != nil {
 		t.Fatal(err)
 	}

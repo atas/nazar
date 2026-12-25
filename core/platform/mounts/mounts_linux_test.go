@@ -3,14 +3,13 @@
 package mounts
 
 import (
-	"bufio"
 	"fmt"
-	"os"
 	"os/exec"
 	"strings"
 	"testing"
 
 	"github.com/atas/nazar/internal/linuxtest/container"
+	"github.com/atas/nazar/internal/testutil"
 )
 
 // A real mount and a real unmount, each seen by every watch on and each
@@ -32,21 +31,7 @@ read x; mount -t tmpfs none "$0" && echo ok
 read x; umount "$0" && echo ok
 read x; mount -t tmpfs none "$0" && umount "$0" && echo ok
 read x`
-	cmd := exec.Command(unshare, "-rm", "sh", "-c", script, dir)
-	in, err := cmd.StdinPipe()
-	if err != nil {
-		t.Fatal(err)
-	}
-	outPipe, err := cmd.StdoutPipe()
-	if err != nil {
-		t.Fatal(err)
-	}
-	cmd.Stderr = os.Stderr
-	if err := cmd.Start(); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { in.Close(); cmd.Process.Kill(); cmd.Wait() })
-	out := bufio.NewReader(outPipe)
+	cmd, in, out := testutil.StartChild(t, exec.Command(unshare, "-rm", "sh", "-c", script, dir))
 	step := func(cue bool) {
 		t.Helper()
 		if cue {

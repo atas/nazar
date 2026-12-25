@@ -3,7 +3,6 @@
 package main
 
 import (
-	"bufio"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -34,24 +33,8 @@ func startControlChildAt(t *testing.T, sock string) {
 	}
 	cmd := exec.Command(self)
 	cmd.Env = append(os.Environ(), controlChildEnv+"="+sock)
-	stdin, err := cmd.StdinPipe()
-	if err != nil {
-		t.Fatal(err)
-	}
-	stdout, err := cmd.StdoutPipe()
-	if err != nil {
-		t.Fatal(err)
-	}
-	cmd.Stderr = os.Stderr
-	if err := cmd.Start(); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() {
-		stdin.Close()
-		cmd.Process.Kill()
-		cmd.Wait()
-	})
-	if line, err := bufio.NewReader(stdout).ReadString('\n'); err != nil || strings.TrimSpace(line) != "ok" {
+	_, _, stdout := testutil.StartChild(t, cmd)
+	if line, err := stdout.ReadString('\n'); err != nil || strings.TrimSpace(line) != "ok" {
 		t.Fatalf("control child: %q, %v", line, err)
 	}
 }

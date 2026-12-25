@@ -17,7 +17,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"testing"
-	"time"
 
 	"github.com/godbus/dbus/v5"
 	"github.com/google/go-tpm/tpm2/transport/linuxudstpm"
@@ -196,14 +195,7 @@ func (c *children) execer(env []string) conformance.Execer {
 	c.Start(cmd)
 	c.Keep(func() { stdin.Close() })
 	// The child is the test binary only once its own exec is done.
-	for end := time.Now().Add(10 * time.Second); ; time.Sleep(time.Millisecond) {
-		if got, _ := os.Readlink(fmt.Sprintf("/proc/%d/exe", cmd.Process.Pid)); got == exe {
-			break
-		}
-		if time.Now().After(end) {
-			c.T.Fatalf("the Execer %d never became %s", cmd.Process.Pid, exe)
-		}
-	}
+	testutil.WaitExe(c.T, cmd.Process.Pid, exe)
 	images := []conformance.Image{
 		{Path: exe, Args: []string{exe, execerArg, "2"}},
 		{Path: exe, Args: []string{exe, execerArg, "3"}},
