@@ -137,9 +137,8 @@ func colonHex(h string) string {
 // CA carries the certificate (caStatus.reply).
 func (d *Daemon) k8sObj(name string, c *config.Config, setup bool) control.K8sContext {
 	o := control.K8sContext{TypeMeta: control.Meta(control.KindK8sContext), Name: name, Rules: []string{}, Warnings: []string{}}
-	if shown, staged := d.shownConfig(); shown.K8s[name] != nil {
-		pol := entryRules(config.K8sEntry(name), shown, staged)
-		o.Policy, o.Warnings = &pol, entryWarnings(d.stager.LastProblems(), "k8s.contexts.", name, shown.K8sNames())
+	if pol, warnings := d.shownPolicy(config.K8sEntry(name), (*config.Config).K8sNames); pol.Configured {
+		o.Policy, o.Warnings = pol, warnings
 	}
 	if k, ok := c.K8s[name]; ok {
 		o.Configured, o.Credential, o.TTLCert = true, string(k.Credential), k.TTLCert.String()

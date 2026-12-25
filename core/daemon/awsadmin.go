@@ -71,9 +71,8 @@ func (d *Daemon) awsCAShow(name string, out control.Emitter) error {
 // with its state and the remedy for it (as k8sObj).
 func (d *Daemon) awsObj(name string, c *config.Config, setup bool) control.AWSEntry {
 	o := control.AWSEntry{TypeMeta: control.Meta(control.KindAWSEntry), Name: name, Rules: []string{}, Warnings: []string{}}
-	if shown, staged := d.shownConfig(); shown.AWS[name] != nil {
-		pol := entryRules(config.AWSRef(name), shown, staged)
-		o.Policy, o.Warnings = &pol, entryWarnings(d.stager.LastProblems(), "aws.", name, shown.AWSNames())
+	if pol, warnings := d.shownPolicy(config.AWSRef(name), (*config.Config).AWSNames); pol.Configured {
+		o.Policy, o.Warnings = pol, warnings
 	}
 	e, ok := c.AWS[name]
 	if ok {

@@ -77,9 +77,7 @@ func (d *Daemon) secretObj(name string, info *secrets.Info, c *config.Config) co
 	s.Rules = c.EntryPolicy(config.SecretEntry(name)).Lines()
 	// The structured rules are the config the window shows and edits (the
 	// staged change when there is one), as for a key.
-	shown, staged := d.shownConfig()
-	pol := entryRules(config.SecretEntry(name), shown, staged)
-	s.Policy, s.Warnings = &pol, entryWarnings(d.stager.LastProblems(), "secrets.", name, shown.SecretNames())
+	s.Policy, s.Warnings = d.shownPolicy(config.SecretEntry(name), (*config.Config).SecretNames)
 	if info != nil {
 		s.Stored = true
 		s.UserPresence = info.Auth == platform.AuthUserPresence

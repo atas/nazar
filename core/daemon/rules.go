@@ -84,6 +84,17 @@ func entryRules(e config.Entry, c *config.Config, staged bool) control.SSHKeyRul
 	return r
 }
 
+// shownPolicy is the rules of e, a secret, a k8s context or an aws entry,
+// in the config the window shows (shownConfig), and the parse warnings
+// about its own entry; names lists the entries of e's section. The policy
+// of an entry that config lacks has Configured false.
+func (d *Daemon) shownPolicy(e config.Entry, names func(*config.Config) []string) (*control.SSHKeyRules, []string) {
+	shown, staged := d.shownConfig()
+	pol := entryRules(e, shown, staged)
+	section := strings.TrimSuffix(e.String(), e.Name)
+	return &pol, entryWarnings(d.stager.LastProblems(), section, e.Name, names(shown))
+}
+
 // sshKeyRules is `nazar ssh-key rules <name>`: for a key that exists, has
 // a config entry, or both.
 func (d *Daemon) sshKeyRules(name string, out control.Emitter) error {
