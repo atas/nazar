@@ -47,16 +47,12 @@ func TestInstallWithRealLaunchd(t *testing.T) {
 		return string(out)
 	}
 	run("install", "--bin-dir", filepath.Join(home, "bin"))
-	deadline := time.Now().Add(10 * time.Second)
-	for {
-		out, _ := exec.Command("/bin/launchctl", "print", "gui/"+uid+"/"+label).CombinedOutput()
-		if strings.Contains(string(out), "state = running") {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("agent not running:\n%s", out)
-		}
-		time.Sleep(200 * time.Millisecond)
+	var out []byte
+	if !testutil.Poll(10*time.Second, 200*time.Millisecond, func() bool {
+		out, _ = exec.Command("/bin/launchctl", "print", "gui/"+uid+"/"+label).CombinedOutput()
+		return strings.Contains(string(out), "state = running")
+	}) {
+		t.Fatalf("agent not running:\n%s", out)
 	}
 	run("uninstall", "--bin-dir", filepath.Join(home, "bin"))
 	if err := exec.Command("/bin/launchctl", "print", "gui/"+uid+"/"+label).Run(); err == nil {

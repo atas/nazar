@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/atas/nazar/internal/linuxtest/daemon"
+	"github.com/atas/nazar/internal/testutil"
 )
 
 // startTimeout bounds how long swtpm may take to listen.
@@ -34,7 +35,7 @@ func Start(t testing.TB) (socket string) {
 // the test image only: there the TPM holds test keys and nothing else.
 func StartShared(t testing.TB) (socket string) {
 	t.Helper()
-	return start(t, daemon.SharedDir(t, "nztpm"), ",mode=0666")
+	return start(t, daemon.SharedDir(t), ",mode=0666")
 }
 
 func start(t testing.TB, sockDir, sockOpts string) (socket string) {
@@ -53,21 +54,21 @@ func start(t testing.TB, sockDir, sockOpts string) (socket string) {
 	cmd.Stderr = &out
 	p := daemon.Start(t, cmd)
 
-	deadline := time.Now().Add(startTimeout)
-	for {
+	if !testutil.Poll(startTimeout, 20*time.Millisecond, func() bool {
 		select {
 		case <-p.Exited:
 			t.Fatalf("swtpm exited before it listened (%v): %s", p.Err(), out.String())
 		default:
 		}
-		if c, err := net.Dial("unix", socket); err == nil {
-			c.Close()
-			return socket
+		c, err := net.Dial("unix", socket)
+		if err != nil {
+			return false
 		}
-		if time.Now().After(deadline) {
-			daemon.Stop(p)
-			t.Fatalf("swtpm did not listen on %s within %v: %s", socket, startTimeout, out.String())
-		}
-		time.Sleep(20 * time.Millisecond)
+		c.Close()
+		return true
+	}) {
+		daemon.Stop(p)
+		t.Fatalf("swtpm did not listen on %s within %v: %s", socket, startTimeout, out.String())
 	}
+	return socket
 }

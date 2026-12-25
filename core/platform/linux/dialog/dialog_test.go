@@ -23,6 +23,7 @@ import (
 
 	"github.com/atas/nazar/core/platform"
 	"github.com/atas/nazar/internal/linuxtest/answers"
+	"github.com/atas/nazar/internal/testutil"
 )
 
 // fakePath is the fakedialog binary, built once in TestMain.
@@ -350,12 +351,8 @@ func TestTimedOutKillsTheWholeGroup(t *testing.T) {
 	if _, err := fmt.Sscan(string(raw), &pid); err != nil || pid <= 0 {
 		t.Fatalf("pid file %q: %v", raw, err)
 	}
-	deadline := time.Now().Add(time.Second)
-	for alive(pid) {
-		if time.Now().After(deadline) {
-			t.Fatalf("the window process %d is still running after Confirm returned", pid)
-		}
-		time.Sleep(20 * time.Millisecond)
+	if !testutil.Poll(time.Second, 20*time.Millisecond, func() bool { return !alive(pid) }) {
+		t.Fatalf("the window process %d is still running after Confirm returned", pid)
 	}
 }
 

@@ -22,6 +22,7 @@ import (
 	"github.com/atas/nazar/internal/linuxtest/answers"
 	"github.com/atas/nazar/internal/linuxtest/container"
 	"github.com/atas/nazar/internal/linuxtest/polkitagent"
+	"github.com/atas/nazar/internal/testutil"
 )
 
 func TestMain(m *testing.M) { os.Exit(container.Require(m)) }
@@ -100,10 +101,7 @@ func TestTimesOut(t *testing.T) {
 	// polkit answers the cancelled check and tells the agent to close its
 	// prompt on two separate paths, so the agent may see the
 	// CancelAuthentication a moment after Check has returned.
-	deadline := time.Now().Add(time.Second)
-	for agent.Cancelled() != 1 && time.Now().Before(deadline) {
-		time.Sleep(10 * time.Millisecond)
-	}
+	testutil.Poll(time.Second, 10*time.Millisecond, func() bool { return agent.Cancelled() == 1 })
 	if n := agent.Cancelled(); n != 1 {
 		t.Fatalf("the agent saw %d CancelAuthentication calls, want 1", n)
 	}

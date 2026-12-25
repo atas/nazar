@@ -23,6 +23,7 @@ import (
 
 	"github.com/atas/nazar/core/platform"
 	"github.com/atas/nazar/core/ssh/knownhosts"
+	"github.com/atas/nazar/internal/testutil"
 	"golang.org/x/sys/unix"
 )
 
@@ -50,11 +51,7 @@ type world struct {
 func newWorld(t *testing.T) *world {
 	t.Helper()
 	// Not t.TempDir: a socket path has to be short.
-	dir, err := os.MkdirTemp("", "sl")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { os.RemoveAll(dir) })
+	dir := testutil.ShortDir(t)
 	w := &world{t: t, path: filepath.Join(dir, "s")}
 	w.s = NewServer(func(*net.UnixConn) error {
 		w.seen.Add(1)
@@ -92,13 +89,19 @@ func (w *world) dial() *raw {
 	}
 	w.t.Cleanup(func() { conn.Close() })
 	h := &raw{t: w.t, conn: conn, r: bufio.NewReaderSize(conn, 64<<10)}
-	for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(time.Millisecond) {
-		if w.seen.Load() > before && (w.refuse.Load() || w.s.generation() > gen) {
-			return h
-		}
-		if time.Now().After(deadline) {
-			w.t.Fatal("the server did not take the connection")
-		}
+	if !testutil.Poll(5*time.Second, time.Millisecond, func() bool {
+		return w.seen.Load() > before && (w.refuse.Load() || w.s.generation() > gen)
+	}) {
+		w.t.Fatal("the server did not take the connection")
+	}
+	return h
+}
+
+// waitConnected waits until the server has a helper.
+func (w *world) waitConnected() {
+	w.t.Helper()
+	if !testutil.Poll(5*time.Second, time.Millisecond, w.s.Connected) {
+		w.t.Fatal("the helper did not connect")
 	}
 }
 
@@ -463,11 +466,7 @@ func TestUnverifiedConnection(t *testing.T) {
 // Verify runs before a byte is read: what the peer sent first is still in
 // the socket when Verify looks.
 func TestVerifyComesBeforeAnyRead(t *testing.T) {
-	dir, err := os.MkdirTemp("", "sl")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { os.RemoveAll(dir) })
+	dir := testutil.ShortDir(t)
 	sent := []byte(`{"id":1,"allow":true}` + "\n")
 	unread := make(chan int, 1)
 	s := NewServer(func(c *net.UnixConn) error {
@@ -500,11 +499,7 @@ func TestVerifyComesBeforeAnyRead(t *testing.T) {
 
 // A server with no Verify takes nobody.
 func TestNoVerifyRefusesEveryone(t *testing.T) {
-	dir, err := os.MkdirTemp("", "sl")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { os.RemoveAll(dir) })
+	dir := testutil.ShortDir(t)
 	s := NewServer(nil)
 	l, err := net.Listen("unix", filepath.Join(dir, "s"))
 	if err != nil {
@@ -690,11 +685,7 @@ func TestRunServesTheAgent(t *testing.T) {
 			},
 		})
 	}()
-	for deadline := time.Now().Add(5 * time.Second); !w.s.Connected(); time.Sleep(time.Millisecond) {
-		if time.Now().After(deadline) {
-			t.Fatal("the helper did not connect")
-		}
-	}
+	w.waitConnected()
 	p := prompt
 	p.Timeout = 5 * time.Second
 	for title, want := range map[string]confirmed{"allow": {true, nil}, "deny": {false, nil}, "timed out": {false, nil}} {
@@ -717,16 +708,12 @@ func TestRunServesTheAgent(t *testing.T) {
 
 	warning := platform.Warning{ID: "term:github", Title: "Terminal blocked", Lines: []string{"a", "b"}, CommandLine: 2, Count: 3, SuggestedRule: "nazar ssh-key rule add"}
 	w.s.ShowWarning(warning)
-	for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(time.Millisecond) {
+	if !testutil.Poll(5*time.Second, time.Millisecond, func() bool {
 		mu.Lock()
-		n := len(warned)
-		mu.Unlock()
-		if n == 1 {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatal("the warning did not arrive")
-		}
+		defer mu.Unlock()
+		return len(warned) == 1
+	}) {
+		t.Fatal("the warning did not arrive")
 	}
 	if got := warned[0]; got.ID != warning.ID || got.Title != warning.Title || strings.Join(got.Lines, "|") != "a|b" ||
 		got.CommandLine != 2 || got.Count != 3 || got.SuggestedRule != warning.SuggestedRule {
@@ -762,11 +749,7 @@ func TestRunWithoutHandlers(t *testing.T) {
 	}
 	done := make(chan error, 1)
 	go func() { done <- Run(context.Background(), conn, Handlers{}) }()
-	for deadline := time.Now().Add(5 * time.Second); !w.s.Connected(); time.Sleep(time.Millisecond) {
-		if time.Now().After(deadline) {
-			t.Fatal("the helper did not connect")
-		}
-	}
+	w.waitConnected()
 	p := prompt
 	p.Timeout = 5 * time.Second
 	ok, err := w.s.Confirm(p)

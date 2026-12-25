@@ -263,10 +263,11 @@ func actionOwners() (string, error) {
 func waitForOwners(want string) error {
 	var got string
 	var err error
-	for deadline := time.Now().Add(30 * time.Second); time.Now().Before(deadline); time.Sleep(50 * time.Millisecond) {
-		if got, err = actionOwners(); err == nil && got == want {
-			return nil
-		}
+	if testutil.Poll(30*time.Second, 50*time.Millisecond, func() bool {
+		got, err = actionOwners()
+		return err == nil && got == want
+	}) {
+		return nil
 	}
 	return fmt.Errorf("polkitd says the action's owners are %q (%v), want %q", got, err, want)
 }

@@ -13,6 +13,8 @@ import (
 	"time"
 
 	"golang.org/x/sys/unix"
+
+	"github.com/atas/nazar/internal/testutil"
 )
 
 // Open opens a pty from /dev/ptmx (O_NOCTTY: never this process's
@@ -56,16 +58,14 @@ func Termios(t testing.TB, terminal *os.File) *unix.Termios {
 // and returns its settings then.
 func EchoOff(t testing.TB, terminal *os.File) *unix.Termios {
 	t.Helper()
-	for deadline := time.Now().Add(30 * time.Second); ; {
-		tio := Termios(t, terminal)
-		if tio.Lflag&unix.ECHO == 0 {
-			return tio
-		}
-		if time.Now().After(deadline) {
-			t.Fatal("echo never went off")
-		}
-		time.Sleep(5 * time.Millisecond)
+	var tio *unix.Termios
+	if !testutil.Poll(30*time.Second, 5*time.Millisecond, func() bool {
+		tio = Termios(t, terminal)
+		return tio.Lflag&unix.ECHO == 0
+	}) {
+		t.Fatal("echo never went off")
 	}
+	return tio
 }
 
 // Shown is everything the terminal showed up to now: a marker is written

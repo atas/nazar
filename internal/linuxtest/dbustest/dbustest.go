@@ -51,7 +51,7 @@ func Start(t testing.TB) (address string) {
 // user connect.
 func StartShared(t testing.TB) (address string) {
 	t.Helper()
-	return start(t, daemon.SharedDir(t, "nzbus"))
+	return start(t, daemon.SharedDir(t))
 }
 
 func start(t testing.TB, dir string) (address string) {

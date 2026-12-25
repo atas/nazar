@@ -47,11 +47,12 @@ func startWithEnv(t *testing.T, env []string) int {
 // the same reason), so this waits for one.
 func settled(t *testing.T, pid int) []string {
 	t.Helper()
-	for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(time.Millisecond) {
-		if env := environ(pid); env != nil || time.Now().After(deadline) {
-			return env
-		}
-	}
+	var env []string
+	testutil.Poll(5*time.Second, time.Millisecond, func() bool {
+		env = environ(pid)
+		return env != nil
+	})
+	return env
 }
 
 // waitExe waits until pid runs the file at exe.

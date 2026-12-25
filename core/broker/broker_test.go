@@ -244,12 +244,8 @@ func TestTimeoutDeniesAndReleasesLateApproval(t *testing.T) {
 		t.Fatalf("%+v", r)
 	}
 	close(release)
-	deadline := time.Now().Add(time.Second)
-	for e.f.LiveApprovals() != 0 || len(e.f.Released()) != 1 {
-		if time.Now().After(deadline) {
-			t.Fatal("late approval was not released")
-		}
-		time.Sleep(5 * time.Millisecond)
+	if !testutil.Poll(time.Second, 5*time.Millisecond, func() bool { return e.f.LiveApprovals() == 0 && len(e.f.Released()) == 1 }) {
+		t.Fatal("late approval was not released")
 	}
 	if testkit.LastAudit(t, e.sink)["decision"] != "timeout" {
 		t.Fatal("timeout not audited")

@@ -317,11 +317,8 @@ func TestSecretAddInterruptedAtThePrompt(t *testing.T) {
 			if _, err := ptmx.WriteString("\n"); err != nil {
 				t.Fatal(err)
 			}
-			for deadline := time.Now().Add(30 * time.Second); waitingInput(t, pts) == 0; {
-				if time.Now().After(deadline) {
-					t.Fatal("the terminal never took the newline")
-				}
-				time.Sleep(5 * time.Millisecond)
+			if !testutil.Poll(30*time.Second, 5*time.Millisecond, func() bool { return waitingInput(t, pts) != 0 }) {
+				t.Fatal("the terminal never took the newline")
 			}
 			if n := waitingInput(t, pts); n != 1 {
 				t.Errorf("%d bytes waiting for the shell, want 1 (its newline): the typed bytes were kept", n)

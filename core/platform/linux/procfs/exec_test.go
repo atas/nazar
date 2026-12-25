@@ -162,10 +162,8 @@ func TestEnvironmentLooksAtTheLatchItself(t *testing.T) {
 	if _, err := c.in.Write([]byte{'e'}); err != nil {
 		t.Fatal(err)
 	}
-	for deadline := time.Now().Add(10 * time.Second); alive(w.latch); time.Sleep(time.Millisecond) {
-		if time.Now().After(deadline) {
-			t.Fatal("the child did not exec")
-		}
+	if !testutil.Poll(10*time.Second, time.Millisecond, func() bool { return !alive(w.latch) }) {
+		t.Fatal("the child did not exec")
 	}
 	w.mu.Unlock()
 	env, err := p.Environment(c.ref)

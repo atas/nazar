@@ -1422,10 +1422,7 @@ func TestNoGoroutineLeakOnCancelledFollow(t *testing.T) {
 		})
 		cancel()
 	}
-	deadline := time.Now().Add(3 * time.Second)
-	for running.Load() != 0 && time.Now().Before(deadline) {
-		time.Sleep(10 * time.Millisecond)
-	}
+	testutil.Poll(3*time.Second, 10*time.Millisecond, func() bool { return running.Load() == 0 })
 	if n := running.Load(); n != 0 {
 		t.Fatalf("%d handlers still running after their clients left", n)
 	}

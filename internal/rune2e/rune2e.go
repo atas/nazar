@@ -334,17 +334,13 @@ func (w World) target(t *testing.T, r *Run) Report {
 // log holds one of them and refused refused peers.
 func (w World) audited(t *testing.T, refused int) {
 	t.Helper()
-	deadline := time.Now().Add(30 * time.Second)
-	for {
-		a, r := Audited(w.Audit(), w.RefusedPeer)
-		if a == 1 && r == refused {
-			return
-		}
-		if a == 1 || time.Now().After(deadline) {
-			t.Errorf("audit: %d approved, %d refused peers, want 1 and %d:\n%s", a, r, refused, strings.Join(w.Audit(), "\n"))
-			return
-		}
-		time.Sleep(50 * time.Millisecond)
+	var a, r int
+	testutil.Poll(30*time.Second, 50*time.Millisecond, func() bool {
+		a, r = Audited(w.Audit(), w.RefusedPeer)
+		return a == 1
+	})
+	if a != 1 || r != refused {
+		t.Errorf("audit: %d approved, %d refused peers, want 1 and %d:\n%s", a, r, refused, strings.Join(w.Audit(), "\n"))
 	}
 }
 

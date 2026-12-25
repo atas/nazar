@@ -20,6 +20,7 @@ import (
 	"github.com/atas/nazar/internal/linuxtest/dbustest"
 	"github.com/atas/nazar/internal/linuxtest/fakelogind"
 	"github.com/atas/nazar/internal/linuxtest/fakenotify"
+	"github.com/atas/nazar/internal/testutil"
 )
 
 func TestMain(m *testing.M) { os.Exit(container.Require(m)) }
@@ -646,12 +647,8 @@ func TestOnScreenLockLogindRestarts(t *testing.T) {
 // notification server.
 func waitStalled(t *testing.T, fake interface{ Waiting() int }, n int) {
 	t.Helper()
-	deadline := time.Now().Add(eventWait)
-	for fake.Waiting() < n {
-		if time.Now().After(deadline) {
-			t.Fatalf("%d calls held at the stall after %v, want %d", fake.Waiting(), eventWait, n)
-		}
-		time.Sleep(10 * time.Millisecond)
+	if !testutil.Poll(eventWait, 10*time.Millisecond, func() bool { return fake.Waiting() >= n }) {
+		t.Fatalf("%d calls held at the stall after %v, want %d", fake.Waiting(), eventWait, n)
 	}
 }
 
@@ -797,20 +794,17 @@ func TestCloseFromCallbackStopsTheRest(t *testing.T) {
 // waitCalls waits until the fake notification server saw n Notify calls.
 func waitCalls(t *testing.T, srv *fakenotify.Server, n int) []fakenotify.Call {
 	t.Helper()
-	deadline := time.Now().Add(eventWait)
-	for {
-		calls := srv.Calls()
-		if len(calls) >= n {
-			if len(calls) > n {
-				t.Fatalf("Notify called %d times, want %d", len(calls), n)
-			}
-			return calls
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("Notify called %d times after %v, want %d", len(calls), eventWait, n)
-		}
-		time.Sleep(10 * time.Millisecond)
+	var calls []fakenotify.Call
+	if !testutil.Poll(eventWait, 10*time.Millisecond, func() bool {
+		calls = srv.Calls()
+		return len(calls) >= n
+	}) {
+		t.Fatalf("Notify called %d times after %v, want %d", len(calls), eventWait, n)
 	}
+	if len(calls) > n {
+		t.Fatalf("Notify called %d times, want %d", len(calls), n)
+	}
+	return calls
 }
 
 func TestShowWarningNotifies(t *testing.T) {

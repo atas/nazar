@@ -280,19 +280,15 @@ func TestZombieIsNoProcess(t *testing.T) {
 	}
 	ref := fullRef(t, cmd.Process.Pid)
 	defer cmd.Wait()
-	deadline := time.Now().Add(5 * time.Second)
-	for {
-		st, err := ReadStat(ref.PID)
-		if err != nil {
+	var st Stat
+	if !testutil.Poll(5*time.Second, 5*time.Millisecond, func() bool {
+		var err error
+		if st, err = ReadStat(ref.PID); err != nil {
 			t.Fatalf("ReadStat(child): %v", err)
 		}
-		if st.State == 'Z' || st.State == 'X' {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("child %d still %c after 5s", ref.PID, st.State)
-		}
-		time.Sleep(5 * time.Millisecond)
+		return st.State == 'Z' || st.State == 'X'
+	}) {
+		t.Fatalf("child %d still %c after 5s", ref.PID, st.State)
 	}
 	if info, err := p.Process(ref); !errors.Is(err, platform.ErrNoProcess) {
 		t.Errorf("Process(zombie %v) = %v, %v; want ErrNoProcess", ref, info.Ref, err)

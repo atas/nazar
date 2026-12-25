@@ -26,6 +26,7 @@ import (
 	"github.com/atas/nazar/core/platform/conformance"
 	"github.com/atas/nazar/core/platform/linux/procfs"
 	"github.com/atas/nazar/internal/linuxtest/stdoutcase"
+	"github.com/atas/nazar/internal/testutil"
 	"golang.org/x/sys/unix"
 )
 
@@ -190,12 +191,12 @@ func startChild(t *testing.T, cmd *exec.Cmd) *exec.Cmd {
 // waitState waits until pid's stat shows state.
 func waitState(t *testing.T, pid int, state byte) {
 	t.Helper()
-	for deadline := time.Now().Add(10 * time.Second); time.Now().Before(deadline); time.Sleep(time.Millisecond) {
-		if st, err := procfs.ReadStat(pid); err == nil && st.State == state {
-			return
-		}
+	if !testutil.Poll(10*time.Second, time.Millisecond, func() bool {
+		st, err := procfs.ReadStat(pid)
+		return err == nil && st.State == state
+	}) {
+		t.Fatalf("process %d did not reach state %c", pid, state)
 	}
-	t.Fatalf("process %d did not reach state %c", pid, state)
 }
 
 // pipeWithWriter makes a pipe this process reads, whose write end only a new

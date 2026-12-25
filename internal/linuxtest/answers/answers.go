@@ -58,14 +58,11 @@ type Queue struct {
 // the listener at cleanup.
 func NewQueue(t testing.TB) *Queue {
 	t.Helper()
-	dir, err := os.MkdirTemp("", "nzans")
-	if err != nil {
-		t.Fatalf("answers: %v", err)
-	}
-	socket := filepath.Join(dir, "answers.sock")
+	// Made before the listener's cleanup is registered, so it is removed
+	// after the listener has closed.
+	socket := filepath.Join(testutil.ShortDir(t), "answers.sock")
 	ln, err := net.Listen("unix", socket)
 	if err != nil {
-		os.RemoveAll(dir)
 		t.Fatalf("answers: listen %s: %v", socket, err)
 	}
 	q := &Queue{wake: make(chan struct{}), done: make(chan struct{}), socket: socket, ln: ln}
@@ -75,7 +72,6 @@ func NewQueue(t testing.TB) *Queue {
 		close(q.done)
 		ln.Close()
 		q.wg.Wait()
-		os.RemoveAll(dir)
 	})
 	return q
 }

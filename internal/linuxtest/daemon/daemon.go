@@ -35,13 +35,9 @@ func Stop(p *testutil.Proc) { p.Stop(syscall.SIGTERM, 5*time.Second) }
 // users can enter and not list: for a socket a process of another user
 // connects to (the end-to-end test's agent runs as the nazar user, design
 // 15.9).
-func SharedDir(t testing.TB, prefix string) string {
+func SharedDir(t testing.TB) string {
 	t.Helper()
-	dir, err := os.MkdirTemp("/tmp", prefix)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { os.RemoveAll(dir) })
+	dir := testutil.ShortDir(t)
 	if err := os.Chmod(dir, 0o711); err != nil {
 		t.Fatal(err)
 	}

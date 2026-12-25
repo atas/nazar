@@ -18,30 +18,29 @@ import (
 	"github.com/atas/nazar/core/platform"
 	"github.com/atas/nazar/core/platform/linux/procfs"
 	"github.com/atas/nazar/internal/linuxtest/stdoutcase"
+	"github.com/atas/nazar/internal/testutil"
 )
 
 // childOf waits until pid has n children and returns the first one's pid.
 func childOf(t *testing.T, pid, n int) int {
 	t.Helper()
-	deadline := time.Now().Add(10 * time.Second)
-	for time.Now().Before(deadline) {
+	var kids []int
+	if !testutil.Poll(10*time.Second, 10*time.Millisecond, func() bool {
 		pids, err := procfs.PIDs()
 		if err != nil {
 			t.Fatal(err)
 		}
-		var kids []int
+		kids = nil
 		for _, p := range pids {
 			if st, err := procfs.ReadStat(p); err == nil && st.PPID == pid {
 				kids = append(kids, p)
 			}
 		}
-		if len(kids) >= n {
-			return kids[0]
-		}
-		time.Sleep(10 * time.Millisecond)
+		return len(kids) >= n
+	}) {
+		t.Fatalf("%d has fewer than %d children", pid, n)
 	}
-	t.Fatalf("%d has fewer than %d children", pid, n)
-	return 0
+	return kids[0]
 }
 
 // startShell runs /bin/sh -c script with its stdout piped to this process
@@ -101,16 +100,13 @@ func TestThroughShellOtherCases(t *testing.T) {
 		self, via, w := stdoutcase.Ref(t, os.Getpid()), stdoutcase.Ref(t, sh), stdoutcase.Ref(t, sleep)
 		// Until the shell has run `exec 1>/dev/null` the shell still holds
 		// the end; wait for it to go.
-		deadline := time.Now().Add(5 * time.Second)
-		for {
-			target, err := os.Readlink(fdPath(sh, 1))
-			if err == nil && target == "/dev/null" {
-				break
-			}
-			if time.Now().After(deadline) {
-				t.Fatalf("the shell's fd 1 is still %q", target)
-			}
-			time.Sleep(10 * time.Millisecond)
+		var target string
+		if !testutil.Poll(5*time.Second, 10*time.Millisecond, func() bool {
+			var err error
+			target, err = os.Readlink(fdPath(sh, 1))
+			return err == nil && target == "/dev/null"
+		}) {
+			t.Fatalf("the shell's fd 1 is still %q", target)
 		}
 		if ok, err := th.StdoutReadByThrough(w, via, self); ok || err != nil {
 			t.Fatalf("through a shell with no write end = %v, %v; want false", ok, err)
