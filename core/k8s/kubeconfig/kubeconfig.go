@@ -16,6 +16,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 
 	yaml "go.yaml.in/yaml/v3"
 
@@ -103,47 +104,39 @@ func parse(raw []byte) (*yaml.Node, error) {
 	if len(doc.Content) != 1 || doc.Content[0].Kind != yaml.MappingNode {
 		return nil, errors.New("not a kubeconfig")
 	}
-	var plain func(n *yaml.Node) bool
-	plain = func(n *yaml.Node) bool {
-		if n.Kind == yaml.AliasNode || n.Anchor != "" || n.Tag == "!!merge" {
-			return false
-		}
-		for _, c := range n.Content {
-			if !plain(c) {
-				return false
-			}
-		}
-		return true
-	}
-	if !plain(doc) {
+	if !plainTree(doc) {
 		return nil, errors.New("anchors, aliases and merge keys (&, *, <<) are not supported: write the values out")
 	}
-	// A key given twice reads one way here and another in kubectl (the
-	// last one wins there): refused, so what nazar reads is what kubectl
-	// reads.
-	var dup func(n *yaml.Node) bool
-	dup = func(n *yaml.Node) bool {
-		if n.Kind == yaml.MappingNode {
-			seen := map[string]bool{}
-			for i := 0; i+1 < len(n.Content); i += 2 {
-				if k := n.Content[i].Value; seen[k] {
-					return true
-				} else {
-					seen[k] = true
-				}
-			}
-		}
-		for _, c := range n.Content {
-			if dup(c) {
-				return true
-			}
-		}
-		return false
-	}
-	if dup(doc) {
+	if repeatsKey(doc) {
 		return nil, errors.New("a key is given twice in one mapping: kubectl would read the last one; remove the other")
 	}
 	return doc.Content[0], nil
+}
+
+// plainTree reports whether n and everything under it is free of anchors,
+// aliases and merge keys.
+func plainTree(n *yaml.Node) bool {
+	if n.Kind == yaml.AliasNode || n.Anchor != "" || n.Tag == "!!merge" {
+		return false
+	}
+	return !slices.ContainsFunc(n.Content, func(c *yaml.Node) bool { return !plainTree(c) })
+}
+
+// repeatsKey reports whether a mapping at n or under it gives a key twice.
+// Such a key reads one way here and another in kubectl (the last one wins
+// there): refused, so what nazar reads is what kubectl reads.
+func repeatsKey(n *yaml.Node) bool {
+	if n.Kind == yaml.MappingNode {
+		seen := map[string]bool{}
+		for i := 0; i+1 < len(n.Content); i += 2 {
+			k := n.Content[i].Value
+			if seen[k] {
+				return true
+			}
+			seen[k] = true
+		}
+	}
+	return slices.ContainsFunc(n.Content, repeatsKey)
 }
 
 // readFile reads a regular file of at most maxFile bytes: a FIFO or a
