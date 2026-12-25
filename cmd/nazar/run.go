@@ -75,11 +75,8 @@ func (a *app) requestRun(name string, argv []string) (control.RunPlan, error) {
 	var plan control.RunPlan
 	err = a.client().Do(context.Background(), control.NewRequest(control.CmdSecretRun, map[string]string{"name": name, "argv": string(av), "callerEnv": string(env)}),
 		func(kind string, raw json.RawMessage) error {
-			if kind != control.KindRunPlan {
-				return control.NewProblem(control.CodeError, "control: expected a %s reply, got %s", control.KindRunPlan, kind)
-			}
-			if err := json.Unmarshal(raw, &plan); err != nil {
-				return control.NewProblem(control.CodeError, "control: bad %s reply: %v", control.KindRunPlan, err)
+			if err := control.DecodeReply(control.KindRunPlan, kind, raw, &plan); err != nil {
+				return err
 			}
 			return errGotPlan
 		})

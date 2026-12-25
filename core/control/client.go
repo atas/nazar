@@ -189,23 +189,30 @@ func readLine(br *bufio.Reader, max int) (json.RawMessage, error) {
 func (c *Client) Call(ctx context.Context, req Request, kind string, out any) error {
 	got := false
 	err := c.Do(ctx, req, func(k string, raw json.RawMessage) error {
-		if k != kind {
-			return NewProblem(CodeError, "control: expected a %s reply, got %s", kind, k)
-		}
-		if got {
+		if got && k == kind {
 			return NewProblem(CodeError, "control: more than one %s in reply", kind)
 		}
 		got = true
-		if err := json.Unmarshal(raw, out); err != nil {
-			return NewProblem(CodeError, "control: bad %s reply: %v", kind, err)
-		}
-		return nil
+		return DecodeReply(kind, k, raw, out)
 	})
 	if err != nil {
 		return err
 	}
 	if !got {
 		return NewProblem(CodeError, "control: no %s in reply", kind)
+	}
+	return nil
+}
+
+// DecodeReply decodes raw, one reply object of the given kind, into out (a
+// pointer to the struct of the kind want). A reply of another kind and one
+// that does not decode are errors.
+func DecodeReply(want, kind string, raw json.RawMessage, out any) error {
+	if kind != want {
+		return NewProblem(CodeError, "control: expected a %s reply, got %s", want, kind)
+	}
+	if err := json.Unmarshal(raw, out); err != nil {
+		return NewProblem(CodeError, "control: bad %s reply: %v", want, err)
 	}
 	return nil
 }
