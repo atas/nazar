@@ -203,6 +203,20 @@ func (h *harness) mustRun(t *testing.T, args ...string) string {
 	return h.out.String()
 }
 
+// failsWith runs a command that must fail: it checks the exit code and
+// that stderr says each of wants.
+func (h *harness) failsWith(t *testing.T, code int, args []string, wants ...string) {
+	t.Helper()
+	if got := h.run(args...); got != code {
+		t.Fatalf("%v: exit %d, want %d\nstdout %s\nstderr %s", args, got, code, h.out, h.errb)
+	}
+	for _, want := range wants {
+		if !strings.Contains(h.errb.String(), want) {
+			t.Fatalf("%v: stderr lacks %q: %s", args, want, h.errb)
+		}
+	}
+}
+
 // decodeOut decodes stdout, a command's --json reply, as a T.
 func decodeOut[T any](t *testing.T, h *harness) T {
 	t.Helper()

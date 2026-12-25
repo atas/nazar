@@ -263,6 +263,18 @@ func (l *linuxInstall) wantEntry(path string, mode fs.FileMode, owner string) {
 	}
 }
 
+// ran are the system commands install --system ran whose line contains
+// name, in order.
+func (l *linuxInstall) ran(name string) []string {
+	var calls []string
+	for _, c := range l.sys {
+		if strings.Contains(c, name) {
+			calls = append(calls, c)
+		}
+	}
+	return calls
+}
+
 // gone reports each of paths that exists (as anything, a link included)
 // and goes on: lstatGone for a list, without stopping the test.
 func (l *linuxInstall) gone(t *testing.T, paths ...string) {

@@ -103,12 +103,7 @@ func TestMigrationCopiesTheOldState(t *testing.T) {
 		t.Fatalf("the state holds %q, want %q", names, wantNames)
 	}
 	// bob leaves tss, and only there.
-	var gpasswd []string
-	for _, c := range l.sys {
-		if strings.Contains(c, "gpasswd") {
-			gpasswd = append(gpasswd, c)
-		}
-	}
+	gpasswd := l.ran("gpasswd")
 	if !slices.Equal(gpasswd, []string{"/usr/bin/gpasswd -d bob tss"}) {
 		t.Fatalf("gpasswd calls %q", gpasswd)
 	}
@@ -162,10 +157,8 @@ func TestMigrationReply(t *testing.T) {
 	if m.From != root || m.Copied != 5 || len(m.Skipped) != 0 || m.TSSRemoved || len(m.Notes) != 3 || !strings.Contains(m.Notes[0], "nazar config apply") {
 		t.Fatalf("%+v", m)
 	}
-	for _, c := range l.sys {
-		if strings.Contains(c, "gpasswd") {
-			t.Fatalf("bob is not in tss, yet: %q", c)
-		}
+	if calls := l.ran("gpasswd"); len(calls) != 0 {
+		t.Fatalf("bob is not in tss, yet: %q", calls)
 	}
 
 	l = newLinuxInstall(t)
@@ -175,10 +168,8 @@ func TestMigrationReply(t *testing.T) {
 	}
 	l.db["group:tss"] = "tss:x:106:bob"
 	l.systemInstall()
-	for _, c := range l.sys {
-		if strings.Contains(c, "gpasswd") {
-			t.Fatalf("no record of the old install, yet: %q", c)
-		}
+	if calls := l.ran("gpasswd"); len(calls) != 0 {
+		t.Fatalf("no record of the old install, yet: %q", calls)
 	}
 	if _, err := os.Lstat(filepath.Join(l.state(), "vault", itemKey)); err != nil {
 		t.Fatalf("a vault without a record was not migrated: %v", err)
@@ -189,9 +180,7 @@ func TestMigrationReply(t *testing.T) {
 	l.db["group:tss"] = "tss:x:106:bob"
 	l.sysFail["/usr/bin/gpasswd"] = true
 	l.asRoot()
-	if code := l.run("install", "--system"); code != control.ExitError || !strings.Contains(l.errb.String(), "can't take bob out of the tss group") {
-		t.Fatalf("exit %d %q", code, l.errb)
-	}
+	l.failsWith(t, control.ExitError, []string{"install", "--system"}, "can't take bob out of the tss group")
 	for _, p := range []string{filepath.Join(l.state(), "vault"), l.a.systemOf(l.uid).Migrated(), filepath.Join(l.state(), "config", "config.yaml")} {
 		lstatGone(t, p, "was written")
 	}

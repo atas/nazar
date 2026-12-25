@@ -168,10 +168,8 @@ func TestInstallSystemRecord(t *testing.T) {
 		t.Fatalf("the config after an upgrade: %q %v", b, err)
 	}
 	// No second account, and no temporary file left behind.
-	for _, c := range l.sys {
-		if strings.Contains(c, "useradd") || strings.Contains(c, "groupadd") {
-			t.Fatalf("the upgrade made an account: %q", l.sys)
-		}
+	if made := append(l.ran("useradd"), l.ran("groupadd")...); len(made) != 0 {
+		t.Fatalf("the upgrade made an account: %q", made)
 	}
 	ents, _ := os.ReadDir(l.lib())
 	var names []string
@@ -235,9 +233,7 @@ func TestInstallSystemRefusesALinkedStateFolder(t *testing.T) {
 	testutil.Symlink(t, elsewhere, cfg)
 	l.owners = nil
 	l.asRoot()
-	if code := l.run("install", "--system"); code != control.ExitError || !strings.Contains(l.errb.String(), cfg) {
-		t.Fatalf("exit %d %q", code, l.errb)
-	}
+	l.failsWith(t, control.ExitError, []string{"install", "--system"}, cfg)
 	fi, _ := os.Lstat(elsewhere)
 	for _, o := range l.owners {
 		if os.SameFile(o.fi, fi) {
@@ -333,10 +329,8 @@ func TestInstallSystemRefusesAPersonsNazarAccount(t *testing.T) {
 	l := newLinuxInstall(t)
 	l.db["passwd:nazar"] = "nazar:x:120:130::/var/lib/nazar:/bin/false"
 	l.systemInstall()
-	for _, c := range l.sys {
-		if strings.Contains(c, "useradd") || strings.Contains(c, "groupadd") {
-			t.Fatalf("made an account that exists: %q", l.sys)
-		}
+	if made := append(l.ran("useradd"), l.ran("groupadd")...); len(made) != 0 {
+		t.Fatalf("made an account that exists: %q", made)
 	}
 	l.wantEntry(l.state(), 0o750, fmt.Sprintf("120:%d", testBobGID))
 	// A group named nazar with no user: the user joins it.
@@ -364,17 +358,13 @@ func TestInstallSystemCommandFails(t *testing.T) {
 	l := newLinuxInstall(t)
 	l.sysFail["/usr/sbin/useradd"] = true
 	l.asRoot()
-	if code := l.run("install", "--system"); code != control.ExitError {
-		t.Fatalf("exit %d", code)
-	}
+	l.failsWith(t, control.ExitError, []string{"install", "--system"})
 	lstatGone(t, l.sysRoot, "wrote without an account")
 	for _, call := range []string{"daemon-reload", "enable --now nazar-agent@" + strconv.Itoa(l.uid) + ".service"} {
 		l := newLinuxInstall(t)
 		l.sysctlFail = call
 		l.asRoot()
-		if code := l.run("install", "--system"); code != control.ExitError || !strings.Contains(l.errb.String(), "boom") || !strings.Contains(l.errb.String(), "is not started") {
-			t.Fatalf("%s: exit %d %q", call, code, l.errb)
-		}
+		l.failsWith(t, control.ExitError, []string{"install", "--system"}, "boom", "is not started")
 		if l.sysctl[len(l.sysctl)-1] != call {
 			t.Fatalf("%s: went on: %q", call, l.sysctl)
 		}
@@ -424,9 +414,7 @@ func TestInstallSystemNeedsSudo(t *testing.T) {
 	l := newLinuxInstall(t)
 	l.asRoot()
 	for _, args := range [][]string{{"install", "--system", "--no-links"}, {"install", "--system", "--bin-dir", "/x"}, {"uninstall", "--system", "--bin-dir", "/x"}} {
-		if code := l.run(args...); code != control.ExitUsage {
-			t.Fatalf("%v: exit %d", args, code)
-		}
+		l.failsWith(t, control.ExitUsage, args)
 	}
 	l.systemWroteNothing()
 }
@@ -437,9 +425,7 @@ func TestInstallSystemNeedsTheAgentNextToIt(t *testing.T) {
 		t.Fatal(err)
 	}
 	l.asRoot()
-	if code := l.run("install", "--system"); code != control.ExitError || !strings.Contains(l.errb.String(), "no nazar-agent next to "+l.cli) {
-		t.Fatalf("exit %d %q", code, l.errb)
-	}
+	l.failsWith(t, control.ExitError, []string{"install", "--system"}, "no nazar-agent next to "+l.cli)
 	l.systemWroteNothing()
 	// A program of another name is not the CLI the links must lead to.
 	l = newLinuxInstall(t)
@@ -449,9 +435,7 @@ func TestInstallSystemNeedsTheAgentNextToIt(t *testing.T) {
 	}
 	l.cli = other
 	l.asRoot()
-	if code := l.run("install", "--system"); code != control.ExitError || !strings.Contains(l.errb.String(), "named nazar") {
-		t.Fatalf("exit %d %q", code, l.errb)
-	}
+	l.failsWith(t, control.ExitError, []string{"install", "--system"}, "named nazar")
 	l.systemWroteNothing()
 }
 
@@ -529,9 +513,7 @@ func TestUninstallSystem(t *testing.T) {
 	// An agent that can't be stopped still runs: nothing goes.
 	l.asRoot()
 	l.sysctlFail = "disable --now nazar-agent@" + other + ".service"
-	if code := l.run("uninstall", "--system"); code != control.ExitError || !strings.Contains(l.errb.String(), "nothing was removed") {
-		t.Fatalf("exit %d %q", code, l.errb)
-	}
+	l.failsWith(t, control.ExitError, []string{"uninstall", "--system"}, "nothing was removed")
 	for _, rel := range []string{testPolicyRel, testAgentUnitRel, "usr/lib/nazar/nazar-agent"} {
 		if _, err := os.Lstat(l.sysPath(rel)); err != nil {
 			t.Fatalf("%s went: %v", rel, err)
@@ -589,9 +571,7 @@ func TestInstallSystemIsLinuxOnly(t *testing.T) {
 	h.a.sysSystemctl = func(...string) error { t.Fatal("systemctl ran on macOS"); return nil }
 	h.env["SUDO_USER"], h.env["SUDO_UID"] = "bob", "1000"
 	for _, cmd := range []string{"install", "uninstall"} {
-		if code := h.run(cmd, "--system"); code != control.ExitUsage {
-			t.Fatalf("%s: exit %d %q", cmd, code, h.errb)
-		}
+		h.failsWith(t, control.ExitUsage, []string{cmd, "--system"})
 		if code := h.run(cmd, "--help"); code != 0 || strings.Contains(h.out.String(), "--system") || strings.Contains(h.out.String(), "systemd") {
 			t.Fatalf("%s help: exit %d\n%s", cmd, code, h.out)
 		}
@@ -684,10 +664,8 @@ func TestInstallSystemWarnsOfTSSMembers(t *testing.T) {
 		if l.db["group:tss"] != c.group {
 			t.Errorf("%s: the group is now %q; a fresh install takes nobody out", c.group, l.db["group:tss"])
 		}
-		for _, call := range l.sys {
-			if strings.Contains(call, "gpasswd") {
-				t.Errorf("%s: ran %q", c.group, call)
-			}
+		if calls := l.ran("gpasswd"); len(calls) != 0 {
+			t.Errorf("%s: ran %q", c.group, calls)
 		}
 
 		l = newLinuxInstall(t)
