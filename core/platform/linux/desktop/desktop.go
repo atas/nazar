@@ -487,42 +487,71 @@ func (x *Index) folders() []string {
 // hides nothing: its id is the next folder's, and when no folder has it
 // noApp says why.
 func (x *Index) scan() (*table, map[string]fileState) {
-	tbl := &table{byID: map[string]app{}, byExe: map[string]string{}, noApp: map[string]string{}}
 	st := scanState{}
+	s := &scan{
+		x:       x,
+		tbl:     &table{byID: map[string]app{}, byExe: map[string]string{}, noApp: map[string]string{}},
+		st:      st,
+		seen:    map[string]bool{},
+		owned:   &ownerCheck{owner: x.owner, top: x.top, st: st, memo: map[string]bool{}},
+		skipped: map[string]string{},
+	}
 	for _, dir := range x.bins {
 		st.note(dir)
 	}
-	seen := map[string]bool{}
-	owned := &ownerCheck{owner: x.owner, top: x.top, st: st, memo: map[string]bool{}}
-	skipped := map[string]string{}
 	for _, folder := range x.folders() {
-		x.walk(folder, st, seen, owned, skipped, func(id string, e entry) {
-			if e.Terminal {
-				tbl.noApp[id] = "its entry runs in a terminal (Terminal=true), so it is a command-line program, not a desktop app"
-				return
-			}
-			exe, why := x.executable(id, e, st)
-			if exe == "" {
-				tbl.noApp[id] = why
-				return
-			}
-			tbl.byID[id] = app{id: id, name: e.Name, exe: exe}
-			if first, ok := tbl.byExe[exe]; !ok || id < first {
-				tbl.byExe[exe] = id
-			}
-		})
+		s.walk(folder, s.addApp)
 	}
 	for _, dir := range x.exports {
-		x.walk(filepath.Join(dir, "applications"), st, seen, owned, skipped, func(id string, e entry) {
-			tbl.noApp[id] = fmt.Sprintf("its entry is a Flatpak or Snap export, and the app runs inside flatpak or snap, so no process can match app:%s", q(id))
-		})
+		s.walk(filepath.Join(dir, "applications"), s.addExport)
 	}
-	for id, path := range skipped {
-		if !seen[id] {
-			tbl.noApp[id] = fmt.Sprintf("its entry %s, or a folder above it, is not root's alone to write, so a program could have written it", q(path))
+	s.reportSkipped()
+	return s.tbl, st
+}
+
+// scan is one scan of an Index: the table it fills and what it has seen
+// on the way.
+type scan struct {
+	x       *Index
+	tbl     *table
+	st      scanState         // everything the scan looked at
+	seen    map[string]bool   // the ids an earlier folder has
+	owned   *ownerCheck       // whether only the owner can change a path
+	skipped map[string]string // id to the path of an entry that failed owned
+}
+
+// addApp is the visitor of an applications folder: the entry is an app
+// with the executable it runs, or its id gets the reason it is none.
+func (s *scan) addApp(id string, e entry) {
+	if e.Terminal {
+		s.tbl.noApp[id] = "its entry runs in a terminal (Terminal=true), so it is a command-line program, not a desktop app"
+		return
+	}
+	exe, why := s.executable(id, e)
+	if exe == "" {
+		s.tbl.noApp[id] = why
+		return
+	}
+	s.tbl.byID[id] = app{id: id, name: e.Name, exe: exe}
+	if first, ok := s.tbl.byExe[exe]; !ok || id < first {
+		s.tbl.byExe[exe] = id
+	}
+}
+
+// addExport is the visitor of a Flatpak or Snap export folder: the id is
+// no app, whatever its entry says.
+func (s *scan) addExport(id string, _ entry) {
+	s.tbl.noApp[id] = fmt.Sprintf("its entry is a Flatpak or Snap export, and the app runs inside flatpak or snap, so no process can match app:%s", q(id))
+}
+
+// reportSkipped gives every id whose only entries failed owned the reason
+// it is no app.
+func (s *scan) reportSkipped() {
+	for id, path := range s.skipped {
+		if !s.seen[id] {
+			s.tbl.noApp[id] = fmt.Sprintf("its entry %s, or a folder above it, is not root's alone to write, so a program could have written it", q(path))
 		}
 	}
-	return tbl, st
 }
 
 // walk reads every desktop file under folder, through a link (a dotfile
@@ -533,7 +562,8 @@ func (x *Index) scan() (*table, map[string]fileState) {
 // fails owned (the file, a folder above it, or the folder as it was named,
 // before its links) is not read and its id not marked: it goes to skipped
 // with its path.
-func (x *Index) walk(folder string, st scanState, seen map[string]bool, owned *ownerCheck, skipped map[string]string, visit func(id string, e entry)) {
+func (s *scan) walk(folder string, visit func(id string, e entry)) {
+	st, seen, owned, skipped := s.st, s.seen, s.owned, s.skipped
 	st.note(folder)
 	root, err := filepath.EvalSymlinks(folder)
 	if err != nil {

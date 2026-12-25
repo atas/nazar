@@ -301,27 +301,27 @@ func execWord(value string) string {
 // Every program path, as the entry names it or as it was found in
 // binDirs, is noted in st before it is resolved, so that the index sees
 // the file appear, go, change or be pointed elsewhere (snapshot).
-func (x *Index) executable(id string, e entry, st scanState) (exe, why string) {
+func (s *scan) executable(id string, e entry) (exe, why string) {
 	word := execWord(e.Exec)
 	if word == "" {
 		return "", "its entry names no program"
 	}
-	server := x.serverExes[id]
-	check := x.program
+	server := s.x.serverExes[id]
+	check := s.program
 	if server != "" {
-		check = x.runnable
+		check = s.runnable
 	}
-	real, why := check(word, id, st)
+	real, why := check(word, id)
 	if why != "" {
 		return "", why
 	}
 	if e.TryExec != "" && e.TryExec != word {
-		if _, why := x.locate(e.TryExec, st); why != "" {
+		if _, why := s.locate(e.TryExec); why != "" {
 			return "", fmt.Sprintf("its TryExec %s names no installed file, so the desktop does not show the entry", q(e.TryExec))
 		}
 	}
 	if server != "" {
-		return x.program(server, id, st)
+		return s.program(server, id)
 	}
 	return real, ""
 }
@@ -331,11 +331,11 @@ func (x *Index) executable(id string, e entry, st scanState) (exe, why string) {
 // relative path with a slash, a missing file and anything but a regular
 // file name nothing (locate); a launcher, by the name written or by the
 // file it resolves to, is no app (launchers).
-func (x *Index) runnable(name, id string, st scanState) (real, why string) {
+func (s *scan) runnable(name, id string) (real, why string) {
 	if isLauncher(filepath.Base(name)) {
 		return "", launcherWhy(name, id)
 	}
-	real, why = x.locate(name, st)
+	real, why = s.locate(name)
 	if why != "" {
 		return "", why
 	}
@@ -352,8 +352,8 @@ func (x *Index) runnable(name, id string, st scanState) (real, why string) {
 // names, so no process could ever be matched to the file (isNative). A
 // file that cannot be read is told apart from a script: nothing is known
 // about it, and its hash could not be read for a pin either.
-func (x *Index) program(name, id string, st scanState) (real, why string) {
-	real, why = x.runnable(name, id, st)
+func (s *scan) program(name, id string) (real, why string) {
+	real, why = s.runnable(name, id)
 	if why != "" {
 		return "", why
 	}
@@ -370,30 +370,31 @@ func (x *Index) program(name, id string, st scanState) (real, why string) {
 }
 
 // locate is the real path of the regular file the program name names: a
-// bare name is looked for in x.bins only, a path with a slash must be
-// absolute. It is "" and the reason when name leads to no such file. A
+// bare name is looked for in the Index's bins only, a path with a slash
+// must be absolute. It is "" and the reason when name leads to no such file. A
 // path under /proc, /dev or /sys, written or reached through a link,
 // names no installed file (realProgram). The path, as named or as found,
 // is noted in st before it is resolved, so that the index sees the file
 // appear, go or be pointed elsewhere.
-func (x *Index) locate(name string, st scanState) (real, why string) {
+func (s *scan) locate(name string) (real, why string) {
+	bins := s.x.bins
 	path := name
 	if !strings.Contains(name, "/") {
 		path = ""
-		for _, dir := range x.bins {
+		for _, dir := range bins {
 			if isRegular(filepath.Join(dir, name)) {
 				path = filepath.Join(dir, name)
 				break
 			}
 		}
 		if path == "" {
-			return "", fmt.Sprintf("its program %s is not in %s", q(name), strings.Join(x.bins, ", "))
+			return "", fmt.Sprintf("its program %s is not in %s", q(name), strings.Join(bins, ", "))
 		}
 	}
 	if !filepath.IsAbs(path) {
 		return "", fmt.Sprintf("its program %s is a relative path", q(name))
 	}
-	st.note(path)
+	s.st.note(path)
 	real, err := realProgram(path)
 	switch {
 	case errors.Is(err, errKernelPath):
