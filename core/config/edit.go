@@ -102,13 +102,9 @@ func removeEntry(src []byte, e Entry) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	if section, _ := e.section(doc.Content[0], false); section != nil {
-		for i := 0; i+1 < len(section.Content); i += 2 {
-			if section.Content[i].Value == e.Name {
-				section.Content = append(section.Content[:i], section.Content[i+2:]...)
-				return encode(doc)
-			}
-		}
+	if section, _ := e.section(doc.Content[0], false); yamlnode.Index(section, e.Name) >= 0 {
+		deleteField(section, e.Name)
+		return encode(doc)
 	}
 	return nil, fmt.Errorf("config: no %s", e)
 }

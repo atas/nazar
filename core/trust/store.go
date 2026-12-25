@@ -11,6 +11,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"sync"
 
 	"github.com/atas/nazar/core/platform"
@@ -199,9 +200,5 @@ func (s *Store) SetPin(bundleID, team string) error {
 func (s *Store) Pins() map[string]string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	out := make(map[string]string, len(s.s.Pins))
-	for k, v := range s.s.Pins {
-		out[k] = v
-	}
-	return out
+	return maps.Clone(s.s.Pins)
 }
