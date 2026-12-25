@@ -40,11 +40,29 @@ fileprivate final class RecordingEvaluator: LoginEvaluator, @unchecked Sendable 
     let prompt = PromptSpec(title: "iTerm2 wants to use key \"github\"", lines: ["login to github.com"],
                             reason: "use key github for github.com", timeoutMillis: 5000)
 
+    /// A gate over ev, and the store its approvals go to.
+    func gate(_ ev: LoginEvaluator) -> (LoginGate, ApprovalStore) {
+        let store = ApprovalStore()
+        return (LoginGate(evaluator: ev, approvals: store), store)
+    }
+
+    /// Starts a first authenticate on another thread and returns once its
+    /// prompt is on screen (shown); the semaphore fires when it has ended.
+    func holdFirstPrompt(_ g: LoginGate, shown: () -> Bool) -> DispatchSemaphore {
+        let first = DispatchSemaphore(value: 0)
+        DispatchQueue.global().async {
+            _ = try? g.authenticate(policy: 1, prompt: prompt)
+            first.signal()
+        }
+        waitUntil(shown)
+        return first
+    }
+
     // MARK: approvals issued by the gate
 
     @Test func allowIssuesALiveRefWithItsOwnContext() throws {
-        let ev = ScriptedLoginEvaluator(), store = ApprovalStore()
-        let g = LoginGate(evaluator: ev, approvals: store)
+        let ev = ScriptedLoginEvaluator()
+        let (g, store) = gate(ev)
         ev.push(true)
         ev.push(true)
         let a = try g.authenticate(policy: 1, prompt: prompt)
@@ -60,8 +78,8 @@ fileprivate final class RecordingEvaluator: LoginEvaluator, @unchecked Sendable 
     }
 
     @Test func theRefHoldsExactlyTheContextTheEvaluatorAuthenticated() throws {
-        let ev = RecordingEvaluator(), store = ApprovalStore()
-        let g = LoginGate(evaluator: ev, approvals: store)
+        let ev = RecordingEvaluator()
+        let (g, store) = gate(ev)
         let r = try g.authenticate(policy: 1, prompt: prompt)
         #expect(ev.contexts.count == 1)
         #expect(store.context(r) === ev.contexts[0])
@@ -70,8 +88,8 @@ fileprivate final class RecordingEvaluator: LoginEvaluator, @unchecked Sendable 
     }
 
     @Test func denyIssuesNothing() {
-        let ev = ScriptedLoginEvaluator(), store = ApprovalStore()
-        let g = LoginGate(evaluator: ev, approvals: store)
+        let ev = ScriptedLoginEvaluator()
+        let (g, store) = gate(ev)
         ev.push(false)
         #expect(throws: PlatformError.denied) { try g.authenticate(policy: 1, prompt: prompt) }
         #expect(store.liveCount == 0)
@@ -79,8 +97,8 @@ fileprivate final class RecordingEvaluator: LoginEvaluator, @unchecked Sendable 
     }
 
     @Test func aDenialLeavesEarlierApprovalsAloneAndTheGateUsable() throws {
-        let ev = ScriptedLoginEvaluator(), store = ApprovalStore()
-        let g = LoginGate(evaluator: ev, approvals: store)
+        let ev = ScriptedLoginEvaluator()
+        let (g, store) = gate(ev)
         ev.push(true)
         ev.push(false)
         ev.push(true)
@@ -93,8 +111,8 @@ fileprivate final class RecordingEvaluator: LoginEvaluator, @unchecked Sendable 
     }
 
     @Test func scriptedAnswersAreUsedInOrderThenTheDefault() throws {
-        let ev = ScriptedLoginEvaluator(defaultAnswer: false), store = ApprovalStore()
-        let g = LoginGate(evaluator: ev, approvals: store)
+        let ev = ScriptedLoginEvaluator(defaultAnswer: false)
+        let (g, store) = gate(ev)
         ev.push(false)
         ev.push(true)
         #expect(throws: PlatformError.denied) { try g.authenticate(policy: 1, prompt: prompt) }
@@ -107,8 +125,7 @@ fileprivate final class RecordingEvaluator: LoginEvaluator, @unchecked Sendable 
     @Test func evaluatorErrorsPassThroughIssueNothingAndFreeTheTurn() throws {
         var fail = true
         let ev = RecordingEvaluator(answer: { if fail { throw PlatformError.failed("boom") }; return true })
-        let store = ApprovalStore()
-        let g = LoginGate(evaluator: ev, approvals: store)
+        let (g, store) = gate(ev)
         #expect(throws: PlatformError.failed("boom")) { try g.authenticate(policy: 1, prompt: prompt) }
         #expect(store.liveCount == 0)
         fail = false
@@ -117,9 +134,9 @@ fileprivate final class RecordingEvaluator: LoginEvaluator, @unchecked Sendable 
     }
 
     @Test func exhaustedRefsFailClosedAndInvalidateTheFreshContext() {
-        let ev = RecordingEvaluator(), store = ApprovalStore()
+        let ev = RecordingEvaluator()
+        let (g, store) = gate(ev)
         store.setNextForTesting(UInt64.max)
-        let g = LoginGate(evaluator: ev, approvals: store)
         do {
             let r = try g.authenticate(policy: 1, prompt: prompt)
             Issue.record("exhausted store issued ref \(r)")
@@ -136,8 +153,7 @@ fileprivate final class RecordingEvaluator: LoginEvaluator, @unchecked Sendable 
 
     @Test func outOfRangePolicyIsRefusedWithoutAPrompt() {
         let ev = ScriptedLoginEvaluator(defaultAnswer: true)
-        let store = ApprovalStore()
-        let g = LoginGate(evaluator: ev, approvals: store)
+        let (g, store) = gate(ev)
         for p: Int32 in [2, 3, -1, .max, .min] {
             #expect(throws: PlatformError.invalid("auth policy \(p)")) { try g.authenticate(policy: p, prompt: prompt) }
         }
@@ -149,7 +165,7 @@ fileprivate final class RecordingEvaluator: LoginEvaluator, @unchecked Sendable 
     func bothValidPoliciesAlwaysPrompt(_ policy: Int32) throws {
         // AuthNone is never a shortcut to an approval without the user.
         let ev = ScriptedLoginEvaluator(defaultAnswer: false)
-        let g = LoginGate(evaluator: ev, approvals: ApprovalStore())
+        let g = gate(ev).0
         #expect(throws: PlatformError.denied) { try g.authenticate(policy: policy, prompt: prompt) }
         ev.push(true)
         #expect(try g.authenticate(policy: policy, prompt: prompt) != 0)
@@ -161,8 +177,7 @@ fileprivate final class RecordingEvaluator: LoginEvaluator, @unchecked Sendable 
     @Test func onePromptAtATimeAndRefsStayUnique() throws {
         let ev = ScriptedLoginEvaluator(defaultAnswer: true)
         ev.delay = 0.02
-        let store = ApprovalStore()
-        let g = LoginGate(evaluator: ev, approvals: store)
+        let (g, store) = gate(ev)
         let issued = Box<[UInt64]>([])
         DispatchQueue.concurrentPerform(iterations: 8) { _ in
             if let r = try? g.authenticate(policy: 1, prompt: prompt) { issued.mutate { $0.append(r) } }
@@ -176,8 +191,7 @@ fileprivate final class RecordingEvaluator: LoginEvaluator, @unchecked Sendable 
     @Test func concurrentDenialsAreSerialisedAndIssueNothing() {
         let ev = ScriptedLoginEvaluator(defaultAnswer: false)
         ev.delay = 0.01
-        let store = ApprovalStore()
-        let g = LoginGate(evaluator: ev, approvals: store)
+        let (g, store) = gate(ev)
         let denied = Box(0)
         DispatchQueue.concurrentPerform(iterations: 6) { _ in
             do { _ = try g.authenticate(policy: 1, prompt: prompt) } catch PlatformError.denied {
@@ -196,14 +210,8 @@ fileprivate final class RecordingEvaluator: LoginEvaluator, @unchecked Sendable 
         // before the second caller queues.
         let f = min(loadFactor(), 5)
         ev.delay = 0.8 * f
-        let store = ApprovalStore()
-        let g = LoginGate(evaluator: ev, approvals: store)
-        let first = DispatchSemaphore(value: 0)
-        DispatchQueue.global().async {
-            _ = try? g.authenticate(policy: 1, prompt: prompt)
-            first.signal()
-        }
-        waitUntil { ev.reasons.count == 1 } // the first prompt is on screen
+        let (g, store) = gate(ev)
+        let first = holdFirstPrompt(g) { ev.reasons.count == 1 }
         let short = PromptSpec(title: "t", reason: "r", timeoutMillis: Int64(100 * f))
         let started = Date()
         #expect(throws: PlatformError.denied) { try g.authenticate(policy: 1, prompt: short) }
@@ -221,13 +229,8 @@ fileprivate final class RecordingEvaluator: LoginEvaluator, @unchecked Sendable 
         let ev = RecordingEvaluator()
         let f = min(loadFactor(), 5) // as above
         ev.delay = 0.6 * f
-        let g = LoginGate(evaluator: ev, approvals: ApprovalStore())
-        let first = DispatchSemaphore(value: 0)
-        DispatchQueue.global().async {
-            _ = try? g.authenticate(policy: 1, prompt: prompt)
-            first.signal()
-        }
-        waitUntil { ev.callCount == 1 } // the first prompt is on screen
+        let g = gate(ev).0
+        let first = holdFirstPrompt(g) { ev.callCount == 1 }
         let p = PromptSpec(title: "t", reason: "r", timeoutMillis: Int64(1500 * f))
         _ = try g.authenticate(policy: 1, prompt: p)
         first.wait()
@@ -240,7 +243,7 @@ fileprivate final class RecordingEvaluator: LoginEvaluator, @unchecked Sendable 
 
     @Test func theEvaluatorTimeoutFollowsThePromptAndIsBounded() throws {
         let ev = RecordingEvaluator()
-        let g = LoginGate(evaluator: ev, approvals: ApprovalStore())
+        let g = gate(ev).0
         _ = try g.authenticate(policy: 1, prompt: PromptSpec(title: "t", reason: "r", timeoutMillis: 2000))
         _ = try g.authenticate(policy: 1, prompt: PromptSpec(title: "t", reason: "r", timeoutMillis: 0))
         _ = try g.authenticate(policy: 1, prompt: PromptSpec(title: "t", reason: "r", timeoutMillis: -5))
