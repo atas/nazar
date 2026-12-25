@@ -95,19 +95,11 @@ func ShellWord(s string) string {
 // Those are the matchers in force, so those are the ones that need a pin.
 func appIDs(c *config.Config) []string {
 	seen := map[string]bool{}
-	add := func(ms []config.Matcher) {
-		for _, m := range ms {
-			if m.Kind == config.MatchApp && m.Team == "" && m.ID != "" {
-				seen[m.ID] = true
-			}
+	c.EachMatcher(func(_, _ string, _ config.Rule, m config.Matcher) {
+		if m.Kind == config.MatchApp && m.Team == "" && m.ID != "" {
+			seen[m.ID] = true
 		}
-	}
-	for _, e := range c.Entries() {
-		for _, r := range c.EntryPolicy(e).Rules {
-			add(r.Apps)
-			add(r.To)
-		}
-	}
+	})
 	return slices.Sorted(maps.Keys(seen))
 }
 

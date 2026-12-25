@@ -25,18 +25,9 @@ func (c *Config) PathMatchers() []PathUse {
 			out = append(out, PathUse{Path: m.Path, Where: "apps." + n})
 		}
 	}
-	c.eachRules(func(path string, rules *[]Rule) {
-		for _, r := range *rules {
-			for _, side := range []struct {
-				ms   []Matcher
-				name string
-			}{{r.Apps, "apps"}, {r.To, "to"}} {
-				for _, m := range side.ms {
-					if m.Kind == MatchPath && m.Name == "" {
-						out = append(out, PathUse{Path: m.Path, Where: path + ".rules[" + strconv.Itoa(r.Index) + "]." + side.name})
-					}
-				}
-			}
+	c.EachMatcher(func(entry, side string, r Rule, m Matcher) {
+		if m.Kind == MatchPath && m.Name == "" {
+			out = append(out, PathUse{Path: m.Path, Where: entry + ".rules[" + strconv.Itoa(r.Index) + "]." + side})
 		}
 	})
 	return out
@@ -45,11 +36,7 @@ func (c *Config) PathMatchers() []PathUse {
 // HasPathMatchers reports whether any rule of c has a path: matcher.
 func (c *Config) HasPathMatchers() bool {
 	found := false
-	c.eachRules(func(_ string, rules *[]Rule) {
-		for _, r := range *rules {
-			found = found || hasKind(r.Apps, MatchPath) || hasKind(r.To, MatchPath)
-		}
-	})
+	c.EachMatcher(func(_, _ string, _ Rule, m Matcher) { found = found || m.Kind == MatchPath })
 	return found
 }
 
@@ -82,6 +69,27 @@ func withoutPaths(ms []Matcher) []Matcher {
 		}
 	}
 	return out
+}
+
+// EachMatcher calls f with every matcher of c's rules: the entries in
+// eachRules' order, each entry's rules in order, a rule's apps: (side
+// "apps") before its to: (side "to"). entry is the entry's config path
+// ("ssh_agent.keys.github"). The matchers of the top-level apps: are not
+// visited on their own, only where a rule uses them.
+func (c *Config) EachMatcher(f func(entry, side string, r Rule, m Matcher)) {
+	c.eachRules(func(entry string, rules *[]Rule) {
+		if rules == nil {
+			return
+		}
+		for _, r := range *rules {
+			for _, m := range r.Apps {
+				f(entry, "apps", r, m)
+			}
+			for _, m := range r.To {
+				f(entry, "to", r, m)
+			}
+		}
+	})
 }
 
 // eachRules calls f with every rules list of c and its config path, in
