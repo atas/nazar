@@ -184,17 +184,15 @@ func (a *app) k8sCACreate(args []string) int {
 	callArgs := map[string]string{"name": name, "server": e.Server, "caSHA256": caHash, "tlsServerName": e.TLSServerName,
 		"proxyURL": e.ProxyURL}
 	withOnlyWhenUnlocked(callArgs, onlyWhenUnlocked)
-	if add.pending != nil {
-		defer guardTemp(add.pending)()
-		callArgs["kubeconfig"] = add.change.Path
-	}
+	defer add.guard(callArgs)()
 	var ctx control.K8sContext
 	if err := a.call(control.CmdK8sCACreate, callArgs, control.KindK8sContext, &ctx); err != nil {
 		add.abort()
 		return a.fail(err)
 	}
 	res := control.K8sSetup{TypeMeta: control.Meta(control.KindK8sSetup), Context: ctx, Kubeconfig: add.change.Path}
-	if res.Backup, res.Added, err = add.commit(); err != nil {
+	res.Added = add.pending != nil
+	if res.Backup, err = add.commit(); err != nil {
 		return a.errorf("%s is set up in nazar, but the kubeconfig could not be written: %v; run nazar k8s ca create %s %s again to add its entries",
 			name, err, name, e.Server)
 	}
@@ -237,48 +235,65 @@ func (a *app) readSetup(args []string) (ans setupAnswer, onlyWhenUnlocked bool, 
 	return ans, *only, set, cur, err
 }
 
-// kubeAddition is the kubeconfig side of `k8s ca create`: the change that
-// adds nazar's three entries, written to a temporary file (pending) until
-// the agent's prompt said yes. pending is nil when the kubeconfig has the
-// entries already.
-type kubeAddition struct {
+// kubeEdit is a rendered kubeconfig change, written to a temporary file
+// (pending) until the agent's prompt said yes. pending is nil when there is
+// nothing to write.
+type kubeEdit struct {
 	change  *kubeconfig.Change
 	pending *kubeconfig.Pending
 }
 
-// prepareAddition renders the kubeconfig with e added and writes it to a
-// temporary file, before the prompt: a kubeconfig nazar can't write fails
-// before anything is made. It changes nothing yet.
-func prepareAddition(set *kubeconfig.Set, e kubeconfig.Entries) (*kubeAddition, error) {
-	ch, err := set.Add(e)
-	if errors.Is(err, kubeconfig.ErrSetUp) {
-		return &kubeAddition{change: ch}, nil
+// prepare writes change to a temporary file, before the prompt: a
+// kubeconfig nazar can't write fails before anything is made. It changes
+// nothing yet.
+func (k *kubeEdit) prepare(change *kubeconfig.Change) (err error) {
+	k.change = change
+	k.pending, err = kubeconfig.PrepareChange(change)
+	return err
+}
+
+// guard names the kubeconfig in callArgs, for the prompt, and watches the
+// temporary file (guardTemp) until the returned stop runs.
+func (k *kubeEdit) guard(callArgs map[string]string) (stop func()) {
+	if k.pending == nil {
+		return func() {}
 	}
-	if err != nil {
-		return nil, err
-	}
-	pend, err := kubeconfig.PrepareChange(ch)
-	if err != nil {
-		return nil, err
-	}
-	return &kubeAddition{change: ch, pending: pend}, nil
+	callArgs["kubeconfig"] = k.change.Path
+	return guardTemp(k.pending)
 }
 
 // abort gives the prepared kubeconfig up.
-func (k *kubeAddition) abort() {
+func (k *kubeEdit) abort() {
 	if k.pending != nil {
 		k.pending.Abort()
 	}
 }
 
-// commit puts the prepared kubeconfig in place: where the file as it was
-// is kept, and whether anything was added.
-func (k *kubeAddition) commit() (backup string, added bool, err error) {
+// commit puts the prepared kubeconfig in place, and says where the file as
+// it was is kept.
+func (k *kubeEdit) commit() (backup string, err error) {
 	if k.pending == nil {
-		return "", false, nil
+		return "", nil
 	}
-	backup, err = k.pending.Commit(k.change.Original, time.Now())
-	return backup, err == nil, err
+	return k.pending.Commit(k.change.Original, time.Now())
+}
+
+// prepareAddition is the kubeconfig side of `k8s ca create`: it renders the
+// kubeconfig with e, nazar's three entries, added and prepares it. Nothing
+// is pending when the kubeconfig has the entries already.
+func prepareAddition(set *kubeconfig.Set, e kubeconfig.Entries) (*kubeEdit, error) {
+	ch, err := set.Add(e)
+	k := &kubeEdit{change: ch}
+	if errors.Is(err, kubeconfig.ErrSetUp) {
+		return k, nil
+	}
+	if err == nil {
+		err = k.prepare(ch)
+	}
+	if err != nil {
+		return nil, err
+	}
+	return k, nil
 }
 
 // setupFromArgs is the setup without a terminal: both arguments, and the
@@ -449,35 +464,30 @@ func (a *app) k8sForget(args []string) int {
 	}
 	rm := a.prepareRemoval(name)
 	callArgs := map[string]string{"name": name}
-	if rm.pending != nil {
-		defer guardTemp(rm.pending)()
-		callArgs["kubeconfig"] = rm.change.Path
-	}
+	defer rm.guard(callArgs)()
 	var c control.K8sContext
 	if err := a.call(control.CmdK8sForget, callArgs, control.KindK8sContext, &c); err != nil {
-		if rm.pending != nil {
-			rm.pending.Abort()
-		}
+		rm.abort()
 		return a.fail(err)
 	}
-	rm.commit()
+	if rm.backup, err = rm.commit(); err != nil {
+		rm.fail(err)
+	}
 	return a.emit(c, func() {
 		a.printForgot(name)
 		rm.print(a.stdout, name)
 	})
 }
 
-// kubeRemoval is the kubeconfig side of `k8s forget`: the change that
-// removes nazar's entries (nil: none, or it could not be made), written to
-// a temporary file (pending) until the agent's prompt said yes; the
-// entries left for the user to remove, why the kubeconfig was not changed,
-// and where the file as it was is kept.
+// kubeRemoval is the kubeconfig side of `k8s forget`: the edit that
+// removes nazar's entries (its change is nil when there are none, or when
+// it could not be made), the entries left for the user to remove, why the
+// kubeconfig was not changed, and where the file as it was is kept.
 type kubeRemoval struct {
-	change  *kubeconfig.Change
-	pending *kubeconfig.Pending
-	left    []string
-	err     error
-	backup  string
+	kubeEdit
+	left   []string
+	err    error
+	backup string
 }
 
 // prepareRemoval reads the kubeconfig and renders it without nazar's
@@ -489,11 +499,11 @@ func (a *app) prepareRemoval(name string) *kubeRemoval {
 		r.err = err
 		return r
 	}
-	if r.change, r.left, r.err = set.Remove(name); r.change == nil {
+	ch, left, err := set.Remove(name)
+	if r.left, r.err = left, err; ch == nil {
 		return r
 	}
-	if r.pending, err = kubeconfig.PrepareChange(r.change); err != nil {
-		r.pending = nil
+	if err := r.prepare(ch); err != nil {
 		r.fail(err)
 	}
 	return r
@@ -502,19 +512,6 @@ func (a *app) prepareRemoval(name string) *kubeRemoval {
 // fail gives the change up: its entries are the user's to remove.
 func (r *kubeRemoval) fail(err error) {
 	r.err, r.left, r.change = err, append(r.left, byHand(r.change.Removed)...), nil
-}
-
-// commit puts the prepared kubeconfig in place.
-func (r *kubeRemoval) commit() {
-	if r.pending == nil {
-		return
-	}
-	backup, err := r.pending.Commit(r.change.Original, time.Now())
-	if err != nil {
-		r.fail(err)
-		return
-	}
-	r.backup = backup
 }
 
 // print says what happened to the kubeconfig entries of name.
