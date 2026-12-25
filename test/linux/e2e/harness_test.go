@@ -717,17 +717,13 @@ func (w *world) ssh(s *sshd, pubFile, command string) (string, int) {
 // wantLogin fails the test unless an ssh login to s with the key works.
 func (w *world) wantLogin(s *sshd, pub string) {
 	w.t.Helper()
-	if out, code := w.ssh(s, pub, "echo nazar-ok"); code != 0 || !strings.Contains(out, "nazar-ok") {
-		w.t.Fatalf("ssh: exit %d, want a login\n%s\nlog:\n%s", code, out, w.log())
-	}
+	testutil.WantLogin(w.t, func(command string) (string, int) { return w.ssh(s, pub, command) }, func() string { return w.log() })
 }
 
 // wantRefused fails the test if an ssh login to s with the key works.
 func (w *world) wantRefused(s *sshd, pub string) {
 	w.t.Helper()
-	if out, code := w.ssh(s, pub, "echo nazar-ok"); code == 0 || strings.Contains(out, "nazar-ok") {
-		w.t.Fatalf("ssh logged in, want it refused: exit %d\n%s\nlog:\n%s", code, out, w.log())
-	}
+	testutil.WantRefused(w.t, func(command string) (string, int) { return w.ssh(s, pub, command) }, func() string { return w.log() })
 }
 
 // wantDialogs fails the test unless fakedialog has stood for n windows so

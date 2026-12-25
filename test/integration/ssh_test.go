@@ -52,17 +52,13 @@ func loggedIn(t *testing.T, script testd.Script, config string) (*world, string,
 // wantLogin fails the test unless an ssh login to s with the key works.
 func (w *world) wantLogin(s *sshd, pub string) {
 	w.t.Helper()
-	if out, code := w.ssh(s, pub, "echo nazar-ok"); code != 0 || !strings.Contains(out, "nazar-ok") {
-		w.t.Fatalf("ssh: exit %d, want a login\n%s\naudit:\n%s", code, out, w.auditDump())
-	}
+	testutil.WantLogin(w.t, func(command string) (string, int) { return w.ssh(s, pub, command) }, w.auditDump)
 }
 
 // wantRefused fails the test if an ssh login to s with the key works.
 func (w *world) wantRefused(s *sshd, pub string) {
 	w.t.Helper()
-	if out, code := w.ssh(s, pub, "echo must-not-run"); code == 0 || strings.Contains(out, "must-not-run") {
-		w.t.Fatalf("ssh logged in, want it refused: exit %d\n%s\naudit:\n%s", code, out, w.auditDump())
-	}
+	testutil.WantRefused(w.t, func(command string) (string, int) { return w.ssh(s, pub, command) }, w.auditDump)
 }
 
 // wantAudit fails the test unless one audit line contains every part.

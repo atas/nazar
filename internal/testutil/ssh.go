@@ -179,6 +179,24 @@ func AllowedSigners(t testing.TB, file, pub, principal string) {
 	}
 }
 
+// WantLogin fails the test unless an ssh login works. ssh runs a command
+// on the server and returns the output and the exit code; log is what the
+// agent logged, for the failure.
+func WantLogin(t testing.TB, ssh func(command string) (string, int), log func() string) {
+	t.Helper()
+	if out, code := ssh("echo nazar-ok"); code != 0 || !strings.Contains(out, "nazar-ok") {
+		t.Fatalf("ssh: exit %d, want a login\n%s\nlog:\n%s", code, out, log())
+	}
+}
+
+// WantRefused fails the test if an ssh login works.
+func WantRefused(t testing.TB, ssh func(command string) (string, int), log func() string) {
+	t.Helper()
+	if out, code := ssh("echo must-not-run"); code == 0 || strings.Contains(out, "must-not-run") {
+		t.Fatalf("ssh logged in, want it refused: exit %d\n%s\nlog:\n%s", code, out, log())
+	}
+}
+
 // WantGoodGitSignature fails the test unless git, a runner with
 // GitSignArgs that returns the output and the exit code, verifies object
 // ("verify-commit", "HEAD" or "verify-tag", "v1") against the
