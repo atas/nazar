@@ -83,7 +83,7 @@ func presenceAdvice(tr platform.Traits, c *config.Config, name string, auth plat
 	// THREAT-MODEL 7.3). Its approval of such a key lasts as long
 	// as nazar remembers it, and nothing below nazar holds a compromised
 	// nazar back.
-	byNazar := tr.Enforcer != platform.MacTraits.Enforcer
+	byNazar := !tr.Mac()
 	srcs := gateSources(c, name)
 	switch auth {
 	case platform.AuthUserPresence:

@@ -38,7 +38,7 @@ type vaultWords struct {
 // keeps the vault in the Keychain. dir is the file vault's folder
 // elsewhere.
 func vaultWordsOf(tr platform.Traits, dir string) vaultWords {
-	if tr.Chip == platform.MacTraits.Chip {
+	if tr.Mac() {
 		return vaultWords{}
 	}
 	return vaultWords{files: true, dir: dir}
@@ -55,7 +55,7 @@ func (w vaultWords) itemFile(item string) string {
 // destroyed: nazar deletes its file, and a copy of the folder made earlier
 // still works on the same TPM, so the prompt must not promise otherwise.
 func (d *Daemon) deleted(mac, thing string) string {
-	if d.traits.Enforcer == platform.MacTraits.Enforcer {
+	if d.traits.Mac() {
 		return mac
 	}
 	return "nazar deletes its copy of the " + thing + ". A copy of " + d.vault.dir + " made earlier, such as a backup, still works on this TPM."

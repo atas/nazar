@@ -282,7 +282,7 @@ func (d *Daemon) configEnv() config.Env {
 // pinWord is the Evaluator's PinWord: "" on macOS, whose notes keep their
 // wording, the platform's PinWord elsewhere.
 func (d *Daemon) pinWord() string {
-	if d.traits.PinWord == platform.MacTraits.PinWord {
+	if d.traits.Mac() {
 		return ""
 	}
 	return d.traits.PinWord

@@ -174,7 +174,7 @@ var linuxWords = pinWords{
 // wordsOf is the pinWords of the platform apps is: a platform.Describer
 // whose PinWord is not macOS's pins hashes; anything else is macOS.
 func wordsOf(apps AppResolver) pinWords {
-	if d, ok := apps.(platform.Describer); ok && d.Traits().PinWord != platform.MacTraits.PinWord {
+	if d, ok := apps.(platform.Describer); ok && !d.Traits().Mac() {
 		return linuxWords
 	}
 	return macWords

@@ -224,7 +224,7 @@ const linuxAccessBy = "enforced by %s from the key's record"
 // accessLine is the create prompt's line on when the new key works: the
 // one place a person learns it at creation.
 func accessLine(a platform.Access, tr platform.Traits) string {
-	if tr.Enforcer != platform.MacTraits.Enforcer {
+	if !tr.Mac() {
 		// Off macOS no chip keeps a key from working before the first
 		// login: only nazar's check of the screen lock is promised.
 		by := fmt.Sprintf(linuxAccessBy, tr.Enforcer)
@@ -355,7 +355,7 @@ func (d *Daemon) keyCreateArgs(args map[string]string) (a keyCreateReq, err erro
 		return a, control.NewProblem(control.CodeUsage, "invalid key name %q", a.name)
 	}
 	if args["scope"] != "" || args["gate"] != "" {
-		if d.traits.Enforcer != platform.MacTraits.Enforcer {
+		if !d.traits.Mac() {
 			return a, control.NewProblem(control.CodeUsage, "ssh-key create takes no --scope or --gate: the key's rules decide its protection (for a key that asks on every use: `nazar ssh-key create %s --always-ask`)", a.name)
 		}
 		return a, control.NewProblem(control.CodeUsage, "ssh-key create takes no --scope or --gate: the key's rules decide its protection (for a key the chip itself guards: `nazar ssh-key create %s --always-ask`)", a.name)

@@ -215,7 +215,7 @@ func (d *Daemon) stdoutRefusal(k *caKind, peer *caller.Chain) string {
 // message says to try again, unless the client is gone. macOS has next to
 // no such error and keeps its refusal word for word.
 func (d *Daemon) stdoutUnknown(err error, refused, unknown string) string {
-	if d.traits.Enforcer != platform.MacTraits.Enforcer && !errors.Is(err, platform.ErrNoProcess) {
+	if !d.traits.Mac() && !errors.Is(err, platform.ErrNoProcess) {
 		return unknown
 	}
 	return refused

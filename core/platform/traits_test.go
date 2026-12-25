@@ -36,6 +36,9 @@ func TestTraitsValues(t *testing.T) {
 	if platform.TraitsOf(nil) != platform.MacTraits {
 		t.Error("TraitsOf(nil) must be MacTraits")
 	}
+	if !platform.MacTraits.Mac() || platform.LinuxTraits.Mac() {
+		t.Error("Mac() must be true for MacTraits only")
+	}
 }
 
 func TestTraitsKeyChip(t *testing.T) {
