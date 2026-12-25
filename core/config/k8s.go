@@ -110,9 +110,8 @@ func (p *parser) k8s(n *yaml.Node, c *Config) {
 	if f == nil {
 		return
 	}
-	cn := f["contexts"]
+	cn := p.required(f, n, "k8s", "contexts", "missing contexts:")
 	if cn == nil {
-		p.errorf(n, "k8s.contexts", "missing contexts:")
 		return
 	}
 	p.entries(cn, "k8s.contexts", ValidK8sContextName,
@@ -137,16 +136,12 @@ func (p *parser) k8sContext(name string, n *yaml.Node, path string, c *Config) *
 	}
 	before := len(p.probs)
 	p.refuseLater(f, path, "the %s: field is not in this version", k8sLaterFields...)
-	ctx := &K8sContext{Name: name, Credential: p.k8sCredential(f["credential"], n, path, before)}
-	if in := f["identity"]; in == nil {
-		p.errorf(n, join(path, "identity"), "identity is required (identity: {user: …, groups: […]})")
-	} else {
+	ctx := &K8sContext{Name: name, Credential: p.k8sCredential(f, n, path, before)}
+	if in := p.required(f, n, path, "identity", "identity is required (identity: {user: …, groups: […]})"); in != nil {
 		ctx.Identity = p.k8sIdentity(in, join(path, "identity"))
 	}
 	ctx.TTLCert = p.durationIn(f["ttl_cert"], path, "ttl_cert", MinTTLCert, MaxTTLCert, DefaultTTLCert)
-	if cl := f["cluster"]; cl == nil {
-		p.errorf(n, join(path, "cluster"), "cluster is required; nazar k8s ca create %s records it", name)
-	} else {
+	if cl := p.required(f, n, path, "cluster", "cluster is required; nazar k8s ca create %s records it", name); cl != nil {
 		ctx.Cluster = p.k8sCluster(cl, join(path, "cluster"), name)
 	}
 	if cn := f["clients"]; cn != nil {
@@ -178,12 +173,12 @@ func (p *parser) k8sContext(name string, n *yaml.Node, path string, c *Config) *
 	return ctx
 }
 
-// k8sCredential reads a context's credential: (cr; n is the context),
-// which must be ca-cert. Its value is not judged when the context has an
-// error already (since before).
-func (p *parser) k8sCredential(cr, n *yaml.Node, path string, before int) CredentialKind {
+// k8sCredential reads the credential: of a context (n, whose fields are
+// f), which must be ca-cert. Its value is not judged when the context has
+// an error already (since before).
+func (p *parser) k8sCredential(f map[string]*yaml.Node, n *yaml.Node, path string, before int) CredentialKind {
+	cr := p.required(f, n, path, "credential", "credential is required (credential: ca-cert)")
 	if cr == nil {
-		p.errorf(n, join(path, "credential"), "credential is required (credential: ca-cert)")
 		return ""
 	}
 	s := p.str(cr, join(path, "credential"))
@@ -255,9 +250,7 @@ func (p *parser) k8sIdentity(n *yaml.Node, path string) K8sIdentity {
 		return K8sIdentity{}
 	}
 	var id K8sIdentity
-	if un := f["user"]; un == nil {
-		p.errorf(n, join(path, "user"), "identity.user is required (the certificate's CN)")
-	} else {
+	if un := p.required(f, n, path, "user", "identity.user is required (the certificate's CN)"); un != nil {
 		id.User = p.matching(un, join(path, "user"), k8sSubjectRE.MatchString, "identity.user must be 1 to 128 characters: letters, digits and . _ @ : + = / -")
 	}
 	if gn := f["groups"]; gn != nil {
@@ -292,9 +285,7 @@ func (p *parser) k8sCluster(n *yaml.Node, path, name string) cluster.Pin {
 		return cluster.Pin{}
 	}
 	var pin cluster.Pin
-	if sn := f["server"]; sn == nil {
-		p.errorf(n, join(path, "server"), "cluster.server is required; nazar k8s ca create %s records it", name)
-	} else {
+	if sn := p.required(f, n, path, "server", "cluster.server is required; nazar k8s ca create %s records it", name); sn != nil {
 		if s, ok := p.text(sn, join(path, "server")); ok {
 			norm, err := cluster.NormalizeServer(s)
 			if err != nil {
@@ -303,9 +294,7 @@ func (p *parser) k8sCluster(n *yaml.Node, path, name string) cluster.Pin {
 			pin.Server = norm
 		}
 	}
-	if cn := f["ca_sha256"]; cn == nil {
-		p.errorf(n, join(path, "ca_sha256"), "cluster.ca_sha256 is required; nazar k8s ca create %s records it", name)
-	} else {
+	if cn := p.required(f, n, path, "ca_sha256", "cluster.ca_sha256 is required; nazar k8s ca create %s records it", name); cn != nil {
 		pin.CASHA256 = p.matching(cn, join(path, "ca_sha256"), caSHA256RE.MatchString, "cluster.ca_sha256 must be 64 lowercase hex characters; nazar k8s ca create %s records it", name)
 	}
 	pin.TLSServerName = p.matching(f["tls_server_name"], join(path, "tls_server_name"), tlsNameRE.MatchString, "cluster.tls_server_name must be a host name or an IP address")

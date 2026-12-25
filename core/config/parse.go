@@ -234,6 +234,15 @@ func (p *parser) checkTree(n *yaml.Node, path string) {
 	}
 }
 
+// required returns f[field], a field the mapping n (at path) must have; a
+// missing one is reported at n with the given message, and is nil.
+func (p *parser) required(f map[string]*yaml.Node, n *yaml.Node, path, field, format string, args ...any) *yaml.Node {
+	if f[field] == nil {
+		p.errorf(n, join(path, field), format, args...)
+	}
+	return f[field]
+}
+
 // mapping checks n is a mapping whose keys are all in allowed and returns
 // key → value node. A non-mapping yields nil after an error.
 func (p *parser) mapping(n *yaml.Node, path string, allowed ...string) map[string]*yaml.Node {
@@ -937,14 +946,14 @@ func (p *parser) helper(n *yaml.Node, path string) *Helper {
 	}
 	before := len(p.probs)
 	g := &GitHelper{}
-	if hn := gf["host"]; hn == nil {
-		p.errorf(gn, join(path, "git.host"), "host is required (the HTTPS host git asks for, such as github.com)")
-	} else if raw, ok := p.text(hn, join(path, "git.host")); ok {
-		h, ascii := asciiLower(raw)
-		if !ascii || !gitHostRE.MatchString(h) || !validPort(h) {
-			p.errorf(hn, join(path, "git.host"), "must be a host name, with an optional :port (no scheme, path or user), not %q", raw)
+	if hn := p.required(gf, gn, join(path, "git"), "host", "host is required (the HTTPS host git asks for, such as github.com)"); hn != nil {
+		if raw, ok := p.text(hn, join(path, "git.host")); ok {
+			h, ascii := asciiLower(raw)
+			if !ascii || !gitHostRE.MatchString(h) || !validPort(h) {
+				p.errorf(hn, join(path, "git.host"), "must be a host name, with an optional :port (no scheme, path or user), not %q", raw)
+			}
+			g.Host = h
 		}
-		g.Host = h
 	}
 	g.Username = p.matching(gf["username"], join(path, "git.username"), gitUserRE.MatchString, "username must be 1 to 256 printable ASCII characters without =")
 	if p.errorsSince(before) {

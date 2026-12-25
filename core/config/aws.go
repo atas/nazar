@@ -122,9 +122,7 @@ func (p *parser) awsEntry(name string, n *yaml.Node, path string, c *Config) *AW
 	}
 	before := len(p.probs)
 	e := &AWSEntry{Name: name}
-	if in := f["identity"]; in == nil {
-		p.errorf(n, join(path, "identity"), "identity is required; nazar aws ca create %s writes it", name)
-	} else {
+	if in := p.required(f, n, path, "identity", "identity is required; nazar aws ca create %s writes it", name); in != nil {
 		e.Identity = p.awsIdentity(in, join(path, "identity"))
 	}
 	p.awsARNs(f, n, path, e)
@@ -161,9 +159,11 @@ func (p *parser) awsIdentity(n *yaml.Node, path string) AWSIdentity {
 	if f["groups"] != nil {
 		p.errorf(f["groups"], join(path, "groups"), "the identity.groups: field is not in this version")
 	}
-	if un := f["user"]; un == nil {
-		p.errorf(n, join(path, "user"), "identity.user is required (the certificate's CN)")
-	} else if u := p.str(un, join(path, "user")); !p.errorsSince(before) {
+	un := p.required(f, n, path, "user", "identity.user is required (the certificate's CN)")
+	if un == nil {
+		return id
+	}
+	if u := p.str(un, join(path, "user")); !p.errorsSince(before) {
 		if !awsUserRE.MatchString(u) {
 			p.errorf(un, join(path, "user"), "identity.user must be 1 to 61 characters: letters, digits and . _ @ : + = / - (AWS keeps 61 as the source identity)")
 		}
