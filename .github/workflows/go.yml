@@ -29,35 +29,12 @@ jobs:
                   cache: true
                   cache-dependency-path: go.sum
 
-            # Two unit tests need OpenSSH's ssh-keygen:
-            # - cmd/nazar TestSignGitBinaryReachesNazarAgent execs /usr/bin/ssh-keygen at that exact
-            #   path (nazar sign-git execs /usr/bin/ssh-keygen on purpose, cmd/nazar/signgit.go) and
-            #   t.Fatalf's without it, so a PATH lookup is not enough;
-            # - core/ssh/knownhosts TestOpenSSHHashInterop merely skips without one.
-            # So a missing /usr/bin/ssh-keygen fails the job here instead of as an unclear test
-            # failure later. A runner may lack both openssh-client and passwordless sudo.
-            - name: Require /usr/bin/ssh-keygen
-              run: |
-                  if [ -x /usr/bin/ssh-keygen ]; then
-                      ssh -V 2>&1 || true   # ssh-keygen has no version flag; ssh prints OpenSSH's on stderr
-                      exit 0
-                  fi
-                  if [ "$RUNNER_OS" = Linux ] && sudo -n true 2>/dev/null; then
-                      sudo -n apt-get update -qq
-                      sudo -n apt-get install -y -qq --no-install-recommends openssh-client
-                  fi
-                  if [ ! -x /usr/bin/ssh-keygen ]; then
-                      echo "::error::/usr/bin/ssh-keygen is missing and could not be installed (no passwordless sudo?). cmd/nazar TestSignGitBinaryReachesNazarAgent fails without it; add openssh-client to the runner image."
-                      exit 1
-                  fi
-
-            # On Linux -race needs cgo and a C compiler (darwin's race detector has not used cgo
-            # since Go 1.20, so the macOS job below skips this).
-            - name: Check C toolchain for -race (Linux)
-              if: runner.os == 'Linux'
-              run: |
-                  command -v cc >/dev/null || { echo "::error::-race needs a C compiler (cc) on the runner."; exit 1; }
-                  [ "$(go env CGO_ENABLED)" = 1 ] || { echo "::error::-race needs CGO_ENABLED=1, got '$(go env CGO_ENABLED)'."; exit 1; }
+            # cmd/nazar TestSignGitBinaryReachesNazarAgent execs /usr/bin/ssh-keygen at that exact
+            # path (as nazar sign-git does, cmd/nazar/signgit.go), and on Linux -race needs cgo
+            # and a C compiler. Without either, the job fails here, not as an unclear test
+            # failure later.
+            - name: Require ssh-keygen and cc
+              run: test -x /usr/bin/ssh-keygen && command -v cc
 
             # The Makefile is the single definition of what "passing" means; CI only calls it.
             # cmd/nazar's tests also `go build` the binary. On a runner short of memory, pass
@@ -78,7 +55,6 @@ jobs:
               run: make fuzz
 
             - name: Integration tests not run here
-              if: runner.os != 'macOS'
               run: echo "::notice title=Integration tests not run here::test/integration runs in the linux job's container (make linux runs make integration there), not on this runner. Its fake platform stands in for a Mac, so that run covers real ssh, sshd and git on Linux, not Linux gating. On a Mac, run 'make integration', or set the repo variable CI_INTEGRATION_RUNNER (see the integration job)."
 
     # The Linux platform suite in the test container (test/linux): swtpm, the container's own
