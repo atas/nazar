@@ -354,76 +354,118 @@ func (h *helper) forget(id uint64) {
 	}
 }
 
-// ask sends one request to the current helper. With wait it opens the id
-// first and returns where the answer arrives.
-func (s *Server) ask(op string, fill func(*request), wait bool) (*helper, uint64, *pending, error) {
+// next is the current helper and the id of the next request to it.
+func (s *Server) next() (*helper, uint64, error) {
 	s.mu.Lock()
 	h := s.helper
 	s.nextID++
 	id := s.nextID
 	s.mu.Unlock()
 	if h == nil {
-		return nil, 0, nil, errNoHelper
+		return nil, 0, errNoHelper
 	}
+	return h, id, nil
+}
+
+// encode is the request id of op as its line, with what fill adds. A line
+// longer than maxLine is refused.
+func encode(id uint64, op string, fill func(*request)) ([]byte, error) {
 	m := request{ID: id, Op: op}
 	if fill != nil {
 		fill(&m)
 	}
 	line, err := json.Marshal(m)
 	if err != nil {
-		return nil, 0, nil, fmt.Errorf("sessionlink: %w", err)
+		return nil, fmt.Errorf("sessionlink: %w", err)
 	}
 	line = append(line, '\n')
 	if len(line) > maxLine {
-		return nil, 0, nil, errLineTooLong
+		return nil, errLineTooLong
 	}
-	var p *pending
-	if wait {
-		p = &pending{op: op, ch: make(chan answer, 1)}
-		h.mu.Lock()
-		if h.gone {
-			h.mu.Unlock()
-			return nil, 0, nil, errHelperGone
-		}
-		h.open[id] = p
-		if op == opKnownHosts {
-			h.hosts++
-		}
-		h.mu.Unlock()
+	return line, nil
+}
+
+// openRequest opens id on the helper and returns where its answer arrives.
+func (h *helper) openRequest(id uint64, op string) (*pending, error) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.gone {
+		return nil, errHelperGone
 	}
+	p := &pending{op: op, ch: make(chan answer, 1)}
+	h.open[id] = p
+	if op == opKnownHosts {
+		h.hosts++
+	}
+	return p, nil
+}
+
+// write sends line to h. A helper that can't be written to is no helper:
+// it is dropped.
+func (s *Server) write(h *helper, line []byte) error {
 	if err := h.out.write(line); err != nil {
-		// A helper that can't be written to is no helper.
 		s.drop(h)
-		return nil, 0, nil, errHelperGone
+		return errHelperGone
 	}
-	return h, id, p, nil
+	return nil
+}
+
+// send sends one request that has no answer to the current helper.
+func (s *Server) send(op string, fill func(*request)) error {
+	h, id, err := s.next()
+	if err != nil {
+		return err
+	}
+	line, err := encode(id, op, fill)
+	if err != nil {
+		return err
+	}
+	return s.write(h, line)
+}
+
+// roundTrip sends one request to the current helper, its id opened first,
+// and waits for the answer, for at most d.
+func (s *Server) roundTrip(op string, fill func(*request), d time.Duration) (answer, error) {
+	h, id, err := s.next()
+	if err != nil {
+		return answer{}, err
+	}
+	line, err := encode(id, op, fill)
+	if err != nil {
+		return answer{}, err
+	}
+	p, err := h.openRequest(id, op)
+	if err != nil {
+		return answer{}, err
+	}
+	if err := s.write(h, line); err != nil {
+		return answer{}, err
+	}
+	return h.await(id, p, d)
 }
 
 // await waits for the answer to an open request, for at most d.
 func (h *helper) await(id uint64, p *pending, d time.Duration) (answer, error) {
 	timer := time.NewTimer(d)
 	defer timer.Stop()
+	var err error
 	select {
 	case a := <-p.ch:
 		return a, nil
 	case <-h.done:
-		// The answer may have come in just before the end.
-		select {
-		case a := <-p.ch:
-			return a, nil
-		default:
-		}
-		return answer{}, errHelperGone
+		err = errHelperGone
 	case <-timer.C:
 		h.mu.Lock()
 		h.forget(id)
 		h.mu.Unlock()
-		select {
-		case a := <-p.ch:
-			return a, nil
-		default:
-		}
-		return answer{}, errNoAnswer
+		err = errNoAnswer
+	}
+	// The answer may have come in just before the end.
+	select {
+	case a := <-p.ch:
+		return a, nil
+	default:
+		return answer{}, err
 	}
 }
 
@@ -437,11 +479,7 @@ func (s *Server) Confirm(prompt platform.Prompt) (bool, error) {
 	if prompt.Timeout <= 0 {
 		return false, errNoTimeout
 	}
-	h, id, p, err := s.ask(opConfirm, func(m *request) { m.Prompt = newWirePrompt(prompt) }, true)
-	if err != nil {
-		return false, err
-	}
-	a, err := h.await(id, p, prompt.Timeout+s.grace)
+	a, err := s.roundTrip(opConfirm, func(m *request) { m.Prompt = newWirePrompt(prompt) }, prompt.Timeout+s.grace)
 	if err != nil {
 		return false, err
 	}
@@ -462,7 +500,7 @@ func (s *Server) Confirm(prompt platform.Prompt) (bool, error) {
 // or one that can't be written to, the warning is dropped.
 func (s *Server) ShowWarning(w platform.Warning) {
 	ww := wireWarning(w)
-	s.ask(opWarn, func(m *request) { m.Warning = &ww }, false)
+	s.send(opWarn, func(m *request) { m.Warning = &ww })
 }
 
 // KnownHosts asks the helper for the text of the user's known_hosts file.
@@ -470,11 +508,7 @@ func (s *Server) ShowWarning(w platform.Warning) {
 // more data than knownhosts.MaxFileSize. The caller then names a host by
 // its key's fingerprint.
 func (s *Server) KnownHosts() ([]byte, bool) {
-	h, id, p, err := s.ask(opKnownHosts, nil, true)
-	if err != nil {
-		return nil, false
-	}
-	a, err := h.await(id, p, s.hostsWait)
+	a, err := s.roundTrip(opKnownHosts, nil, s.hostsWait)
 	if err != nil || a.Data == nil || a.Error != nil || a.Allow != nil {
 		return nil, false
 	}
