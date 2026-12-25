@@ -6,9 +6,6 @@ import (
 	"encoding/xml"
 	"errors"
 	"fmt"
-	"os"
-	"path/filepath"
-	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -18,6 +15,7 @@ import (
 	"github.com/godbus/dbus/v5"
 
 	"github.com/atas/nazar/core/platform"
+	linuxfiles "github.com/atas/nazar/packaging/linux"
 )
 
 // The packaging file nazar installs for polkit, as the authority reads it:
@@ -53,23 +51,9 @@ func (c policyConfig) owner() (string, bool) {
 	return "", false
 }
 
-func policyFile(t *testing.T) string {
-	t.Helper()
-	_, file, _, ok := runtime.Caller(0)
-	if !ok {
-		t.Fatal("no caller")
-	}
-	path := filepath.Join(filepath.Dir(file), "..", "..", "..", "..", "packaging", "linux", "dev.nazar.authenticate.policy")
-	return filepath.Clean(path)
-}
-
 func TestPolicyFile(t *testing.T) {
-	data, err := os.ReadFile(policyFile(t))
-	if err != nil {
-		t.Fatal(err)
-	}
 	var cfg policyConfig
-	if err := xml.Unmarshal(data, &cfg); err != nil {
+	if err := xml.Unmarshal(linuxfiles.Policy, &cfg); err != nil {
 		t.Fatalf("parse: %v", err)
 	}
 	if len(cfg.Actions) != 1 {
@@ -94,7 +78,7 @@ func TestPolicyFile(t *testing.T) {
 	if owner != Owner {
 		t.Errorf("owner = %q, want %q alone: an owner may pass the prompt's text", owner, Owner)
 	}
-	if n := strings.Count(string(data), "unix-"); n != 1 {
+	if n := strings.Count(string(linuxfiles.Policy), "unix-"); n != 1 {
 		t.Errorf("the file names %d identities, want 1", n)
 	}
 }

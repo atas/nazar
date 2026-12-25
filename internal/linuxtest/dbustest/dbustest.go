@@ -12,12 +12,12 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/atas/nazar/internal/linuxtest/daemon"
+	"github.com/atas/nazar/internal/testutil"
 )
 
 // startTimeout bounds how long dbus-daemon may take to listen.
@@ -25,15 +25,11 @@ const startTimeout = 10 * time.Second
 
 // ConfigFile is test/linux/dbus-private.conf in this source tree.
 func ConfigFile() (string, error) {
-	_, file, _, ok := runtime.Caller(0)
-	if !ok {
-		return "", os.ErrNotExist
-	}
-	path := filepath.Join(filepath.Dir(file), "..", "..", "..", "test", "linux", "dbus-private.conf")
+	path := filepath.Join(testutil.RepoRoot(), "test", "linux", "dbus-private.conf")
 	if _, err := os.Stat(path); err != nil {
 		return "", err
 	}
-	return filepath.Clean(path), nil
+	return path, nil
 }
 
 // Start runs a private dbus-daemon with test/linux/dbus-private.conf,
