@@ -128,24 +128,12 @@ func (c *Client) CreateSession(ctx context.Context, e *config.AWSEntry, leaf cer
 	if e == nil || !e.Connected() || e.Region == "" || e.Account == "" {
 		return Session{}, errors.New("aws: the entry is not connected")
 	}
-	b, err := requestBody(e)
-	if err != nil {
-		return Session{}, err
-	}
 	ctx, cancel := context.WithTimeout(ctx, c.timeout())
 	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.url(e.Region), bytes.NewReader(b))
+	req, err := c.newRequest(ctx, e, leaf, now)
 	if err != nil {
 		return Session{}, err
 	}
-	if err := sign(req, b, leaf.Cert, leaf.Key, e.Region, now); err != nil {
-		return Session{}, err
-	}
-	ua := c.UserAgent
-	if ua == "" {
-		ua = "nazar"
-	}
-	req.Header.Set("User-Agent", ua)
 	hc := &http.Client{Transport: c.transport(), CheckRedirect: func(*http.Request, []*http.Request) error { return errRedirect }}
 	host := req.URL.Host
 	resp, err := hc.Do(req)
@@ -153,27 +141,64 @@ func (c *Client) CreateSession(ctx context.Context, e *config.AWSEntry, leaf cer
 		var ue *url.Error
 		switch {
 		case errors.Is(err, context.DeadlineExceeded) || (errors.As(err, &ue) && ue.Timeout()):
-			return Session{}, fmt.Errorf("aws: %s did not answer within %s", host, c.timeout())
+			return Session{}, c.timedOut(host)
 		case errors.Is(err, errRedirect):
 			return Session{}, fmt.Errorf("aws: %s answered with a redirect, which nazar never follows", host)
 		}
 		return Session{}, fmt.Errorf("aws: can't reach %s: %s", host, plain(errText(err)))
 	}
 	defer resp.Body.Close()
-	data, err := boundedio.ReadAll(resp.Body, maxReply)
-	if errors.Is(err, boundedio.ErrTooLarge) {
-		return Session{}, errors.New("aws: the reply is larger than 64 KiB")
-	}
+	data, err := c.readReply(ctx, resp)
 	if err != nil {
-		if errors.Is(err, context.DeadlineExceeded) || errors.Is(ctx.Err(), context.DeadlineExceeded) {
-			return Session{}, fmt.Errorf("aws: %s did not answer within %s", host, c.timeout())
-		}
-		return Session{}, fmt.Errorf("aws: reading the reply of %s: %s", host, plain(errText(err)))
+		return Session{}, err
 	}
 	if resp.StatusCode != http.StatusCreated {
 		return Session{}, awsError(resp, data)
 	}
 	return checkReply(data, e, now)
+}
+
+// newRequest is the CreateSession request for e, signed with leaf: the
+// body, the signature and the User-Agent.
+func (c *Client) newRequest(ctx context.Context, e *config.AWSEntry, leaf certs.Leaf, now time.Time) (*http.Request, error) {
+	b, err := requestBody(e)
+	if err != nil {
+		return nil, err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.url(e.Region), bytes.NewReader(b))
+	if err != nil {
+		return nil, err
+	}
+	if err := sign(req, b, leaf.Cert, leaf.Key, e.Region, now); err != nil {
+		return nil, err
+	}
+	ua := c.UserAgent
+	if ua == "" {
+		ua = "nazar"
+	}
+	req.Header.Set("User-Agent", ua)
+	return req, nil
+}
+
+// readReply reads resp's body, at most maxReply bytes of it, within ctx's
+// deadline.
+func (c *Client) readReply(ctx context.Context, resp *http.Response) ([]byte, error) {
+	host := resp.Request.URL.Host
+	data, err := boundedio.ReadAll(resp.Body, maxReply)
+	switch {
+	case err == nil:
+		return data, nil
+	case errors.Is(err, boundedio.ErrTooLarge):
+		return nil, errors.New("aws: the reply is larger than 64 KiB")
+	case errors.Is(err, context.DeadlineExceeded) || errors.Is(ctx.Err(), context.DeadlineExceeded):
+		return nil, c.timedOut(host)
+	}
+	return nil, fmt.Errorf("aws: reading the reply of %s: %s", host, plain(errText(err)))
+}
+
+// timedOut is the error of a host that did not answer by the deadline.
+func (c *Client) timedOut(host string) error {
+	return fmt.Errorf("aws: %s did not answer within %s", host, c.timeout())
 }
 
 // errText is err's message without the URL net/http puts in front.
