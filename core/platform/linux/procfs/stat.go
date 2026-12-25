@@ -87,6 +87,13 @@ func (st Stat) same(st2 Stat) bool {
 	return st.StartTicks == st2.StartTicks && st.PPID == st2.PPID && st.EUID == st2.EUID && st.live() && st2.live()
 }
 
+// still reads pid's stat again and reports whether it is the same live
+// instance st was read from (same): what a read between the two was of.
+func (st Stat) still(pid int) bool {
+	again, err := ReadStat(pid)
+	return err == nil && st.same(again)
+}
+
 // Path is /proc/<pid>/<file>.
 func Path(pid int, file string) string {
 	return "/proc/" + strconv.Itoa(pid) + "/" + file

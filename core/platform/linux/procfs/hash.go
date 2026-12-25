@@ -90,23 +90,19 @@ func (p *Procs) CodeHash(path string) ([]byte, error) {
 // such a ref would name, is nobody in particular (a recycled PID would be
 // pinned or trusted as the process that held it).
 func (p *Procs) ExeHash(ref platform.ProcessRef) ([]byte, error) {
-	if ref.Generation == 0 {
-		return nil, platform.ErrNoProcess
-	}
-	st, err := check(ref)
+	st, err := Live(ref)
 	if err != nil {
 		return nil, err
 	}
 	h, _, err := p.hashPath(Path(ref.PID, "exe"))
 	if err != nil {
-		if again, err2 := ReadStat(ref.PID); err2 != nil || !st.same(again) {
+		if !st.still(ref.PID) {
 			return nil, platform.ErrNoProcess
 		}
 		return nil, fmt.Errorf("procfs: executable of %d: %w", ref.PID, err)
 	}
 	p.pause()
-	again, err := ReadStat(ref.PID)
-	if err != nil || !st.same(again) {
+	if !st.still(ref.PID) {
 		return nil, platform.ErrNoProcess
 	}
 	return h, nil
