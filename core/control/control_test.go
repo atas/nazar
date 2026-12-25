@@ -976,26 +976,12 @@ func TestServeSurvivesAcceptFailure(t *testing.T) {
 	}
 }
 
-// TestServerDropsPeerTheCheckRejects pins the UID gate: a peer the check
-// rejects is closed before a byte is read, so no request is parsed, Resolve
-// and the handler never run and nothing is sent back.
-func TestServerDropsPeerTheCheckRejects(t *testing.T) {
-	var checked, resolved atomic.Int32
-	h := &stubHandler{fn: func(_ context.Context, _ Request, out Emitter) {
-		out.Emit(RevokeResult{TypeMeta: Meta(KindRevokeResult), Revoked: 1})
-	}}
-	ts := serveWith(t, h, func(s *Server) {
-		s.peerCheck = func(c *net.UnixConn) error {
-			checked.Add(1)
-			return errors.New("unixsock: peer uid 0 is not 501")
-		}
-		resolve := s.Resolve
-		s.Resolve = func(fd int) *caller.Chain {
-			resolved.Add(1)
-			return resolve(fd)
-		}
-	})
-	conn, err := net.Dial("unix", ts.path)
+// wantClosedUnread sends a revoke to the server at path and fails unless the
+// server closes the connection without an answer, as it does for a peer its
+// check refuses. It returns once the server's side has had time to finish.
+func wantClosedUnread(t *testing.T, path string) {
+	t.Helper()
+	conn, err := net.Dial("unix", path)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1010,6 +996,28 @@ func TestServerDropsPeerTheCheckRejects(t *testing.T) {
 		t.Fatalf("the server answered a refused peer: %q", b)
 	}
 	time.Sleep(50 * time.Millisecond)
+}
+
+// TestServerDropsPeerTheCheckRejects pins the UID gate: a peer the check
+// rejects is closed before a byte is read, so no request is parsed, Resolve
+// and the handler never run and nothing is sent back.
+func TestServerDropsPeerTheCheckRejects(t *testing.T) {
+	var checked, resolved atomic.Int32
+	h := &stubHandler{fn: func(_ context.Context, _ Request, out Emitter) {
+		out.Emit(RevokeResult{TypeMeta: Meta(KindRevokeResult), Revoked: 1})
+	}}
+	ts := serveWith(t, h, func(s *Server) {
+		s.CheckPeer = func(c *net.UnixConn) error {
+			checked.Add(1)
+			return errors.New("unixsock: peer uid 0 is not 501")
+		}
+		resolve := s.Resolve
+		s.Resolve = func(fd int) *caller.Chain {
+			resolved.Add(1)
+			return resolve(fd)
+		}
+	})
+	wantClosedUnread(t, ts.path)
 	if n := checked.Load(); n != 1 {
 		t.Fatalf("peer check ran %d times, want 1", n)
 	}
@@ -1022,7 +1030,7 @@ func TestServerDropsPeerTheCheckRejects(t *testing.T) {
 	// Peers the check accepts are still served, so the gate is the check
 	// and not something else on the path.
 	ts2 := serveWith(t, h, func(s *Server) {
-		s.peerCheck = func(c *net.UnixConn) error {
+		s.CheckPeer = func(c *net.UnixConn) error {
 			uid, err := unixsock.PeerUID(c)
 			if err != nil {
 				return err
@@ -1462,21 +1470,7 @@ func TestServerCheckPeerOption(t *testing.T) {
 			return resolve(fd)
 		}
 	})
-	conn, err := net.Dial("unix", ts.path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer conn.Close()
-	asyncWrite(t, conn, []byte(mustJSON(t, NewRequest(CmdRevoke, map[string]string{"all": "true"}))+"\n"))
-	conn.SetReadDeadline(time.Now().Add(3 * time.Second))
-	b, err := io.ReadAll(conn)
-	if err != nil && !errors.Is(err, syscall.ECONNRESET) {
-		t.Fatalf("the server did not close a refused peer's connection promptly: %v", err)
-	}
-	if len(b) != 0 {
-		t.Fatalf("the server answered a refused peer: %q", b)
-	}
-	time.Sleep(50 * time.Millisecond)
+	wantClosedUnread(t, ts.path)
 	if n := resolved.Load(); n != 0 {
 		t.Fatalf("Resolve ran %d times for a refused peer", n)
 	}

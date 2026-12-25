@@ -1219,7 +1219,7 @@ func TestBrokenKeyIsNotListed(t *testing.T) {
 	}
 }
 
-// --- Peer-UID gate (spec 5, Phase 0 S6): proven through the peerCheck seam ---
+// --- Peer-UID gate (spec 5, Phase 0 S6): proven through CheckPeer ---
 
 // A peer the UID check rejects is dropped before a byte is read: no reply
 // ever comes back, the fake's PeerOf is never asked (so no chain is
@@ -1232,7 +1232,7 @@ func TestServeDropsPeerTheCheckRejects(t *testing.T) {
 		peered.Add(1)
 		return e.peer, nil
 	}
-	e.srv.peerCheck = func(c *net.UnixConn) error {
+	e.srv.CheckPeer = func(c *net.UnixConn) error {
 		checked.Add(1)
 		return errors.New("unixsock: peer uid 0 is not 501")
 	}
@@ -1277,7 +1277,7 @@ func TestServeRunsPeerCheckBeforeResolving(t *testing.T) {
 		mu.Unlock()
 		return e.peer, nil
 	}
-	e.srv.peerCheck = func(c *net.UnixConn) error {
+	e.srv.CheckPeer = func(c *net.UnixConn) error {
 		uid, err := unixsock.PeerUID(c)
 		if err != nil {
 			return err

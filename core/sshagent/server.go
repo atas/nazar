@@ -44,10 +44,6 @@ type Server struct {
 	// than its own sets it to a check of that user's uid
 	// (unixsock.RequireUID).
 	CheckPeer func(c *net.UnixConn) error
-
-	// peerCheck, when set, replaces CheckPeer. Tests swap it to prove the gate is
-	// wired and fails closed (as core/control does).
-	peerCheck func(c *net.UnixConn) error
 }
 
 func (s *Server) logf(format string, args ...any) {
@@ -64,10 +60,10 @@ func errText(err error) string {
 	return agentproto.Printable(err.Error(), 200)
 }
 
-// checkPeer runs the UID gate: peerCheck or CheckPeer when set, else
+// checkPeer runs the UID gate: CheckPeer when set, else
 // unixsock.RequireSameUser, which refuses a peer whose UID cannot be read.
 func (s *Server) checkPeer(c *net.UnixConn) error {
-	return unixsock.CheckPeer(c, s.peerCheck, s.CheckPeer)
+	return unixsock.CheckPeer(c, s.CheckPeer)
 }
 
 // Serve accepts connections until l is closed, each on its own goroutine;

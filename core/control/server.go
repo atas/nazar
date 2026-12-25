@@ -82,10 +82,6 @@ type Server struct {
 	// (unixsock.RequireUID).
 	CheckPeer func(c *net.UnixConn) error
 
-	// peerCheck, when set, replaces CheckPeer. Tests swap it to prove the gate is
-	// wired and fails closed.
-	peerCheck func(c *net.UnixConn) error
-
 	// conns holds every accepted connection whose goroutine is still
 	// running, so Serve can close them when the listener goes away; wg
 	// counts those goroutines so Serve returns only once they are gone.
@@ -133,10 +129,10 @@ func (s *Server) logf(format string, args ...any) {
 	}
 }
 
-// checkPeer runs the UID gate: peerCheck or CheckPeer when set, else
+// checkPeer runs the UID gate: CheckPeer when set, else
 // unixsock.RequireSameUser, which refuses a peer whose UID cannot be read.
 func (s *Server) checkPeer(c *net.UnixConn) error {
-	return unixsock.CheckPeer(c, s.peerCheck, s.CheckPeer)
+	return unixsock.CheckPeer(c, s.CheckPeer)
 }
 
 // Serve accepts connections until l is closed; that is the only way it

@@ -254,14 +254,11 @@ func RequireUID(c *net.UnixConn, uid int) error {
 }
 
 // CheckPeer runs the gate an accepted connection passes before a byte is
-// read: the first of checks that is set, else RequireSameUser, which
-// refuses a peer whose UID cannot be read. A server passes its test hook,
-// then its own check.
-func CheckPeer(c *net.UnixConn, checks ...func(*net.UnixConn) error) error {
-	for _, check := range checks {
-		if check != nil {
-			return check(c)
-		}
+// read: check when it is set, else RequireSameUser, which refuses a peer
+// whose UID cannot be read.
+func CheckPeer(c *net.UnixConn, check func(*net.UnixConn) error) error {
+	if check != nil {
+		return check(c)
 	}
 	return RequireSameUser(c)
 }
