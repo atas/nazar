@@ -62,15 +62,7 @@ func alive(t *testing.T, p platform.Platform, h []byte) bool {
 
 func record0(t *testing.T, v *fake.SpyVault, name string) record {
 	t.Helper()
-	b, err := v.Vault.Get(VaultPrefix + name)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var rec record
-	if err := json.Unmarshal(b, &rec); err != nil {
-		t.Fatal(err)
-	}
-	return rec
+	return fake.RecordAs[record](t, v.Vault, VaultPrefix+name)
 }
 
 func TestAddSealsToANewKeyAndOpens(t *testing.T) {
@@ -460,19 +452,12 @@ func TestAddKeepsAccess(t *testing.T) {
 			t.Fatalf("Get(%s) = %+v, %v; want access %v", name, got, err, want)
 		}
 	}
-	raw, _ := v.Get(VaultPrefix + "GH")
-	var m map[string]any
-	if err := json.Unmarshal(raw, &m); err != nil {
-		t.Fatal(err)
-	}
+	m := v.Record(t, VaultPrefix+"GH")
 	if _, ok := m["access"]; ok {
 		t.Fatal("a when-unlocked record carries an access field")
 	}
 	m["access"] = 4
-	raw, _ = json.Marshal(m)
-	if err := v.Put(VaultPrefix+"GH", raw); err != nil {
-		t.Fatal(err)
-	}
+	v.PutRecord(t, VaultPrefix+"GH", m)
 	if got, err := s.Get("GH"); err != nil || !got.Broken {
 		t.Fatalf("Get(GH) with access 4 = %+v, %v; want broken", got, err)
 	}

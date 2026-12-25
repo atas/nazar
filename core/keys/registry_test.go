@@ -224,22 +224,15 @@ func TestCreateRefusesPresenceWhileLocked(t *testing.T) {
 func TestRecordWithoutAccessIsWhenUnlocked(t *testing.T) {
 	r, _, v, _ := newReg(t)
 	mustCreate(t, r, "old", platform.AuthNone)
-	b, _ := v.Get(VaultPrefix + "old")
-	var m map[string]any
-	if err := json.Unmarshal(b, &m); err != nil {
-		t.Fatal(err)
-	}
+	m := v.Record(t, VaultPrefix+"old")
 	if _, ok := m["access"]; ok {
-		t.Fatalf("a when-unlocked record carries an access field: %s", b)
+		t.Fatalf("a when-unlocked record carries an access field: %v", m)
 	}
 	if got, err := r.Get("old"); err != nil || got.Broken || got.Access != platform.AccessWhenUnlocked {
 		t.Fatalf("Get(old) = %+v, %v; want a usable when-unlocked key", got, err)
 	}
 	m["access"] = 5
-	b, _ = json.Marshal(m)
-	if err := v.Put(VaultPrefix+"old", b); err != nil {
-		t.Fatal(err)
-	}
+	v.PutRecord(t, VaultPrefix+"old", m)
 	if got, err := r.Get("old"); err != nil || !got.Broken {
 		t.Fatalf("Get(old) with access 5 = %+v, %v; want broken", got, err)
 	}
@@ -796,15 +789,7 @@ func TestListVaultFailureIsAnError(t *testing.T) {
 // plant modified copies of a real record.
 func vaultRecord(t *testing.T, v *fake.SpyVault, name string) record {
 	t.Helper()
-	b, err := v.Vault.Get(VaultPrefix + name)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var rec record
-	if err := json.Unmarshal(b, &rec); err != nil {
-		t.Fatal(err)
-	}
-	return rec
+	return fake.RecordAs[record](t, v.Vault, VaultPrefix+name)
 }
 
 func mustJSON(t *testing.T, rec record) []byte {

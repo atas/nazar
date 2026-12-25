@@ -114,15 +114,22 @@ func (v *SpyVault) Delete(name string) error {
 // Record returns item's JSON record as a map, for a test to change.
 func (v *Vault) Record(t T, item string) map[string]any {
 	t.Helper()
+	return RecordAs[map[string]any](t, v, item)
+}
+
+// RecordAs returns item's JSON record of v, parsed as an R (a package's
+// own record type).
+func RecordAs[R any](t T, v *Vault, item string) R {
+	t.Helper()
 	b, err := v.Get(item)
 	if err != nil {
 		t.Fatal(err)
 	}
-	var m map[string]any
-	if err := json.Unmarshal(b, &m); err != nil {
+	var rec R
+	if err := json.Unmarshal(b, &rec); err != nil {
 		t.Fatal(err)
 	}
-	return m
+	return rec
 }
 
 // PutRecord stores m as item's JSON record.

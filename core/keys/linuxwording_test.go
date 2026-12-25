@@ -1,7 +1,6 @@
 package keys
 
 import (
-	"encoding/json"
 	"errors"
 	"path/filepath"
 	"strings"
@@ -48,19 +47,9 @@ func TestBrokenRecordNamesTheChip(t *testing.T) {
 		if _, err := r.Create("github", platform.AuthNone, platform.AccessWhenUnlocked); err != nil {
 			t.Fatal(err)
 		}
-		b, err := v.Get(VaultPrefix + "github")
-		if err != nil {
-			t.Fatal(err)
-		}
-		var m map[string]any
-		if err := json.Unmarshal(b, &m); err != nil {
-			t.Fatal(err)
-		}
+		m := v.Record(t, VaultPrefix+"github")
 		delete(m, "handle")
-		b, _ = json.Marshal(m)
-		if err := v.Put(VaultPrefix+"github", b); err != nil {
-			t.Fatal(err)
-		}
+		v.PutRecord(t, VaultPrefix+"github", m)
 		got, err := r.Get("github")
 		if err != nil || !got.Broken || !strings.Contains(got.Problem, tc.want) {
 			t.Errorf("linux %v: %+v, %v; want a broken record naming %q", tc.linux, got, err, tc.want)
