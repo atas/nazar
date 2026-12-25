@@ -19,11 +19,7 @@ import (
 // must exec next, from the same goroutine. A signal that arrives between
 // here and execve goes to Go's handler and is dropped (microseconds).
 func resetForExec(dirFD int) error {
-	if err := closeOnExec(); err != nil {
-		return err
-	}
-	unix.Umask(0o022)
-	if err := unix.Setrlimit(unix.RLIMIT_CORE, &unix.Rlimit{}); err != nil {
+	if err := resetInherited(); err != nil {
 		return err
 	}
 	// A Go handler on every signal Go handles: execve resets handled

@@ -9,6 +9,17 @@ import (
 	"golang.org/x/sys/unix"
 )
 
+// resetInherited is what resetForExec does first on macOS and on Linux:
+// every fd from 3 up closes at exec, umask is 022, and no core file is ever
+// written.
+func resetInherited() error {
+	if err := closeOnExec(); err != nil {
+		return err
+	}
+	unix.Umask(0o022)
+	return unix.Setrlimit(unix.RLIMIT_CORE, &unix.Rlimit{})
+}
+
 // closeOnExec marks every open fd from 3 up close-on-exec, as /dev/fd
 // lists them (no fd is handed over to a run's program: secrets design
 // 6.3, D1). Names only: macOS's /dev/fd can't stat some fds (Go's own

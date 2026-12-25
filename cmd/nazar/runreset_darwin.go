@@ -88,11 +88,7 @@ var resetSteps = [...]string{1: "the signals", 2: "the signal mask", 3: "the exc
 // locked to its thread, whose mask and exception ports execve passes on;
 // the caller must exec next, from the same goroutine.
 func resetForExec(dirFD int) error {
-	if err := closeOnExec(); err != nil {
-		return err
-	}
-	unix.Umask(0o022)
-	if err := unix.Setrlimit(unix.RLIMIT_CORE, &unix.Rlimit{}); err != nil {
+	if err := resetInherited(); err != nil {
 		return err
 	}
 	runtime.LockOSThread()
