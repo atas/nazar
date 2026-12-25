@@ -48,17 +48,9 @@ func (ca *CA) Issue(p platform.Platform, spec LeafSpec, now time.Time, ref platf
 		return Leaf{}, fmt.Errorf("%s: the CA of %s is not valid now (valid %s to %s)", k.tag, ca.Name,
 			ca.Cert.NotBefore.Format(time.RFC3339), ca.Cert.NotAfter.Format(time.RFC3339))
 	}
-	spec.O = slices.Clone(spec.O)
-	spec.NotBefore = spec.NotBefore.UTC().Truncate(time.Second)
-	spec.NotAfter = spec.NotAfter.UTC().Truncate(time.Second) // whole seconds, never past the caller's end
-	if spec.NotAfter.After(ca.Cert.NotAfter) {
-		spec.NotAfter = ca.Cert.NotAfter
-	}
-	if spec.CN == "" {
-		return Leaf{}, errors.New(k.tag + ": a certificate needs a subject")
-	}
-	if spec.NotBefore.IsZero() || !spec.NotBefore.Before(spec.NotAfter) {
-		return Leaf{}, errors.New(k.tag + ": a certificate needs a lifetime")
+	spec, err := ca.settle(spec)
+	if err != nil {
+		return Leaf{}, err
 	}
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
@@ -69,24 +61,10 @@ func (ca *CA) Issue(p platform.Platform, spec LeafSpec, now time.Time, ref platf
 			return Leaf{}, err
 		}
 	}
-	tmpl := &x509.Certificate{
-		SerialNumber:          new(big.Int).Set(spec.Serial.n),
-		Subject:               pkix.Name{CommonName: spec.CN, Organization: spec.O},
-		NotBefore:             spec.NotBefore,
-		NotAfter:              spec.NotAfter,
-		KeyUsage:              x509.KeyUsageDigitalSignature,
-		ExtKeyUsage:           []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth},
-		BasicConstraintsValid: true,
-		IsCA:                  false,
-	}
 	sg := &signer{p: p, handle: ca.Handle, pub: ca.pub, ref: ref, tag: k.tag}
-	der, err := x509.CreateCertificate(rand.Reader, tmpl, ca.Cert, &key.PublicKey, sg)
+	der, err := x509.CreateCertificate(rand.Reader, leafTemplate(spec), ca.Cert, &key.PublicKey, sg)
 	if err != nil {
-		err = unwrapPlatform(err)
-		if errors.Is(err, platform.ErrLocked) && ca.Access == platform.AccessWhenUnlocked {
-			return Leaf{}, platform.Locked(fmt.Sprintf("%s: %s is locked; the CA of %s signs only while it's unlocked", k.tag, platform.TraitsOf(p).Machine, ca.Name))
-		}
-		return Leaf{}, err
+		return Leaf{}, ca.signError(p, err)
 	}
 	cert, err := x509.ParseCertificate(der)
 	if err != nil {
@@ -96,6 +74,50 @@ func (ca *CA) Issue(p platform.Platform, spec LeafSpec, now time.Time, ref platf
 		return Leaf{}, err
 	}
 	return Leaf{Cert: cert, Key: key}, nil
+}
+
+// settle is spec as Issue mints it: its own copy, the times in whole
+// seconds and never past the CA's end, with a subject and a lifetime.
+func (ca *CA) settle(spec LeafSpec) (LeafSpec, error) {
+	spec.O = slices.Clone(spec.O)
+	spec.NotBefore = spec.NotBefore.UTC().Truncate(time.Second)
+	spec.NotAfter = spec.NotAfter.UTC().Truncate(time.Second) // whole seconds, never past the caller's end
+	if spec.NotAfter.After(ca.Cert.NotAfter) {
+		spec.NotAfter = ca.Cert.NotAfter
+	}
+	if spec.CN == "" {
+		return LeafSpec{}, errors.New(ca.kind.tag + ": a certificate needs a subject")
+	}
+	if spec.NotBefore.IsZero() || !spec.NotBefore.Before(spec.NotAfter) {
+		return LeafSpec{}, errors.New(ca.kind.tag + ": a certificate needs a lifetime")
+	}
+	return spec, nil
+}
+
+// leafTemplate is the leaf of a settled spec that has its serial: the
+// fixed profile and nothing else.
+func leafTemplate(spec LeafSpec) *x509.Certificate {
+	return &x509.Certificate{
+		SerialNumber:          new(big.Int).Set(spec.Serial.n),
+		Subject:               pkix.Name{CommonName: spec.CN, Organization: spec.O},
+		NotBefore:             spec.NotBefore,
+		NotAfter:              spec.NotAfter,
+		KeyUsage:              x509.KeyUsageDigitalSignature,
+		ExtKeyUsage:           []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth},
+		BasicConstraintsValid: true,
+		IsCA:                  false,
+	}
+}
+
+// signError is the error of a failed signing: the platform's own, not
+// x509's wrapping of it, and the locked wording for a CA that signs only
+// while the machine is unlocked.
+func (ca *CA) signError(p platform.Platform, err error) error {
+	err = unwrapPlatform(err)
+	if errors.Is(err, platform.ErrLocked) && ca.Access == platform.AccessWhenUnlocked {
+		return platform.Locked(fmt.Sprintf("%s: %s is locked; the CA of %s signs only while it's unlocked", ca.kind.tag, platform.TraitsOf(p).Machine, ca.Name))
+	}
+	return err
 }
 
 // check is the minted certificate read back: signed by the CA, issued by
