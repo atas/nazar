@@ -173,6 +173,20 @@ func (r Records) FreeKey(name string, handle []byte) error {
 	return nil
 }
 
+// CreateKey makes the enclave key of a new record. A chip that is locked
+// is platform.Locked with the caller's sentence, locked; any other failure
+// is wrapped as "<tag>: create <chip> key".
+func (r Records) CreateKey(purpose platform.Purpose, auth platform.AuthPolicy, access platform.Access, locked string) (handle, pub []byte, err error) {
+	handle, pub, err = r.Platform.CreateKey(purpose, auth, access)
+	if errors.Is(err, platform.ErrLocked) {
+		return nil, nil, platform.Locked(locked)
+	}
+	if err != nil {
+		return nil, nil, fmt.Errorf("%s: create %s key: %w", r.Tag, r.chip(), err)
+	}
+	return handle, pub, nil
+}
+
 // Discard deletes a freshly created enclave key after a failed create and
 // returns cause, joined with the delete error if that fails too.
 func (r Records) Discard(handle []byte, cause error) error {

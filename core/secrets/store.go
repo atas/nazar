@@ -109,12 +109,10 @@ func (s *Store) Add(name string, value []byte, access platform.Access) (Info, er
 	if err := s.rec.CheckFree(name); err != nil {
 		return Info{}, err
 	}
-	handle, pub, err := s.p.CreateKey(platform.PurposeKeyAgreement, platform.AuthNone, access)
-	if errors.Is(err, platform.ErrLocked) {
-		return Info{}, platform.Locked(fmt.Sprintf("secrets: %s is locked; a secret that opens only while it's unlocked can't be added now", s.tr.Machine))
-	}
+	handle, pub, err := s.rec.CreateKey(platform.PurposeKeyAgreement, platform.AuthNone, access,
+		fmt.Sprintf("secrets: %s is locked; a secret that opens only while it's unlocked can't be added now", s.tr.Machine))
 	if err != nil {
-		return Info{}, fmt.Errorf("secrets: create %s key: %w", s.tr.KeyChip(), err)
+		return Info{}, err
 	}
 	rec := record{Version: recordVersion, Name: name, Handle: handle, PublicKey: pub,
 		Auth: platform.AuthNone, Access: access, Created: s.now().UTC()}

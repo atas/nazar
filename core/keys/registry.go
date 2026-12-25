@@ -100,7 +100,7 @@ func NewRegistry(p platform.Platform, v platform.Vault, pubDir string, now func(
 // its handle in the Vault and writes <pubDir>/<name>.pub (0644). Nothing is
 // left behind when any step fails: the enclave key is deleted again and the
 // Vault item removed, so the name stays free.
-func (r *Registry) Create(name string, auth platform.AuthPolicy, access platform.Access) (Info, error) {
+func (r *Registry) Create(name string, auth platform.AuthPolicy, access platform.Access) (_ Info, err error) {
 	if !config.ValidKeyName(name) {
 		return Info{}, ErrInvalidName
 	}
@@ -116,28 +116,31 @@ func (r *Registry) Create(name string, auth platform.AuthPolicy, access platform
 		return Info{}, err
 	}
 
-	handle, raw, err := r.p.CreateKey(platform.PurposeSign, auth, access)
-	if errors.Is(err, platform.ErrLocked) {
-		return Info{}, platform.Locked(fmt.Sprintf("keys: %s is locked; a key that works only while it's unlocked can't be made now", r.tr.Machine))
-	}
+	handle, raw, err := r.rec.CreateKey(platform.PurposeSign, auth, access,
+		fmt.Sprintf("keys: %s is locked; a key that works only while it's unlocked can't be made now", r.tr.Machine))
 	if err != nil {
-		return Info{}, fmt.Errorf("keys: create %s key: %w", r.tr.KeyChip(), err)
+		return Info{}, err
 	}
+	defer func() {
+		if err != nil {
+			err = r.rec.Discard(handle, err)
+		}
+	}()
 	ecpub, err := ecdsa.ParseUncompressedPublicKey(elliptic.P256(), raw)
 	if err != nil {
-		return Info{}, r.rec.Discard(handle, fmt.Errorf("keys: platform returned a bad public key: %w", err))
+		return Info{}, fmt.Errorf("keys: platform returned a bad public key: %w", err)
 	}
 	pub, err := ssh.NewPublicKey(ecpub)
 	if err != nil {
-		return Info{}, r.rec.Discard(handle, err)
+		return Info{}, err
 	}
 	rec := record{Name: name, Handle: handle, PublicKey: pub.Marshal(), Auth: auth, Access: access, Created: r.now()}
 	b, err := json.Marshal(rec)
 	if err != nil {
-		return Info{}, r.rec.Discard(handle, err)
+		return Info{}, err
 	}
 	if err := r.v.Put(VaultPrefix+name, b); err != nil {
-		return Info{}, r.rec.Discard(handle, fmt.Errorf("keys: store key handle: %w", err))
+		return Info{}, fmt.Errorf("keys: store key handle: %w", err)
 	}
 	info := infoOf(rec, pub)
 	if err := r.writePub(name, info.AuthorizedKey); err != nil {
@@ -145,7 +148,7 @@ func (r *Registry) Create(name string, auth platform.AuthPolicy, access platform
 		if derr := r.v.Delete(VaultPrefix + name); derr != nil {
 			err = errors.Join(err, fmt.Errorf("keys: roll back key handle: %w", derr))
 		}
-		return Info{}, r.rec.Discard(handle, err)
+		return Info{}, err
 	}
 	return info, nil
 }
