@@ -140,13 +140,19 @@ final class Execs: Sendable {
 
     func watcher() throws -> ExecWatcher { try #require(ExecWatcher()) }
 
+    /// A watcher that watches c with token 1, and what it reports.
+    func watched(_ c: ExecChild) throws -> (ExecWatcher, Execs) {
+        let w = try watcher(), seen = Execs()
+        try w.watch(c.ref, token: 1, fired: seen.fired)
+        return (w, seen)
+    }
+
     /// Every exec, in order, as read at the event: from bash into the probe,
     /// the probe again, then /bin/sleep. (Not /bin/sh: it is a trampoline
     /// that execs the selected shell, an exec of its own.)
     @Test func everyExecInOrderFromAShell() throws {
         let c = try ExecChild(["/bin/bash", "-c", "read _ && exec \"$@\"", "bash", p, p, "/bin/sleep", "600"], env: ["NAZAR_TEST=bash"])
-        let w = try watcher(), seen = Execs()
-        try w.watch(c.ref, token: 1, fired: seen.fired)
+        let (w, seen) = try watched(c)
         let script: [(String, [String])] = [(p, [p, p, "/bin/sleep", "600"]), (p, [p, "/bin/sleep", "600"]), ("/bin/sleep", ["/bin/sleep", "600"])]
         for (i, (path, args)) in script.enumerated() {
             c.next()
@@ -190,8 +196,7 @@ final class Execs: Sendable {
     @Test func readAtTheEventBeforeTheProgramRewritesIt() throws {
         let env = ["NAZAR_PROBE_SCRIBBLE=1", "MARK=x"]
         let c = try ExecChild([p, p], env: env)
-        let w = try watcher(), seen = Execs()
-        try w.watch(c.ref, token: 1, fired: seen.fired)
+        let (w, seen) = try watched(c)
         c.next()
         try #require(seen.wait(for: 1).count == 1)
         #expect(seen.all[0].args == [p])
@@ -205,8 +210,7 @@ final class Execs: Sendable {
     /// before the answer.
     @Test func environmentSeesAnExecTheHandlerHasNotTakenYet() throws {
         let c = try ExecChild([p, p, p], env: ["A=1"])
-        let w = try watcher(), seen = Execs()
-        try w.watch(c.ref, token: 1, fired: seen.fired)
+        let (w, seen) = try watched(c)
         c.next()
         try #require(seen.wait(for: 1).count == 1)
         w.source.suspend()
@@ -245,8 +249,7 @@ final class Execs: Sendable {
     /// the PID's live instance.
     @Test func onlyTheLiveInstance() throws {
         let c = try ExecChild([p, p, p], env: ["A=1"])
-        let w = try watcher(), seen = Execs()
-        try w.watch(c.ref, token: 1, fired: seen.fired)
+        let (w, seen) = try watched(c)
         for bad in [ProcessRef(pid: c.pid, generation: c.ref.generation + 1), ProcessRef(pid: c.pid, generation: 0),
                     ProcessRef(pid: 0, generation: 1), ProcessRef(pid: Int32.max, generation: 1)] {
             #expect(throws: PlatformError.noProcess) { try w.watch(bad, token: 9, fired: { _ in }) }
@@ -266,8 +269,7 @@ final class Execs: Sendable {
     /// pending unread.
     @Test func environmentRetriesEINTRAndRefusesOnAFailedPoll() throws {
         let c = try ExecChild([p, p, p], env: ["A=1"])
-        let w = try watcher(), seen = Execs()
-        try w.watch(c.ref, token: 1, fired: seen.fired)
+        let (w, seen) = try watched(c)
         w.source.suspend()
         defer { w.source.resume() }
         c.next()
@@ -286,8 +288,7 @@ final class Execs: Sendable {
     /// ref, no path, argv or code), before the watch ends.
     @Test func anExecThatCannotBeReadIsReportedAsNothing() throws {
         let c = try ExecChild([p, p, p], env: ["A=1"])
-        let w = try watcher(), seen = Execs()
-        try w.watch(c.ref, token: 1, fired: seen.fired)
+        let (w, seen) = try watched(c)
         w.source.suspend()
         var resumed = false
         defer { if !resumed { w.source.resume() } }
@@ -306,8 +307,7 @@ final class Execs: Sendable {
     /// The exit ends the watch: no event, nothing kept.
     @Test func exitEndsTheWatch() throws {
         let c = try ExecChild([p, p], env: ["A=1"])
-        let w = try watcher(), seen = Execs()
-        try w.watch(c.ref, token: 1, fired: seen.fired)
+        let (w, seen) = try watched(c)
         c.kill()
         waitUntil { w.watching == 0 }
         #expect(w.watching == 0 && seen.all.isEmpty)
