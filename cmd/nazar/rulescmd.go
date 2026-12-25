@@ -488,24 +488,22 @@ func (a *app) configEdit(m map[string]string, allowLoosen bool) int {
 		}
 		return a.fail(err)
 	}
-	if r.Staged != nil && allowLoosen {
-		if rc := a.emit(r, func() { a.printEdit(r) }); rc != control.ExitOK {
-			return rc
-		}
-		return a.approveEdit(r.Staged.Hash)
-	}
 	if rc := a.emit(r, func() {
 		a.printEdit(r)
-		if r.Staged != nil {
+		if r.Staged != nil && !allowLoosen {
 			a.applyHint()
 		}
 	}); rc != control.ExitOK {
 		return rc
 	}
-	if r.Staged != nil {
+	switch {
+	case r.Staged == nil:
+		return control.ExitOK
+	case allowLoosen:
+		return a.approveEdit(r.Staged.Hash)
+	default:
 		return control.ExitStaged
 	}
-	return control.ExitOK
 }
 
 func (a *app) printEdit(r control.ConfigEdit) {
@@ -540,10 +538,7 @@ func (a *app) refusedLoosening(p *control.Problem) int {
 	fix := suggestedCommand(a.argv)
 	if a.json {
 		p.Fix = fix
-		if err := json.NewEncoder(a.stdout).Encode(p); err != nil {
-			return control.ExitError
-		}
-		return p.ExitCode()
+		return a.fail(p)
 	}
 	fmt.Fprintf(a.stderr, "nazar: %s:\n", term(p.Message))
 	printLines(a.stderr, "  ", p.Details)
