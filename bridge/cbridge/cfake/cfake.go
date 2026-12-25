@@ -73,10 +73,14 @@ func Allocations() int { state.mu.Lock(); defer state.mu.Unlock(); return state.
 // BadFrees counts free_buf calls with a pointer that was not live.
 func BadFrees() int { state.mu.Lock(); defer state.mu.Unlock(); return state.bad }
 
-func cur() (platform.Platform, platform.Vault, audit.Sink) {
-	state.mu.Lock()
-	defer state.mu.Unlock()
-	return state.p, state.v, state.s
+// plat, vault and sink are what Install routed the table to.
+func plat() platform.Platform { state.mu.Lock(); defer state.mu.Unlock(); return state.p }
+func vault() platform.Vault   { state.mu.Lock(); defer state.mu.Unlock(); return state.v }
+func sink() audit.Sink        { state.mu.Lock(); defer state.mu.Unlock(); return state.s }
+
+// refOf is the process ref a callback was given as two C integers.
+func refOf(pid C.int64_t, gen C.uint64_t) platform.ProcessRef {
+	return platform.ProcessRef{PID: int(pid), Generation: uint64(gen)}
 }
 
 // takeCorrupt returns and forgets the bytes Corrupt set for op.
@@ -164,8 +168,7 @@ func status(err error) C.int32_t {
 //export cfakeCreateKey
 func cfakeCreateKey(purpose, auth, access C.int32_t, h, pub *C.NzBuf) C.int32_t {
 	clear(h, pub)
-	p, _, _ := cur()
-	handle, pk, err := p.CreateKey(platform.Purpose(purpose), platform.AuthPolicy(auth), platform.Access(access))
+	handle, pk, err := plat().CreateKey(platform.Purpose(purpose), platform.AuthPolicy(auth), platform.Access(access))
 	if err != nil {
 		return status(err)
 	}
@@ -177,23 +180,20 @@ func cfakeCreateKey(purpose, auth, access C.int32_t, h, pub *C.NzBuf) C.int32_t 
 //export cfakeSign
 func cfakeSign(hp *C.uint8_t, hn C.size_t, dp *C.uint8_t, dn C.size_t, ref C.uint64_t, out *C.NzBuf) C.int32_t {
 	clear(out)
-	p, _, _ := cur()
-	sig, err := p.Sign(bytesOf(hp, hn), bytesOf(dp, dn), platform.ApprovalRef(ref))
+	sig, err := plat().Sign(bytesOf(hp, hn), bytesOf(dp, dn), platform.ApprovalRef(ref))
 	return answer("sign", out, sig, err)
 }
 
 //export cfakeKeyAgreement
 func cfakeKeyAgreement(hp *C.uint8_t, hn C.size_t, pp *C.uint8_t, pn C.size_t, ref C.uint64_t, out *C.NzBuf) C.int32_t {
 	clear(out)
-	p, _, _ := cur()
-	sec, err := p.KeyAgreement(bytesOf(hp, hn), bytesOf(pp, pn), platform.ApprovalRef(ref))
+	sec, err := plat().KeyAgreement(bytesOf(hp, hn), bytesOf(pp, pn), platform.ApprovalRef(ref))
 	return answer("key_agreement", out, sec, err)
 }
 
 //export cfakeDeleteKey
 func cfakeDeleteKey(hp *C.uint8_t, hn C.size_t) C.int32_t {
-	p, _, _ := cur()
-	return status(p.DeleteKey(bytesOf(hp, hn)))
+	return status(plat().DeleteKey(bytesOf(hp, hn)))
 }
 
 func prompt(jp *C.uint8_t, jn C.size_t) (platform.Prompt, bool) {
@@ -211,8 +211,7 @@ func cfakeAuthenticate(policy C.int32_t, jp *C.uint8_t, jn C.size_t, ref *C.uint
 	if !ok {
 		return C.NZ_INVALID
 	}
-	p, _, _ := cur()
-	r, err := p.Authenticate(platform.AuthPolicy(policy), pr)
+	r, err := plat().Authenticate(platform.AuthPolicy(policy), pr)
 	if err != nil {
 		return status(err)
 	}
@@ -227,8 +226,7 @@ func cfakeConfirm(jp *C.uint8_t, jn C.size_t, allowed *C.int32_t) C.int32_t {
 	if !ok {
 		return C.NZ_INVALID
 	}
-	p, _, _ := cur()
-	yes, err := p.Confirm(pr)
+	yes, err := plat().Confirm(pr)
 	var how platform.DialogDenied
 	switch {
 	case !yes && errors.As(err, &how):
@@ -249,15 +247,13 @@ func cfakeConfirm(jp *C.uint8_t, jn C.size_t, allowed *C.int32_t) C.int32_t {
 
 //export cfakeReleaseApproval
 func cfakeReleaseApproval(ref C.uint64_t) {
-	p, _, _ := cur()
-	p.ReleaseApproval(platform.ApprovalRef(ref))
+	plat().ReleaseApproval(platform.ApprovalRef(ref))
 }
 
 //export cfakePeerOf
 func cfakePeerOf(fd C.int32_t, pid *C.int64_t, gen *C.uint64_t) C.int32_t {
 	*pid, *gen = 0, 0
-	p, _, _ := cur()
-	r, err := p.PeerOf(int(fd))
+	r, err := plat().PeerOf(int(fd))
 	if err != nil {
 		return status(err)
 	}
@@ -268,8 +264,7 @@ func cfakePeerOf(fd C.int32_t, pid *C.int64_t, gen *C.uint64_t) C.int32_t {
 //export cfakeProcess
 func cfakeProcess(pid C.int64_t, gen C.uint64_t, out *C.NzBuf) C.int32_t {
 	clear(out)
-	p, _, _ := cur()
-	info, err := p.Process(platform.ProcessRef{PID: int(pid), Generation: uint64(gen)})
+	info, err := plat().Process(refOf(pid, gen))
 	return answer("process", out, wireOf(info), err)
 }
 
@@ -290,8 +285,7 @@ func cfakeAppFor(jp *C.uint8_t, jn C.size_t, out *C.NzBuf) C.int32_t {
 	for i, w := range ws {
 		chain[i] = w.Info()
 	}
-	p, _, _ := cur()
-	app, ok := p.AppFor(chain)
+	app, ok := plat().AppFor(chain)
 	if !ok {
 		return C.NZ_NOT_FOUND
 	}
@@ -301,8 +295,7 @@ func cfakeAppFor(jp *C.uint8_t, jn C.size_t, out *C.NzBuf) C.int32_t {
 //export cfakeApps
 func cfakeApps(out *C.NzBuf) C.int32_t {
 	clear(out)
-	p, _, _ := cur()
-	apps := p.Apps()
+	apps := plat().Apps()
 	ws := make([]wire.App, 0, len(apps))
 	for _, a := range apps {
 		ws = append(ws, wire.AppOf(a))
@@ -313,16 +306,14 @@ func cfakeApps(out *C.NzBuf) C.int32_t {
 //export cfakeCodeHash
 func cfakeCodeHash(pp *C.uint8_t, pn C.size_t, out *C.NzBuf) C.int32_t {
 	clear(out)
-	p, _, _ := cur()
-	h, err := p.CodeHash(string(bytesOf(pp, pn)))
+	h, err := plat().CodeHash(string(bytesOf(pp, pn)))
 	return answer("code_hash", out, h, err)
 }
 
 //export cfakeResponsibleFor
 func cfakeResponsibleFor(pid C.int64_t, gen C.uint64_t, r *C.int64_t) C.int32_t {
 	*r = 0
-	p, _, _ := cur()
-	ref, ok := p.ResponsibleFor(platform.ProcessRef{PID: int(pid), Generation: uint64(gen)})
+	ref, ok := plat().ResponsibleFor(refOf(pid, gen))
 	if !ok {
 		return C.NZ_NOT_FOUND
 	}
@@ -333,23 +324,20 @@ func cfakeResponsibleFor(pid C.int64_t, gen C.uint64_t, r *C.int64_t) C.int32_t 
 //export cfakeInstalledApp
 func cfakeInstalledApp(bp *C.uint8_t, bn C.size_t, out *C.NzBuf) C.int32_t {
 	clear(out)
-	p, _, _ := cur()
-	b, err := p.InstalledApp(string(bytesOf(bp, bn)))
+	b, err := plat().InstalledApp(string(bytesOf(bp, bn)))
 	return answerJSON("installed_app", out, wire.BundleOf(b), err)
 }
 
 //export cfakeWatchExit
 func cfakeWatchExit(pid C.int64_t, gen C.uint64_t, token C.uint64_t) {
-	p, _, _ := cur()
 	t := uint64(token)
-	p.OnProcessExit(platform.ProcessRef{PID: int(pid), Generation: uint64(gen)}, func() { cbridge.ProcessExited(t) })
+	plat().OnProcessExit(refOf(pid, gen), func() { cbridge.ProcessExited(t) })
 }
 
 //export cfakeWatchScreenLock
 func cfakeWatchScreenLock(token C.uint64_t) {
-	p, _, _ := cur()
 	t := uint64(token)
-	p.OnScreenLock(func() { cbridge.ScreenLocked(t) })
+	plat().OnScreenLock(func() { cbridge.ScreenLocked(t) })
 }
 
 //export cfakeShowWarning
@@ -358,8 +346,7 @@ func cfakeShowWarning(jp *C.uint8_t, jn C.size_t) {
 	if json.Unmarshal(bytesOf(jp, jn), &w) != nil {
 		return
 	}
-	p, _, _ := cur()
-	p.ShowWarning(w.Platform())
+	plat().ShowWarning(w.Platform())
 }
 
 // The exec callbacks: through the platform's platform.Exec (NZ_ERR
@@ -368,13 +355,12 @@ func cfakeShowWarning(jp *C.uint8_t, jn C.size_t) {
 
 //export cfakeWatchExec
 func cfakeWatchExec(pid C.int64_t, gen C.uint64_t, token C.uint64_t) C.int32_t {
-	p, _, _ := cur()
-	x, ok := p.(platform.Exec)
+	x, ok := plat().(platform.Exec)
 	if !ok {
 		return C.NZ_ERR
 	}
 	t := uint64(token)
-	cancel, err := x.OnProcessExec(platform.ProcessRef{PID: int(pid), Generation: uint64(gen)}, func(info platform.ProcessInfo) {
+	cancel, err := x.OnProcessExec(refOf(pid, gen), func(info platform.ProcessInfo) {
 		js := wireOf(info)
 		if raw, ok := takeCorrupt("exec"); ok {
 			js = raw
@@ -404,40 +390,35 @@ func cfakeCancelExec(token C.uint64_t) {
 //export cfakeEnvironment
 func cfakeEnvironment(pid C.int64_t, gen C.uint64_t, out *C.NzBuf) C.int32_t {
 	clear(out)
-	p, _, _ := cur()
-	x, ok := p.(platform.Exec)
+	x, ok := plat().(platform.Exec)
 	if !ok || out == nil {
 		return C.NZ_ERR
 	}
-	env, err := x.Environment(platform.ProcessRef{PID: int(pid), Generation: uint64(gen)})
+	env, err := x.Environment(refOf(pid, gen))
 	return answerJSON("environment", out, env, err)
 }
 
 //export cfakeVaultGet
 func cfakeVaultGet(np *C.uint8_t, nn C.size_t, out *C.NzBuf) C.int32_t {
 	clear(out)
-	_, v, _ := cur()
-	val, err := v.Get(string(bytesOf(np, nn)))
+	val, err := vault().Get(string(bytesOf(np, nn)))
 	return answer("vault_get", out, val, err)
 }
 
 //export cfakeVaultPut
 func cfakeVaultPut(np *C.uint8_t, nn C.size_t, vp *C.uint8_t, vn C.size_t) C.int32_t {
-	_, v, _ := cur()
-	return status(v.Put(string(bytesOf(np, nn)), bytesOf(vp, vn)))
+	return status(vault().Put(string(bytesOf(np, nn)), bytesOf(vp, vn)))
 }
 
 //export cfakeVaultDelete
 func cfakeVaultDelete(np *C.uint8_t, nn C.size_t) C.int32_t {
-	_, v, _ := cur()
-	return status(v.Delete(string(bytesOf(np, nn))))
+	return status(vault().Delete(string(bytesOf(np, nn))))
 }
 
 //export cfakeVaultList
 func cfakeVaultList(pp *C.uint8_t, pn C.size_t, out *C.NzBuf) C.int32_t {
 	clear(out)
-	_, v, _ := cur()
-	names, err := v.List(string(bytesOf(pp, pn)))
+	names, err := vault().List(string(bytesOf(pp, pn)))
 	if names == nil {
 		names = []string{}
 	}
@@ -446,8 +427,7 @@ func cfakeVaultList(pp *C.uint8_t, pn C.size_t, out *C.NzBuf) C.int32_t {
 
 //export cfakeWriteAudit
 func cfakeWriteAudit(nanos C.int64_t, lp *C.uint8_t, ln C.size_t) C.int32_t {
-	_, _, s := cur()
-	return status(s.WriteAudit(time.Unix(0, int64(nanos)), string(bytesOf(lp, ln))))
+	return status(sink().WriteAudit(time.Unix(0, int64(nanos)), string(bytesOf(lp, ln))))
 }
 
 //export cfakeFreeBuf
