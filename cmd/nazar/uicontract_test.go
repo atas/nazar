@@ -203,21 +203,64 @@ func (w *uiWorld) addK8s(t *testing.T) {
 	w.mustCLI(t, 0, "config", "apply")
 }
 
+// afterCooldown moves the clock past a prompt's cooldown.
+func (w *uiWorld) afterCooldown() { w.f.Advance(2 * time.Minute) }
+
+// denied runs one command past the cooldown with its prompt denied, and
+// returns what it printed.
+func (w *uiWorld) denied(t *testing.T, args ...string) string {
+	t.Helper()
+	w.afterCooldown()
+	w.f.ScriptAuth(fake.Answer{Allow: false})
+	return w.mustCLI(t, control.ExitRefused, args...)
+}
+
+// setUpGithub makes the github key and approves uiConfig; it returns what
+// ssh-key create and config apply printed.
+func (w *uiWorld) setUpGithub(t *testing.T) (created, applied string) {
+	t.Helper()
+	created = w.mustCLI(t, 0, "ssh-key", "create", "github")
+	testutil.WriteFile(t, layout.ConfigFile(w.h.home), uiConfig, 0o600)
+	return created, w.mustCLI(t, 0, "config", "apply")
+}
+
 // fixtureSet produces every fixture the window's tests read, by running
 // the real CLI against the real core, in the order a session would.
 func fixtureSet(t *testing.T) map[string]string {
 	t.Helper()
 	w := newUIWorld(t)
 	fx := map[string]string{}
-	fx["ssh-key-create"] = w.mustCLI(t, 0, "ssh-key", "create", "github")
-	cfg := layout.ConfigFile(w.h.home)
-	testutil.WriteFile(t, cfg, uiConfig, 0o600)
-	fx["config-apply"] = w.mustCLI(t, 0, "config", "apply")
+	w.keyFixtures(t, fx)
+	w.secretFixtures(t, fx)
+	w.k8sFixtures(t, fx)
+	w.trustFixtures(t, fx)
+	w.logFixtures(t, fx)
+	w.streamFixtures(t, fx)
+	// No fixture carries a byte of a value.
+	for name, out := range fx {
+		if strings.Contains(out, fixtureSecretValue) || strings.Contains(out, base64.StdEncoding.EncodeToString([]byte(fixtureSecretValue))) {
+			t.Fatalf("fixture %s carries the secret's value", name)
+		}
+		// Nor a certificate or a key (k8s list carries public facts only).
+		if strings.Contains(out, "-----BEGIN") {
+			t.Fatalf("fixture %s carries a PEM block", name)
+		}
+	}
+	for name, out := range fx {
+		fx[name] = normalizeFixture(t, out, w.h.home)
+	}
+	return fx
+}
+
+// keyFixtures are the Keys tab's: the keys, status, the apps and a rule edit.
+func (w *uiWorld) keyFixtures(t *testing.T, fx map[string]string) {
+	t.Helper()
+	fx["ssh-key-create"], fx["config-apply"] = w.setUpGithub(t)
 	fx["config-check"] = w.mustCLI(t, 0, "config", "check")
 	w.sign(t)
 	// A key the chip asks for on every use (userPresence), made from the
 	// iTerm2 tab after the signature above, so github stays the key it used.
-	w.f.Advance(2 * time.Minute)
+	w.afterCooldown()
 	w.mustCLI(t, 0, "ssh-key", "create", "prod", "--always-ask")
 	fx["ssh-key-list"] = w.mustCLI(t, 0, "ssh-key", "list")
 	fx["ssh-key-rules"] = w.mustCLI(t, 0, "ssh-key", "rules", "github")
@@ -249,31 +292,29 @@ func fixtureSet(t *testing.T) map[string]string {
 	// The denied change stays staged: `config apply` (the banner's
 	// "Approve…", no hash) asks again, denied once more and then approved
 	// past the cooldown; then the rule is removed again.
-	w.f.Advance(2 * time.Minute)
-	w.f.ScriptAuth(fake.Answer{Allow: false})
-	fx["config-apply-denied"] = w.mustCLI(t, control.ExitRefused, "config", "apply")
-	w.f.Advance(2 * time.Minute)
+	fx["config-apply-denied"] = w.denied(t, "config", "apply")
+	w.afterCooldown()
 	w.f.ScriptAuth(fake.Answer{Allow: true})
 	w.mustCLI(t, 0, "config", "apply")
 	w.mustCLI(t, 0, "ssh-key", "rule", "remove", "github", "1")
-	w.f.Advance(2 * time.Minute) // never inside a prompt cooldown
-	fx["ssh-key-delete-denied"] = func() string {
-		w.f.ScriptAuth(fake.Answer{Allow: false})
-		return w.mustCLI(t, control.ExitRefused, "ssh-key", "delete", "github")
-	}()
+	fx["ssh-key-delete-denied"] = w.denied(t, "ssh-key", "delete", "github")
 	// Inside the cooldown of that denied prompt, an edit with the flag is
 	// written and staged but its prompt can't be shown: the ConfigEdit, then
 	// the Problem (code staged, exit 4); `config apply` asks later.
 	fx["config-edit-staged"] = w.mustCLI(t, control.ExitStaged, add...)
-	w.f.Advance(2 * time.Minute)
+	w.afterCooldown()
 	w.mustCLI(t, 0, "config", "apply")
 	w.mustCLI(t, 0, "ssh-key", "rule", "remove", "github", "1")
-	w.f.Advance(2 * time.Minute)
-	// The Secrets tab's reads and a rule edit, from the real core.
-	// The secret is added from the iTerm2 tab (its login rule), its rule
-	// list read, a rule added (a loosening: staged), approved, and the tab's
-	// rule removed (a tightening: in force at once).
-	w.f.Advance(2 * time.Minute) // out of the denied prompt's cooldown
+	w.afterCooldown()
+}
+
+// secretFixtures are the Secrets tab's reads and a rule edit, from the real
+// core. The secret is added from the iTerm2 tab (its login rule), its rule
+// list read, a rule added (a loosening: staged), approved, and the tab's
+// rule removed (a tightening: in force at once).
+func (w *uiWorld) secretFixtures(t *testing.T, fx map[string]string) {
+	t.Helper()
+	w.afterCooldown() // out of the denied prompt's cooldown
 	w.h.pipeIn(fixtureSecretValue + "\n")
 	fx["secret-add"] = w.mustCLI(t, 0, "secret", "add", "GH_TOKEN")
 	// NOTES added from Nazar UI.app (no terminal between it and the
@@ -283,7 +324,7 @@ func fixtureSet(t *testing.T) map[string]string {
 		App:  &fake.App{BundleID: "dev.nazar.ui", Name: "Nazar UI"}})
 	w.f.SetDefaultPeer(w.f.Launch(ui, fake.Proc{Path: "/Users/u/Library/nazar/nazar-agent.app/Contents/MacOS/nazar",
 		Args: []string{"nazar", "--json", "secret", "add", "NOTES"}}))
-	w.f.Advance(2 * time.Minute)
+	w.afterCooldown()
 	w.h.pipeIn(fixtureSecretValue + "\n")
 	fx["secret-add-window"] = w.mustCLI(t, 0, "secret", "add", "NOTES", "--only-when-unlocked") // the sheet's checkbox
 	w.f.SetDefaultPeer(w.tab.Peer())
@@ -297,61 +338,60 @@ func fixtureSet(t *testing.T) map[string]string {
 	// change stays staged, and an add while a change waits for approval is
 	// refused before any prompt (exit 4 with nothing to approve: the window
 	// runs no config apply).
-	w.f.Advance(2 * time.Minute)
-	w.f.ScriptAuth(fake.Answer{Allow: false})
-	w.mustCLI(t, control.ExitRefused, "secret", "rule", "add", "GH_TOKEN", "--apps", "app:com.googlecode.iterm2", "--gate", "login", "--scope", "session", "--allow-loosen-access")
+	w.denied(t, "secret", "rule", "add", "GH_TOKEN", "--apps", "app:com.googlecode.iterm2", "--gate", "login", "--scope", "session", "--allow-loosen-access")
 	w.h.pipeIn(fixtureSecretValue + "\n")
 	fx["secret-add-staged"] = w.mustCLI(t, control.ExitStaged, "secret", "add", "LATER")
-	w.f.Advance(2 * time.Minute)
+	w.afterCooldown()
 	w.mustCLI(t, 0, "config", "apply")
 	w.mustCLI(t, 0, "secret", "rule", "remove", "GH_TOKEN", "2")
 	// Delete and Add denied at the prompt, then a Delete approved.
-	w.f.Advance(2 * time.Minute)
-	w.f.ScriptAuth(fake.Answer{Allow: false})
-	fx["secret-rm-denied"] = w.mustCLI(t, control.ExitRefused, "secret", "rm", "GH_TOKEN")
-	w.f.Advance(2 * time.Minute)
-	w.f.ScriptAuth(fake.Answer{Allow: false})
+	fx["secret-rm-denied"] = w.denied(t, "secret", "rm", "GH_TOKEN")
 	w.h.pipeIn(fixtureSecretValue + "\n")
-	fx["secret-add-denied"] = w.mustCLI(t, control.ExitRefused, "secret", "add", "LATER")
-	w.f.Advance(2 * time.Minute)
+	fx["secret-add-denied"] = w.denied(t, "secret", "add", "LATER")
+	w.afterCooldown()
 	fx["secret-rm"] = w.mustCLI(t, 0, "secret", "rm", "NOTES")
-	// The Kubernetes tab's reads, a rule edit and forget, from the
-	// real core. A rule for Claude Code is a loosening (staged); forget is
-	// refused while it waits (exit 4, nothing to approve: the window runs no
-	// config apply); the rule is approved, then removed (a tightening, in
-	// force at once); forget is denied once, then approved.
+}
+
+// k8sFixtures are the Kubernetes tab's reads, a rule edit and forget, from
+// the real core. A rule for Claude Code is a loosening (staged); forget is
+// refused while it waits (exit 4, nothing to approve: the window runs no
+// config apply); the rule is approved, then removed (a tightening, in
+// force at once); forget is denied once, then approved.
+func (w *uiWorld) k8sFixtures(t *testing.T, fx map[string]string) {
+	t.Helper()
 	w.addK8s(t)
 	fx["k8s-list"] = w.mustCLI(t, 0, "k8s", "list")
 	k8sAdd := []string{"k8s", "rule", "add", "hydra", "--apps", "signed:Q6L2SF6YDW:com.anthropic.claude-code", "--gate", "login", "--scope", "use", "--allow-loosen-access"}
 	fx["k8s-rule-approved"] = w.mustCLI(t, 0, k8sAdd...)
 	fx["k8s-rule-applied"] = w.mustCLI(t, 0, "k8s", "rule", "remove", "hydra", "2")
-	w.f.Advance(2 * time.Minute)
-	w.f.ScriptAuth(fake.Answer{Allow: false})
-	w.mustCLI(t, control.ExitRefused, k8sAdd...)
+	w.denied(t, k8sAdd...)
 	fx["k8s-forget-staged"] = w.mustCLI(t, control.ExitStaged, "k8s", "forget", "hydra")
-	w.f.Advance(2 * time.Minute)
+	w.afterCooldown()
 	w.mustCLI(t, 0, "config", "apply")
 	w.mustCLI(t, 0, "k8s", "rule", "remove", "hydra", "2")
-	w.f.Advance(2 * time.Minute)
-	w.f.ScriptAuth(fake.Answer{Allow: false})
-	fx["k8s-forget-denied"] = w.mustCLI(t, control.ExitRefused, "k8s", "forget", "hydra")
-	w.f.Advance(2 * time.Minute)
+	fx["k8s-forget-denied"] = w.denied(t, "k8s", "forget", "hydra")
+	w.afterCooldown()
 	fx["k8s-forget"] = w.mustCLI(t, 0, "k8s", "forget", "hydra")
-	// An update changed iTerm2's team: its matchers match nothing until
-	// `trust --app` pins the new one (the banner's "Trust…"), denied once,
-	// then approved.
+}
+
+// trustFixtures: an update changed iTerm2's team, so its matchers match
+// nothing until `trust --app` pins the new one (the banner's "Trust…"),
+// denied once, then approved.
+func (w *uiWorld) trustFixtures(t *testing.T, fx map[string]string) {
+	t.Helper()
 	updated := fake.ITermCode
 	updated.TeamID = "NEWTEAM000"
 	w.f.InstallApp("/Applications/iTerm.app", "com.googlecode.iterm2", updated)
 	fx["apps-list-team-changed"] = w.mustCLI(t, 0, "apps", "list")
-	w.f.Advance(2 * time.Minute)
-	w.f.ScriptAuth(fake.Answer{Allow: false})
-	fx["trust-app-denied"] = w.mustCLI(t, control.ExitRefused, "trust", "--app", "com.googlecode.iterm2")
-	w.f.Advance(2 * time.Minute)
+	fx["trust-app-denied"] = w.denied(t, "trust", "--app", "com.googlecode.iterm2")
+	w.afterCooldown()
 	fx["trust-app"] = w.mustCLI(t, 0, "trust", "--app", "com.googlecode.iterm2")
+}
 
-	// The log: lines as the core's formatter writes them, from Nazar's
-	// sender, as /usr/bin/log --style ndjson prints them.
+// logFixtures are the log: lines as the core's formatter writes them, from
+// Nazar's sender, as /usr/bin/log --style ndjson prints them.
+func (w *uiWorld) logFixtures(t *testing.T, fx map[string]string) {
+	t.Helper()
 	fmtr := audit.Formatter{Home: "/Users/u"}
 	runLog := func(events ...audit.Event) func(context.Context, []string, func([]byte)) error {
 		return func(_ context.Context, _ []string, line func([]byte)) error {
@@ -393,9 +433,14 @@ func fixtureSet(t *testing.T) map[string]string {
 		Chain: []audit.Proc{{Name: "python3", PID: 5000}, {Name: "nazar", PID: 5001}}}
 	w.h.a.runLog = runLog(viaKubectl, ev, notClient)
 	fx["k8s-log"] = w.mustCLI(t, 0, "log", "--since", "24h", "--target", "k8s:hydra")
+}
 
-	// The status stream: a Status, then approval changes, as the core
-	// sends them (encoded by the real control types).
+// streamFixtures are the status stream (a Status, then approval changes, as
+// the core sends them, encoded by the real control types) and the answer
+// when nazar-agent is not running; each from a harness of its own, with
+// the world's home written in.
+func (w *uiWorld) streamFixtures(t *testing.T, fx map[string]string) {
+	t.Helper()
 	s := newHarness(t)
 	s.serve(t, func(_ context.Context, req control.Request, out control.Emitter) {
 		st := control.Status{TypeMeta: control.Meta(control.KindStatus), ActiveHash: "h", Approvals: []control.Approval{}}
@@ -419,20 +464,6 @@ func fixtureSet(t *testing.T) map[string]string {
 		t.Fatalf("unavailable: %d", code)
 	}
 	fx["unavailable"] = strings.ReplaceAll(n.out.String(), n.home, w.h.home)
-	// No fixture carries a byte of a value.
-	for name, out := range fx {
-		if strings.Contains(out, fixtureSecretValue) || strings.Contains(out, base64.StdEncoding.EncodeToString([]byte(fixtureSecretValue))) {
-			t.Fatalf("fixture %s carries the secret's value", name)
-		}
-		// Nor a certificate or a key (k8s list carries public facts only).
-		if strings.Contains(out, "-----BEGIN") {
-			t.Fatalf("fixture %s carries a PEM block", name)
-		}
-	}
-	for name, out := range fx {
-		fx[name] = normalizeFixture(t, out, w.h.home)
-	}
-	return fx
 }
 
 var timeKeys = map[string]bool{"time": true, "created": true, "expires": true, "trustedAt": true, "since": true, "notAfter": true}
@@ -528,10 +559,7 @@ func TestUIActionsAreRealCommands(t *testing.T) {
 		t.Fatalf("ui-actions.json: %v", err)
 	}
 	w := newUIWorld(t)
-	w.mustCLI(t, 0, "ssh-key", "create", "github")
-	cfg := layout.ConfigFile(w.h.home)
-	testutil.WriteFile(t, cfg, uiConfig, 0o600)
-	w.mustCLI(t, 0, "config", "apply")
+	w.setUpGithub(t)
 	// The secret the Secrets tab's commands act on.
 	w.h.pipeIn(fixtureSecretValue + "\n")
 	w.mustCLI(t, 0, "secret", "add", "GH_TOKEN")
@@ -541,46 +569,7 @@ func TestUIActionsAreRealCommands(t *testing.T) {
 		if len(tmpl) == 0 || tmpl[0] != "--json" {
 			t.Fatalf("template %v: every window command runs with --json first", tmpl)
 		}
-		args := make([]string, 0, len(tmpl))
-		follow := false
-		for _, word := range tmpl[1:] {
-			switch {
-			case word == "--follow":
-				follow = true
-				args = append(args, word)
-			case word == "<hash>" && args[0] == "k8s":
-				args = append(args, policyHash(t, w, "k8s", "hydra"))
-			case word == "<hash>" && args[0] == "secret":
-				args = append(args, policyHash(t, w, "secret", "GH_TOKEN"))
-			case word == "<secret>" && len(args) == 2 && args[0] == "secret" && args[1] == "add":
-				// A new name, its value on stdin as the window writes it.
-				name := "NEW_SECRET"
-				if slices.Contains(tmpl, "--only-when-unlocked") {
-					name = "NEW_SECRET_UNLOCKED"
-				}
-				args = append(args, name)
-				w.h.pipeIn(fixtureSecretValue + "\n")
-			case word == "<hash>":
-				var r control.SSHKeyRules
-				out, _ := w.cli(t, "ssh-key", "rules", "github")
-				json.Unmarshal([]byte(strings.SplitN(out, "\n", 2)[0]), &r)
-				args = append(args, r.ConfigHash)
-			case word == "<key>" && len(args) == 2 && args[0] == "ssh-key" && args[1] == "create" && slices.Contains(tmpl, "--always-ask"):
-				args = append(args, "prod") // a new key of its own: --always-ask never rewrites an entry
-			case word == "<key>" && len(args) == 2 && args[0] == "ssh-key" && args[1] == "create" && slices.Contains(tmpl, "--only-when-unlocked"):
-				args = append(args, "laptop")
-			case word == "<key>" && len(args) == 2 && args[0] == "ssh-key" && args[1] == "create":
-				args = append(args, "work") // a new key: github exists, with its config entry
-			case strings.HasPrefix(word, "<"):
-				v, ok := placeholders[word]
-				if !ok {
-					t.Fatalf("template %v: unknown placeholder %s", tmpl, word)
-				}
-				args = append(args, v)
-			default:
-				args = append(args, word)
-			}
-		}
+		args, follow := fillTemplate(t, w, tmpl)
 		if follow {
 			// A stream never ends on its own: run it against a stub that
 			// answers once and hangs up; flags and output are what count.
@@ -603,6 +592,62 @@ func TestUIActionsAreRealCommands(t *testing.T) {
 	}
 }
 
+// fillTemplate is one of the window's command templates (after its
+// --json) with every placeholder replaced by a value the world has, and
+// whether it is a stream.
+func fillTemplate(t *testing.T, w *uiWorld, tmpl []string) (args []string, follow bool) {
+	t.Helper()
+	create := func(cmd string) bool { return len(args) == 2 && args[0] == cmd && args[1] == "create" }
+	for _, word := range tmpl[1:] {
+		switch {
+		case word == "--follow":
+			follow = true
+			args = append(args, word)
+		case word == "<hash>" && args[0] == "k8s":
+			args = append(args, policyHash(t, w, "k8s", "hydra"))
+		case word == "<hash>" && args[0] == "secret":
+			args = append(args, policyHash(t, w, "secret", "GH_TOKEN"))
+		case word == "<secret>" && len(args) == 2 && args[0] == "secret" && args[1] == "add":
+			// A new name, its value on stdin as the window writes it.
+			name := "NEW_SECRET"
+			if slices.Contains(tmpl, "--only-when-unlocked") {
+				name = "NEW_SECRET_UNLOCKED"
+			}
+			args = append(args, name)
+			w.h.pipeIn(fixtureSecretValue + "\n")
+		case word == "<hash>":
+			var r control.SSHKeyRules
+			w.firstObject(t, &r, "ssh-key", "rules", "github")
+			args = append(args, r.ConfigHash)
+		case word == "<key>" && create("ssh-key") && slices.Contains(tmpl, "--always-ask"):
+			args = append(args, "prod") // a new key of its own: --always-ask never rewrites an entry
+		case word == "<key>" && create("ssh-key") && slices.Contains(tmpl, "--only-when-unlocked"):
+			args = append(args, "laptop")
+		case word == "<key>" && create("ssh-key"):
+			args = append(args, "work") // a new key: github exists, with its config entry
+		case strings.HasPrefix(word, "<"):
+			v, ok := placeholders[word]
+			if !ok {
+				t.Fatalf("template %v: unknown placeholder %s", tmpl, word)
+			}
+			args = append(args, v)
+		default:
+			args = append(args, word)
+		}
+	}
+	return args, follow
+}
+
+// firstObject runs one command and decodes the first object it prints,
+// where the window reads a configHash.
+func (w *uiWorld) firstObject(t *testing.T, v any, args ...string) {
+	t.Helper()
+	out, _ := w.cli(t, args...)
+	if err := json.Unmarshal([]byte(strings.SplitN(out, "\n", 2)[0]), v); err != nil {
+		t.Fatalf("%v: %v\n%s", args, err, out)
+	}
+}
+
 // policyHash is the configHash of name's rules as `<cmd> list` shows them
 // (secret or k8s), what the window passes to --if-hash.
 func policyHash(t *testing.T, w *uiWorld, cmd, name string) string {
@@ -613,15 +658,12 @@ func policyHash(t *testing.T, w *uiWorld, cmd, name string) string {
 			Policy *control.SSHKeyRules `json:"policy"`
 		} `json:"items"`
 	}
-	out, _ := w.cli(t, cmd, "list")
-	if err := json.Unmarshal([]byte(strings.SplitN(out, "\n", 2)[0]), &l); err != nil {
-		t.Fatalf("%s list: %v\n%s", cmd, err, out)
-	}
+	w.firstObject(t, &l, cmd, "list")
 	for _, item := range l.Items {
 		if item.Name == name && item.Policy != nil {
 			return item.Policy.ConfigHash
 		}
 	}
-	t.Fatalf("%s list: no %s with rules in %s", cmd, name, out)
+	t.Fatalf("%s list: no %s with rules in %s", cmd, name, w.h.out)
 	return ""
 }
