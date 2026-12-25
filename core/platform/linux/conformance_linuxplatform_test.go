@@ -27,6 +27,7 @@ import (
 	"github.com/atas/nazar/core/platform/linux"
 	"github.com/atas/nazar/core/platform/linux/dialog"
 	"github.com/atas/nazar/core/platform/linux/polkit"
+	"github.com/atas/nazar/core/platform/linux/session"
 	"github.com/atas/nazar/core/platform/linux/vault"
 	"github.com/atas/nazar/core/platform/pipes"
 	"github.com/atas/nazar/internal/linuxtest/answers"
@@ -134,21 +135,23 @@ func newEnv(t *testing.T) conformance.Env {
 	subject := polkit.ProcessSubject(self.PID, self.Generation-1, os.Getuid())
 	polkitagent.Register(t, system, subject, container.TestUser, container.TestPassword, q)
 
-	// logind and the notification server: fakes on one private bus, each
-	// part of the platform on its own connection, as on the real buses.
+	// logind and the notification server: fakes on one private bus, the
+	// platform and the screen's notifier each on its own connection, as on
+	// the real buses.
 	address := dbustest.Start(t)
 	uid := os.Getuid()
 	fakelogind.Serve(t, dbustest.Connect(t, address), uid)
 	fakenotify.Serve(t, dbustest.Connect(t, address))
 
+	notifier := session.NewNotifier(dbustest.Connect(t, address))
+	t.Cleanup(notifier.Close)
 	p, err := linux.New(linux.Options{
 		TPM:     tr,
 		Vault:   v,
 		Polkit:  system,
 		Logind:  dbustest.Connect(t, address),
-		Notify:  dbustest.Connect(t, address),
 		Subject: func() (polkit.Subject, error) { return subject, nil },
-		Dialog:  fakeDialog(t, q),
+		Screen:  screen{fakeDialog(t, q), notifier},
 		UID:     uid,
 	})
 	if err != nil {
@@ -217,6 +220,13 @@ func (c *children) execer(env []string) conformance.Execer {
 		n++
 		return images[n-1]
 	}}
+}
+
+// screen is the Screen the session helper is in production: the dialog
+// program and a notifier, here in this process.
+type screen struct {
+	dialog.Dialog
+	*session.Notifier
 }
 
 // fakeDialog is a zenity stand-in: a wrapper that gives fakedialog the

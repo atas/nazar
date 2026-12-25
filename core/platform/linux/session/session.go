@@ -24,13 +24,13 @@
 // compositor run from a tty) keeps the tty session's type, so it counts as
 // no graphical session: locked. The docs say all of this (the same item 3).
 //
-// A Session takes its connections; it never opens the system or session
-// bus itself, so tests give it private buses with fakes on them.
+// A Session takes its connection; it never opens the system bus itself,
+// so tests give it a private bus with a fake on it.
 //
-// The warning half is a Notifier (notify.go), which needs no logind. An
-// agent that runs as a system user has no session bus: there the session
-// helper, which runs as the user, shows the warnings with a Notifier of
-// its own (design 15.4).
+// The warning half is a Notifier (notify.go), which needs no logind and
+// is not part of a Session. The agent runs as a system user and has no
+// session bus, so the session helper, which runs as the user, shows the
+// warnings with a Notifier (design 15.4).
 package session
 
 import (
@@ -70,14 +70,11 @@ const retryEvery = 30 * time.Second
 // errNoConn is the answer when the session was made without a connection.
 var errNoConn = errors.New("no connection to logind")
 
-// Session answers the lock questions of platform.Platform on Linux and
-// shows warnings. Every method may be called from any goroutine.
+// Session answers the lock questions of platform.Platform on Linux. Every
+// method may be called from any goroutine.
 type Session struct {
 	logind *dbus.Conn // the system bus in production; nil: lock state unknown
 	uid    int
-	// notifier shows the warnings (notify.go); with no connection it drops
-	// them.
-	notifier *Notifier
 
 	mu      sync.Mutex
 	closed  bool
@@ -91,12 +88,10 @@ type Session struct {
 }
 
 // New makes a session for the user with uid. logind is a connection to the
-// bus logind is on (the system bus); notify one to the bus the notification
-// server is on (the session bus). Either may be nil: then that part fails
-// closed (lock state unknown, warnings dropped). The connections stay the
-// caller's to close.
-func New(logind, notify *dbus.Conn, uid int) *Session {
-	return &Session{logind: logind, uid: uid, notifier: NewNotifier(notify)}
+// bus logind is on (the system bus). nil: it fails closed (lock state
+// unknown). The connection stays the caller's to close.
+func New(logind *dbus.Conn, uid int) *Session {
+	return &Session{logind: logind, uid: uid}
 }
 
 // sessionRef is logind's (so): a session id and its object path.
@@ -626,7 +621,6 @@ func (s *Session) Close() {
 		return
 	}
 	s.closed = true
-	s.notifier.Close()
 	signals, stop, done, inCallback := s.signals, s.stop, s.done, s.inCallback
 	s.mu.Unlock()
 	if signals == nil {

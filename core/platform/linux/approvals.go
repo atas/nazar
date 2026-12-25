@@ -85,6 +85,10 @@ func (a *approvals) release(ref platform.ApprovalRef) {
 // the login gate has nobody to ask; it fails closed.
 var errNoPolkit = errors.New("linux: no connection to the system bus; the login gate cannot ask polkit")
 
+// errNoScreen: the Platform was made without a Screen, so nothing can
+// show the dialog gate's window.
+var errNoScreen = errors.New("linux: no screen; the dialog gate cannot be shown")
+
 // Authenticate is the login gate: the user authenticates to polkit
 // (their password, or a fingerprint where PAM has one), through the
 // desktop's own agent. policy is AuthNone or AuthUserPresence; anything
@@ -108,14 +112,14 @@ func (p *Platform) Authenticate(policy platform.AuthPolicy, prompt platform.Prom
 	return p.approvals.issue()
 }
 
-// Confirm is the dialog gate: the desktop's zenity or kdialog, run by the
-// agent (dialog.Dialog.Confirm), or by the session helper when the
-// Platform has a Screen. It never issues an approval ref.
+// Confirm is the dialog gate: the desktop's zenity or kdialog, run in the
+// user's session by the Screen (the session helper). With no Screen it is
+// an error. It never issues an approval ref.
 func (p *Platform) Confirm(prompt platform.Prompt) (bool, error) {
-	if p.screen != nil {
-		return p.screen.Confirm(prompt)
+	if p.screen == nil {
+		return false, errNoScreen
 	}
-	return p.dialog.Confirm(prompt)
+	return p.screen.Confirm(prompt)
 }
 
 // ReleaseApproval ends a live approval. Releasing zero, an unknown or an

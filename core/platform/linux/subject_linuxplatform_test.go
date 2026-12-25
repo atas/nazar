@@ -51,7 +51,7 @@ func TestDisplaySubjectIsTheDisplaySession(t *testing.T) {
 	connect := subjectBus(t)
 	uid := os.Getuid()
 	l := fakelogind.Serve(t, connect(), uid)
-	p := &Platform{session: session.New(connect(), nil, uid)}
+	p := &Platform{session: session.New(connect(), uid)}
 	t.Cleanup(p.session.Close)
 
 	s, err := p.displaySubject()
@@ -77,14 +77,14 @@ func TestDisplaySubjectNoSession(t *testing.T) {
 		l := fakelogind.Serve(t, connect(), uid)
 		l.SetDisplay(fakelogind.TTYSession)
 		l.SetNoGraphicalSession()
-		p := &Platform{session: session.New(connect(), nil, uid)}
+		p := &Platform{session: session.New(connect(), uid)}
 		t.Cleanup(p.session.Close)
 		if s, err := p.displaySubject(); err == nil {
 			t.Fatalf("displaySubject = %+v, want an error", s)
 		}
 	})
 	t.Run("no connection to logind", func(t *testing.T) {
-		p := &Platform{session: session.New(nil, nil, os.Getuid())}
+		p := &Platform{session: session.New(nil, os.Getuid())}
 		t.Cleanup(p.session.Close)
 		if s, err := p.displaySubject(); err == nil {
 			t.Fatalf("displaySubject = %+v, want an error", s)
@@ -192,9 +192,9 @@ func TestDefaultSubjectNoGraphicalSessionFailsClosed(t *testing.T) {
 	}
 }
 
-// A Platform made with a Screen sends its warnings there and never to the
-// notification server, though it was given a connection to one: an agent
-// outside the user's session must not notify on whatever bus it has.
+// A Platform made with a Screen sends its warnings there and never to a
+// notification server on the bus it was given: an agent outside the user's
+// session must not notify on whatever bus it has.
 func TestScreenReplacesTheNotificationServer(t *testing.T) {
 	connect := subjectBus(t)
 	uid := os.Getuid()
@@ -209,7 +209,7 @@ func TestScreenReplacesTheNotificationServer(t *testing.T) {
 		t.Fatalf("vault: %v", err)
 	}
 	screen := &fakeScreen{}
-	p, err := New(Options{TPM: tr, Vault: v, Logind: connect(), Notify: connect(), Screen: screen, UID: uid})
+	p, err := New(Options{TPM: tr, Vault: v, Logind: connect(), Screen: screen, UID: uid})
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
