@@ -227,13 +227,16 @@ func (e *env) bind(t *testing.T, c agent.ExtendedAgent, sid []byte, fwd bool) er
 // host key.
 func bindWith(c agent.ExtendedAgent, signer ssh.Signer, sid []byte, fwd bool) error {
 	sig, _ := signer.Sign(rand.Reader, sid)
-	_, err := c.Extension("session-bind@openssh.com", ssh.Marshal(struct {
-		HostKey   []byte
-		SessionID []byte
-		Signature []byte
-		Fwd       bool
-	}{signer.PublicKey().Marshal(), sid, ssh.Marshal(sig), fwd}))
+	_, err := c.Extension("session-bind@openssh.com", bindBody(signer.PublicKey().Marshal(), sid, sig, fwd))
 	return err
+}
+
+// bindBody is the body of a session-bind@openssh.com request.
+func bindBody(hostKey, sid []byte, sig *ssh.Signature, fwd bool) []byte {
+	return ssh.Marshal(struct {
+		HostKey, SessionID, Signature []byte
+		Fwd                           bool
+	}{hostKey, sid, ssh.Marshal(sig), fwd})
 }
 
 // otherHostSigner is a host key nazar has never seen: an attacker's.
@@ -445,10 +448,7 @@ func TestSessionBindUnderOtherExtensionNameIsNotRecorded(t *testing.T) {
 			c, _ := e.client(t, e.peer)
 			sid := bytes.Repeat([]byte{9}, 32)
 			sig, _ := e.signer.Sign(rand.Reader, sid)
-			body := ssh.Marshal(struct {
-				HostKey, SessionID, Signature []byte
-				Fwd                           bool
-			}{e.signer.PublicKey().Marshal(), sid, ssh.Marshal(sig), false})
+			body := bindBody(e.signer.PublicKey().Marshal(), sid, sig, false)
 			if _, err := c.Extension(name, body); err == nil {
 				t.Fatalf("a valid session-bind under extension name %q must fail", name)
 			}
@@ -504,10 +504,7 @@ func TestForgedSessionBindIsRefused(t *testing.T) {
 	c, _ := e.client(t, e.peer)
 	sid := bytes.Repeat([]byte{9}, 32)
 	sig, _ := e.signer.Sign(rand.Reader, []byte("another session"))
-	_, err := c.Extension("session-bind@openssh.com", ssh.Marshal(struct {
-		HostKey, SessionID, Signature []byte
-		Fwd                           bool
-	}{e.signer.PublicKey().Marshal(), sid, ssh.Marshal(sig), false}))
+	_, err := c.Extension("session-bind@openssh.com", bindBody(e.signer.PublicKey().Marshal(), sid, sig, false))
 	if err == nil {
 		t.Fatal("session-bind with a bad signature must fail")
 	}
@@ -752,10 +749,7 @@ func TestForgedBindDoesNotBind(t *testing.T) {
 	_, otherPriv, _ := ed25519.GenerateKey(rand.Reader)
 	otherSigner, _ := ssh.NewSignerFromKey(otherPriv)
 	sig, _ := otherSigner.Sign(rand.Reader, sid)
-	_, err := c.Extension("session-bind@openssh.com", ssh.Marshal(struct {
-		HostKey, SessionID, Signature []byte
-		Fwd                           bool
-	}{e.signer.PublicKey().Marshal(), sid, ssh.Marshal(sig), false}))
+	_, err := c.Extension("session-bind@openssh.com", bindBody(e.signer.PublicKey().Marshal(), sid, sig, false))
 	if err == nil {
 		t.Fatal("session-bind signed by another key must fail")
 	}
@@ -787,10 +781,7 @@ func TestRefusedBindFailsClosed(t *testing.T) {
 	sid := bytes.Repeat([]byte{9}, 32)
 	hostKey := wireString(wireString(nil, []byte("ssh-xmss@openssh.com")), bytes.Repeat([]byte{1}, 32))
 	sig, _ := e.signer.Sign(rand.Reader, sid)
-	_, err := c.Extension("session-bind@openssh.com", ssh.Marshal(struct {
-		HostKey, SessionID, Signature []byte
-		Fwd                           bool
-	}{hostKey, sid, ssh.Marshal(sig), true}))
+	_, err := c.Extension("session-bind@openssh.com", bindBody(hostKey, sid, sig, true))
 	if err == nil {
 		t.Fatal("session-bind with an unparseable host key must fail")
 	}
@@ -1183,10 +1174,7 @@ func TestConcurrentConnections(t *testing.T) {
 			c := agent.NewClient(conn)
 			sid := bytes.Repeat([]byte{byte(i + 1)}, 32)
 			sig, _ := e.signer.Sign(rand.Reader, sid)
-			if _, err := c.Extension("session-bind@openssh.com", ssh.Marshal(struct {
-				HostKey, SessionID, Signature []byte
-				Fwd                           bool
-			}{e.signer.PublicKey().Marshal(), sid, ssh.Marshal(sig), false})); err != nil {
+			if _, err := c.Extension("session-bind@openssh.com", bindBody(e.signer.PublicKey().Marshal(), sid, sig, false)); err != nil {
 				errs <- err
 				return
 			}
@@ -1363,10 +1351,7 @@ func TestHostileSessionBindCannotForgeLogLines(t *testing.T) {
 	hostKey := wireString(wireString(nil, []byte(algo)), bytes.Repeat([]byte{1}, 32))
 	sid := bytes.Repeat([]byte{9}, 32)
 	sig, _ := e.signer.Sign(rand.Reader, sid)
-	_, err := c.Extension("session-bind@openssh.com", ssh.Marshal(struct {
-		HostKey, SessionID, Signature []byte
-		Fwd                           bool
-	}{hostKey, sid, ssh.Marshal(sig), false}))
+	_, err := c.Extension("session-bind@openssh.com", bindBody(hostKey, sid, sig, false))
 	if err == nil {
 		t.Fatal("session-bind with an unparseable host key must fail")
 	}
