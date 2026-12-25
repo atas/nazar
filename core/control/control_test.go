@@ -864,68 +864,14 @@ func TestServeStopsItsConnectionsBeforeReturning(t *testing.T) {
 // lowered RLIMIT_NOFILE is used up except one, which the client's socket()
 // takes, so the server's accept() has none left.
 func TestServeSurvivesAcceptFailure(t *testing.T) {
-	acceptErr := make(chan string, 16)
 	h := &stubHandler{fn: func(_ context.Context, _ Request, out Emitter) {
 		out.Emit(RevokeResult{TypeMeta: Meta(KindRevokeResult), Revoked: 9})
 	}}
+	var waitAcceptFailure func(testing.TB, func())
 	ts := serveWith(t, h, func(s *Server) {
-		base := s.Logf
-		s.Logf = func(format string, args ...any) {
-			base(format, args...)
-			if strings.HasPrefix(format, "control: accept:") {
-				select {
-				case acceptErr <- fmt.Sprintf(format, args...):
-				default:
-				}
-			}
-		}
+		s.Logf, waitAcceptFailure = testutil.AcceptFailures("control: accept:", s.Logf)
 	})
-
-	var orig syscall.Rlimit
-	if err := syscall.Getrlimit(syscall.RLIMIT_NOFILE, &orig); err != nil {
-		t.Fatal(err)
-	}
-	probe, err := syscall.Open("/dev/null", syscall.O_RDONLY|syscall.O_CLOEXEC, 0)
-	if err != nil {
-		t.Fatal(err)
-	}
-	syscall.Close(probe)
-	low := orig
-	low.Cur = uint64(probe) + 8 // the lowest free fd number plus a few
-	if err := syscall.Setrlimit(syscall.RLIMIT_NOFILE, &low); err != nil {
-		t.Fatal(err)
-	}
-	var fill []int
-	var restoreOnce sync.Once
-	restore := func() {
-		restoreOnce.Do(func() {
-			for _, fd := range fill {
-				syscall.Close(fd)
-			}
-			if err := syscall.Setrlimit(syscall.RLIMIT_NOFILE, &orig); err != nil {
-				t.Errorf("restoring RLIMIT_NOFILE: %v", err)
-			}
-		})
-	}
-	defer restore()
-	for {
-		fd, err := syscall.Open("/dev/null", syscall.O_RDONLY|syscall.O_CLOEXEC, 0)
-		if err != nil {
-			if !errors.Is(err, syscall.EMFILE) {
-				restore()
-				t.Fatal(err)
-			}
-			break
-		}
-		fill = append(fill, fd)
-	}
-	if len(fill) == 0 {
-		restore()
-		t.Fatal("could not use up the fd table")
-	}
-	// Exactly one fd number is free now: the client's socket.
-	syscall.Close(fill[len(fill)-1])
-	fill = fill[:len(fill)-1]
+	restore := testutil.ExhaustFDs(t)
 
 	done := make(chan error, 1)
 	var res RevokeResult
@@ -937,16 +883,7 @@ func TestServeSurvivesAcceptFailure(t *testing.T) {
 	// done is buffered, so the client goroutine is checked afterwards; here
 	// only the accept failure matters (the client may already have been told
 	// about it by the kernel, see below).
-	select {
-	case msg := <-acceptErr:
-		if !strings.Contains(msg, "too many open files") {
-			t.Logf("accept failed with %q (expected EMFILE, but any transient error will do)", msg)
-		}
-	case <-time.After(5 * time.Second):
-		restore()
-		t.Fatal("the server never reported an accept failure (or does not log one)")
-	}
-	restore()
+	waitAcceptFailure(t, restore)
 	// The triggering client is either served once the loop recovers (Linux
 	// leaves it queued) or told so at once (XNU closes the connection whose
 	// accept failed); it must not hang either way.

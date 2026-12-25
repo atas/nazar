@@ -1620,62 +1620,10 @@ func TestForwardedUserauthMustCarryHostKey(t *testing.T) {
 func TestServeSurvivesAcceptFailure(t *testing.T) {
 	e := newEnv(t)
 	e.f.SetDefaultPeer(e.peer)
-	acceptErr := make(chan string, 16)
-	e.srv.Logf = func(format string, args ...any) {
-		if strings.HasPrefix(format, "agent: accept:") {
-			select {
-			case acceptErr <- fmt.Sprintf(format, args...):
-			default:
-			}
-		}
-	}
+	logf, waitAcceptFailure := testutil.AcceptFailures("agent: accept:", nil)
+	e.srv.Logf = logf
 	path, _, serveDone := listenAgent(t, e)
-
-	var orig syscall.Rlimit
-	if err := syscall.Getrlimit(syscall.RLIMIT_NOFILE, &orig); err != nil {
-		t.Fatal(err)
-	}
-	probe, err := syscall.Open("/dev/null", syscall.O_RDONLY|syscall.O_CLOEXEC, 0)
-	if err != nil {
-		t.Fatal(err)
-	}
-	syscall.Close(probe)
-	low := orig
-	low.Cur = uint64(probe) + 8 // the lowest free fd number plus a few
-	if err := syscall.Setrlimit(syscall.RLIMIT_NOFILE, &low); err != nil {
-		t.Fatal(err)
-	}
-	var fill []int
-	var restoreOnce sync.Once
-	restore := func() {
-		restoreOnce.Do(func() {
-			for _, fd := range fill {
-				syscall.Close(fd)
-			}
-			if err := syscall.Setrlimit(syscall.RLIMIT_NOFILE, &orig); err != nil {
-				t.Errorf("restoring RLIMIT_NOFILE: %v", err)
-			}
-		})
-	}
-	defer restore()
-	for {
-		fd, err := syscall.Open("/dev/null", syscall.O_RDONLY|syscall.O_CLOEXEC, 0)
-		if err != nil {
-			if !errors.Is(err, syscall.EMFILE) {
-				restore()
-				t.Fatal(err)
-			}
-			break
-		}
-		fill = append(fill, fd)
-	}
-	if len(fill) == 0 {
-		restore()
-		t.Fatal("could not use up the fd table")
-	}
-	// Exactly one fd number is free now: the client's socket.
-	syscall.Close(fill[len(fill)-1])
-	fill = fill[:len(fill)-1]
+	restore := testutil.ExhaustFDs(t)
 
 	list := func() ([]*agent.Key, error) {
 		conn, err := net.Dial("unix", path)
@@ -1695,16 +1643,7 @@ func TestServeSurvivesAcceptFailure(t *testing.T) {
 		keys, err := list()
 		done <- outcome{keys, err}
 	}()
-	select {
-	case msg := <-acceptErr:
-		if !strings.Contains(msg, "too many open files") {
-			t.Logf("accept failed with %q (expected EMFILE, but any transient error will do)", msg)
-		}
-	case <-time.After(5 * time.Second):
-		restore()
-		t.Fatal("the server never reported an accept failure (or does not log one)")
-	}
-	restore()
+	waitAcceptFailure(t, restore)
 	// The triggering client is either served once the loop recovers (Linux
 	// leaves it queued) or told so at once (XNU closes the connection whose
 	// accept failed); it must not hang either way.
