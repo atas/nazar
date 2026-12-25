@@ -454,10 +454,16 @@ func (a *app) fail(err error) int {
 // view prints untrusted text through term; --json output needs nothing,
 // because encoding/json escapes control runes itself.
 func term(v string) string {
-	if utf8.ValidString(v) && strings.IndexFunc(v, func(r rune) bool { return !unicode.IsPrint(r) }) < 0 {
+	if printableText(v) {
 		return v
 	}
 	return strconv.QuoteToASCII(v)
+}
+
+// printableText reports whether s is valid UTF-8 and every rune of it
+// prints.
+func printableText(s string) bool {
+	return utf8.ValidString(s) && strings.IndexFunc(s, func(r rune) bool { return !unicode.IsPrint(r) }) < 0
 }
 
 // printLines prints each item on its own line after prefix, through term.

@@ -270,21 +270,7 @@ func invokedPath(argv0, pathEnv, cwd, exe string) (string, error) {
 	}
 	p := argv0
 	if !strings.Contains(argv0, "/") {
-		p = ""
-		for _, dir := range filepath.SplitList(pathEnv) {
-			if dir == "" {
-				dir = "." // an empty PATH entry is the current folder, as the shell reads it
-			}
-			c := filepath.Join(dir, argv0)
-			if !filepath.IsAbs(c) {
-				c = filepath.Join(cwd, c)
-			}
-			if fi, err := os.Stat(c); err == nil && fi.Mode().IsRegular() && fi.Mode()&0o111 != 0 {
-				p = c
-				break
-			}
-		}
-		if p == "" {
+		if p = lookPath(argv0, pathEnv, cwd); p == "" {
 			return "", fmt.Errorf("%s is not on PATH", argv0)
 		}
 	}
@@ -304,4 +290,23 @@ func invokedPath(argv0, pathEnv, cwd, exe string) (string, error) {
 		return "", fmt.Errorf("%s is %s, not the running %s", p, real, want)
 	}
 	return p, nil
+}
+
+// lookPath is the first executable file PATH (pathEnv) gives for name, as
+// the shell finds it, a relative entry read against cwd; "" when there is
+// none.
+func lookPath(name, pathEnv, cwd string) string {
+	for _, dir := range filepath.SplitList(pathEnv) {
+		if dir == "" {
+			dir = "." // an empty PATH entry is the current folder, as the shell reads it
+		}
+		c := filepath.Join(dir, name)
+		if !filepath.IsAbs(c) {
+			c = filepath.Join(cwd, c)
+		}
+		if isExecutable(c) {
+			return c
+		}
+	}
+	return ""
 }

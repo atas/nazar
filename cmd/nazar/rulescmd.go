@@ -8,8 +8,6 @@ import (
 	"strconv"
 	"strings"
 	"text/tabwriter"
-	"unicode"
-	"unicode/utf8"
 
 	"github.com/atas/nazar/core/config"
 	"github.com/atas/nazar/core/configstage"
@@ -569,7 +567,7 @@ func suggestedCommand(argv []string) string {
 		case w == allowLoosenFlag || strings.HasPrefix(w, allowLoosenFlag+"="):
 			continue // given as =false (or already there): once, at the end
 		}
-		if !utf8.ValidString(w) || strings.ContainsAny(w, `!\`) || strings.IndexFunc(w, func(r rune) bool { return !unicode.IsPrint(r) }) >= 0 {
+		if !printableText(w) || strings.ContainsAny(w, `!\`) {
 			return ""
 		}
 		if plainShellWord(w) {
