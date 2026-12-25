@@ -107,49 +107,59 @@ func Serve(t testing.TB, conn *dbus.Conn, uid int) *Logind {
 	if err := conn.Export(manager{l}, logind.ManagerPath, logind.ManagerIface); err != nil {
 		t.Fatalf("fakelogind: export Manager: %v", err)
 	}
+	l.exportUser(l.exportSessions())
 
-	// Session properties never emit on their own: the fake emits
-	// PropertiesChanged itself, so a test can choose between a signal
-	// that carries the value and one that only invalidates it.
+	dbustest.OwnName(t, conn, logind.Name)
+	t.Cleanup(l.Release) // before the name is released
+	return l
+}
+
+// exportSessions serves the sessions and returns their refs. Session
+// properties never emit on their own: the fake emits PropertiesChanged
+// itself, so a test can choose between a signal that carries the value and
+// one that only invalidates it.
+func (l *Logind) exportSessions() []sessionRef {
+	l.t.Helper()
 	refs := make([]sessionRef, 0, len(sessions))
 	for _, s := range sessions {
 		refs = append(refs, sessionRef{s.id, SessionPath(s.id)})
-		p, err := prop.Export(conn, SessionPath(s.id), prop.Map{
+		p, err := prop.Export(l.conn, SessionPath(s.id), prop.Map{
 			logind.SessionIface: {
 				"Id":   {Value: s.id, Emit: prop.EmitConst},
 				"Type": {Value: s.typ, Emit: prop.EmitConst},
 				"User": {Value: struct {
 					UID  uint32
 					Path dbus.ObjectPath
-				}{uint32(uid), l.userPath}, Emit: prop.EmitConst},
+				}{uint32(l.uid), l.userPath}, Emit: prop.EmitConst},
 				"Active":     {Value: s.active, Emit: prop.EmitFalse},
 				"LockedHint": {Value: false, Emit: prop.EmitFalse},
 			},
 		})
 		if err != nil {
-			t.Fatalf("fakelogind: export session %s: %v", s.id, err)
+			l.t.Fatalf("fakelogind: export session %s: %v", s.id, err)
 		}
 		l.props[s.id] = p
 	}
+	return refs
+}
 
-	// As logind: a change of Display emits PropertiesChanged with the
-	// value; Sessions emits nothing (the Manager's SessionNew and
-	// SessionRemoved say so instead, see EmitSessionNew). A test that wants
-	// a logind that does emit for Sessions uses EmitUserInvalidated.
-	user, err := prop.Export(conn, l.userPath, prop.Map{
+// exportUser serves the user, whose sessions are refs. As logind: a change
+// of Display emits PropertiesChanged with the value; Sessions emits nothing
+// (the Manager's SessionNew and SessionRemoved say so instead, see
+// EmitSessionNew). A test that wants a logind that does emit for Sessions
+// uses EmitUserInvalidated.
+func (l *Logind) exportUser(refs []sessionRef) {
+	l.t.Helper()
+	user, err := prop.Export(l.conn, l.userPath, prop.Map{
 		logind.UserIface: {
 			"Display":  {Value: sessionRef{GraphicalSession, SessionPath(GraphicalSession)}, Emit: prop.EmitTrue},
 			"Sessions": {Value: refs, Emit: prop.EmitFalse},
 		},
 	})
 	if err != nil {
-		t.Fatalf("fakelogind: export user: %v", err)
+		l.t.Fatalf("fakelogind: export user: %v", err)
 	}
 	l.user = user
-
-	dbustest.OwnName(t, conn, logind.Name)
-	t.Cleanup(l.Release) // before the name is released
-	return l
 }
 
 // Stop makes the fake leave the bus (it gives org.freedesktop.login1 up),
@@ -176,18 +186,23 @@ func (l *Logind) EmitSessionRemoved(id string) { l.emitManager("SessionRemoved",
 // emitManager emits one of the Manager's session signals, (so): the id
 // and the session's object path.
 func (l *Logind) emitManager(member, id string) {
-	if err := l.conn.Emit(logind.ManagerPath, logind.ManagerIface+"."+member, id, SessionPath(id)); err != nil {
-		l.t.Fatalf("fakelogind: emit %s: %v", member, err)
+	l.emit(logind.ManagerPath, logind.ManagerIface+"."+member, id, SessionPath(id))
+}
+
+// emit emits the signal member (interface.Name) on path.
+func (l *Logind) emit(path dbus.ObjectPath, member string, args ...any) {
+	l.t.Helper()
+	if err := l.conn.Emit(path, member, args...); err != nil {
+		l.t.Fatalf("fakelogind: emit %s on %s: %v", member, path, err)
 	}
 }
 
-// emitChanged emits PropertiesChanged for session id's Session interface,
-// as logind does: the new values in the signal, or only the names of the
-// properties that changed when the signal invalidates them.
-func (l *Logind) emitChanged(id string, changed map[string]dbus.Variant, invalidated []string) {
-	if err := l.conn.Emit(SessionPath(id), logind.PropsIface+".PropertiesChanged", logind.SessionIface, changed, invalidated); err != nil {
-		l.t.Fatalf("fakelogind: emit PropertiesChanged on %s: %v", id, err)
-	}
+// set sets the property name of session id and emits PropertiesChanged
+// with the new value, as logind does.
+func (l *Logind) set(id, name string, v any) {
+	l.t.Helper()
+	l.props[id].SetMust(logind.SessionIface, name, v)
+	l.emit(SessionPath(id), logind.PropsIface+".PropertiesChanged", logind.SessionIface, map[string]dbus.Variant{name: dbus.MakeVariant(v)}, []string{})
 }
 
 // SetLocked sets the display session's LockedHint, which emits
@@ -197,17 +212,14 @@ func (l *Logind) SetLocked(locked bool) { l.SetLockedOn(GraphicalSession, locked
 
 // SetLockedOn sets the LockedHint of session id (one of the constants
 // above) and emits PropertiesChanged with the new value.
-func (l *Logind) SetLockedOn(id string, locked bool) {
-	l.props[id].SetMust(logind.SessionIface, "LockedHint", locked)
-	l.emitChanged(id, map[string]dbus.Variant{"LockedHint": dbus.MakeVariant(locked)}, []string{})
-}
+func (l *Logind) SetLockedOn(id string, locked bool) { l.set(id, "LockedHint", locked) }
 
 // SetLockedInvalidating sets the display session's LockedHint but the
 // PropertiesChanged it emits only invalidates the property: the reader
 // has to ask logind for the value.
 func (l *Logind) SetLockedInvalidating(locked bool) {
 	l.props[GraphicalSession].SetMust(logind.SessionIface, "LockedHint", locked)
-	l.emitChanged(GraphicalSession, map[string]dbus.Variant{}, []string{"LockedHint"})
+	l.emit(SessionPath(GraphicalSession), logind.PropsIface+".PropertiesChanged", logind.SessionIface, map[string]dbus.Variant{}, []string{"LockedHint"})
 }
 
 // EmitLock emits the display session's Lock signal, as logind does for
@@ -215,19 +227,11 @@ func (l *Logind) SetLockedInvalidating(locked bool) {
 func (l *Logind) EmitLock() { l.EmitLockOn(GraphicalSession) }
 
 // EmitUnlock emits the display session's Unlock signal.
-func (l *Logind) EmitUnlock() {
-	if err := l.conn.Emit(SessionPath(GraphicalSession), logind.SessionIface+".Unlock"); err != nil {
-		l.t.Fatalf("fakelogind: emit Unlock: %v", err)
-	}
-}
+func (l *Logind) EmitUnlock() { l.emit(SessionPath(GraphicalSession), logind.SessionIface+".Unlock") }
 
 // EmitLockOn emits the Lock signal of session id (one of the constants
 // above): a lock of a session that is not the user's display.
-func (l *Logind) EmitLockOn(id string) {
-	if err := l.conn.Emit(SessionPath(id), logind.SessionIface+".Lock"); err != nil {
-		l.t.Fatalf("fakelogind: emit Lock on %s: %v", id, err)
-	}
-}
+func (l *Logind) EmitLockOn(id string) { l.emit(SessionPath(id), logind.SessionIface+".Lock") }
 
 // SetDisplay points the user's Display at session id (one of the constants
 // above), which emits PropertiesChanged on the user as logind does when it
@@ -241,9 +245,7 @@ func (l *Logind) SetDisplay(id string) {
 // invalidates the named User properties ("IdleHint", "Sessions"), as
 // logind does for a property whose value it does not send along.
 func (l *Logind) EmitUserInvalidated(names ...string) {
-	if err := l.conn.Emit(l.userPath, logind.PropsIface+".PropertiesChanged", logind.UserIface, map[string]dbus.Variant{}, names); err != nil {
-		l.t.Fatalf("fakelogind: emit PropertiesChanged on the user: %v", err)
-	}
+	l.emit(l.userPath, logind.PropsIface+".PropertiesChanged", logind.UserIface, map[string]dbus.Variant{}, names)
 }
 
 // SetNoDisplay clears the user's Display, as logind reports for a user
@@ -265,7 +267,4 @@ func (l *Logind) SetNoGraphicalSession() {
 // SetActive sets whether session id (one of the constants above) is the
 // active one on its seat and emits PropertiesChanged with the new value,
 // as logind does when the user switches to it or away from it.
-func (l *Logind) SetActive(id string, active bool) {
-	l.props[id].SetMust(logind.SessionIface, "Active", active)
-	l.emitChanged(id, map[string]dbus.Variant{"Active": dbus.MakeVariant(active)}, []string{})
-}
+func (l *Logind) SetActive(id string, active bool) { l.set(id, "Active", active) }
