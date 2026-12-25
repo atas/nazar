@@ -76,6 +76,14 @@ public final class CLIClient: Sendable {
         return (nil, out.problem?.message ?? orElse)
     }
 
+    /// The audit events of `nazar log --since since` (of target only, when
+    /// given), newest first; or why they could not be read.
+    public func readLog(since: String, target: String = "") async -> (events: [AuditEvent]?, error: String?) {
+        let out = await call(.log(since: since, target: target))
+        guard case .ok(let objs) = out else { return (nil, out.problem?.message ?? "could not read the log") }
+        return (objs.compactMap(\.auditEvent).reversed(), nil)
+    }
+
     /// Starts a --follow action; onObject runs on a background queue.
     public func follow(_ action: UIAction, onObject: @escaping @Sendable (CLIObject) -> Void,
                        onExit: @escaping @Sendable (Int32) -> Void) -> CLIStream {

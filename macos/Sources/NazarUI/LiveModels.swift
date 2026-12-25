@@ -189,15 +189,13 @@ public final class ActivityModel: ObservableObject {
 
     public func start() async {
         let mine = stream.next()
-        let out = await client.call(.log(since: "1h"))
+        let (read, why) = await client.readLog(since: "1h")
         guard stream.isCurrent(mine) else { return } // stopped or started again meanwhile
-        if case .ok(let objs) = out {
-            events = objs.compactMap(\.auditEvent).reversed()
+        if let read {
+            events = read
             trim()
-            error = nil
-        } else {
-            error = out.problem?.message ?? "could not read the log"
         }
+        error = why
         stream.follow(mine, client, .followLog, onObject: { [weak self] in self?.add($0) },
                       onExit: { [weak self] in self?.streamEnded($0) })
     }

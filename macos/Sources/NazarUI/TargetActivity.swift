@@ -27,15 +27,10 @@ public final class TargetActivity: ObservableObject {
         generation += 1
         let mine = generation
         error = nil
-        let out = await client.call(.log(since: Self.since, target: target))
+        let (events, why) = await client.readLog(since: Self.since, target: target)
         guard mine == generation else { return } // a later read replaced this one
-        if case .ok(let objs) = out {
-            let events = objs.compactMap(\.auditEvent).reversed()
-            read = (target, Array(events.prefix(Self.maxEvents)))
-        } else {
-            read = nil
-            error = out.problem?.message ?? "could not read the log"
-        }
+        read = events.map { (target, Array($0.prefix(Self.maxEvents))) }
+        error = why
     }
 }
 
