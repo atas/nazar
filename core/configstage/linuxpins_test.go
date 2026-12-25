@@ -41,15 +41,22 @@ ssh_agent:
           gate: login
 `
 
+// linuxApps is the parsed linuxSrc, the fake platform, the fake as Linux
+// describes itself, and an empty trust store.
+func linuxApps(t *testing.T) (*config.Config, *fake.Fake, fake.Linux, *trust.Store) {
+	t.Helper()
+	c, probs := config.Parse([]byte(linuxSrc), linuxEnv)
+	if c == nil {
+		t.Fatal(probs.Error())
+	}
+	plat := fake.New(t0)
+	return c, plat, fake.Linux{Platform: plat}, openTrust(t, fake.NewVault())
+}
+
 // openLinuxPinning is openPinning on the Linux-described fake.
 func openLinuxPinning(t *testing.T) (*Stager, *fake.Fake, *trust.Store) {
 	t.Helper()
-	plat := fake.New(t0)
-	apps := fake.Linux{Platform: plat}
-	st, err := trust.Open(fake.NewVault())
-	if err != nil {
-		t.Fatal(err)
-	}
+	_, plat, apps, st := linuxApps(t)
 	s, err := OpenWithTrust(linuxEnv, fake.NewVault(), st, apps, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -103,16 +110,7 @@ func TestMacStagedPinWording(t *testing.T) {
 // nazar apps list on Linux: an unpinned, a changed and a missing app are
 // worded by executable and hash, each with the trust --app fix.
 func TestLinuxAppProblemsWording(t *testing.T) {
-	c, probs := config.Parse([]byte(linuxSrc), linuxEnv)
-	if c == nil {
-		t.Fatal(probs.Error())
-	}
-	plat := fake.New(t0)
-	apps := fake.Linux{Platform: plat}
-	st, err := trust.Open(fake.NewVault())
-	if err != nil {
-		t.Fatal(err)
-	}
+	c, plat, apps, st := linuxApps(t)
 	reason := func() string {
 		t.Helper()
 		p, ok := problemFor(AppProblems(c, st, apps), termID)
@@ -142,9 +140,7 @@ func TestLinuxAppProblemsWording(t *testing.T) {
 		t.Errorf("changed: %q, want %q", got, want)
 	}
 	plat.InstallApp("/opt/term/gnome-terminal", termID, termCode)
-	if st, err = trust.Open(fake.NewVault()); err != nil { // no pin yet
-		t.Fatal(err)
-	}
+	st = openTrust(t, fake.NewVault()) // no pin yet
 	if got, want := reason(), "several installed apps have this app id, with different executables; the matcher matches nothing"; got != want {
 		t.Errorf("ambiguous: %q, want %q", got, want)
 	}
@@ -175,12 +171,9 @@ func TestRecordPinsStaleWording(t *testing.T) {
 		{macWords, `configstage: the staged change is no longer what the file says: app "org.gnome.Terminal" is now pinned to team "sha256:0c0d", not the "sha256:0a0b" that was approved`},
 		{linuxWords, `configstage: the staged change is no longer what the file says: app "org.gnome.Terminal" is now pinned to executable hash "sha256:0c0d", not the "sha256:0a0b" that was approved`},
 	} {
-		st, err := trust.Open(fake.NewVault())
-		if err != nil {
-			t.Fatal(err)
-		}
+		st := openTrust(t, fake.NewVault())
 		st.Pin(termID, "sha256:0c0d")
-		err = recordPins(st, tc.w, []PinChange{{BundleID: termID, Team: termHash, Path: termExe}})
+		err := recordPins(st, tc.w, []PinChange{{BundleID: termID, Team: termHash, Path: termExe}})
 		if !errors.Is(err, ErrStale) || err.Error() != tc.want {
 			t.Errorf("%v, want %q", err, tc.want)
 		}
@@ -203,16 +196,7 @@ func (e *platformNotFound) Unwrap() error { return &platform.NotFoundError{Reaso
 // caller, and TrustApp's text carries the reason once, not the platform's
 // own prefix as well.
 func TestLinuxNotFoundReasonShown(t *testing.T) {
-	c, probs := config.Parse([]byte(linuxSrc), linuxEnv)
-	if c == nil {
-		t.Fatal(probs.Error())
-	}
-	plat := fake.New(t0)
-	apps := fake.Linux{Platform: plat}
-	st, err := trust.Open(fake.NewVault())
-	if err != nil {
-		t.Fatal(err)
-	}
+	c, plat, apps, st := linuxApps(t)
 	const why = `its program "/usr/bin/flatpak" is a shell, interpreter or launcher that starts some other program, so no process can match app:"org.gnome.Terminal"`
 	plat.InstalledAppFunc = func(id string) (platform.AppBundle, error) {
 		if id != termID {
@@ -224,7 +208,7 @@ func TestLinuxNotFoundReasonShown(t *testing.T) {
 	if !ok || p.Reason != why+"; the matcher matches nothing" || p.Fix != "" {
 		t.Errorf("AppProblems = %+v, %v; want the reason %q and no fix", p, ok, why)
 	}
-	_, err = TrustApp(termID, st, apps, func(PinChange) (bool, error) { t.Fatal("no prompt"); return false, nil })
+	_, err := TrustApp(termID, st, apps, func(PinChange) (bool, error) { t.Fatal("no prompt"); return false, nil })
 	if want := `configstage: app "org.gnome.Terminal" can't be pinned: ` + why; err == nil || err.Error() != want || !errors.Is(err, platform.ErrNotFound) {
 		t.Errorf("TrustApp = %v, want %q (and ErrNotFound)", err, want)
 	}
@@ -245,16 +229,7 @@ func TestLinuxNotFoundReasonShown(t *testing.T) {
 // without this config check and apps list would be silent about a rule
 // that matches nothing.
 func TestLinuxPinnedNotFoundReasonShown(t *testing.T) {
-	c, probs := config.Parse([]byte(linuxSrc), linuxEnv)
-	if c == nil {
-		t.Fatal(probs.Error())
-	}
-	plat := fake.New(t0)
-	apps := fake.Linux{Platform: plat}
-	st, err := trust.Open(fake.NewVault())
-	if err != nil {
-		t.Fatal(err)
-	}
+	c, plat, apps, st := linuxApps(t)
 	plat.InstallApp(termExe, termID, termCode)
 	if _, err := st.Pin(termID, termHash); err != nil {
 		t.Fatal(err)
@@ -278,14 +253,9 @@ func TestLinuxPinnedNotFoundReasonShown(t *testing.T) {
 
 // What can't be pinned says so in the platform's words.
 func TestLinuxUnpinnableWording(t *testing.T) {
-	plat := fake.New(t0)
-	apps := fake.Linux{Platform: plat}
-	st, err := trust.Open(fake.NewVault())
-	if err != nil {
-		t.Fatal(err)
-	}
+	_, plat, apps, st := linuxApps(t)
 	plat.InstallApp(termExe, termID, platform.CodeIdentity{SigningID: termID})
-	_, err = TrustApp(termID, st, apps, func(PinChange) (bool, error) { t.Fatal("no prompt"); return false, nil })
+	_, err := TrustApp(termID, st, apps, func(PinChange) (bool, error) { t.Fatal("no prompt"); return false, nil })
 	if want := `configstage: app "org.gnome.Terminal" can't be pinned: the executable at "/usr/bin/gnome-terminal" has no hash to pin`; err == nil || err.Error() != want {
 		t.Errorf("%v, want %q", err, want)
 	}
