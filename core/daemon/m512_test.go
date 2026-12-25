@@ -139,7 +139,20 @@ func TestEditRefusedAfterItsOwnStagedLoosening(t *testing.T) {
 // (e.d.Reload, as the poller's tick does).
 func startQuiet(t *testing.T) *env {
 	t.Helper()
-	e := startWith(t, func(f *fake.Fake, o *Options) { o.Now = f.Now; o.PollInterval = time.Hour })
+	return startQuietWith(t, nil)
+}
+
+// startQuietWith is startQuiet with mod, when it is not nil, run on the
+// daemon's options after the clock and the poll interval are set.
+func startQuietWith(t *testing.T, mod func(*fake.Fake, *Options)) *env {
+	t.Helper()
+	e := startWith(t, func(f *fake.Fake, o *Options) {
+		o.Now = f.Now
+		o.PollInterval = time.Hour
+		if mod != nil {
+			mod(f, o)
+		}
+	})
 	e.f.SetDefaults(fake.Answer{Allow: true}, fake.Answer{Allow: true})
 	e.writeConfig(t, editBase)
 	e.d.Reload()
@@ -802,17 +815,10 @@ func (v *putHookVault) Put(name string, b []byte) error {
 func TestEditHoldSurvivesAnApplyThatShowedNothing(t *testing.T) {
 	t.Run("nothing staged when asked", func(t *testing.T) {
 		var hv *putHookVault
-		e := startWith(t, func(f *fake.Fake, o *Options) {
-			o.Now = f.Now
-			o.PollInterval = time.Hour
+		e := startQuietWith(t, func(_ *fake.Fake, o *Options) {
 			hv = &putHookVault{Vault: o.Vault}
 			o.Vault = hv
 		})
-		e.f.SetDefaults(fake.Answer{Allow: true}, fake.Answer{Allow: true})
-		e.writeConfig(t, editBase)
-		e.d.Reload()
-		waitFor(t, func() bool { return e.d.stager.Active().SSHAgent.Keys["github"] != nil })
-		waitFor(t, func() bool { return !e.isOpen() })
 		res, edited := e.stageEdit(t)
 		logins := e.logins()
 		revert := func() { e.writeConfig(t, editBase); e.d.Reload() }
@@ -921,17 +927,10 @@ func TestEditHoldAppliesToAPromptClaimedBeforeIt(t *testing.T) {
 	for _, viaApply := range []bool{true, false} {
 		t.Run(map[bool]string{true: "config apply", false: "background prompt"}[viaApply], func(t *testing.T) {
 			var hv *putHookVault
-			e := startWith(t, func(f *fake.Fake, o *Options) {
-				o.Now = f.Now
-				o.PollInterval = time.Hour
+			e := startQuietWith(t, func(_ *fake.Fake, o *Options) {
 				hv = &putHookVault{Vault: o.Vault}
 				o.Vault = hv
 			})
-			e.f.SetDefaults(fake.Answer{Allow: true}, fake.Answer{Allow: true})
-			e.writeConfig(t, editBase)
-			e.d.Reload()
-			waitFor(t, func() bool { return e.d.stager.Active().SSHAgent.Keys["github"] != nil })
-			waitFor(t, func() bool { return !e.isOpen() })
 			// The user's edit X, made once to learn its bytes, undone, and
 			// past its hold.
 			res, x := e.stageEdit(t)
