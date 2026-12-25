@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"strconv"
 
-	"github.com/atas/nazar/core/audit"
 	"github.com/atas/nazar/core/caller"
 	"github.com/atas/nazar/core/configstage"
 	"github.com/atas/nazar/core/control"
@@ -25,10 +24,10 @@ func (d *Daemon) trustApp(bundleID string, peer *caller.Chain, out control.Emitt
 		return control.NewProblem(control.CodeUsage, "trust --app needs %s", d.trustWords().id)
 	}
 	q := strconv.QuoteToASCII
-	var reason string
 	// The claim is taken inside the approver, once TrustApp found a pin to
-	// ask about; it is ended as applied below, only once the pin is written,
-	// and as not applied by the deferred close on any other way out.
+	// ask about; a refused prompt ends it (gatedOp.show), it is ended as
+	// applied below, only once the pin is written, and as not applied by the
+	// deferred close on any other way out.
 	var cl *loginClaim
 	defer func() {
 		if cl != nil {
@@ -38,25 +37,26 @@ func (d *Daemon) trustApp(bundleID string, peer *caller.Chain, out control.Emitt
 	approved := false
 	c, err := configstage.TrustApp(bundleID, d.trust, d.o.Platform, func(c configstage.PinChange) (bool, error) {
 		pin := d.traits.PinWord // "team" on macOS, "executable hash" on Linux
-		claim, err := d.claimLogin("app:"+c.BundleID, "trust --app", "not pinned", peer)
+		target := "app:" + c.BundleID
+		claim, err := d.claimLogin(target, "trust --app", "not pinned", peer)
 		if err != nil {
 			return false, err
 		}
 		cl = claim
-		var dec audit.Decision
-		dec, reason = d.broker.Login(d.trustPrompt(c))
-		d.logOp("app:"+c.BundleID, dec, fmt.Sprintf("trust --app: pin %s %s: %s", pin, q(c.Team), reason), peer)
-		approved = dec == audit.Approved
-		if !approved {
-			cl.end(false)
+		g := gatedOp{d: d, op: fmt.Sprintf("trust --app: pin %s %s", pin, q(c.Team)), refusal: "not pinned", target: target, peer: peer}
+		reason, err := g.show(cl, d.trustPrompt(c))
+		if err != nil {
+			return false, err
 		}
-		return approved, nil
+		g.approved(reason)
+		approved = true
+		return true, nil
 	})
 	if err != nil && approved {
-		d.logOp("app:"+c.BundleID, audit.Error, "trust --app: approved, but the pin could not be written: "+err.Error(), peer)
+		gatedOp{d: d, op: "trust --app", target: "app:" + c.BundleID, peer: peer}.failed("the pin could not be written", err)
 	}
 	if err != nil {
-		return d.trustProblem(bundleID, reason, err)
+		return d.trustProblem(bundleID, err)
 	}
 	if cl != nil {
 		cl.end(true) // the pin is written (no claim: it already matched, no prompt)
@@ -117,16 +117,14 @@ func (d *Daemon) trustPrompt(c configstage.PinChange) platform.Prompt {
 }
 
 // trustProblem is what trust --app answers when pinning bundleID failed
-// with err; reason is the login prompt's, when it was shown.
-func (d *Daemon) trustProblem(bundleID, reason string, err error) error {
+// with err.
+func (d *Daemon) trustProblem(bundleID string, err error) error {
 	q := strconv.QuoteToASCII
 	var refused *control.Problem
 	var notFound *platform.NotFoundError
 	switch {
 	case errors.As(err, &refused):
-		return refused // the throttle refused the prompt
-	case errors.Is(err, configstage.ErrNotApproved):
-		return control.NewProblem(control.CodeRefused, "not pinned: %s", reason)
+		return refused // the throttle or the user refused the prompt
 	case errors.As(err, &notFound):
 		// The platform says why no process can match this id (Linux: a
 		// desktop entry that runs a launcher or a script); the reason's
