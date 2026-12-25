@@ -381,40 +381,15 @@ func (d *Daemon) caNames(k *caKind, c *config.Config) ([]string, error) {
 // Removing the entry tightens. last is the prompt's line about the files
 // nazar-agent does not touch; reply is the answer once all is gone.
 func (d *Daemon) forgetCA(k *caKind, name, last string, reply func() any, peer *caller.Chain, out control.Emitter) error {
-	target, store := k.entry(name).Target(), k.store(d)
+	target := k.entry(name).Target()
 	g := gatedOp{d: d, op: "forget " + k.called, refusal: "not forgotten", target: target, peer: peer}
-	data, active, err := d.currentFile()
+	data, newData, configured, hasCA, err := d.forgetPlan(k, name)
 	if err != nil {
 		return err
 	}
-	configured := slices.Contains(k.names(active), name)
-	_, caErr := store.Get(name)
-	hasCA := caErr == nil || errors.Is(caErr, k.errBroken)
-	switch {
-	case errors.Is(caErr, k.errUnreadable):
-		return d.caProblem(k, name, caErr)
-	case !configured && !hasCA:
-		return control.NewProblem(control.CodeError, "no %s %s or CA named %s", k.cli, k.noun, name)
-	}
-	var newData []byte
-	if configured {
-		if err := d.unapproved(data, active, nil); err != nil {
-			return err
-		}
-		if newData, err = k.remove(data, name); err != nil {
-			return err
-		}
-	}
-	var lines []string
-	if hasCA {
-		lines = append(lines, d.deleted("The CA is destroyed in "+d.traits.Chip+"; this can't be undone.", "CA")+" "+k.outlive+" stay valid until they end.")
-	}
-	if configured {
-		lines = append(lines, "config.yaml loses "+k.entry(name).String()+".")
-	}
 	cl, reason, err := g.ask(platform.Prompt{
 		Title:  fmt.Sprintf("Forget %s %q?", k.title, name),
-		Lines:  append(lines, last),
+		Lines:  append(d.forgetLines(k, name, configured, hasCA), last),
 		Reason: fmt.Sprintf("forget the %s %q", k.title, name),
 	})
 	if err != nil {
@@ -433,30 +408,90 @@ func (d *Daemon) forgetCA(k *caKind, name, last string, reply func() any, peer *
 	}
 	d.cache.RevokeTarget(target, k.called+" forgotten")
 	if hasCA {
-		if err := store.Delete(name); err != nil {
-			g.failed("the CA could not be deleted", err)
-			return d.caProblem(k, name, err)
-		}
-		if err := os.Remove(d.caFile(k, name)); err != nil && !errors.Is(err, os.ErrNotExist) {
-			d.o.Logf("%s: removing %s: %v", k.cli, d.caFile(k, name), err)
+		if err := d.deleteCA(g, k, name); err != nil {
+			return err
 		}
 	}
 	if configured {
-		if err := d.writeConfig(newData); err != nil {
-			g.log(audit.Error, "the CA is gone, but config.yaml could not be updated: "+err.Error())
-			return err
-		}
-		pv, err := d.stager.Preview(newData)
-		if err == nil {
-			err = d.applyWritten(newData, pv)
-		}
-		if err != nil {
-			g.log(audit.Error, "the CA is gone, but the new config.yaml could not be applied: "+err.Error())
+		if err := d.dropEntry(g, newData); err != nil {
 			return err
 		}
 	}
 	cl.end(true)
 	return out.Emit(reply())
+}
+
+// forgetPlan is forgetCA's refusals before any prompt and what there is to
+// forget: configured says config.yaml (data) has the entry, and newData is
+// the file without it; hasCA says the vault has its CA, a broken one too.
+func (d *Daemon) forgetPlan(k *caKind, name string) (data, newData []byte, configured, hasCA bool, err error) {
+	data, active, err := d.currentFile()
+	if err != nil {
+		return nil, nil, false, false, err
+	}
+	configured = slices.Contains(k.names(active), name)
+	_, caErr := k.store(d).Get(name)
+	hasCA = caErr == nil || errors.Is(caErr, k.errBroken)
+	switch {
+	case errors.Is(caErr, k.errUnreadable):
+		return nil, nil, false, false, d.caProblem(k, name, caErr)
+	case !configured && !hasCA:
+		return nil, nil, false, false, control.NewProblem(control.CodeError, "no %s %s or CA named %s", k.cli, k.noun, name)
+	}
+	if configured {
+		if err := d.unapproved(data, active, nil); err != nil {
+			return nil, nil, false, false, err
+		}
+		if newData, err = k.remove(data, name); err != nil {
+			return nil, nil, false, false, err
+		}
+	}
+	return data, newData, configured, hasCA, nil
+}
+
+// forgetLines are the forget prompt's lines for what goes: the CA, the
+// config entry, or both.
+func (d *Daemon) forgetLines(k *caKind, name string, configured, hasCA bool) []string {
+	var lines []string
+	if hasCA {
+		lines = append(lines, d.deleted("The CA is destroyed in "+d.traits.Chip+"; this can't be undone.", "CA")+" "+k.outlive+" stay valid until they end.")
+	}
+	if configured {
+		lines = append(lines, "config.yaml loses "+k.entry(name).String()+".")
+	}
+	return lines
+}
+
+// deleteCA deletes the CA of name from the vault, and then its certificate
+// file. A CA that could not be deleted is audited as g's.
+func (d *Daemon) deleteCA(g gatedOp, k *caKind, name string) error {
+	if err := k.store(d).Delete(name); err != nil {
+		g.failed("the CA could not be deleted", err)
+		return d.caProblem(k, name, err)
+	}
+	if err := os.Remove(d.caFile(k, name)); err != nil && !errors.Is(err, os.ErrNotExist) {
+		d.o.Logf("%s: removing %s: %v", k.cli, d.caFile(k, name), err)
+	}
+	return nil
+}
+
+// dropEntry writes newData, config.yaml without the forgotten entry, and
+// puts it in force. The preview is made after the write. Either failure is
+// audited as g's. The caller holds reloadMu.
+func (d *Daemon) dropEntry(g gatedOp, newData []byte) error {
+	if err := d.writeConfig(newData); err != nil {
+		g.log(audit.Error, "the CA is gone, but config.yaml could not be updated: "+err.Error())
+		return err
+	}
+	pv, err := d.stager.Preview(newData)
+	if err == nil {
+		err = d.applyWritten(newData, pv)
+	}
+	if err != nil {
+		g.log(audit.Error, "the CA is gone, but the new config.yaml could not be applied: "+err.Error())
+		return err
+	}
+	return nil
 }
 
 // caAdvice warns about every entry c configures that has no CA.
