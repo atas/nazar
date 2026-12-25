@@ -36,11 +36,9 @@ type RuleSpec struct {
 // RulePatch changes some fields of an existing rule; nil leaves a field
 // as it is. An empty To or a zero Expire removes the field.
 type RulePatch struct {
-	Apps   []string
-	To     *[]string
-	Scope  *Scope
-	Gate   *Gate
-	Expire *time.Duration
+	Apps []string
+	To   *[]string
+	PolicyPatch
 }
 
 // PolicyPatch changes a key's own scope, gate and expire; nil leaves a
@@ -50,6 +48,9 @@ type PolicyPatch struct {
 	Gate   *Gate
 	Expire *time.Duration
 }
+
+// empty reports whether p changes nothing.
+func (p PolicyPatch) empty() bool { return p.Scope == nil && p.Gate == nil && p.Expire == nil }
 
 // Entry names the config.yaml entry a rule edit changes:
 // ssh_agent.keys.<Name>, secrets.<Name>, k8s.contexts.<Name> or
@@ -363,7 +364,7 @@ func ruleNode(r RuleSpec) (*yaml.Node, error) {
 
 // SetRule changes the fields p sets on rule index (1-based) of e.
 func SetRule(src []byte, e Entry, index int, p RulePatch) ([]byte, error) {
-	if p.Apps == nil && p.To == nil && p.Scope == nil && p.Gate == nil && p.Expire == nil {
+	if p.Apps == nil && p.To == nil && p.empty() {
 		return nil, errors.New("config: nothing to change")
 	}
 	if err := e.noTo(p.To != nil); err != nil {
@@ -392,7 +393,7 @@ func SetRule(src []byte, e Entry, index int, p RulePatch) ([]byte, error) {
 				setField(rule, "to", to)
 			}
 		}
-		return patchPolicy(rule, p.Scope, p.Gate, p.Expire)
+		return patchPolicy(rule, p.PolicyPatch)
 	})
 }
 
@@ -416,7 +417,7 @@ func RemoveRule(src []byte, e Entry, index int) ([]byte, error) {
 // rule matches get), creating the key's entry when it is missing. A key's
 // own gate applies to every caller, so it can't be none.
 func SetKeyPolicy(src []byte, key string, p PolicyPatch) ([]byte, error) {
-	if p.Scope == nil && p.Gate == nil && p.Expire == nil {
+	if p.empty() {
 		return nil, errors.New("config: nothing to change")
 	}
 	if p.Gate != nil && *p.Gate == GateNone {
@@ -426,26 +427,26 @@ func SetKeyPolicy(src []byte, key string, p PolicyPatch) ([]byte, error) {
 		if p.Gate == nil && yamlnode.Value(k, "gate") == nil {
 			return fmt.Errorf("config: ssh_agent.keys.%s has no gate of its own; give --gate too", key)
 		}
-		return patchPolicy(k, p.Scope, p.Gate, p.Expire)
+		return patchPolicy(k, p)
 	})
 }
 
-// patchPolicy sets or removes scope, gate and expire on mapping m.
-func patchPolicy(m *yaml.Node, scope *Scope, gate *Gate, expire *time.Duration) error {
-	if scope != nil {
-		setField(m, "scope", str(string(*scope)))
+// patchPolicy sets or removes scope, gate and expire on mapping m, as p says.
+func patchPolicy(m *yaml.Node, p PolicyPatch) error {
+	if p.Scope != nil {
+		setField(m, "scope", str(string(*p.Scope)))
 	}
-	if gate != nil {
-		if *gate == "" {
+	if p.Gate != nil {
+		if *p.Gate == "" {
 			return errors.New("config: empty gate")
 		}
-		setField(m, "gate", str(string(*gate)))
+		setField(m, "gate", str(string(*p.Gate)))
 	}
-	if expire != nil {
-		if *expire <= 0 {
+	if p.Expire != nil {
+		if *p.Expire <= 0 {
 			deleteField(m, "expire")
 		} else {
-			setField(m, "expire", str(FormatDuration(*expire)))
+			setField(m, "expire", str(FormatDuration(*p.Expire)))
 		}
 	}
 	// scope and expire do nothing with block and none, expire nothing with

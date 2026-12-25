@@ -204,7 +204,7 @@ func TestMigrateLeavesWhatItCannotRewrite(t *testing.T) {
 // (or no scope), any in to:.
 func TestWritersWriteNoFormParseRefuses(t *testing.T) {
 	base := []byte(hdr + "apps:\n  iterm: {app: com.googlecode.iterm2}\nssh_agent:\n  keys:\n    k:\n      rules:\n        - apps: [iterm]\n          scope: session\n          gate: dialog\n          expire: 8h\n")
-	out, err := SetRule(base, KeyEntry("k"), 1, RulePatch{Scope: ptr(ScopeUse)})
+	out, err := SetRule(base, KeyEntry("k"), 1, RulePatch{PolicyPatch: PolicyPatch{Scope: ptr(ScopeUse)}})
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -119,7 +119,7 @@ func TestAddRuleCreatesTheEntry(t *testing.T) {
 }
 
 func TestSetRuleChangesOnlyWhatIsGiven(t *testing.T) {
-	out, err := SetRule([]byte(specExample), KeyEntry("github"), 2, RulePatch{Gate: ptr(GateDialog), Expire: ptr(time.Duration(0))})
+	out, err := SetRule([]byte(specExample), KeyEntry("github"), 2, RulePatch{PolicyPatch: PolicyPatch{Gate: ptr(GateDialog), Expire: ptr(time.Duration(0))}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -143,14 +143,14 @@ func TestSetRuleChangesOnlyWhatIsGiven(t *testing.T) {
 		key   string
 		index int
 	}{{"github", 0}, {"github", 3}, {"hydra", 1}, {"nosuch", 1}} {
-		if _, err := SetRule([]byte(specExample), KeyEntry(c.key), c.index, RulePatch{Gate: ptr(GateLogin)}); err == nil {
+		if _, err := SetRule([]byte(specExample), KeyEntry(c.key), c.index, RulePatch{PolicyPatch: PolicyPatch{Gate: ptr(GateLogin)}}); err == nil {
 			t.Errorf("%s rule %d accepted", c.key, c.index)
 		}
 	}
 	if _, err := SetRule([]byte(specExample), KeyEntry("github"), 1, RulePatch{}); err == nil {
 		t.Error("an empty patch accepted")
 	}
-	if _, err := SetRule([]byte(specExample), KeyEntry("github"), 9, RulePatch{Gate: ptr(GateLogin)}); !errors.Is(err, ErrNoSuchRule) {
+	if _, err := SetRule([]byte(specExample), KeyEntry("github"), 9, RulePatch{PolicyPatch: PolicyPatch{Gate: ptr(GateLogin)}}); !errors.Is(err, ErrNoSuchRule) {
 		t.Errorf("want ErrNoSuchRule, got %v", err)
 	}
 }
@@ -222,7 +222,7 @@ ssh_agent:
 			return AddRule(b, KeyEntry("github"), RuleSpec{Apps: []string{"any"}, Gate: GateBlock}, 0)
 		},
 		"set": func(b []byte) ([]byte, error) {
-			return SetRule(b, KeyEntry("github"), 1, RulePatch{Gate: ptr(GateDialog)})
+			return SetRule(b, KeyEntry("github"), 1, RulePatch{PolicyPatch: PolicyPatch{Gate: ptr(GateDialog)}})
 		},
 		"remove": func(b []byte) ([]byte, error) { return RemoveRule(b, KeyEntry("github"), 1) },
 		"policy": func(b []byte) ([]byte, error) { return SetKeyPolicy(b, "github", PolicyPatch{Gate: ptr(GateBlock)}) },
@@ -260,7 +260,7 @@ func TestRuleEditsRefuseWrongShapes(t *testing.T) {
 			!strings.Contains(src, "just a string") {
 			t.Errorf("AddRule on %q accepted", src)
 		}
-		if _, err := SetRule([]byte(src), KeyEntry("github"), 1, RulePatch{Gate: ptr(GateBlock)}); err == nil {
+		if _, err := SetRule([]byte(src), KeyEntry("github"), 1, RulePatch{PolicyPatch: PolicyPatch{Gate: ptr(GateBlock)}}); err == nil {
 			t.Errorf("SetRule on %q accepted", src)
 		}
 	}
@@ -377,7 +377,7 @@ func TestRuleEditsRefuseBadPatches(t *testing.T) {
 	if out, err := SetRule([]byte(specExample), KeyEntry("github"), 1, RulePatch{To: ptr([]string{"path:rel"})}); err == nil {
 		t.Errorf("a bad to: patch accepted:\n%s", out)
 	}
-	if out, err := SetRule([]byte(specExample), KeyEntry("github"), 1, RulePatch{Gate: ptr(Gate(""))}); err == nil {
+	if out, err := SetRule([]byte(specExample), KeyEntry("github"), 1, RulePatch{PolicyPatch: PolicyPatch{Gate: ptr(Gate(""))}}); err == nil {
 		t.Errorf("an empty gate accepted:\n%s", out)
 	}
 	if out, err := SetKeyPolicy([]byte(specExample), "hydra", PolicyPatch{}); err == nil {
@@ -405,7 +405,7 @@ func TestSetAndRemoveNeedAnExistingRule(t *testing.T) {
 		"empty rules":    "apiVersion: nazar/v1\nkind: Config\nssh_agent:\n  keys:\n    github:\n      rules: []\n",
 		"other key only": "apiVersion: nazar/v1\nkind: Config\nssh_agent:\n  keys:\n    gitlab: {gate: login}\n",
 	} {
-		if out, err := SetRule([]byte(src), KeyEntry("github"), 1, RulePatch{Gate: ptr(GateBlock)}); err == nil {
+		if out, err := SetRule([]byte(src), KeyEntry("github"), 1, RulePatch{PolicyPatch: PolicyPatch{Gate: ptr(GateBlock)}}); err == nil {
 			t.Errorf("%s: SetRule accepted:\n%s", name, out)
 		}
 		if out, err := RemoveRule([]byte(src), KeyEntry("github"), 1); err == nil {
@@ -431,7 +431,7 @@ func TestRuleEditsRefuseSeveralDocuments(t *testing.T) {
 	if out, err := AddRule([]byte(src), KeyEntry("github"), RuleSpec{Apps: []string{"any"}, Gate: GateBlock}, 0); err == nil {
 		t.Errorf("AddRule accepted:\n%s", out)
 	}
-	if out, err := SetRule([]byte(src), KeyEntry("github"), 1, RulePatch{Gate: ptr(GateBlock)}); err == nil {
+	if out, err := SetRule([]byte(src), KeyEntry("github"), 1, RulePatch{PolicyPatch: PolicyPatch{Gate: ptr(GateBlock)}}); err == nil {
 		t.Errorf("SetRule accepted:\n%s", out)
 	}
 	if out, err := RemoveRule([]byte(src), KeyEntry("github"), 1); err == nil {
@@ -453,7 +453,7 @@ func TestRuleEditsArePure(t *testing.T) {
 	if _, err := AddRule(src, KeyEntry("github"), RuleSpec{Apps: []string{"any"}, Gate: GateBlock}, 2); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := SetRule(src, KeyEntry("github"), 2, RulePatch{Gate: ptr(GateBlock)}); err != nil {
+	if _, err := SetRule(src, KeyEntry("github"), 2, RulePatch{PolicyPatch: PolicyPatch{Gate: ptr(GateBlock)}}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := RemoveRule(src, KeyEntry("github"), 1); err != nil {
@@ -612,7 +612,7 @@ func TestSecretRuleEdits(t *testing.T) {
 	if !strings.Contains(string(out), "# deliver and comments are kept") || len(s.Deliver) != 1 || s.Deliver[0] != DeliverStdout {
 		t.Fatalf("deliver or comment lost:\n%s", out)
 	}
-	out, err = SetRule(out, SecretEntry("GH.TOKEN"), 1, RulePatch{Gate: ptr(GateDialog)})
+	out, err = SetRule(out, SecretEntry("GH.TOKEN"), 1, RulePatch{PolicyPatch: PolicyPatch{Gate: ptr(GateDialog)}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -641,7 +641,7 @@ func TestSecretRuleEdits(t *testing.T) {
 	if out, err := AddRule([]byte(secretRulesDoc), KeyEntry("NEWKEY"), RuleSpec{Apps: []string{"iterm"}, Gate: GateLogin}, 0); err != nil || parsed(t, out).SSHAgent.Keys["NEWKEY"].Own != nil {
 		t.Fatalf("new key entry: %v\n%s", err, out)
 	}
-	if _, err := SetRule([]byte(secretRulesDoc), SecretEntry("NOPE"), 1, RulePatch{Gate: ptr(GateBlock)}); err == nil || !strings.Contains(err.Error(), "secrets.NOPE") {
+	if _, err := SetRule([]byte(secretRulesDoc), SecretEntry("NOPE"), 1, RulePatch{PolicyPatch: PolicyPatch{Gate: ptr(GateBlock)}}); err == nil || !strings.Contains(err.Error(), "secrets.NOPE") {
 		t.Fatalf("set on a missing secret: %v", err)
 	}
 	if _, err := RemoveRule([]byte(secretRulesDoc), SecretEntry("GH"), 1); err == nil || !strings.Contains(err.Error(), "secrets.GH has 0 rule(s)") {
@@ -706,7 +706,7 @@ func TestK8sRuleEdits(t *testing.T) {
 	if !strings.Contains(string(out), "# cluster, identity and comments are kept") {
 		t.Fatalf("comment lost:\n%s", out)
 	}
-	out, err = SetRule(out, K8sEntry("hydra"), 1, RulePatch{Gate: ptr(GateDialog), Apps: []string{"app:com.apple.Terminal"}})
+	out, err = SetRule(out, K8sEntry("hydra"), 1, RulePatch{Apps: []string{"app:com.apple.Terminal"}, PolicyPatch: PolicyPatch{Gate: ptr(GateDialog)}})
 	if err != nil {
 		t.Fatal(err)
 	}

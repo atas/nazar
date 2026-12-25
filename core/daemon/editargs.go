@@ -78,13 +78,11 @@ func entryArg(args map[string]string) (config.Entry, error) {
 }
 
 // ruleFields are the rule fields config.edit's args carry. A nil pointer
-// and a false has mean the field was not given.
+// of policy and a false has mean the field was not given.
 type ruleFields struct {
 	apps, to       []string
 	hasApps, hasTo bool
-	scope          *config.Scope
-	gate           *config.Gate
-	expire         *time.Duration
+	policy         config.PolicyPatch
 }
 
 // parseFields reads and checks the rule fields of config.edit's args.
@@ -120,14 +118,14 @@ func parseFields(args map[string]string) (ruleFields, error) {
 		if s != config.ScopeUse && s != config.ScopeSession && s != config.ScopeApp {
 			return f, usageError("scope must be use, session or app, not %q", v)
 		}
-		f.scope = &s
+		f.policy.Scope = &s
 	}
 	if v, ok := args["gate"]; ok {
 		g := config.Gate(v)
 		if g != config.GateLogin && g != config.GateDialog && g != config.GateNone && g != config.GateBlock {
 			return f, usageError("gate must be login, dialog, none or block, not %q", v)
 		}
-		f.gate = &g
+		f.policy.Gate = &g
 	}
 	if v, ok := args["expire"]; ok {
 		var d time.Duration
@@ -136,7 +134,7 @@ func parseFields(args map[string]string) (ruleFields, error) {
 				return f, usageError("expire: %v", err)
 			}
 		}
-		f.expire = &d
+		f.policy.Expire = &d
 	}
 	return f, nil
 }
@@ -173,19 +171,19 @@ func ruleIndex(args map[string]string, name string, zeroOK bool) (int, error) {
 
 // addOp is rule.add: a new rule of e, at the place at names or last.
 func addOp(args map[string]string, e config.Entry, f ruleFields) (func([]byte) ([]byte, error), error) {
-	if !f.hasApps || len(f.apps) == 0 || f.gate == nil {
+	if !f.hasApps || len(f.apps) == 0 || f.policy.Gate == nil {
 		return nil, usageError("rule.add needs apps and gate")
 	}
 	at, err := ruleIndex(args, "at", true)
 	if err != nil {
 		return nil, err
 	}
-	spec := config.RuleSpec{Apps: f.apps, To: f.to, Gate: *f.gate}
-	if f.scope != nil {
-		spec.Scope = *f.scope
+	spec := config.RuleSpec{Apps: f.apps, To: f.to, Gate: *f.policy.Gate}
+	if f.policy.Scope != nil {
+		spec.Scope = *f.policy.Scope
 	}
-	if f.expire != nil {
-		spec.Expire = *f.expire
+	if f.policy.Expire != nil {
+		spec.Expire = *f.policy.Expire
 	}
 	return func(b []byte) ([]byte, error) { return config.AddRule(b, e, spec, at) }, nil
 }
@@ -199,7 +197,7 @@ func setOp(args map[string]string, e config.Entry, f ruleFields) (func([]byte) (
 	if f.hasApps && len(f.apps) == 0 {
 		return nil, usageError("a rule needs at least one apps matcher")
 	}
-	p := config.RulePatch{Scope: f.scope, Gate: f.gate, Expire: f.expire}
+	p := config.RulePatch{PolicyPatch: f.policy}
 	if f.hasApps {
 		p.Apps = f.apps
 	}
@@ -231,6 +229,5 @@ func keySetOp(e config.Entry, f ruleFields) (func([]byte) ([]byte, error), error
 	if f.hasApps || f.hasTo {
 		return nil, usageError("key.set changes scope, gate and expire only")
 	}
-	p := config.PolicyPatch{Scope: f.scope, Gate: f.gate, Expire: f.expire}
-	return func(b []byte) ([]byte, error) { return config.SetKeyPolicy(b, e.Name, p) }, nil
+	return func(b []byte) ([]byte, error) { return config.SetKeyPolicy(b, e.Name, f.policy) }, nil
 }
