@@ -73,19 +73,11 @@ func (e *Engine) EvaluateK8s(name string, c *caller.Chain, got *cluster.Info) Ou
 // (an app running kubectl with no shell between), the view has no root and
 // every run would share the app's.
 func (e *Engine) credential(out Outcome, en config.Entry, c *caller.Chain, receiver string) Outcome {
-	p := e.cfg.EntryPolicy(en)
-	e.first(&out, p.Rules, p.Fallback, p.Own != nil, c.Callers(), nil)
+	e.first(&out, e.cfg.EntryPolicy(en), c.Callers(), nil)
 	out.RuleID = binding(e.cfg, en)(out.RuleID)
 	out.Receiver = receiver
 	e.scope(&out, c)
 	return out
-}
-
-// start opens the decision of a k8s or aws credential request for entry
-// en: c as a chain (nil is an unknown one) and the outcome so far.
-func start(en config.Entry, c *caller.Chain) (*caller.Chain, Outcome) {
-	c = caller.OrUnknown(c)
-	return c, Outcome{Target: en.Target(), Key: en.Name, Unknown: c.Unknown}
 }
 
 // client is check 1 of k8s and aws: chain[1], the program that ran the

@@ -87,9 +87,9 @@ const ReasonName = "invalid secret name"
 // a to: miss falls through to later rules. Without a match the key's own
 // policy or defaults.fallback applies.
 func (e *Engine) EvaluateSSH(key string, c *caller.Chain) Outcome {
-	out := Outcome{Target: "ssh:" + key, Key: key, Unknown: c.Unknown}
-	p := e.cfg.EntryPolicy(config.KeyEntry(key))
-	if r := e.first(&out, p.Rules, p.Fallback, p.Own != nil, c, c); r != nil && len(r.To) > 0 {
+	en := config.KeyEntry(key)
+	c, out := start(en, c)
+	if r := e.first(&out, e.cfg.EntryPolicy(en), c, c); r != nil && len(r.To) > 0 {
 		if peer, ok := c.Peer(); ok {
 			out.Receiver = match.Identity(peer)
 		}
@@ -109,19 +109,19 @@ func (e *Engine) EvaluateSSH(key string, c *caller.Chain) Outcome {
 // nazar can't identify (nil, or no peer) makes the request one-shot. nil ask
 // is an unknown chain.
 func (e *Engine) EvaluateSecret(name string, d config.Delivery, ask, recv *caller.Chain) Outcome {
-	ask, recv = caller.OrUnknown(ask), caller.OrUnknown(recv)
-	out := Outcome{Target: "secret:" + name, Key: name, Unknown: ask.Unknown}
+	en := config.SecretEntry(name)
+	ask, out := start(en, ask)
+	recv = caller.OrUnknown(recv)
 	if !config.ValidSecretName(name) || e.caseVariant(name) {
 		return e.block(out, ReasonName, ask)
 	}
 	if !d.Built() || !slices.Contains(e.cfg.Deliver(name), d) {
 		return e.block(out, ReasonDelivery, ask)
 	}
-	p := e.cfg.EntryPolicy(config.SecretEntry(name))
 	// The asking chain's peer is the nazar CLI, whoever runs it, so apps:
 	// is judged on the chain above it: a rule naming the CLI's own
 	// identity would otherwise match every program (in effect apps: any).
-	e.first(&out, p.Rules, p.Fallback, p.Own != nil, ask.Parent(), recv)
+	e.first(&out, e.cfg.EntryPolicy(en), ask.Parent(), recv)
 	askPeer, _ := ask.Peer()
 	if peer, ok := recv.Peer(); ok && recv.Synthetic {
 		out.Receiver = match.RunIdentity(peer)
@@ -135,6 +135,13 @@ func (e *Engine) EvaluateSecret(name string, d config.Delivery, ask, recv *calle
 		out.OneShot, out.ScopeID, out.Root = true, "", platform.ProcessRef{}
 	}
 	return out
+}
+
+// start opens the decision of a request for entry en: c as a chain (nil is
+// an unknown one) and the outcome so far.
+func start(en config.Entry, c *caller.Chain) (*caller.Chain, Outcome) {
+	c = caller.OrUnknown(c)
+	return c, Outcome{Target: en.Target(), Key: en.Name, Unknown: c.Unknown}
 }
 
 // caseVariant reports whether name has no secrets entry of its own but one
@@ -151,15 +158,15 @@ func (e *Engine) caseVariant(name string) bool {
 	return false
 }
 
-// first walks rules top to bottom (spec 4.2): a rule applies only if apps:
-// matches ask and to:, when it has one, matches recv; a to: miss falls
+// first walks p's rules top to bottom (spec 4.2): a rule applies only if
+// apps: matches ask and to:, when it has one, matches recv; a to: miss falls
 // through. It fills out from the rule that applies and returns it, or, with
-// none, from the fallback (keyGate: the entry's own policy) with "no rule
-// matched" or "to: mismatch", and returns nil.
-func (e *Engine) first(out *Outcome, rules []config.Rule, fallback config.Policy, keyGate bool, ask, recv *caller.Chain) *config.Rule {
+// none, from p's fallback (KeyGate when it is the entry's own policy) with
+// "no rule matched" or "to: mismatch", and returns nil.
+func (e *Engine) first(out *Outcome, p config.EntryPolicy, ask, recv *caller.Chain) *config.Rule {
 	toMismatch := false
-	for i := range rules {
-		r := &rules[i]
+	for i := range p.Rules {
+		r := &p.Rules[i]
 		matched, ok := e.m.Matched(r.Apps, ask)
 		if !ok {
 			continue
@@ -172,8 +179,8 @@ func (e *Engine) first(out *Outcome, rules []config.Rule, fallback config.Policy
 		out.Reason = "rule " + strconv.Itoa(r.Index) + " matched"
 		return r
 	}
-	out.Policy, out.KeyGate = fallback, keyGate
-	out.RuleID = FallbackRuleID(out.Target, fallback)
+	out.Policy, out.KeyGate = p.Fallback, p.Own != nil
+	out.RuleID = FallbackRuleID(out.Target, p.Fallback)
 	out.Reason = "no rule matched"
 	if toMismatch {
 		out.Reason = "to: mismatch"
