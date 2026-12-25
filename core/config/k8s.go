@@ -136,11 +136,7 @@ func (p *parser) k8sContext(name string, n *yaml.Node, path string, c *Config) *
 		return nil
 	}
 	before := len(p.probs)
-	for _, field := range k8sLaterFields {
-		if f[field] != nil {
-			p.errorf(f[field], join(path, field), "the %s: field is not in this version", field)
-		}
-	}
+	p.refuseLater(f, path, "the %s: field is not in this version", k8sLaterFields...)
 	ctx := &K8sContext{Name: name, Credential: p.k8sCredential(f["credential"], n, path, before)}
 	if in := f["identity"]; in == nil {
 		p.errorf(n, join(path, "identity"), "identity is required (identity: {user: …, groups: […]})")
@@ -261,11 +257,8 @@ func (p *parser) k8sIdentity(n *yaml.Node, path string) K8sIdentity {
 	var id K8sIdentity
 	if un := f["user"]; un == nil {
 		p.errorf(n, join(path, "user"), "identity.user is required (the certificate's CN)")
-	} else if u, ok := p.text(un, join(path, "user")); ok {
-		if !k8sSubjectRE.MatchString(u) {
-			p.errorf(un, join(path, "user"), "identity.user must be 1 to 128 characters: letters, digits and . _ @ : + = / -")
-		}
-		id.User = u
+	} else {
+		id.User = p.matching(un, join(path, "user"), k8sSubjectRE.MatchString, "identity.user must be 1 to 128 characters: letters, digits and . _ @ : + = / -")
 	}
 	if gn := f["groups"]; gn != nil {
 		if gn.Kind != yaml.SequenceNode {
@@ -313,26 +306,10 @@ func (p *parser) k8sCluster(n *yaml.Node, path, name string) cluster.Pin {
 	if cn := f["ca_sha256"]; cn == nil {
 		p.errorf(n, join(path, "ca_sha256"), "cluster.ca_sha256 is required; nazar k8s ca create %s records it", name)
 	} else {
-		s, ok := p.text(cn, join(path, "ca_sha256"))
-		if ok && !caSHA256RE.MatchString(s) {
-			p.errorf(cn, join(path, "ca_sha256"), "cluster.ca_sha256 must be 64 lowercase hex characters; nazar k8s ca create %s records it", name)
-		}
-		pin.CASHA256 = s
+		pin.CASHA256 = p.matching(cn, join(path, "ca_sha256"), caSHA256RE.MatchString, "cluster.ca_sha256 must be 64 lowercase hex characters; nazar k8s ca create %s records it", name)
 	}
-	if tn := f["tls_server_name"]; tn != nil {
-		s, ok := p.text(tn, join(path, "tls_server_name"))
-		if ok && !tlsNameRE.MatchString(s) {
-			p.errorf(tn, join(path, "tls_server_name"), "cluster.tls_server_name must be a host name or an IP address")
-		}
-		pin.TLSServerName = s
-	}
-	if pn := f["proxy_url"]; pn != nil {
-		s, ok := p.text(pn, join(path, "proxy_url"))
-		if ok && !validProxyURL(s) {
-			p.errorf(pn, join(path, "proxy_url"), "cluster.proxy_url must be an http, https or socks5 URL with a host and no user, query or fragment")
-		}
-		pin.ProxyURL = s
-	}
+	pin.TLSServerName = p.matching(f["tls_server_name"], join(path, "tls_server_name"), tlsNameRE.MatchString, "cluster.tls_server_name must be a host name or an IP address")
+	pin.ProxyURL = p.matching(f["proxy_url"], join(path, "proxy_url"), validProxyURL, "cluster.proxy_url must be an http, https or socks5 URL with a host and no user, query or fragment")
 	return pin
 }
 

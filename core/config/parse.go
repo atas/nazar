@@ -306,6 +306,20 @@ func (p *parser) text(n *yaml.Node, path string) (string, bool) {
 	return s, !p.errorsSince(at)
 }
 
+// matching is text for an optional field that has a form: a scalar that
+// reads cleanly and is not valid is reported with format, and its text is
+// kept all the same. nil (absent) is "".
+func (p *parser) matching(n *yaml.Node, path string, valid func(string) bool, format string, args ...any) string {
+	if n == nil {
+		return ""
+	}
+	s, ok := p.text(n, path)
+	if ok && !valid(s) {
+		p.errorf(n, path, format, args...)
+	}
+	return s
+}
+
 // entries reads the named entries of section n at path: each name must be
 // valid (badName says what a name is) and differ from the others in more
 // than letter case (dupName, a format that takes the earlier name); f reads
@@ -941,13 +955,7 @@ func (p *parser) helper(n *yaml.Node, path string) *Helper {
 		}
 		g.Host = h
 	}
-	if un := gf["username"]; un != nil {
-		u, ok := p.text(un, join(path, "git.username"))
-		if ok && !gitUserRE.MatchString(u) {
-			p.errorf(un, join(path, "git.username"), "username must be 1 to 256 printable ASCII characters without =")
-		}
-		g.Username = u
-	}
+	g.Username = p.matching(gf["username"], join(path, "git.username"), gitUserRE.MatchString, "username must be 1 to 256 printable ASCII characters without =")
 	if p.errorsSince(before) {
 		return nil
 	}
