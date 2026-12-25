@@ -522,7 +522,7 @@ func TestRunRefusesAProgramTheAgentCannotReach(t *testing.T) {
 	if strings.Contains(out, rune2e.Value) {
 		t.Fatal("nazar run printed the value")
 	}
-	said := out + w.log("--target", "secret:API_KEY")
+	said := out + w.log("--target", "secret:"+rune2e.Secret)
 	if want := "nazar run: " + script + ": nazar-agent can't read it (it runs as its own user, not as you)"; !strings.Contains(out, want) || !strings.Contains(said, "decision=blocked reason=\""+want) {
 		t.Fatalf("neither the CLI nor the log names the path the agent can't enter:\n%s", said)
 	}

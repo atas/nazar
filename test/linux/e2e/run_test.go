@@ -16,19 +16,16 @@ import (
 	"github.com/atas/nazar/internal/testutil"
 )
 
-// probeConfig is a config that gives the secret API_KEY by late-env to
-// `python3 <script>` behind the dialog gate, asked on every use.
+// probeConfig is a config that gives the secret rune2e.Secret by late-env
+// to `python3 <script>` behind the dialog gate, asked on every use.
 func probeConfig(script string) string {
-	return "apiVersion: nazar/v1\nkind: Config\napps:\n  probe: {command: [python3, " + strconv.Quote(script) + "]}\n" +
-		"defaults:\n  trustedPath: [/usr/bin, /bin]\n" +
-		"secrets:\n  API_KEY:\n    deliver: [late-env]\n    envAllow: [E2E_REPORT]\n    rules:\n" +
-		"      - apps: [any]\n        to: [probe]\n        gate: dialog\n        scope: use\n"
+	return rune2e.Config("[python3, "+strconv.Quote(script)+"]", "/usr/bin", "/bin")
 }
 
-// probeCommand is `nazar run --secret API_KEY -- python3 <script>` and
+// probeCommand is `nazar run --secret <rune2e.Secret> -- python3 <script>` and
 // what follows it, the program first.
 func probeCommand(script string, extra ...string) []string {
-	return append([]string{filepath.Join(bin, "nazar"), "run", "--secret", "API_KEY", "--", "python3", script}, extra...)
+	return append([]string{filepath.Join(bin, "nazar"), "run", "--secret", rune2e.Secret, "--", "python3", script}, extra...)
 }
 
 // runProbe runs probeCommand as the user, the probe's report going to the
@@ -44,7 +41,7 @@ func runProbe(w *world, report, script string, extra ...string) (string, int) {
 // environment or command line holds it, as any process of the user could
 // read them from /proc.
 const probeScript = `import hashlib, json, os
-v = os.environ.get("API_KEY")
+v = os.environ.get("` + rune2e.Secret + `")
 start = open("/proc/self/environ", "rb").read() + open("/proc/self/cmdline", "rb").read()
 rep = {"pid": os.getpid(), "hash": None if v is None else hashlib.sha256(v.encode()).hexdigest(),
        "atStart": v is not None and v.encode() in start, "loader": b"PYTHONPATH=" in start,
@@ -60,7 +57,7 @@ type runReport struct {
 	Loader  bool `json:"loader"`
 }
 
-// runWorld is a world with the secret API_KEY (rune2e.Value), the probe, and a rule that
+// runWorld is a world with the secret rune2e.Secret (rune2e.Value), the probe, and a rule that
 // gives the secret by late-env to `python3 <probe>` behind the dialog gate.
 // The probe and its reports are outside the home: in the test the home's
 // parent is /tmp, which anyone can write, so the agent pins the home
@@ -80,7 +77,7 @@ func runWorld(t *testing.T) (w *world, probe, report string) {
 	if err := os.WriteFile(w.dialogLog, nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	w.addSecret("API_KEY", rune2e.Value)
+	w.addSecret(rune2e.Secret, rune2e.Value)
 	w.approveConfig(probeConfig(probe))
 	return w, probe, report
 }
@@ -133,7 +130,7 @@ func TestRunDeliversLateEnv(t *testing.T) {
 		t.Fatal("nazar run printed the value")
 	}
 	w.wantDialogs(1)
-	w.wantLog([]string{"--decision", "approved", "--target", "secret:API_KEY"}, "delivery=late-env")
+	w.wantLog([]string{"--decision", "approved", "--target", "secret:" + rune2e.Secret}, "delivery=late-env")
 	w.wantRootOwnedLoaders()
 	// The run's socket is gone, and no file of the home holds the value.
 	w.wantNoRunSocketLeft()
