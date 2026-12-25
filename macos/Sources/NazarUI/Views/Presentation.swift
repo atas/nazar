@@ -133,8 +133,14 @@ public enum Presentation {
     public static func policy(_ p: PolicyInfo) -> String {
         var parts = [p.gate]
         if p.gate == "login" || p.gate == "dialog" { parts.insert(p.scope, at: 0) }
-        if let e = p.expire, !e.isEmpty { parts.append("expires after " + e) }
-        return parts.joined(separator: " · ")
+        return parts.joined(separator: " · ") + part(" · expires after ", p.expire)
+    }
+
+    /// prefix and value, or nothing when there is no value: an optional
+    /// piece of a line.
+    private static func part(_ prefix: String, _ value: String?) -> String {
+        guard let value, !value.isEmpty else { return "" }
+        return prefix + value
     }
 
     /// A matcher as `--apps` writes it; a path: entry by its path.
@@ -227,11 +233,8 @@ public enum Presentation {
     public static func targetEvent(_ e: AuditEvent) -> String {
         let f = e.fields
         let who = [f["app"], f["chain"]].compactMap { $0 }.first { !$0.isEmpty } ?? "unknown caller"
-        var s = (f["decision"] ?? "?") + " · " + who
-        if let r = f["receiver"], !r.isEmpty { s += " → " + r }
-        if let d = f["delivery"], !d.isEmpty { s += " · " + d }
-        if let r = f["reason"], !r.isEmpty, r != f["decision"] { s += " · " + r }
-        return s
+        return (f["decision"] ?? "?") + " · " + who + part(" → ", f["receiver"]) + part(" · ", f["delivery"])
+            + (f["reason"] != f["decision"] ? part(" · ", f["reason"]) : "")
     }
 
     // MARK: Kubernetes
@@ -261,10 +264,7 @@ public enum Presentation {
 
     /// The recorded cluster: the server, and what else pins it when set.
     public static func k8sCluster(_ c: K8sCluster) -> String {
-        var s = "Cluster " + c.server
-        if let n = c.tlsServerName, !n.isEmpty { s += " · TLS server name " + n }
-        if let p = c.proxyURL, !p.isEmpty { s += " · via " + p }
-        return s
+        "Cluster " + c.server + part(" · TLS server name ", c.tlsServerName) + part(" · via ", c.proxyURL)
     }
 
     public static func k8sCA(_ ca: K8sCA) -> String {
@@ -276,8 +276,7 @@ public enum Presentation {
     public static func k8sIdentity(_ i: K8sIdentity, ttl: String?) -> String {
         var s = "Certificates for " + i.user
         if !i.groups.isEmpty { s += " (groups " + i.groups.joined(separator: ", ") + ")" }
-        if let t = ttl, !t.isEmpty { s += ", each valid " + duration(t) }
-        return s
+        return s + part(", each valid ", ttl.map(duration))
     }
 
     /// A Go duration as people write it: 15m0s → 15m, 1h0m0s → 1h.
@@ -303,11 +302,8 @@ public enum Presentation {
     /// An audit event as one line: decision, target, who.
     public static func event(_ e: AuditEvent) -> String {
         let f = e.fields
-        var s = (f["decision"] ?? "?") + " " + (f["target"] ?? "")
-        if let app = f["app"], !app.isEmpty { s += " · " + app }
-        if let chain = f["chain"], !chain.isEmpty { s += " · " + chain }
-        if let r = f["reason"], !r.isEmpty { s += " · " + r }
-        return s
+        return (f["decision"] ?? "?") + " " + (f["target"] ?? "")
+            + part(" · ", f["app"]) + part(" · ", f["chain"]) + part(" · ", f["reason"])
     }
 
     /// An Activity line: the event, its count after the decision when it
