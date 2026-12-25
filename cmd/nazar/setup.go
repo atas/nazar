@@ -19,6 +19,7 @@ import (
 
 	"github.com/atas/nazar/core/config"
 	"github.com/atas/nazar/core/control"
+	"github.com/atas/nazar/core/execfile"
 	"github.com/atas/nazar/core/layout"
 	"github.com/atas/nazar/core/ssh/agentproto"
 )
@@ -444,7 +445,7 @@ func (s *setup) git() {
 		s.add(config.SevError, gitConfigPath, "user.signingkey `%s` is nazar's key %s at its old path; set it with `git config --global user.signingkey %s/%s.pub`", v["user.signingkey"], n, keysDirTilde, n)
 		key, keyIsNazar = n, true
 	}
-	programOK := filepath.IsAbs(program) && filepath.Base(program) == signGitName && isExecutable(program)
+	programOK := filepath.IsAbs(program) && filepath.Base(program) == signGitName && execfile.IsExecutable(program)
 	switch {
 	case keyIsNazar && !programOK:
 		s.add(config.SevError, gitConfigPath, "git signs with nazar's key %s but gpg.ssh.program %s; %s", key, programWords(program), s.programFix())
@@ -497,17 +498,11 @@ func (s *setup) programFix() string {
 		brew = linuxBrewBinDirs
 	}
 	for _, dir := range append([]string{s.a.defaultBinDir()}, brew...) {
-		if l := filepath.Join(dir, signGitName); isExecutable(l) {
+		if l := filepath.Join(dir, signGitName); execfile.IsExecutable(l) {
 			return "set it with `git config --global gpg.ssh.program " + l + "`"
 		}
 	}
 	return "run `nazar install` (it makes the " + signGitName + " link), then set it with `git config --global gpg.ssh.program <that link>`"
-}
-
-// isExecutable: a regular file (through any link) with an execute bit.
-func isExecutable(p string) bool {
-	fi, err := os.Stat(p)
-	return err == nil && fi.Mode().IsRegular() && fi.Mode()&0o111 != 0
 }
 
 // otherAgent names the keys the agent $SSH_AUTH_SOCK points at holds, when

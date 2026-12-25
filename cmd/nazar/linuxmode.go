@@ -13,6 +13,7 @@ import (
 	"github.com/spf13/pflag"
 
 	"github.com/atas/nazar/core/control"
+	"github.com/atas/nazar/core/execfile"
 	"github.com/atas/nazar/core/layout"
 	"github.com/atas/nazar/core/platform"
 )
@@ -316,7 +317,7 @@ func lookPath(name, pathEnv, cwd string) string {
 		if !filepath.IsAbs(c) {
 			c = filepath.Join(cwd, c)
 		}
-		if isExecutable(c) {
+		if execfile.IsExecutable(c) {
 			return c
 		}
 	}

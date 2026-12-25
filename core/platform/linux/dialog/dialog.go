@@ -35,13 +35,13 @@ import (
 	"errors"
 	"fmt"
 	"html"
-	"os"
 	"os/exec"
 	"slices"
 	"strings"
 	"syscall"
 	"time"
 
+	"github.com/atas/nazar/core/execfile"
 	"github.com/atas/nazar/core/platform"
 )
 
@@ -132,7 +132,7 @@ type Dialog struct {
 // so installing one needs no restart of the agent, and until then returns
 // the same error.
 func Find(currentDesktop string, env func() []string) (Dialog, error) {
-	return find(currentDesktop, env, isExecutable)
+	return find(currentDesktop, env, execfile.IsExecutable)
 }
 
 func find(currentDesktop string, env func() []string, exists func(string) bool) (Dialog, error) {
@@ -157,11 +157,6 @@ func isKDE(currentDesktop string) bool {
 		}
 	}
 	return false
-}
-
-func isExecutable(path string) bool {
-	fi, err := os.Stat(path)
-	return err == nil && fi.Mode().IsRegular() && fi.Mode()&0o111 != 0
 }
 
 // Args is the program's argv for a prompt, without argv[0]. Every value

@@ -16,6 +16,7 @@ import (
 
 	"github.com/atas/nazar/core/config"
 	"github.com/atas/nazar/core/display"
+	"github.com/atas/nazar/core/execfile"
 	"github.com/atas/nazar/core/platform"
 )
 
@@ -342,7 +343,7 @@ func (r *Resolver) locate(a0 string) (string, error) {
 	}
 	for _, dir := range r.TrustedPath {
 		p := filepath.Join(dir, a0)
-		if fi, err := os.Stat(p); err == nil && fi.Mode().IsRegular() && fi.Mode()&0o111 != 0 {
+		if execfile.IsExecutable(p) {
 			return p, nil
 		}
 	}
