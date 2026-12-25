@@ -777,6 +777,24 @@ func TestConfigApplyShowsTheChangeAgainstDaemon(t *testing.T) {
 // hex64 matches a config content hash as nazar-agent writes them.
 var hex64 = regexp.MustCompile(`[0-9a-f]{64}`)
 
+// oneStepAdd is a loosening edit with the flag.
+var oneStepAdd = []string{"ssh-key", "rule", "add", "github", "--apps", "claude", "--gate", "dialog", "--allow-loosen-access"}
+
+// oneStepHarness answers every edit with editReply and config.apply with
+// applyReply.
+func oneStepHarness(t *testing.T, applyReply any) *harness {
+	t.Helper()
+	h := newHarness(t)
+	h.serve(t, func(ctx context.Context, req control.Request, out control.Emitter) {
+		if req.Command != control.CmdConfigApply {
+			editReply(ctx, req, out)
+			return
+		}
+		out.Emit(applyReply)
+	})
+	return h
+}
+
 // With --allow-loosen-access a loosening edit is approved in one step,
 // from any caller: the CLI sends the edit, then the config.apply bound to
 // exactly the change it staged, and the exit code is the apply's. The
@@ -784,22 +802,8 @@ var hex64 = regexp.MustCompile(`[0-9a-f]{64}`)
 // the ConfigEdit, then the ConfigDiff or the Problem. Without the flag,
 // nazar-agent refuses the edit and nothing else is sent (exit 2).
 func TestEditWithTheFlagAppliesInOneStep(t *testing.T) {
-	h := newHarness(t)
-	var mu sync.Mutex
-	var applyReply any = control.ConfigDiff{TypeMeta: control.Meta(control.KindConfigDiff), Hash: stubStagedHash, Applied: true, Changes: []string{"ssh:github: rule added"}}
-	setApply := func(v any) { mu.Lock(); applyReply = v; mu.Unlock() }
-	h.serve(t, func(ctx context.Context, req control.Request, out control.Emitter) {
-		if req.Command != control.CmdConfigApply {
-			editReply(ctx, req, out)
-			return
-		}
-		mu.Lock()
-		v := applyReply
-		mu.Unlock()
-		out.Emit(v)
-	})
-	add := []string{"ssh-key", "rule", "add", "github", "--apps", "claude", "--gate", "dialog", "--allow-loosen-access"}
-
+	h := oneStepHarness(t, control.ConfigDiff{TypeMeta: control.Meta(control.KindConfigDiff), Hash: stubStagedHash, Applied: true, Changes: []string{"ssh:github: rule added"}})
+	add := oneStepAdd
 	if code := h.run(add...); code != control.ExitOK {
 		t.Fatalf("exit %d\nstdout %s\nstderr %s", code, h.out, h.errb)
 	}
@@ -835,85 +839,78 @@ func TestEditWithTheFlagAppliesInOneStep(t *testing.T) {
 	if r := h.requests(); len(r) != before+1 || r[before].Command != control.CmdConfigEdit {
 		t.Fatalf("without the flag the edit alone is sent: %+v", r[before:])
 	}
+}
 
-	// The prompt could not be shown (another prompt open, the cooldown):
-	// exit 4, and the person is told `nazar config apply` asks again, with
-	// no hash. Whatever the apply answers, it is asked exactly once per
-	// edit: never a retry (AGENTS.md: never run config apply repeatedly).
-	oneApply := func(what string) {
-		t.Helper()
-		r := h.requests()
-		if len(r) < 2 || r[len(r)-2].Command != control.CmdConfigEdit || r[len(r)-1].Command != control.CmdConfigApply {
-			t.Fatalf("%s: want one config.edit then one config.apply: %+v", what, r)
-		}
+// Whatever the apply answers, it is asked exactly once per edit: never a
+// retry (AGENTS.md: never run config apply repeatedly). The exit code is
+// the apply's, the person is told what to do next with no hash, and a
+// script gets the ConfigEdit, then the Problem.
+func TestEditWithTheFlagAsksOnce(t *testing.T) {
+	again := "run `nazar config apply` to approve it"
+	for _, c := range []struct {
+		name     string
+		reply    any
+		exit     int
+		wants    []string // on stdout
+		stderr   string
+		jsonKind string // of the second object with --json; "" for no --json run
+		jsonCode string
+	}{
+		// The prompt could not be shown (another prompt open, the
+		// cooldown): the person is told `nazar config apply` asks again.
+		{"not asked", control.NewProblem(control.CodeStaged, "an approval prompt is already open (the change stays staged)"),
+			control.ExitStaged, []string{again}, "already open", control.KindProblem, control.CodeStaged},
+		// nazar-agent went away after the edit: the edit is in
+		// config.yaml, staged, so the person is told how to ask again.
+		{"agent gone", control.NewProblem(control.CodeUnavailable, "nazar-agent isn't running"),
+			control.ExitUnavailable, []string{again}, "", "", ""},
+		// Denied: config.yaml still holds the change, and the person is
+		// told how to ask again or undo it.
+		{"denied", control.NewProblem(control.CodeRefused, "the config change was not approved; it stays staged"),
+			control.ExitRefused, []string{"denied; config.yaml still holds the change: `nazar config apply` asks again, or undo it by editing the rule back"},
+			"not approved", control.KindProblem, control.CodeRefused},
+		// Already in force when the apply arrives (the agent answers
+		// "nothing is staged" for an active hash).
+		{"already in force", control.ConfigDiff{TypeMeta: control.Meta(control.KindConfigDiff), Hash: stubStagedHash, Changes: []string{}},
+			control.ExitOK, []string{"in force"}, "", "", ""},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			h := oneStepHarness(t, c.reply)
+			if code := h.run(oneStepAdd...); code != c.exit {
+				t.Fatalf("exit %d, want %d\nstdout %q stderr %q", code, c.exit, h.out, h.errb)
+			}
+			for _, want := range c.wants {
+				if !strings.Contains(h.out.String(), want) {
+					t.Errorf("stdout lacks %q: %q", want, h.out)
+				}
+			}
+			if !strings.Contains(h.errb.String(), c.stderr) {
+				t.Errorf("stderr lacks %q: %q", c.stderr, h.errb)
+			}
+			if hex64.MatchString(h.out.String()) {
+				t.Errorf("a person never sees a hash: %q", h.out)
+			}
+			if r := h.requests(); len(r) != 2 || r[0].Command != control.CmdConfigEdit || r[1].Command != control.CmdConfigApply {
+				t.Fatalf("want one config.edit then one config.apply: %+v", r)
+			}
+			if c.jsonKind == "" {
+				return
+			}
+			if code := h.run(append([]string{"--json"}, oneStepAdd...)...); code != c.exit {
+				t.Fatalf("--json: exit %d, want %d", code, c.exit)
+			}
+			if objs := jsonLines(t, h.out.String()); len(objs) != 2 || objs[0]["kind"] != control.KindConfigEdit || objs[1]["kind"] != c.jsonKind || objs[1]["code"] != c.jsonCode {
+				t.Fatalf("--json: stdout %q", h.out)
+			}
+		})
 	}
-	setApply(control.NewProblem(control.CodeStaged, "an approval prompt is already open (the change stays staged)"))
-	before = len(h.requests())
-	if code := h.run(add...); code != control.ExitStaged {
-		t.Fatalf("not asked: exit %d, want 4", code)
-	}
-	if !strings.Contains(h.errb.String(), "already open") || !strings.Contains(h.out.String(), "run `nazar config apply` to approve it") || hex64.MatchString(h.out.String()) {
-		t.Fatalf("not asked: stdout %q stderr %q", h.out, h.errb)
-	}
-	if len(h.requests()) != before+2 {
-		t.Fatalf("not asked: %d requests for one edit, want 2", len(h.requests())-before)
-	}
-	oneApply("not asked")
-	// With --json: the ConfigEdit, then the Problem (code staged).
-	if code := h.run(append([]string{"--json"}, add...)...); code != control.ExitStaged {
-		t.Fatalf("--json not asked: exit %d, want 4", code)
-	}
-	if objs := jsonLines(t, h.out.String()); len(objs) != 2 || objs[0]["kind"] != control.KindConfigEdit || objs[1]["kind"] != control.KindProblem || objs[1]["code"] != control.CodeStaged {
-		t.Fatalf("--json not asked: stdout %q", h.out)
-	}
+}
 
-	// nazar-agent went away after the edit (exit 5): the edit is in
-	// config.yaml, staged, so the person is told how to ask again.
-	setApply(control.NewProblem(control.CodeUnavailable, "nazar-agent isn't running"))
-	before = len(h.requests())
-	if code := h.run(add...); code != control.ExitUnavailable {
-		t.Fatalf("agent gone: exit %d, want 5", code)
-	}
-	if !strings.Contains(h.out.String(), "run `nazar config apply` to approve it") || len(h.requests()) != before+2 {
-		t.Fatalf("agent gone: stdout %q, %d requests", h.out, len(h.requests())-before)
-	}
-
-	// Denied: exit 3; config.yaml still holds the change, and the person is
-	// told how to ask again or undo it, with no hash.
-	setApply(control.NewProblem(control.CodeRefused, "the config change was not approved; it stays staged"))
-	before = len(h.requests())
-	if code := h.run(add...); code != control.ExitRefused || !strings.Contains(h.errb.String(), "not approved") {
-		t.Fatalf("denied: exit %d, want 3 (%s)", code, h.errb)
-	}
-	if !strings.Contains(h.out.String(), "denied; config.yaml still holds the change: `nazar config apply` asks again, or undo it by editing the rule back") {
-		t.Fatalf("denied: stdout %q", h.out)
-	}
-	if len(h.requests()) != before+2 {
-		t.Fatalf("denied: %d requests for one edit, want 2", len(h.requests())-before)
-	}
-	oneApply("denied")
-	if code := h.run(append([]string{"--json"}, add...)...); code != control.ExitRefused {
-		t.Fatalf("--json denied: exit %d, want 3", code)
-	}
-	if objs := jsonLines(t, h.out.String()); len(objs) != 2 || objs[0]["kind"] != control.KindConfigEdit || objs[1]["kind"] != control.KindProblem || objs[1]["code"] != control.CodeRefused {
-		t.Fatalf("--json denied: stdout %q", h.out)
-	}
-
-	// Already in force when the apply arrives (the agent answers "nothing
-	// is staged" for an active hash): exit 0, in force.
-	setApply(control.ConfigDiff{TypeMeta: control.Meta(control.KindConfigDiff), Hash: stubStagedHash, Changes: []string{}})
-	before = len(h.requests())
-	if code := h.run(add...); code != control.ExitOK || !strings.Contains(h.out.String(), "in force") {
-		t.Fatalf("already in force: exit %d %q", code, h.out)
-	}
-	if len(h.requests()) != before+2 {
-		t.Fatalf("already in force: %d requests for one edit, want 2", len(h.requests())-before)
-	}
-	oneApply("already in force")
-
-	// A tightening, with or without the flag: nothing to approve, one request.
+// A tightening, with or without the flag: nothing to approve, one request.
+func TestTighteningEditSendsNoApply(t *testing.T) {
+	h := oneStepHarness(t, control.NewProblem(control.CodeError, "no apply expected"))
 	for _, args := range [][]string{{"ssh-key", "rule", "remove", "github", "1"}, {"ssh-key", "rule", "remove", "github", "1", "--allow-loosen-access"}} {
-		before = len(h.requests())
+		before := len(h.requests())
 		if code := h.run(args...); code != control.ExitOK {
 			t.Fatalf("%v: exit %d", args, code)
 		}
