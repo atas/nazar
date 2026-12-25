@@ -145,6 +145,18 @@ func approveOnce(t *testing.T, e *env, s *staleSigner, tab fake.Chain) platform.
 	return list[0].Ref
 }
 
+// staleTab is the start of most tests here: the default config with login
+// allowed, a stale signer, an iTerm tab running ssh, and one login approval
+// for the tab in the cache, whose ref it returns.
+func staleTab(t *testing.T) (e *env, s *staleSigner, tab fake.Chain, ref platform.ApprovalRef) {
+	t.Helper()
+	e = newEnv(t)
+	e.f.SetDefaults(fake.Answer{Allow: true}, fake.Answer{})
+	s = newStaleSigner(t, e.f)
+	tab = e.f.ITermTab(platform.ProcessRef{}, fake.SSHProc("h"))
+	return e, s, tab, approveOnce(t, e, s, tab)
+}
+
 func cachedRefs(e *env) []platform.ApprovalRef {
 	var out []platform.ApprovalRef
 	for _, en := range e.cache.List() {
@@ -245,11 +257,8 @@ func TestStaleRememberedApprovalIsReaskedOnce(t *testing.T) {
 // The re-asked approval still ends with its scope: closing the tab revokes
 // it and releases the fresh ref.
 func TestReaskedApprovalEndsWithItsScope(t *testing.T) {
-	e := newEnv(t)
-	e.f.SetDefaults(fake.Answer{Allow: true}, fake.Answer{})
-	s := newStaleSigner(t, e.f)
-	tab := e.f.ITermTab(platform.ProcessRef{}, fake.SSHProc("h"))
-	s.kill(approveOnce(t, e, s, tab))
+	e, s, tab, stale := staleTab(t)
+	s.kill(stale)
 	if r := handleWithin(t, e.b, e.staleReq("github", tab.Peer(), s)); r.Decision != audit.Approved {
 		t.Fatalf("%+v", r)
 	}
@@ -264,11 +273,7 @@ func TestReaskedApprovalEndsWithItsScope(t *testing.T) {
 
 // The re-asked approval keeps the rule's expire, counted from the re-ask.
 func TestReaskedApprovalKeepsExpire(t *testing.T) {
-	e := newEnv(t)
-	e.f.SetDefaults(fake.Answer{Allow: true}, fake.Answer{})
-	s := newStaleSigner(t, e.f)
-	tab := e.f.ITermTab(platform.ProcessRef{}, fake.SSHProc("h"))
-	stale := approveOnce(t, e, s, tab)
+	e, s, tab, stale := staleTab(t)
 	e.f.Advance(10 * time.Minute)
 	s.kill(stale)
 	reask := e.f.Now()
@@ -288,11 +293,7 @@ func TestReaskedApprovalKeepsExpire(t *testing.T) {
 // fails with decision=error after exactly one re-ask, and the rejected
 // fresh approval is neither kept nor left live.
 func TestFreshApprovalAlsoRejectedFailsWithoutLooping(t *testing.T) {
-	e := newEnv(t)
-	e.f.SetDefaults(fake.Answer{Allow: true}, fake.Answer{})
-	s := newStaleSigner(t, e.f)
-	tab := e.f.ITermTab(platform.ProcessRef{}, fake.SSHProc("h"))
-	stale := approveOnce(t, e, s, tab)
+	e, s, tab, stale := staleTab(t)
 	s.killAll()
 
 	r := handleWithin(t, e.b, e.staleReq("github", tab.Peer(), s))
@@ -327,11 +328,7 @@ func TestFreshApprovalAlsoRejectedFailsWithoutLooping(t *testing.T) {
 // The fresh prompt is a real gate: a denial after a stale drop is a denial,
 // nothing is remembered, and the stale ref is still released.
 func TestReaskDeniedAfterStaleDrop(t *testing.T) {
-	e := newEnv(t)
-	e.f.SetDefaults(fake.Answer{Allow: true}, fake.Answer{})
-	s := newStaleSigner(t, e.f)
-	tab := e.f.ITermTab(platform.ProcessRef{}, fake.SSHProc("h"))
-	stale := approveOnce(t, e, s, tab)
+	e, s, tab, stale := staleTab(t)
 	s.kill(stale)
 	e.f.ScriptAuth(fake.Answer{Allow: false})
 
@@ -363,11 +360,8 @@ func TestReaskDeniedAfterStaleDrop(t *testing.T) {
 // The fresh prompt keeps the gate's timeout: no answer is a timeout, not a
 // pass and not a second prompt.
 func TestReaskTimesOutAfterStaleDrop(t *testing.T) {
-	e := newEnv(t)
-	e.f.SetDefaults(fake.Answer{Allow: true}, fake.Answer{})
-	s := newStaleSigner(t, e.f)
-	tab := e.f.ITermTab(platform.ProcessRef{}, fake.SSHProc("h"))
-	s.kill(approveOnce(t, e, s, tab))
+	e, s, tab, stale := staleTab(t)
+	s.kill(stale)
 	release := make(chan struct{})
 	e.f.ScriptAuth(fake.Answer{Allow: true, Wait: release})
 
@@ -390,11 +384,7 @@ func TestReaskTimesOutAfterStaleDrop(t *testing.T) {
 // Concurrent requests that all held the same stale entry share one fresh
 // prompt (spec 4.4: requests waiting on the same scope share one dialog).
 func TestConcurrentStaleRequestsShareOneReask(t *testing.T) {
-	e := newEnv(t)
-	e.f.SetDefaults(fake.Answer{Allow: true}, fake.Answer{})
-	s := newStaleSigner(t, e.f)
-	tab := e.f.ITermTab(platform.ProcessRef{}, fake.SSHProc("h"))
-	stale := approveOnce(t, e, s, tab)
+	e, s, tab, stale := staleTab(t)
 	s.kill(stale)
 	release := make(chan struct{})
 	e.f.ScriptAuth(fake.Answer{Allow: true, Wait: release})
@@ -449,11 +439,7 @@ func TestConcurrentStaleRequestsShareOneReask(t *testing.T) {
 // Concurrent and all rejected: one shared re-ask, every request fails with
 // error, nobody prompts again.
 func TestConcurrentStaleRequestsAllRejectedDoNotLoop(t *testing.T) {
-	e := newEnv(t)
-	e.f.SetDefaults(fake.Answer{Allow: true}, fake.Answer{})
-	s := newStaleSigner(t, e.f)
-	tab := e.f.ITermTab(platform.ProcessRef{}, fake.SSHProc("h"))
-	approveOnce(t, e, s, tab)
+	e, s, tab, _ := staleTab(t)
 	s.killAll()
 	release := make(chan struct{})
 	e.f.ScriptAuth(fake.Answer{Allow: true, Wait: release})
@@ -492,11 +478,7 @@ func TestConcurrentStaleRequestsAllRejectedDoNotLoop(t *testing.T) {
 // already replaced it must not drop the fresh, valid entry, and must not
 // prompt again: it signs with the fresh approval.
 func TestLateStaleFailureKeepsTheFreshApproval(t *testing.T) {
-	e := newEnv(t)
-	e.f.SetDefaults(fake.Answer{Allow: true}, fake.Answer{})
-	s := newStaleSigner(t, e.f)
-	tab := e.f.ITermTab(platform.ProcessRef{}, fake.SSHProc("h"))
-	stale := approveOnce(t, e, s, tab)
+	e, s, tab, stale := staleTab(t)
 	s.kill(stale)
 
 	// B looked up the stale entry and is slow to hear back from the enclave.
@@ -556,11 +538,7 @@ func TestLateStaleFailureKeepsTheFreshApproval(t *testing.T) {
 // failure of the operation is an error that neither drops the approval nor
 // prompts.
 func TestOtherSignErrorsKeepTheApproval(t *testing.T) {
-	e := newEnv(t)
-	e.f.SetDefaults(fake.Answer{Allow: true}, fake.Answer{})
-	s := newStaleSigner(t, e.f)
-	tab := e.f.ITermTab(platform.ProcessRef{}, fake.SSHProc("h"))
-	ref := approveOnce(t, e, s, tab)
+	e, _, tab, ref := staleTab(t)
 
 	req := e.req("github", tab.Peer())
 	req.Do = func(platform.ApprovalRef) error { return errors.New("enclave busy") }
@@ -582,11 +560,7 @@ func TestOtherSignErrorsKeepTheApproval(t *testing.T) {
 // approval fails them at once, with no re-ask and no stale line, and the
 // local tab's remembered approval is left alone.
 func TestForwardedAuthRequiredIsNotReasked(t *testing.T) {
-	e := newEnv(t)
-	e.f.SetDefaults(fake.Answer{Allow: true}, fake.Answer{})
-	s := newStaleSigner(t, e.f)
-	tab := e.f.ITermTab(platform.ProcessRef{}, fake.SSHProc("h"))
-	local := approveOnce(t, e, s, tab)
+	e, s, tab, local := staleTab(t)
 	s.killAll()
 
 	fwd := e.staleReq("github", tab.Peer(), s)
