@@ -90,17 +90,6 @@ func TestPrepare(t *testing.T) {
 	}
 }
 
-// The vault is a folder of ~/.nazar, next to run/ (Prepare does not make
-// it: the vault makes its own folder, with its own checks).
-func TestVaultDir(t *testing.T) {
-	if got := VaultDir("~"); got != "~/.nazar/vault" {
-		t.Errorf("VaultDir: %s", got)
-	}
-	if got, want := filepath.Dir(VaultDir("/home/u")), Root("/home/u"); got != want {
-		t.Errorf("VaultDir's parent: %s, want %s", got, want)
-	}
-}
-
 // A real-length home keeps the sockets within sun_path (macOS: 103 bytes, unixsock checks it).
 func TestSocketsFitSunPath(t *testing.T) {
 	home := "/Users/" + strings.Repeat("u", 32)
