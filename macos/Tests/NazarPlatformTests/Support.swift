@@ -105,6 +105,11 @@ func post(_ name: String) {
                                                                 deliverImmediately: true)
 }
 
+/// The full ref of the live process pid.
+func liveRef(_ pid: Int32) throws -> ProcessRef {
+    ProcessRef(pid: pid, generation: try #require(KernelProc.info(pid)).generation)
+}
+
 extension KernelProc {
     /// The arguments (KERN_PROCARGS2 through ProcArgs), or [] when
     /// unreadable (another user's process) or absent.

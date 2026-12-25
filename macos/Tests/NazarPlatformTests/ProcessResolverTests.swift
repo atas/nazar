@@ -4,6 +4,12 @@ import Foundation
 import Testing
 @testable import NazarPlatform
 
+/// The running Finder: the GUI app every session has.
+func runningFinder() throws -> NSRunningApplication {
+    try #require(NSWorkspace.shared.runningApplications.first { $0.bundleIdentifier == "com.apple.finder" },
+                 "Finder is not running (no GUI session?)")
+}
+
 /// A listening Unix socket under /tmp (sun_path is 104 bytes) and a peer
 /// process (/usr/bin/nc -U) connected to it.
 final class PeerFixture {
@@ -235,8 +241,7 @@ final class AllApps: GUIAppLookup {
     }
 
     @Test func appForUsesTheLiveProcessNeverTheRecord() throws {
-        let finder = try #require(NSWorkspace.shared.runningApplications.first { $0.bundleIdentifier == "com.apple.finder" },
-                                  "Finder is not running (no GUI session?)")
+        let finder = try runningFinder()
         let rec = try r.process(ProcessRef(pid: finder.processIdentifier, generation: 0))
         let app = try #require(r.appFor([rec]))
         #expect(app.bundleId == "com.apple.finder" && app.code.apple && app.pid == rec.pid && app.generation == rec.generation)
@@ -292,8 +297,7 @@ final class AllApps: GUIAppLookup {
     /// process and non-PIDs are not.
     @Test func runningAppLookup() throws {
         let look = RunningAppLookup()
-        let finder = try #require(NSWorkspace.shared.runningApplications.first { $0.bundleIdentifier == "com.apple.finder" },
-                                  "Finder is not running (no GUI session?)")
+        let finder = try runningFinder()
         let f = try #require(look.app(pid: finder.processIdentifier))
         #expect(f.bundleId == "com.apple.finder" && !f.name.isEmpty)
         let s = try Sleeper()
@@ -328,8 +332,7 @@ final class AllApps: GUIAppLookup {
     /// answers for it what appFor answers for its record, and this test
     /// process (not an app) is not listed.
     @Test func runningAppsIncludeFinder() throws {
-        let finder = try #require(NSWorkspace.shared.runningApplications.first { $0.bundleIdentifier == "com.apple.finder" },
-                                  "Finder is not running (no GUI session?)")
+        let finder = try runningFinder()
         #expect(RunningAppLookup().regularApps().contains(finder.processIdentifier))
         let apps = r.apps()
         let app = try #require(apps.first { $0.pid == finder.processIdentifier })

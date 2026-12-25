@@ -742,7 +742,7 @@ func call(_ d: Data, _ body: (UnsafePointer<UInt8>?, Int) -> Int32) -> Int32 {
     @Test func processRefsThroughTheTable() throws {
         let e = Env()
         let me = Int64(getpid())
-        let gen = try #require(KernelProc.info(getpid())?.generation)
+        let gen = try liveRef(getpid()).generation
         let (pst, info) = e.process(me, 0)
         #expect(pst == NZ_OK)
         let rec = try Wire.decode(ProcessRecord.self, info)
@@ -756,7 +756,7 @@ func call(_ d: Data, _ body: (UnsafePointer<UInt8>?, Int) -> Int32) -> Int32 {
         }
 
         let s = try Sleeper()
-        let sg = try #require(KernelProc.info(s.pid)?.generation)
+        let sg = try liveRef(s.pid).generation
         s.kill()
         #expect(e.process(Int64(s.pid), sg).0 == NZ_NO_PROCESS)
 
@@ -868,7 +868,7 @@ func call(_ d: Data, _ body: (UnsafePointer<UInt8>?, Int) -> Int32) -> Int32 {
     @Test func exitWatchesFireOncePerToken() throws {
         let e = Env()
         let s = try Sleeper()
-        let sg = try #require(KernelProc.info(s.pid)?.generation)
+        let sg = try liveRef(s.pid).generation
         e.cb.watch_exit(Int64(s.pid), sg, 1)
         e.cb.watch_exit(Int64(s.pid), sg + 1, 2) // wrong generation: not this instance
         e.cb.watch_exit(Int64(s.pid), 0, 3)       // PID-only names no instance

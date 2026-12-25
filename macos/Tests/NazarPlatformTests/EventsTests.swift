@@ -21,16 +21,12 @@ final class Counter: Sendable {
 @Suite(.serialized) struct ExitWatcherTests {
     let w = ExitWatcher()
 
-    func ref(_ pid: Int32) throws -> ProcessRef {
-        ProcessRef(pid: pid, generation: try #require(KernelProc.info(pid)).generation)
-    }
-
     // MARK: core behaviour
 
     @Test func firesOnceAfterExit() throws {
         let s = try Sleeper()
         let c = Counter()
-        w.watch(try ref(s.pid)) { c.hit() }
+        w.watch(try liveRef(s.pid)) { c.hit() }
         Thread.sleep(forTimeInterval: 0.05)
         #expect(c.count == 0)
         s.kill()
@@ -41,9 +37,9 @@ final class Counter: Sendable {
 
     @Test func firesPromptlyForGoneMismatchedAndPIDOnlyRefs() throws {
         let s = try Sleeper()
-        let live = try ref(s.pid)
+        let live = try liveRef(s.pid)
         let gone = try Sleeper()
-        let goneRef = try ref(gone.pid)
+        let goneRef = try liveRef(gone.pid)
         gone.kill()
         for r in [goneRef, ProcessRef(pid: .max, generation: 1), ProcessRef(pid: live.pid, generation: live.generation + 1),
                   ProcessRef(pid: live.pid, generation: 0), ProcessRef(pid: 0, generation: 0)] {
@@ -59,7 +55,7 @@ final class Counter: Sendable {
     @Test func manyWatchersOnOneProcess() throws {
         let s = try Sleeper()
         let c = Counter()
-        let r = try ref(s.pid)
+        let r = try liveRef(s.pid)
         for _ in 0..<20 { w.watch(r) { c.hit() } }
         s.kill()
         #expect(c.wait(for: 20))
@@ -74,7 +70,7 @@ final class Counter: Sendable {
     @Test func liveProcessStaysPendingUntilExit() throws {
         let s = try Sleeper()
         let c = Counter()
-        let r = try ref(s.pid)
+        let r = try liveRef(s.pid)
         let start = Date()
         w.watch(r) { c.hit() }
         #expect(Date().timeIntervalSince(start) < 0.5, "watch must not block")
@@ -91,7 +87,7 @@ final class Counter: Sendable {
     /// fire (a spurious fire would end a live session's approvals).
     @Test func neverFiresForALiveMatchingRef() throws {
         let c = Counter()
-        w.watch(try ref(getpid())) { c.hit() }
+        w.watch(try liveRef(getpid())) { c.hit() }
         Thread.sleep(forTimeInterval: 0.3)
         #expect(c.count == 0 && w.pending == 1)
     }
@@ -101,7 +97,7 @@ final class Counter: Sendable {
     /// fires promptly instead of waiting on the PID's new occupant.
     @Test func recycledPIDFiresPromptlyNotOnTheNewOccupant() throws {
         let s = try Sleeper()
-        let live = try ref(s.pid)
+        let live = try liveRef(s.pid)
         for r in [ProcessRef(pid: live.pid, generation: live.generation - 1),
                   ProcessRef(pid: live.pid, generation: 1),
                   ProcessRef(pid: live.pid, generation: .max),
@@ -139,7 +135,7 @@ final class Counter: Sendable {
     @Test func zombieCountsAsExited() throws {
         let child = try RawChild()
         defer { child.reap() }
-        let r = try ref(child.pid)
+        let r = try liveRef(child.pid)
         child.killKeepingZombie()
         #expect(child.waitUntilZombie())
         let c = Counter()
@@ -155,7 +151,7 @@ final class Counter: Sendable {
         let child = try RawChild()
         defer { child.reap() }
         let c = Counter()
-        w.watch(try ref(child.pid)) { c.hit() }
+        w.watch(try liveRef(child.pid)) { c.hit() }
         Thread.sleep(forTimeInterval: 0.05)
         #expect(c.count == 0)
         child.killKeepingZombie()
@@ -168,8 +164,8 @@ final class Counter: Sendable {
     @Test func exitOfAnotherProcessDoesNotFire() throws {
         let a = try Sleeper(), b = try Sleeper()
         let ca = Counter(), cb = Counter()
-        w.watch(try ref(a.pid)) { ca.hit() }
-        w.watch(try ref(b.pid)) { cb.hit() }
+        w.watch(try liveRef(a.pid)) { ca.hit() }
+        w.watch(try liveRef(b.pid)) { cb.hit() }
         b.kill()
         #expect(cb.wait(for: 1))
         Thread.sleep(forTimeInterval: 0.2)
@@ -185,7 +181,7 @@ final class Counter: Sendable {
     @Test func exitRacingTheWatchFiresExactlyOnce() throws {
         for i in 0..<40 {
             let s = try Sleeper()
-            let r = try ref(s.pid)
+            let r = try liveRef(s.pid)
             let c = Counter()
             let pid = s.pid
             let go = DispatchSemaphore(value: 0)
@@ -208,7 +204,7 @@ final class Counter: Sendable {
     /// every watch fires exactly once and none is lost or left pending.
     @Test func concurrentWatchesFromManyThreads() throws {
         let s = try Sleeper()
-        let live = try ref(s.pid)
+        let live = try liveRef(s.pid)
         let gone = ProcessRef(pid: live.pid, generation: live.generation + 1)
         let onLive = Counter(), onGone = Counter()
         DispatchQueue.concurrentPerform(iterations: 64) { i in
@@ -227,7 +223,7 @@ final class Counter: Sendable {
     /// read pending without deadlocking.
     @Test func firedMayCallBackIntoTheWatcher() throws {
         let s = try Sleeper()
-        let r = try ref(s.pid)
+        let r = try liveRef(s.pid)
         let outer = Counter(), inner = Counter()
         let watcher = w
         watcher.watch(r) {
@@ -246,7 +242,7 @@ final class Counter: Sendable {
     @Test func firesWithoutARunLoop() throws {
         let s = try Sleeper()
         let done = DispatchSemaphore(value: 0)
-        w.watch(try ref(s.pid)) { done.signal() }
+        w.watch(try liveRef(s.pid)) { done.signal() }
         s.kill()
         #expect(done.wait(timeout: .now() + 5) == .success)
         let prompt = DispatchSemaphore(value: 0)
