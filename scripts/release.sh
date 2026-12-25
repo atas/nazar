@@ -47,8 +47,8 @@ prepare() {
     local version=$1 agent=$2 ui=$3 out=$4
     check_version "$version"
     [ -d "$agent" ] && [ -d "$ui" ] || fail "usage: release.sh prepare VERSION AGENT UI OUTDIR"
-    [ "$(plist_version "$agent")" = "$version" ] || fail "$agent says version $(plist_version "$agent"), not $version"
-    [ "$(plist_version "$ui")" = "$version" ] || fail "$ui says version $(plist_version "$ui"), not $version"
+    says_version "$agent" "$version"
+    says_version "$ui" "$version"
     local v
     v=$("$agent/Contents/MacOS/nazar" version 2>/dev/null || true)
     [ "$v" = "nazar $version" ] || fail "$agent/Contents/MacOS/nazar says \"$v\", not \"nazar $version\""
@@ -82,8 +82,7 @@ zip_bundle() {
     local b=$1 out=$2
     [ -d "$b" ] || fail "no bundle $b"
     /usr/bin/codesign --verify --strict --deep "$b" || fail "$b: codesign --verify failed"
-    rm -f "$out"
-    /usr/bin/ditto -c -k --sequesterRsrc --keepParent "$b" "$out"
+    ditto_zip "$b" "$out"
     /usr/bin/shasum -a 256 "$out"
 }
 

@@ -11,6 +11,12 @@ check_version() { # check_version <VERSION>
 # plist_version <bundle>: the bundle's CFBundleShortVersionString, or nothing.
 plist_version() { /usr/bin/plutil -extract CFBundleShortVersionString raw -o - "$1/Contents/Info.plist" 2>/dev/null || true; }
 
+# says_version <bundle> <VERSION>: fails unless the bundle's Info.plist says
+# that version.
+says_version() {
+    [ "$(plist_version "$1")" = "$2" ] || fail "$1 says version $(plist_version "$1"), not $2"
+}
+
 # no_dev_pin <ui bundle>: fails when the UI still has the development pin
 # (NazarDevCLICDHash): a release trusts the CLI by team, never by a cdhash.
 no_dev_pin() {
@@ -21,3 +27,10 @@ no_dev_pin() {
 
 # sha <file>: the file's sha256.
 sha() { /usr/bin/shasum -a 256 "$1" | cut -d' ' -f1; }
+
+# ditto_zip <bundle> <zip>: zips the bundle as Homebrew and Apple's notary
+# service expect, in place of any zip that was there.
+ditto_zip() {
+    rm -f "$2"
+    /usr/bin/ditto -c -k --sequesterRsrc --keepParent "$1" "$2"
+}
