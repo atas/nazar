@@ -11,10 +11,10 @@ struct RecentActivity: View {
         Text("Last 24 hours").bold()
         if let events = log.events(for: target) {
             if events.isEmpty { Text("Nothing in the log.").foregroundStyle(.secondary) }
-            ForEach(Array(events.enumerated()), id: \.offset) { _, e in
+            ForEachLine(events) { e in
                 VStack(alignment: .leading) {
                     plain(Presentation.targetEvent(e))
-                    plain(e.time.formatted()).font(.caption).foregroundStyle(.secondary)
+                    plain(e.time.formatted()).secondaryCaption()
                 }
             }
         } else if let err = log.error {
@@ -70,10 +70,12 @@ struct ActivityTab: View {
                 .frame(width: 200)
             }
             if let e = model.error { plain(e).foregroundStyle(.red) }
-            List(Array(model.lines.enumerated()), id: \.offset) { _, l in
-                VStack(alignment: .leading) {
-                    plain(Presentation.activityLine(l))
-                    plain(Presentation.activityTime(l)).font(.caption).foregroundStyle(.secondary)
+            List {
+                ForEachLine(model.lines) { l in
+                    VStack(alignment: .leading) {
+                        plain(Presentation.activityLine(l))
+                        plain(Presentation.activityTime(l)).secondaryCaption()
+                    }
                 }
             }
         }

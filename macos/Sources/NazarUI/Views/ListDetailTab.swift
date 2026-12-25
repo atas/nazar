@@ -93,10 +93,26 @@ struct Caption: View {
         if text.isEmpty {
             EmptyView()
         } else if secondary {
-            plain(text).font(.caption).foregroundStyle(.secondary)
+            plain(text).secondaryCaption()
         } else {
             plain(text).font(.caption)
         }
+    }
+}
+
+/// One row per item, in order. A row's identity is its place in the list:
+/// the items have no id of their own.
+struct ForEachLine<T, Row: View>: View {
+    let items: [T]
+    @ViewBuilder let row: (T) -> Row
+
+    init(_ items: [T], @ViewBuilder row: @escaping (T) -> Row) {
+        self.items = items
+        self.row = row
+    }
+
+    var body: some View {
+        ForEach(Array(items.enumerated()), id: \.offset) { _, x in row(x) }
     }
 }
 
@@ -106,7 +122,7 @@ struct WarningLines: View {
     init(_ warnings: [String]) { self.warnings = warnings }
 
     var body: some View {
-        ForEach(Array(warnings.enumerated()), id: \.offset) { _, w in plain(w).font(.caption).foregroundStyle(.orange) }
+        ForEachLine(warnings) { w in plain(w).font(.caption).foregroundStyle(.orange) }
     }
 }
 

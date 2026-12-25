@@ -41,10 +41,10 @@ struct SetupView: View {
             plain(reason)
             if !candidates.isEmpty {
                 Text("Looked at:").bold()
-                ForEach(Array(candidates.enumerated()), id: \.offset) { _, c in
+                ForEachLine(candidates) { c in
                     VStack(alignment: .leading, spacing: 2) {
                         plain(c.source + ": " + c.path).font(.callout)
-                        plain(c.problem ?? "usable").font(.caption).foregroundStyle(.secondary)
+                        plain(c.problem ?? "usable").secondaryCaption()
                     }
                 }
             }

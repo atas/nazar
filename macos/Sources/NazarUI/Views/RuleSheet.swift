@@ -42,7 +42,7 @@ struct RuleRows<Model: RuleEditing>: View {
                     .fixedSize()
             }
             if !canEdit {
-                plain("edit this rule in config.yaml or with nazar \(holder.ruleOwner.command) rule set").font(.caption).foregroundStyle(.secondary)
+                plain("edit this rule in config.yaml or with nazar \(holder.ruleOwner.command) rule set").secondaryCaption()
             }
         }
         plain(Presentation.others(policy)).foregroundStyle(.secondary)
@@ -73,7 +73,7 @@ struct RuleSheet: View {
                 if prompts { promptRows }
             }
             Text("A change that loosens access asks for Touch ID, Apple Watch or your password before it takes effect.")
-                .font(.caption).foregroundStyle(.secondary)
+                .secondaryCaption()
         } footer: {
             Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
             ConfirmButton("Save", disabled: !isKeyGate && Presentation.refs(appsField).isEmpty) { Task { await save(); dismiss() } }
@@ -94,7 +94,7 @@ struct RuleSheet: View {
                     .sheetHelp()
                 if !namedApps.isEmpty {
                     plain("Named in config.yaml: " + namedApps.joined(separator: ", "))
-                        .font(.caption).foregroundStyle(.secondary)
+                        .secondaryCaption()
                 }
             }
         }
@@ -105,7 +105,7 @@ struct RuleSheet: View {
             Text("Receiver")
             VStack(alignment: .leading, spacing: 4) {
                 TextField("", text: $toField, prompt: Text("optional"))
-                Text("Only when the result goes to this program (to:)").font(.caption).foregroundStyle(.secondary)
+                Text("Only when the result goes to this program (to:)").secondaryCaption()
             }
         }
     }
@@ -127,14 +127,14 @@ struct RuleSheet: View {
             VStack(alignment: .leading, spacing: 4) {
                 Picker("", selection: $scope) { ForEach(Presentation.scopes, id: \.self) { plain($0) } }
                     .labelsHidden().fixedSize()
-                plain(Presentation.scopeHelp(scope)).font(.caption).foregroundStyle(.secondary)
+                plain(Presentation.scopeHelp(scope)).secondaryCaption()
             }
         }
         GridRow {
             Text("Expires")
             VStack(alignment: .leading, spacing: 4) {
                 TextField("", text: $expire, prompt: Text("never"))
-                Text("e.g. 8h or 7d").font(.caption).foregroundStyle(.secondary)
+                Text("e.g. 8h or 7d").secondaryCaption()
             }
         }
     }

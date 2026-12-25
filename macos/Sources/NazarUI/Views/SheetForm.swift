@@ -52,9 +52,14 @@ struct ConfirmButton: View {
 }
 
 extension View {
+    /// Small grey text.
+    func secondaryCaption() -> some View {
+        font(.caption).foregroundStyle(.secondary)
+    }
+
     /// A sheet's help text: small, grey, and wrapped instead of cut.
     func sheetHelp() -> some View {
-        font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+        secondaryCaption().fixedSize(horizontal: false, vertical: true)
     }
 }
 

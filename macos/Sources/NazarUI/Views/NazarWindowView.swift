@@ -76,7 +76,7 @@ public struct NazarWindowView: View {
                 HStack {
                     Button("Approve…") { Task { await changes.approve() } }.disabled(changes.busy)
                     DisclosureGroup {
-                        ForEach(Array(Presentation.stagedDetails(staged).enumerated()), id: \.offset) { _, c in
+                        ForEachLine(Presentation.stagedDetails(staged)) { c in
                             plain(c).font(.caption).textSelection(.enabled)
                         }
                     } label: { Text("Details") }
@@ -88,9 +88,9 @@ public struct NazarWindowView: View {
     @ViewBuilder var vaultBanner: some View {
         if let vault = approvals.status?.vault, !vault.isEmpty {
             TitledBanner(color: .red, title: Presentation.vaultTitle) {
-                ForEach(Array(vault.enumerated()), id: \.offset) { _, v in plain(Presentation.vaultLine(v)) }
+                ForEachLine(vault) { v in plain(Presentation.vaultLine(v)) }
                 DisclosureGroup {
-                    ForEach(Array(vault.enumerated()), id: \.offset) { _, v in
+                    ForEachLine(vault) { v in
                         plain(v.item + ": " + v.reason).font(.caption)
                         FixLine(v.remedy)
                     }
@@ -120,7 +120,7 @@ public struct NazarWindowView: View {
     @ViewBuilder var setupBanner: some View {
         if let setup = approvals.status?.setup, !setup.isEmpty {
             TitledBanner(color: .yellow, title: Presentation.setupTitle) {
-                ForEach(Array(setup.enumerated()), id: \.offset) { _, p in
+                ForEachLine(setup) { p in
                     plain(p.message).font(.caption).textSelection(.enabled)
                 }
             }
