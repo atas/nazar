@@ -13,6 +13,7 @@ import (
 	"encoding/pem"
 	"errors"
 	"fmt"
+	"iter"
 	"net"
 	"net/url"
 	"slices"
@@ -93,6 +94,18 @@ func NormalizeServer(s string) (string, error) {
 	return "https://" + host + path, nil
 }
 
+// Blocks ranges over the PEM blocks of pemData, as pem.Decode finds them:
+// the text around and between them is passed over.
+func Blocks(pemData []byte) iter.Seq[*pem.Block] {
+	return func(yield func(*pem.Block) bool) {
+		for b, rest := pem.Decode(pemData); b != nil; b, rest = pem.Decode(rest) {
+			if !yield(b) {
+				return
+			}
+		}
+	}
+}
+
 // CAHash is the canonical hash of a CA bundle (k8s design 2.2): every PEM
 // block must be a certificate (no headers) that parses with nothing after
 // it; their DER encodings are sorted and concatenated, then hashed with
@@ -100,13 +113,7 @@ func NormalizeServer(s string) (string, error) {
 // the exact set of trust anchors does.
 func CAHash(pemData []byte) (string, error) {
 	var ders [][]byte
-	rest := pemData
-	for {
-		var b *pem.Block
-		b, rest = pem.Decode(rest)
-		if b == nil {
-			break
-		}
+	for b := range Blocks(pemData) {
 		if b.Type != "CERTIFICATE" || len(b.Headers) != 0 {
 			return "", errors.New("the CA data holds a PEM block that is not a certificate")
 		}

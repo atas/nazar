@@ -124,13 +124,7 @@ nazar never touches the cluster: these steps are yours to run.
 // prints them, so the two compare by eye.
 func fingerprints(pemData []byte) []string {
 	var out []string
-	rest := pemData
-	for {
-		var b *pem.Block
-		b, rest = pem.Decode(rest)
-		if b == nil {
-			return out
-		}
+	for b := range cluster.Blocks(pemData) {
 		if b.Type != "CERTIFICATE" {
 			continue
 		}
@@ -144,6 +138,7 @@ func fingerprints(pemData []byte) []string {
 		}
 		out = append(out, "sha256 Fingerprint="+strings.Join(hex, ":"))
 	}
+	return out
 }
 
 // maxCAFile bounds the CA file `ca create` reads at the prompt.
@@ -375,17 +370,12 @@ func (a *app) printK8sSetup(res control.K8sSetup, name, cur string) {
 // around or between the blocks (notes, other data) is dropped.
 func certsOnly(pemData []byte) []byte {
 	var out []byte
-	rest := pemData
-	for {
-		var b *pem.Block
-		b, rest = pem.Decode(rest)
-		if b == nil {
-			return out
-		}
+	for b := range cluster.Blocks(pemData) {
 		if b.Type == "CERTIFICATE" {
 			out = append(out, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: b.Bytes})...)
 		}
 	}
+	return out
 }
 
 // guardTemp removes p's temp file, a whole copy of the kubeconfig, and
