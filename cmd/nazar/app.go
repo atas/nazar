@@ -575,3 +575,13 @@ func listCommand[T any](a *app, name, cmd, kind string, args []string, print fun
 	}
 	return request(a, cmd, kind, nil, print)
 }
+
+// nameCommand is a command that takes one name and no flag of its own, and
+// shows the agent's reply for it. The name is the agent's to check.
+func nameCommand[T any](a *app, name, cmd, kind string, args []string, print func(T)) int {
+	pos, err := a.parse(a.flags(name), args, 1)
+	if err != nil {
+		return a.fail(err)
+	}
+	return request(a, cmd, kind, map[string]string{"name": pos[0]}, print)
+}

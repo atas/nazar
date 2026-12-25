@@ -27,11 +27,7 @@ func (a *app) secret(args []string) int {
 	case "list":
 		return listCommand(a, "secret list", control.CmdSecretList, control.KindSecretList, args, a.printSecretList)
 	case "rm":
-		pos, err := a.parse(a.flags("secret rm"), args, 1)
-		if err != nil {
-			return a.fail(err)
-		}
-		return request(a, control.CmdSecretDelete, control.KindSecret, map[string]string{"name": pos[0]},
+		return nameCommand(a, "secret rm", control.CmdSecretDelete, control.KindSecret, args,
 			func(s control.Secret) { fmt.Fprintf(a.stdout, "deleted secret %s\n", term(s.Name)) })
 	case "rule":
 		return a.ruleEdit(secretTarget, args)

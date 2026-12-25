@@ -30,20 +30,12 @@ func (a *app) sshKey(args []string) int {
 	case "list":
 		return listCommand(a, "ssh-key list", control.CmdSSHKeyList, control.KindSSHKeyList, args, a.printKeyList)
 	case "pubkey":
-		pos, err := a.parse(a.flags("ssh-key pubkey"), args, 1)
-		if err != nil {
-			return a.fail(err)
-		}
 		// An OpenSSH public key line is printable ASCII, so term leaves a
 		// real one untouched and only a malformed reply is shown quoted.
-		return request(a, control.CmdSSHKeyPubkey, control.KindSSHKey, map[string]string{"name": pos[0]},
+		return nameCommand(a, "ssh-key pubkey", control.CmdSSHKeyPubkey, control.KindSSHKey, args,
 			func(k control.SSHKey) { fmt.Fprintln(a.stdout, term(k.PublicKey)) })
 	case "delete":
-		pos, err := a.parse(a.flags("ssh-key delete"), args, 1)
-		if err != nil {
-			return a.fail(err)
-		}
-		return request(a, control.CmdSSHKeyDelete, control.KindSSHKey, map[string]string{"name": pos[0]},
+		return nameCommand(a, "ssh-key delete", control.CmdSSHKeyDelete, control.KindSSHKey, args,
 			func(k control.SSHKey) { fmt.Fprintf(a.stdout, "deleted SSH key %s\n", term(k.Name)) })
 	}
 	return a.usageError("unknown ssh-key subcommand %q", sub)
