@@ -67,14 +67,22 @@ func startShell(t *testing.T, script string) int {
 	return cmd.Process.Pid
 }
 
+// throughShell starts the shell on script and returns the three parties
+// of a check through it: w, the first sleep the shell started, via, the
+// shell, and self, this process, which holds the read end.
+func throughShell(t *testing.T, script string) (w, via, self platform.ProcessRef) {
+	t.Helper()
+	sh := startShell(t, script)
+	sleep := childOf(t, sh, 1)
+	return stdoutcase.Ref(t, sleep), stdoutcase.Ref(t, sh), stdoutcase.Ref(t, os.Getpid())
+}
+
 // The shell stays, holding the write end on its fd 1, and the sleep it
 // started holds the same write end on its fd 1: the plain check says no
 // (a co-writer), and the check through the shell says yes, as many times
 // as it is asked.
 func TestThroughShell(t *testing.T) {
-	sh := startShell(t, "/bin/sleep 600; exit 0")
-	sleep := childOf(t, sh, 1)
-	self, via, w := stdoutcase.Ref(t, os.Getpid()), stdoutcase.Ref(t, sh), stdoutcase.Ref(t, sleep)
+	w, via, self := throughShell(t, "/bin/sleep 600; exit 0")
 	if ok, err := New().StdoutReadBy(w, self); ok || err != nil {
 		t.Fatalf("StdoutReadBy with the shell holding the write end too = %v, %v; want false and no error", ok, err)
 	}
@@ -95,9 +103,8 @@ func TestThroughShellOtherCases(t *testing.T) {
 	th := New().(platform.StdoutThrough)
 	t.Run("shell without the write end", func(t *testing.T) {
 		// The sleep gets the pipe, the shell then drops its own copy.
-		sh := startShell(t, "/bin/sleep 600 & exec 1>/dev/null; wait")
-		sleep := childOf(t, sh, 1)
-		self, via, w := stdoutcase.Ref(t, os.Getpid()), stdoutcase.Ref(t, sh), stdoutcase.Ref(t, sleep)
+		w, via, self := throughShell(t, "/bin/sleep 600 & exec 1>/dev/null; wait")
+		sh := via.PID
 		// Until the shell has run `exec 1>/dev/null` the shell still holds
 		// the end; wait for it to go.
 		var target string
@@ -117,37 +124,29 @@ func TestThroughShellOtherCases(t *testing.T) {
 			t.Fatalf("StdoutReadBy once the shell let go = %v, %v; want true", ok, err)
 		}
 	})
-	t.Run("shell reads the pipe itself", func(t *testing.T) {
-		sh := startShell(t, "x=$(/bin/sleep 600); exit 0")
-		sleep := childOf(t, sh, 1)
-		self, via, w := stdoutcase.Ref(t, os.Getpid()), stdoutcase.Ref(t, sh), stdoutcase.Ref(t, sleep)
-		if ok, err := th.StdoutReadByThrough(w, via, self); ok || err != nil {
-			t.Fatalf("through a shell that reads it = %v, %v; want false", ok, err)
-		}
-	})
-	t.Run("a fourth holder", func(t *testing.T) {
-		sh := startShell(t, "/bin/sleep 600 & /bin/sleep 600; exit 0")
+	for _, tc := range []struct {
+		name, script string
+		swapped      bool // via and reader the wrong way round
+	}{
+		{name: "shell reads the pipe itself", script: "x=$(/bin/sleep 600); exit 0"},
 		// Two sleeps hold the write end: whichever we ask about, the other
 		// is one holder too many.
-		sleep := childOf(t, sh, 1)
-		self, via, w := stdoutcase.Ref(t, os.Getpid()), stdoutcase.Ref(t, sh), stdoutcase.Ref(t, sleep)
-		if ok, err := th.StdoutReadByThrough(w, via, self); ok || err != nil {
-			t.Fatalf("through with a fourth holder = %v, %v; want false", ok, err)
-		}
-	})
-	t.Run("the wrong way round", func(t *testing.T) {
-		sh := startShell(t, "/bin/sleep 600; exit 0")
-		sleep := childOf(t, sh, 1)
-		self, via, w := stdoutcase.Ref(t, os.Getpid()), stdoutcase.Ref(t, sh), stdoutcase.Ref(t, sleep)
-		if ok, err := th.StdoutReadByThrough(w, self, via); ok || err != nil {
-			t.Fatalf("via and reader swapped = %v, %v; want false", ok, err)
-		}
-	})
+		{name: "a fourth holder", script: "/bin/sleep 600 & /bin/sleep 600; exit 0"},
+		{name: "the wrong way round", script: "/bin/sleep 600; exit 0", swapped: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w, via, self := throughShell(t, tc.script)
+			if tc.swapped {
+				via, self = self, via
+			}
+			if ok, err := th.StdoutReadByThrough(w, via, self); ok || err != nil {
+				t.Fatalf("StdoutReadByThrough = %v, %v; want false", ok, err)
+			}
+		})
+	}
 	t.Run("via gone", func(t *testing.T) {
-		sh := startShell(t, "/bin/sleep 600; exit 0")
-		sleep := childOf(t, sh, 1)
-		self, w := stdoutcase.Ref(t, os.Getpid()), stdoutcase.Ref(t, sleep)
-		gone := platform.ProcessRef{PID: sh, Generation: 1}
+		w, via, self := throughShell(t, "/bin/sleep 600; exit 0")
+		gone := platform.ProcessRef{PID: via.PID, Generation: 1}
 		if ok, err := th.StdoutReadByThrough(w, gone, self); ok || err == nil {
 			t.Fatalf("a stale via = %v, %v; want ErrNoProcess", ok, err)
 		}
