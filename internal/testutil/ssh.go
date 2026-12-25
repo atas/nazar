@@ -42,24 +42,8 @@ func StartSSHD(t testing.TB, dir, pubFile, knownHosts string, agentForwarding bo
 	port := freePort(t)
 	conf := writeSSHDConfig(t, dir, sshdConfig(port, dir, hostKey, authorized, agentForwarding))
 	s := &SSHD{Port: port, HostPub: hostKey + ".pub", Cmd: exec.Command("/usr/sbin/sshd", "-D", "-e", "-f", conf)}
-	logPath := filepath.Join(dir, "sshd.log")
-	logf, err := os.Create(logPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	s.Cmd.Stdout, s.Cmd.Stderr = logf, logf
-	p, err := Start(s.Cmd)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() {
-		p.Stop(os.Kill, 0)
-		logf.Close()
-		if t.Failed() {
-			b, _ := os.ReadFile(logPath)
-			t.Logf("sshd log:\n%s", b)
-		}
-	})
+	p := StartLogged(t, s.Cmd, filepath.Join(dir, "sshd.log"))
+	t.Cleanup(func() { p.Stop(os.Kill, 0) })
 	WaitFor(t, 30*time.Second, "sshd", func() bool {
 		c, err := net.Dial("tcp", fmt.Sprintf("127.0.0.1:%d", port))
 		if err == nil {

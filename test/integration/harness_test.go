@@ -174,31 +174,18 @@ func (w *world) startDaemon(cmd *exec.Cmd, logName string, grace time.Duration, 
 	t.Helper()
 	w.daemon = cmd
 	cmd.Env = w.env()
-	logf, err := os.Create(filepath.Join(w.home, logName))
-	if err != nil {
-		t.Fatal(err)
-	}
-	cmd.Stdout, cmd.Stderr = logf, logf
-	p, err := testutil.Start(cmd)
-	if err != nil {
-		t.Fatal(err)
-	}
+	t.Cleanup(func() { os.RemoveAll(w.home) }) // last: the log is read first
+	p := testutil.StartLogged(t, cmd, filepath.Join(w.home, logName))
 	track(cmd)
 	t.Cleanup(func() {
 		p.Stop(os.Interrupt, grace)
-		logf.Close()
 		if after != nil {
 			after()
 		}
-		if t.Failed() {
-			b, _ := os.ReadFile(filepath.Join(w.home, logName))
-			t.Logf("%s:\n%s", logName, b)
-			if w.audit != "" {
-				a, _ := os.ReadFile(w.audit)
-				t.Logf("audit:\n%s", a)
-			}
+		if t.Failed() && w.audit != "" {
+			a, _ := os.ReadFile(w.audit)
+			t.Logf("audit:\n%s", a)
 		}
-		os.RemoveAll(w.home)
 	})
 	w.waitFor(func() bool { _, err := os.Stat(w.sock); return err == nil })
 	w.waitFor(func() bool { _, err := os.Stat(w.ctlSock); return err == nil })

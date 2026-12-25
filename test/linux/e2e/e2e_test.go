@@ -233,25 +233,13 @@ func (w *world) openTerminal() *terminal {
 	if err != nil {
 		w.t.Fatal(err)
 	}
-	logf, err := os.Create(filepath.Join(w.home, "terminal.log"))
-	if err != nil {
-		w.t.Fatal(err)
-	}
-	cmd.Stderr = logf
-	p, err := testutil.Start(cmd)
-	if err != nil {
-		w.t.Fatal(err)
-	}
+	p := testutil.StartLogged(w.t, cmd, filepath.Join(w.home, "terminal.log")) // its stderr
 	w.t.Cleanup(func() {
 		// The shell ends with its stdin.
 		in.Close()
 		if !p.ExitedWithin(5 * time.Second) {
 			cmd.Process.Kill()
 			<-p.Exited
-		}
-		logf.Close()
-		if w.t.Failed() {
-			w.t.Logf("terminal stderr:\n%s", w.read(filepath.Join(w.home, "terminal.log")))
 		}
 	})
 	return &terminal{w: w, cmd: cmd, in: in, out: bufio.NewReader(out)}

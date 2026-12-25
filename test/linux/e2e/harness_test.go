@@ -417,18 +417,9 @@ func (w *world) folders() []string {
 	return []string{"NAZAR_TEST_STATE=" + w.sys.State, "NAZAR_TEST_RUN=" + w.sys.Run, "NAZAR_TEST_LIB=" + w.sys.Lib}
 }
 
-// startAgent starts the agent as the nazar user, with every outside thing
-// named for it, and waits for its sockets. It ends when its stdin closes:
-// the test can't signal another user's process. newWorld calls it; a test
-// that stopped the agent (stopAgent) calls it again, as the agent's unit
-// does after a crash.
-func (w *world) startAgent() {
-	t := w.t
-	t.Helper()
-	logf, err := os.OpenFile(w.agentLog, os.O_WRONLY|os.O_CREATE|os.O_APPEND, 0o600)
-	if err != nil {
-		t.Fatal(err)
-	}
+// agentCommand is the agent as the nazar user, with every outside thing
+// named for it.
+func (w *world) agentCommand() *exec.Cmd {
 	args := append([]string{"-n", asAgentPath,
 		"PATH=/usr/bin:/bin", "LANG=C.UTF-8",
 		"NAZAR_TEST_HOME=" + w.home,
@@ -438,16 +429,22 @@ func (w *world) startAgent() {
 		"NAZAR_TEST_APPS=" + filepath.Join(w.home, ".local", "share"),
 	}, w.folders()...)
 	args = append(args, w.agentEnv...)
-	agent := exec.Command(sudoPath, append(args, filepath.Join(w.sys.Lib, "nazar-agent"), strconv.Itoa(os.Getuid()))...)
+	return exec.Command(sudoPath, append(args, filepath.Join(w.sys.Lib, "nazar-agent"), strconv.Itoa(os.Getuid()))...)
+}
+
+// startAgent starts the agent and waits for its sockets. It ends when its
+// stdin closes: the test can't signal another user's process. newWorld
+// calls it; a test that stopped the agent (stopAgent) calls it again, as
+// the agent's unit does after a crash.
+func (w *world) startAgent() {
+	t := w.t
+	t.Helper()
+	agent := w.agentCommand()
 	stdin, err := agent.StdinPipe()
 	if err != nil {
 		t.Fatal(err)
 	}
-	agent.Stdout, agent.Stderr = logf, logf
-	p, err := testutil.Start(agent)
-	if err != nil {
-		t.Fatal(err)
-	}
+	p := testutil.StartLogged(t, agent, w.agentLog)
 	p.Stdin = stdin
 	w.agent = p
 	t.Cleanup(func() {
@@ -458,17 +455,21 @@ func (w *world) startAgent() {
 			sudo(t, worldPath, "rm", w.name) // kills it
 			<-p.Exited
 		}
-		logf.Close()
 		if t.Failed() {
-			t.Logf("nazar-agent log:\n%s", w.read(w.agentLog))
-			t.Logf("helper log:\n%s", w.read(w.helperLog))
 			t.Logf("audit log:\n%s", w.read(w.sys.AuditLog()))
 			t.Logf("config.yaml:\n%s", w.read(w.sys.ConfigFile()))
 		}
 	})
+	w.waitForSockets()
+}
+
+// waitForSockets waits until the agent has made its three sockets.
+func (w *world) waitForSockets() {
+	w.t.Helper()
+	p := w.agent
 	w.waitFor("the agent's sockets", func() bool {
 		if p.Gone() {
-			t.Fatalf("nazar-agent exited: %v\n%s", agent.ProcessState, w.read(w.agentLog))
+			w.t.Fatalf("nazar-agent exited: %v\n%s", p.Cmd.ProcessState, w.read(w.agentLog))
 		}
 		for _, p := range []string{w.sys.ControlSocket(), w.sys.AgentSocket(), w.sys.SessionSocket()} {
 			if _, err := os.Stat(p); err != nil {
@@ -521,10 +522,6 @@ func (w *world) helperConnections() int {
 // to take it.
 func (w *world) spawnHelper() {
 	w.t.Helper()
-	logf, err := os.OpenFile(w.helperLog, os.O_WRONLY|os.O_CREATE|os.O_APPEND, 0o600)
-	if err != nil {
-		w.t.Fatal(err)
-	}
 	h := exec.Command(filepath.Join(bin, "nazar-agent"), "session")
 	h.Env = append([]string{
 		"HOME=" + w.home, "PATH=/usr/bin:/bin", "LANG=C.UTF-8", "DISPLAY=:0",
@@ -532,16 +529,9 @@ func (w *world) spawnHelper() {
 		"NAZAR_TEST_SESSION_BUS=" + w.bus,
 		"NAZAR_TEST_DIALOG=" + filepath.Join(w.home, "dialog"),
 	}, w.folders()...)
-	h.Stdout, h.Stderr = logf, logf
-	p, err := testutil.Start(h)
-	if err != nil {
-		w.t.Fatal(err)
-	}
+	p := testutil.StartLogged(w.t, h, w.helperLog)
 	w.helper = p
-	w.t.Cleanup(func() {
-		p.Stop(os.Kill, 0)
-		logf.Close()
-	})
+	w.t.Cleanup(func() { p.Stop(os.Kill, 0) })
 }
 
 // connect opens one connection to the private bus, closed at cleanup.

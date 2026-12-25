@@ -5,6 +5,8 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"path/filepath"
+	"testing"
 	"time"
 )
 
@@ -27,6 +29,35 @@ func Start(cmd *exec.Cmd) (*Proc, error) {
 	p := &Proc{Cmd: cmd, Exited: make(chan struct{})}
 	go func() { p.err = cmd.Wait(); close(p.Exited) }()
 	return p, nil
+}
+
+// StartLogged starts cmd with its stderr, and its stdout unless the caller
+// took it (cmd.StdoutPipe), added to the file logPath. At cleanup the file
+// is closed and a failed test prints it. The caller's own cleanup, which
+// stops the program, is registered after this call and so runs first.
+func StartLogged(t testing.TB, cmd *exec.Cmd, logPath string) *Proc {
+	t.Helper()
+	logf, err := os.OpenFile(logPath, os.O_WRONLY|os.O_CREATE|os.O_APPEND, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cmd.Stdout == nil {
+		cmd.Stdout = logf
+	}
+	cmd.Stderr = logf
+	p, err := Start(cmd)
+	if err != nil {
+		logf.Close()
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		logf.Close()
+		if t.Failed() {
+			b, _ := os.ReadFile(logPath)
+			t.Logf("%s:\n%s", filepath.Base(logPath), b)
+		}
+	})
+	return p
 }
 
 // Err is what Wait returned. Call it only once Exited has closed.
