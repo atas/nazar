@@ -71,6 +71,26 @@ func findingsText(d Diff) string {
 	return strings.Join(all, "\n")
 }
 
+// checkDiff is the check of one row of a Classify table: d lists a change
+// and loosens as the row says, and when it loosens, its findings name
+// target (unless that is empty) and say why.
+func checkDiff(t *testing.T, name string, d Diff, loosens bool, target, why string) {
+	t.Helper()
+	if d.Loosens() != loosens || d.Empty() {
+		t.Errorf("%s: loosens=%v empty=%v, want loosens=%v and a listed change:\n%s\n%q", name, d.Loosens(), d.Empty(), loosens, findingsText(d), d.Changes)
+		return
+	}
+	if !loosens {
+		return
+	}
+	if target != "" && !hasTarget(d, target) {
+		t.Errorf("%s: the findings must name %s:\n%s", name, target, findingsText(d))
+	}
+	if !strings.Contains(findingsText(d), why) {
+		t.Errorf("%s: the findings must say %q:\n%s", name, why, findingsText(d))
+	}
+}
+
 func hasTarget(d Diff, target string) bool {
 	for _, f := range d.Loosening {
 		if f.Target == target {

@@ -51,13 +51,7 @@ func TestClassifySecrets(t *testing.T) {
 		{"every rule blocks, stdout added", "secrets:\n  GH_TOKEN:\n    deliver: [helper, stdout]\n    rules:\n      - apps: [claude]\n        gate: block\n", false, ""},
 	} {
 		d := Classify(old, cfg(t, base+tc.body))
-		if d.Loosens() != tc.loosens || d.Empty() {
-			t.Errorf("%s: loosens=%v empty=%v, want loosens=%v and a listed change:\n%s\n%q", tc.name, d.Loosens(), d.Empty(), tc.loosens, findingsText(d), d.Changes)
-			continue
-		}
-		if tc.loosens && (!hasTarget(d, target) || !strings.Contains(findingsText(d), tc.why)) {
-			t.Errorf("%s: the findings must name %s and say %q:\n%s", tc.name, target, tc.why, findingsText(d))
-		}
+		checkDiff(t, tc.name, d, tc.loosens, target, tc.why)
 	}
 	if d := Classify(old, old); !d.Empty() {
 		t.Fatalf("self-diff: %+v", d)
