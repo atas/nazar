@@ -114,30 +114,21 @@ func (p *parser) parse(data []byte) *Config {
 	p.checkTree(root, "")
 
 	fields := p.mapping(root, "", "apiVersion", "kind", "defaults", "audit", "apps", "ssh_agent", "secrets", "k8s", "aws")
-	if n := fields["defaults"]; n != nil {
-		p.defaults(n, c)
-	}
-	if n := fields["audit"]; n != nil {
-		p.audit(n, c)
-	}
-	if n := fields["apps"]; n != nil {
-		p.apps(n, c)
-	}
 	c.SSHAgent.Socket = p.expand(DefaultSocket)
 	if p.env.AgentSocket != "" {
 		c.SSHAgent.Socket = p.env.AgentSocket
 	}
-	if n := fields["ssh_agent"]; n != nil {
-		p.sshAgent(n, c)
-	}
-	if n := fields["secrets"]; n != nil {
-		p.secrets(n, c)
-	}
-	if n := fields["k8s"]; n != nil {
-		p.k8s(n, c)
-	}
-	if n := fields["aws"]; n != nil {
-		p.aws(n, c)
+	// In this order: apps: is read before the sections that refer to it.
+	for _, s := range []struct {
+		name  string
+		parse func(*yaml.Node, *Config)
+	}{
+		{"defaults", p.defaults}, {"audit", p.audit}, {"apps", p.apps}, {"ssh_agent", p.sshAgent},
+		{"secrets", p.secrets}, {"k8s", p.k8s}, {"aws", p.aws},
+	} {
+		if n := fields[s.name]; n != nil {
+			s.parse(n, c)
+		}
 	}
 	p.checkRuleOrder(c)
 	return c
@@ -1016,18 +1007,25 @@ func (p *parser) secret(name string, n *yaml.Node, path string, c *Config) *Secr
 	if p.errorsSince(before) {
 		return nil
 	}
-	if s.Helper != nil && s.Helper.Git != nil {
-		for _, r := range s.Rules {
-			for _, m := range r.To {
-				if m.Kind == MatchSigned && m.Team == platform.AppleTeam && (m.ID == "" || m.ID == "com.apple.git") {
-					p.warnf(f["rules"].Content[r.Index-1], fmt.Sprintf("%s.rules[%d].to", path, r.Index),
-						"this to: matches git itself, which only runs the helper for `git credential fill` typed in a shell (it would hand that the token); a fetch's helper is started by git-remote-http: use to: [{signed: {team: apple, id: com.apple.git-remote-http}}]")
-					break
-				}
-			}
+	p.warnGitItself(f, path, s)
+	return s
+}
+
+// warnGitItself warns about each rule of a secret with helper.git whose
+// to: matches git itself, not the program git starts for a fetch.
+func (p *parser) warnGitItself(f map[string]*yaml.Node, path string, s *Secret) {
+	if s.Helper == nil || s.Helper.Git == nil {
+		return
+	}
+	gitItself := func(m Matcher) bool {
+		return m.Kind == MatchSigned && m.Team == platform.AppleTeam && (m.ID == "" || m.ID == "com.apple.git")
+	}
+	for _, r := range s.Rules {
+		if slices.ContainsFunc(r.To, gitItself) {
+			p.warnf(f["rules"].Content[r.Index-1], fmt.Sprintf("%s.rules[%d].to", path, r.Index),
+				"this to: matches git itself, which only runs the helper for `git credential fill` typed in a shell (it would hand that the token); a fetch's helper is started by git-remote-http: use to: [{signed: {team: apple, id: com.apple.git-remote-http}}]")
 		}
 	}
-	return s
 }
 
 // runRules checks a secret's rules against nazar run (secrets design 6.3,
