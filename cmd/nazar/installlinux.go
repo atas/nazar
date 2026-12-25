@@ -278,14 +278,24 @@ func planOldRoot(root string) (moved string, err error) {
 // stop.
 func (a *app) retireOldAgent() error {
 	oldUnit := a.oldUnitFile()
-	_, statErr := os.Lstat(oldUnit)
-	if err := a.systemctl("disable", "--now", oldAgentService); err != nil && statErr == nil {
+	if err := stopUnit(oldUnit, func() error { return a.systemctl("disable", "--now", oldAgentService) }); err != nil {
 		return control.NewProblem(control.CodeError, "install: can't stop the old %s, so nothing was changed: %v", oldAgentService, err)
 	}
 	for _, p := range []string{oldUnit, a.oldAutostartFile()} {
 		if err := removeIfPresent(p); err != nil {
 			return err
 		}
+	}
+	return nil
+}
+
+// stopUnit runs stop, which stops a systemd unit, and returns its error
+// only when unitFile, looked at before the stop, exists: a unit that is not
+// there has nothing to stop.
+func stopUnit(unitFile string, stop func() error) error {
+	_, statErr := os.Lstat(unitFile)
+	if err := stop(); err != nil && statErr == nil {
+		return err
 	}
 	return nil
 }
@@ -388,8 +398,7 @@ func (a *app) uninstallLinux(args []string) int {
 	if err := a.checkUserRun("uninstall"); err != nil {
 		return a.fail(err)
 	}
-	_, statErr := os.Lstat(a.rooted(sessionUnitFile))
-	if err := a.systemctl("stop", sessionService); err != nil && statErr == nil {
+	if err := stopUnit(a.rooted(sessionUnitFile), func() error { return a.systemctl("stop", sessionService) }); err != nil {
 		return a.errorf("uninstall: can't stop %s, so nothing was removed: %v", sessionService, err)
 	}
 	root := layout.Root(a.home())

@@ -359,18 +359,22 @@ func (in *systemInstall) check() (err error) {
 	return err
 }
 
+// ensureGroup makes the system group name when it is missing.
+func (a *app) ensureGroup(name string) error {
+	if _, found, err := a.groupMembers(name); err != nil || found {
+		return err
+	}
+	return a.sysCommand("/usr/sbin/groupadd", "--system", name)
+}
+
 // ensureAccount makes the agent's group and user when they are missing.
 func (in *systemInstall) ensureAccount() (err error) {
 	a := in.a
 	if in.haveNazar {
 		return nil
 	}
-	if _, found, err := a.groupMembers(agentUser); err != nil {
+	if err := a.ensureGroup(agentUser); err != nil {
 		return err
-	} else if !found {
-		if err := a.sysCommand("/usr/sbin/groupadd", "--system", agentUser); err != nil {
-			return err
-		}
 	}
 	if err := a.sysCommand("/usr/sbin/useradd", "--system", "--gid", agentUser, "--home-dir", stateRoot, "--no-create-home", "--shell", "/usr/sbin/nologin", agentUser); err != nil {
 		return err
@@ -438,12 +442,8 @@ func (in *systemInstall) installUnits() error {
 		return err
 	}
 	in.files = append(in.files, in.wants)
-	if _, found, err := a.groupMembers("tss"); err != nil {
+	if err := a.ensureGroup("tss"); err != nil {
 		return err
-	} else if !found {
-		if err := a.sysCommand("/usr/sbin/groupadd", "--system", "tss"); err != nil {
-			return err
-		}
 	}
 	for _, c := range [][]string{
 		{"/usr/bin/udevadm", "control", "--reload-rules"},
@@ -574,10 +574,8 @@ func (a *app) uninstallSystem() int {
 	if a.euid() != 0 {
 		return a.errorf("uninstall --system: run it with sudo")
 	}
-	unitFile := a.rooted(agentUnitFile)
-	_, statErr := os.Lstat(unitFile)
 	for _, uid := range a.stateUIDs() {
-		if err := a.sysSystemctl("disable", "--now", agentInstance(uid)); err != nil && statErr == nil {
+		if err := stopUnit(a.rooted(agentUnitFile), func() error { return a.sysSystemctl("disable", "--now", agentInstance(uid)) }); err != nil {
 			return a.errorf("uninstall --system: can't stop %s, so nothing was removed: %v", agentInstance(uid), err)
 		}
 	}
