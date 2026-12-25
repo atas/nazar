@@ -225,12 +225,7 @@ import Testing
             let marker = dir.appendingPathComponent("ran")
             let runner = UISession.verifiedRunner(other, req)
             #expect((runner as? ProcessCLIRunner)?.requirement == req, "the app's runner carries the requirement")
-            let r = await runner.run([marker.path])
-            #expect(r.exitCode == ProcessCLIRunner.refusedSignature && r.stderr.contains("not the nazar CLI this app trusts"), "\(r)")
-            #expect(!FileManager.default.fileExists(atPath: marker.path), "the unverified program ran")
-            let got = await runner.collect([marker.path])
-            #expect(got.lines.isEmpty && got.exit == ProcessCLIRunner.refusedSignature)
-            #expect(!FileManager.default.fileExists(atPath: marker.path), "the unverified stream ran")
+            await expectRefusedUnrun(runner, [marker.path], marker: marker)
             let ok = await UISession.verifiedRunner(genuine, req).run(["--json", "status"])
             #expect(ok.exitCode == 0 && String(decoding: ok.stdout, as: UTF8.self) == "--json status\n", "\(ok)")
         }

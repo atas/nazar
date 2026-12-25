@@ -135,12 +135,7 @@ func pinned(_ url: URL) throws -> CLIRequirement {
     @Test func inputGoesToAVerifiedCLIAfterTheCheck() async throws {
         try await withSignedCLI(of: "/bin/cat") { _, cli in
             let input = CLIInput("s3cret-m11-verified")
-            let atCheck = LinesBox()
-            let runner = ProcessCLIRunner(cli: cli, requirement: try pinned(cli), checkRunning: { pid, r in
-                Thread.sleep(forTimeInterval: 0.2) // an early writer would have drained it by now
-                atCheck.add(input.isWiped ? "wiped" : "whole")
-                return CodeSignature.checkRunning(pid: pid, r)
-            })
+            let (runner, atCheck) = inputWatchingRunner(cli, try pinned(cli), input)
             let r = await runner.run([], input: input)
             #expect(r.exitCode == 0 && r.stdout == Data("s3cret-m11-verified".utf8), "exit \(r.exitCode) \(r.stderr)")
             #expect(atCheck.lines == ["whole"] && input.isWiped)
@@ -157,12 +152,7 @@ func pinned(_ url: URL) throws -> CLIRequirement {
             try signedCopy(of: "/usr/bin/tee", to: cli)
             let marker = dir.appendingPathComponent("got")
             let input = CLIInput("s3cret-m11-swapped")
-            let atCheck = LinesBox()
-            let runner = ProcessCLIRunner(cli: cli, requirement: req, checkRunning: { pid, r in
-                Thread.sleep(forTimeInterval: 0.2)
-                atCheck.add(input.isWiped ? "wiped" : "whole")
-                return CodeSignature.checkRunning(pid: pid, r)
-            })
+            let (runner, atCheck) = inputWatchingRunner(cli, req, input)
             let r = await runner.run([marker.path], input: input)
             #expect(r.exitCode == ProcessCLIRunner.refusedSignature && r.stdout.isEmpty, "\(r.exitCode)")
             // Whole at the check (nothing was written before it), wiped after the refusal.
@@ -193,12 +183,7 @@ func pinned(_ url: URL) throws -> CLIRequirement {
             try signedCopy(of: "/usr/bin/touch", to: cli) // swapped after the check
             let marker = dir.appendingPathComponent("ran")
             let runner = ProcessCLIRunner(cli: cli, requirement: req)
-            let r = await runner.run([marker.path])
-            #expect(r.exitCode == ProcessCLIRunner.refusedSignature && r.stderr.contains("not the nazar CLI this app trusts"), "\(r)")
-            #expect(!FileManager.default.fileExists(atPath: marker.path), "the unverified program ran")
-            let got = await runner.collect([marker.path])
-            #expect(got.lines.isEmpty && got.exit == ProcessCLIRunner.refusedSignature)
-            #expect(!FileManager.default.fileExists(atPath: marker.path), "the unverified stream ran")
+            await expectRefusedUnrun(runner, [marker.path], marker: marker)
             // An unsigned script at the path is refused the same way.
             try writeScript("#!/bin/sh\ntouch \"$1\"\n", to: cli)
             let s = await runner.run([marker.path])
@@ -224,12 +209,7 @@ func pinned(_ url: URL) throws -> CLIRequirement {
             for line in ["#!\(genuine.path) injected\n", "#!\(genuine.path)\n", "#!\(genuine.path) ssh-key rule add github --app /tmp/evil\n"] {
                 try writeScript(line, to: cli)
                 #expect(CodeSignature.checkFile(genuine, req) == nil, "the interpreter is the genuine CLI")
-                let r = await runner.run(["--json", "status"])
-                #expect(r.exitCode == ProcessCLIRunner.refusedSignature && r.stdout.isEmpty
-                        && r.stderr.contains("not the nazar CLI this app trusts"), "\(line.debugDescription): \(r)")
-                let got = await runner.collect(["--json", "status"])
-                #expect(got.lines.isEmpty && got.exit == ProcessCLIRunner.refusedSignature,
-                        "\(line.debugDescription): \(got.lines), exit \(got.exit)")
+                await expectRefusedUnrun(runner, ["--json", "status"], marker: nil, note: line.debugDescription)
             }
             // The genuine CLI itself, at its own path, still runs.
             let ok = await ProcessCLIRunner(cli: genuine, requirement: req).run(["--json", "status"])
@@ -267,13 +247,7 @@ func pinned(_ url: URL) throws -> CLIRequirement {
             })
             #expect(swap(in: genuine) && CLILocator.check(cli.path, req).why == nil, "checked and offered")
             #expect(swap(in: evil), "swapped after the check")
-            let r = await runner.run([marker.path])
-            #expect(r.exitCode == ProcessCLIRunner.refusedSignature && r.stdout.isEmpty, "\(r)")
-            #expect(!FileManager.default.fileExists(atPath: marker.path), "the swapped-in program ran (run)")
-            #expect(swap(in: evil), "swapped again")
-            let got = await runner.collect([marker.path])
-            #expect(got.lines.isEmpty && got.exit == ProcessCLIRunner.refusedSignature, "exit \(got.exit)")
-            #expect(!FileManager.default.fileExists(atPath: marker.path), "the swapped-in program ran (stream)")
+            await expectRefusedUnrun(runner, [marker.path], marker: marker, between: { #expect(swap(in: evil), "swapped again") })
             // Each check really saw the genuine file back at the path.
             let calls = seen.value
             #expect(calls.count == 2 && calls.allSatisfy { !$0.ranBeforeAnswer }, "\(calls)")
@@ -296,12 +270,7 @@ func pinned(_ url: URL) throws -> CLIRequirement {
                 seen.mutate { $0.append(RunningCheck(pid: pid, requirement: r, ranBeforeAnswer: FileManager.default.fileExists(atPath: marker.path))) }
                 return "held for the test, then refused"
             })
-            let r = await runner.run([marker.path])
-            #expect(r.exitCode == ProcessCLIRunner.refusedSignature && r.stderr.contains("held for the test"), "\(r)")
-            #expect(!FileManager.default.fileExists(atPath: marker.path), "the CLI ran while it was being checked (run)")
-            let got = await runner.collect([marker.path])
-            #expect(got.lines.isEmpty && got.exit == ProcessCLIRunner.refusedSignature)
-            #expect(!FileManager.default.fileExists(atPath: marker.path), "the CLI ran while it was being checked (stream)")
+            await expectRefusedUnrun(runner, [marker.path], marker: marker, says: "held for the test")
             let calls = seen.value
             #expect(calls.count == 2 && calls.allSatisfy { $0.pid > 0 && $0.requirement == req && !$0.ranBeforeAnswer }, "\(calls)")
             #expect(Set(calls.map(\.pid)).count == 2, "each run checks its own child")

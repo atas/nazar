@@ -254,6 +254,44 @@ func withSignedCLI(of system: String, _ body: (_ dir: URL, _ cli: URL) async thr
     }
 }
 
+/// The runner refused the program at the CLI's path and it never ran,
+/// through run() and through stream(): run() exits 126 with nothing on
+/// stdout and `says` on stderr, the stream prints no line and exits 126,
+/// and after each the program has not made marker (the file it would
+/// make). between runs after run() and before the stream.
+func expectRefusedUnrun(_ runner: CLIRunner, _ args: [String], marker: URL?,
+                        says: String = "not the nazar CLI this app trusts", note: String = "",
+                        between: () -> Void = {}, sourceLocation: SourceLocation = #_sourceLocation) async {
+    func unrun(_ how: String) {
+        guard let marker else { return }
+        #expect(!FileManager.default.fileExists(atPath: marker.path), "the refused program ran (\(how)) \(note)",
+                sourceLocation: sourceLocation)
+    }
+    let r = await runner.run(args)
+    #expect(r.exitCode == ProcessCLIRunner.refusedSignature && r.stdout.isEmpty && r.stderr.contains(says), "\(note) \(r)",
+            sourceLocation: sourceLocation)
+    unrun("run")
+    between()
+    let got = await runner.collect(args)
+    #expect(got.lines.isEmpty && got.exit == ProcessCLIRunner.refusedSignature, "\(note) \(got.lines), exit \(got.exit)",
+            sourceLocation: sourceLocation)
+    unrun("stream")
+}
+
+/// The runner of cli under req whose check of the running process first
+/// waits 200 ms (an early writer would have drained input by then) and
+/// notes whether input is still "whole" or "wiped", then makes the real
+/// check; and those notes.
+func inputWatchingRunner(_ cli: URL, _ req: CLIRequirement, _ input: CLIInput) -> (ProcessCLIRunner, LinesBox) {
+    let atCheck = LinesBox()
+    let runner = ProcessCLIRunner(cli: cli, requirement: req, checkRunning: { pid, r in
+        Thread.sleep(forTimeInterval: 0.2)
+        atCheck.add(input.isWiped ? "wiped" : "whole")
+        return CodeSignature.checkRunning(pid: pid, r)
+    })
+    return (runner, atCheck)
+}
+
 /// What a stream printed and how it ended.
 final class LinesBox: @unchecked Sendable {
     private let all = Box<[String]>([])
