@@ -302,7 +302,7 @@ func edit(raw []byte, top *yaml.Node, edits map[string]listEdit) ([]byte, error)
 	if top.Style&yaml.FlowStyle != 0 {
 		return nil, errors.New("the kubeconfig is written in flow style ({…}); nazar edits block style only")
 	}
-	lines := splitLines(raw)
+	lines := slices.Collect(bytes.Lines(raw))
 	if n := len(lines); n > 0 && !bytes.HasSuffix(lines[n-1], []byte("\n")) {
 		// An item may go after the last line (from a security review).
 		lines[n-1] = append(append([]byte(nil), lines[n-1]...), '\n')
@@ -333,7 +333,7 @@ func edit(raw []byte, top *yaml.Node, edits map[string]listEdit) ([]byte, error)
 	}
 	lines = applySplices(lines, splices)
 	if t := tail.String(); t != "" {
-		lines = append(lines, splitLines([]byte(t))...)
+		lines = append(lines, slices.Collect(bytes.Lines([]byte(t)))...)
 	}
 	out := bytes.Join(lines, nil)
 	if err := verify(raw, out, edits); err != nil {
@@ -384,7 +384,7 @@ func applySplices(lines [][]byte, splices []splice) [][]byte {
 		return splices[i].del > splices[j].del
 	})
 	for _, sp := range splices {
-		repl := splitLines([]byte(sp.text))
+		repl := slices.Collect(bytes.Lines([]byte(sp.text)))
 		lines = slices.Concat(lines[:sp.at], repl, lines[sp.at+sp.del:])
 	}
 	return lines
@@ -466,21 +466,6 @@ func keyOf(top *yaml.Node, key string) (*yaml.Node, *yaml.Node) {
 	return nil, nil
 }
 
-// splitLines splits b after each newline; the last line may have none.
-func splitLines(b []byte) [][]byte {
-	var out [][]byte
-	for len(b) > 0 {
-		i := bytes.IndexByte(b, '\n')
-		if i < 0 {
-			out = append(out, b)
-			break
-		}
-		out = append(out, b[:i+1])
-		b = b[i+1:]
-	}
-	return out
-}
-
 func indent(l []byte) (int, bool) {
 	n := 0
 	for n < len(l) && l[n] == ' ' {
@@ -502,31 +487,18 @@ func isDashLine(l []byte, dash int) bool {
 // indented past the dash belong to it (a block scalar's text, comments),
 // blank lines too when more of it follows.
 func blockEnd(lines [][]byte, last, dash int) int {
-	j := last + 1
-	for j < len(lines) {
+	end := last + 1
+	for j := end; j < len(lines); j++ {
 		n, blank := indent(lines[j])
-		if !blank && n > dash {
-			j++
+		if blank {
 			continue
 		}
-		if blank {
-			k := j
-			for k < len(lines) {
-				if _, b := indent(lines[k]); !b {
-					break
-				}
-				k++
-			}
-			if k < len(lines) {
-				if n, _ := indent(lines[k]); n > dash {
-					j = k
-					continue
-				}
-			}
+		if n <= dash {
+			break
 		}
-		break
+		end = j + 1
 	}
-	return j
+	return end
 }
 
 // maxLine is the last line any node under n starts on.
