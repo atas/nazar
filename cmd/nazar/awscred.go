@@ -11,9 +11,10 @@ import (
 // awsCredential is `nazar aws credential <name>`, the AWS CLI's and SDKs'
 // credential_process (aws design 3). It is a pipe, as k8s credential is:
 // no --json, no config file, no environment variable read at all, the
-// socket from the user database's home, the agent checked by its
-// signature, or on Linux by its hash against the record in that same home
-// (the nazartest build's test socket only). One write of the
+// socket from the user database's home (on Linux found by the process's
+// uid, a.system(), not through any home), the agent checked as
+// agentVerifier does, never with NAZAR_TEST_PEER (the nazartest build's
+// test socket only). One write of the
 // credential_process JSON to stdout, or one line to stderr and the exit
 // code (6.3).
 func (a *app) awsCredential(args []string) int {

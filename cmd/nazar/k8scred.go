@@ -20,9 +20,9 @@ import (
 // environment is attacker-writable: KUBERNETES_EXEC_INFO is the only
 // variable read, and that is data nazar-agent checks. The control socket is
 // <home from the user database>/.nazar/run/control.sock, never $HOME or
-// NAZAR_CONTROL_SOCKET; no config file is read; the agent is checked by its
-// signature (on Linux by its hash, against the record in that same home),
-// never with NAZAR_TEST_PEER.
+// NAZAR_CONTROL_SOCKET (on Linux it is found by the process's uid,
+// a.system(), not through any home); no config file is read; the agent is
+// checked as agentVerifier does, never with NAZAR_TEST_PEER.
 func (a *app) k8sCredential(args []string) int {
 	name, err := a.credentialName(k8sTarget, args, "ExecCredential")
 	if err != nil {
@@ -101,14 +101,15 @@ var errNoHome = control.NewProblem(control.CodeError, "cannot find your home dir
 // testCredentialSocket is set only in the nazartest build
 // (k8scred_testsock.go), for the integration tests: there, and only for
 // k8s credential and aws credential, the socket may come from
-// NAZAR_TEST_CONTROL_SOCKET. The
-// release build never sets it (TestReleaseBuildHasNoTestSocket).
+// NAZAR_TEST_CONTROL_SOCKET. The release build never sets it
+// (TestReleaseBuildHasNoTestSocket).
 var testCredentialSocket func(getenv func(string) string) (string, bool)
 
 // credentialClient is the control client of k8s credential and aws
-// credential: the socket in
-// the passwd home, the agent checked by its signature, or on Linux by its
-// hash against the record in that same home (a.verifier only in tests).
+// credential: the socket in the passwd home (on Linux the one found by the
+// process's uid, a.system(), not through any home), and the agent checked
+// as agentVerifier does, never with NAZAR_TEST_PEER (a.verifier only in
+// tests).
 func (a *app) credentialClient() (*control.Client, error) {
 	if testCredentialSocket != nil {
 		if s, ok := testCredentialSocket(a.getenv); ok {
