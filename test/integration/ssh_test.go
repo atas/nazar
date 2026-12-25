@@ -69,22 +69,33 @@ func (w *world) wantAudit(parts ...string) {
 	}
 }
 
+// wantAuditCount fails the test unless exactly n audit lines contain every
+// part.
+func (w *world) wantAuditCount(n int, parts ...string) {
+	w.t.Helper()
+	if got := w.auditCount(parts...); got != n {
+		w.t.Fatalf("want %d audit lines with %q, got %d:\n%s", n, parts, got, w.auditDump())
+	}
+}
+
+// wantNoAudit fails the test if an audit line contains every part.
+func (w *world) wantNoAudit(parts ...string) {
+	w.t.Helper()
+	w.wantAuditCount(0, parts...)
+}
+
 func TestSSHLoginThroughNazar(t *testing.T) {
 	w, pub, s := loggedIn(t, allowAll, itermRule)
 
 	w.wantLogin(s, pub)
 	dest := fmt.Sprintf(`destination="[127.0.0.1]:%d"`, s.Port)
-	if !w.auditHas("decision=approved", "target=ssh:itest", dest, "gate=dialog") {
-		t.Fatalf("no approved audit line naming %s:\n%s", dest, w.auditDump())
-	}
+	w.wantAudit("decision=approved", "target=ssh:itest", dest, "gate=dialog")
 	// Same session: remembered, no second dialog. The script now denies
 	// every dialog, so only the cache can let this login through.
 	w.setScript(testd.Script{Chain: "iterm", Auth: "deny", Confirm: "deny"})
 	w.wantLogin(s, pub)
 	w.wantAudit("decision=allowed", `reason="cached approval"`, "target=ssh:itest", dest)
-	if n := w.auditCount("decision=approved", "target=ssh:itest", "destination="); n != 1 {
-		t.Fatalf("want exactly one dialog-approved login, got %d:\n%s", n, w.auditDump())
-	}
+	w.wantAuditCount(1, "decision=approved", "target=ssh:itest", "destination=")
 	status, code := w.nazar("--json", "status")
 	if code != 0 || !strings.Contains(status, `"target":"ssh:itest"`) {
 		t.Fatalf("status: %d %s", code, status)
@@ -140,9 +151,8 @@ func TestDeniedAndBlockedLoginsFail(t *testing.T) {
 		t.Fatalf("the 3s gate timeout took %s", time.Since(start))
 	}
 	w.wantAudit("decision=timeout", "target=ssh:itest")
-	if w.auditHas("decision=approved", "destination=") || w.auditHas("decision=allowed", "destination=") {
-		t.Fatalf("no login was approved, yet the audit says so:\n%s", w.auditDump())
-	}
+	w.wantNoAudit("decision=approved", "destination=")
+	w.wantNoAudit("decision=allowed", "destination=")
 	// Nothing above was remembered: a dialog that says yes still decides.
 	w.setScript(allowAll)
 	w.wantLogin(s, pub)
@@ -167,12 +177,8 @@ func TestScopeUsePromptsEveryTime(t *testing.T) {
 	for i := 0; i < 2; i++ {
 		w.wantLogin(s, pub)
 	}
-	if n := w.auditCount("decision=approved", "target=ssh:itest", "destination="); n != 2 {
-		t.Fatalf("scope use: want 2 prompted logins, got %d:\n%s", n, w.auditDump())
-	}
-	if w.auditHas("decision=allowed", "target=ssh:") {
-		t.Fatalf("scope use must never be served from a cache:\n%s", w.auditDump())
-	}
+	w.wantAuditCount(2, "decision=approved", "target=ssh:itest", "destination=")
+	w.wantNoAudit("decision=allowed", "target=ssh:")
 	w.setScript(testd.Script{Chain: "iterm", Auth: "allow", Confirm: "deny"})
 	w.wantRefused(s, pub)
 }
@@ -184,12 +190,8 @@ func TestUnknownCallerIsNeverCached(t *testing.T) {
 	for i := 0; i < 2; i++ {
 		w.wantLogin(s, pub)
 	}
-	if n := w.auditCount("decision=approved", "target=ssh:itest", "destination="); n != 2 {
-		t.Fatalf("unknown caller: want 2 prompted logins, got %d:\n%s", n, w.auditDump())
-	}
-	if w.auditHas("decision=allowed", "target=ssh:") {
-		t.Fatalf("an unknown caller was served from the cache:\n%s", w.auditDump())
-	}
+	w.wantAuditCount(2, "decision=approved", "target=ssh:itest", "destination=")
+	w.wantNoAudit("decision=allowed", "target=ssh:")
 	w.setScript(testd.Script{Chain: "unknown", Auth: "allow", Confirm: "deny"})
 	w.wantRefused(s, pub)
 }
@@ -207,9 +209,7 @@ func TestGateNoneAppRuleIsSilent(t *testing.T) {
 	for i := 0; i < 2; i++ {
 		w.wantLogin(s, pub)
 	}
-	if n := w.auditCount("decision=allowed", "target=ssh:itest", "gate=none"); n != 2 {
-		t.Fatalf("want 2 silent allowed logins, got %d:\n%s", n, w.auditDump())
-	}
+	w.wantAuditCount(2, "decision=allowed", "target=ssh:itest", "gate=none")
 	w.setScript(testd.Script{Chain: "unknown", Auth: "allow", Confirm: "allow"})
 	w.wantRefused(s, pub)
 }
@@ -258,9 +258,8 @@ func TestGateNoneRefusesFakeableMatchers(t *testing.T) {
 			t.Fatalf("%s: the login did not reach nazar's policy and get blocked by the old config:\n%s", name, w.auditDump())
 		}
 	}
-	if w.auditHas("decision=allowed", "target=ssh:") || w.auditHas("gate=none") {
-		t.Fatalf("a refused gate: none rule was used:\n%s", w.auditDump())
-	}
+	w.wantNoAudit("decision=allowed", "target=ssh:")
+	w.wantNoAudit("gate=none")
 	// Each is valid: the daemon stages it and the script's login gate
 	// approves it, so wait for that (a check in between reports it staged).
 	for _, apps := range []string{"[any]", "[unknown]", "[iterm, any]"} {
@@ -290,12 +289,8 @@ func TestUnknownHostNamedByFingerprint(t *testing.T) {
 		t.Fatalf("login: %d %s", code, out)
 	}
 	fp := hostFingerprint(t, s)
-	if !w.auditHas("decision=approved", "target=ssh:itest", fp) {
-		t.Fatalf("destination does not carry the host key fingerprint %s:\n%s", fp, w.auditDump())
-	}
-	if w.auditHas("target=ssh:itest", `destination="[127.0.0.1]`) {
-		t.Fatalf("destination named from a known_hosts nazar does not have:\n%s", w.auditDump())
-	}
+	w.wantAudit("decision=approved", "target=ssh:itest", fp)
+	w.wantNoAudit("target=ssh:itest", `destination="[127.0.0.1]`)
 }
 
 // Agent forwarding (ssh -A): a far host signing through the forwarded agent
@@ -320,16 +315,12 @@ func TestForwardedAgentPromptsEveryTime(t *testing.T) {
 	if code != 0 || !strings.Contains(out, "inner-ok") {
 		t.Fatalf("forwarded login with an allowing dialog failed: %d %s", code, out)
 	}
-	if got := w.auditCount("decision=approved", "target=ssh:itest", "destination="); got != approvedBefore+1 {
-		t.Fatalf("the forwarded sign request was not prompted (approved %d -> %d):\n%s", approvedBefore, got, w.auditDump())
-	}
+	w.wantAuditCount(approvedBefore+1, "decision=approved", "target=ssh:itest", "destination=")
 	// Again: still prompted, never remembered.
 	if out, code := w.sshWith(s, pub, fwd, inner); code != 0 || !strings.Contains(out, "inner-ok") {
 		t.Fatalf("second forwarded login: %d %s", code, out)
 	}
-	if got := w.auditCount("decision=approved", "target=ssh:itest", "destination="); got != approvedBefore+2 {
-		t.Fatalf("a forwarded sign request was served from a cache (approved %d -> %d):\n%s", approvedBefore, got, w.auditDump())
-	}
+	w.wantAuditCount(approvedBefore+2, "decision=approved", "target=ssh:itest", "destination=")
 	// Dialog now says no: the local tab still logs in from its approval,
 	// the forwarded hop is refused.
 	w.setScript(testd.Script{Chain: "iterm", Auth: "allow", Confirm: "deny"})
@@ -338,9 +329,7 @@ func TestForwardedAgentPromptsEveryTime(t *testing.T) {
 	if out, _ := w.sshWith(s, pub, fwd, inner); strings.Contains(out, "inner-ok") {
 		t.Fatalf("a forwarded login rode on the local tab's approval: %s", out)
 	}
-	if got := w.auditCount("decision=denied", "target=ssh:itest"); got != deniedBefore+1 {
-		t.Fatalf("the forwarded request was not put to the dialog:\n%s", w.auditDump())
-	}
+	w.wantAuditCount(deniedBefore+1, "decision=denied", "target=ssh:itest")
 }
 
 // sshAdd runs ssh-add with arguments against a world's agent.
@@ -432,9 +421,7 @@ func (w *world) wantNothingOffered(run sshAdd) {
 	if out, code := run("-l"); code != 0 || !strings.Contains(out, "itest (ECDSA)") {
 		t.Fatalf("ssh-add -l from the tab its rule names: %d %s", code, out)
 	}
-	if n := w.auditCount(`operation="list keys"`); n != 0 {
-		t.Fatalf("a caller offered its key is told nothing: %d list-keys lines:\n%s", n, w.auditDump())
-	}
+	w.wantNoAudit(`operation="list keys"`)
 	w.setScript(testd.Script{Chain: "unknown", Auth: "allow"})
 	if out, code := run("-l"); code != 1 || !strings.Contains(out, "The agent has no identities.") {
 		t.Fatalf("ssh-add -l outside every rule: %d %s", code, out)

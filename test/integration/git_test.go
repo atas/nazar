@@ -140,7 +140,6 @@ func TestGitSigningDeniedOrBlockedFailsCommit(t *testing.T) {
 		t.Fatalf("an unknown caller signed a commit:\n%s", out)
 	}
 	g.wantAudit("decision=blocked", "target=ssh:gitsign")
-	if g.auditHas("decision=approved", "operation=") || g.auditHas("decision=allowed", "operation=") {
-		t.Fatalf("nothing was approved, yet the audit says so:\n%s", g.auditDump())
-	}
+	g.wantNoAudit("decision=approved", "operation=")
+	g.wantNoAudit("decision=allowed", "operation=")
 }
