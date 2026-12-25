@@ -158,25 +158,20 @@ app-abs|nazar-agent|nazar-agent linking a dylib in a temp folder is refused|naza
 app-script|nazar-agent|a shell script as nazar-agent is refused|nazar-agent has no arm64 LC_UUID
 T
 
-run "$R/scripts/check-agent.sh"
-if [ "$rc" -ne 0 ] && grep -q 'usage: check-agent.sh' <<<"$out"; then pass "no argument prints the usage"; else bad "no argument: rc=$rc $out"; fi
-
 expect_fail "a folder that is not a bundle" "$R" "$tmp/nothing-here" "no Info.plist"
 
 # Info.plist
-for c in \
-    "CFBundleIdentifier|string|dev.nazar|CFBundleIdentifier is not dev.nazar.agent" \
-    "CFBundleIdentifier|string|dev.nazar.ui|CFBundleIdentifier is not dev.nazar.agent" \
-    "CFBundleIdentifier|string|DEV.NAZAR.AGENT|CFBundleIdentifier is not dev.nazar.agent" \
-    "LSUIElement|bool|false|LSUIElement is not true" \
-    "LSUIElement|string|true|LSUIElement is not true" \
-    "LSUIElement|integer|1|LSUIElement is not true" \
-    "LSMinimumSystemVersion|string|15.0|LSMinimumSystemVersion is not 26.0" \
-    "CFBundleExecutable|string|nazar|CFBundleExecutable is not nazar-agent" \
-    "CFBundleExecutable|string|NazarApp|CFBundleExecutable is not nazar-agent"; do
-    IFS='|' read -r k t v msg <<<"$c"
-    refuse_bundle "Info.plist $k=$v ($t) is refused" "$msg" plutil -replace "$k" -"$t" "$v" "$B/Contents/Info.plist"
-done
+refuse_plist <<'T'
+CFBundleIdentifier|string|dev.nazar|CFBundleIdentifier is not dev.nazar.agent
+CFBundleIdentifier|string|dev.nazar.ui|CFBundleIdentifier is not dev.nazar.agent
+CFBundleIdentifier|string|DEV.NAZAR.AGENT|CFBundleIdentifier is not dev.nazar.agent
+LSUIElement|bool|false|LSUIElement is not true
+LSUIElement|string|true|LSUIElement is not true
+LSUIElement|integer|1|LSUIElement is not true
+LSMinimumSystemVersion|string|15.0|LSMinimumSystemVersion is not 26.0
+CFBundleExecutable|string|nazar|CFBundleExecutable is not nazar-agent
+CFBundleExecutable|string|NazarApp|CFBundleExecutable is not nazar-agent
+T
 for k in CFBundleIdentifier CFBundleExecutable LSUIElement LSMinimumSystemVersion; do
     case $k in
         CFBundleIdentifier) msg="CFBundleIdentifier is not dev.nazar.agent" ;;
@@ -357,34 +352,22 @@ else
 fi
 
 # The sources: nazar-agent never uses a test stand-in, nor UI of its own.
-good_bundle "$B"
-R2="$tmp/repo-nosrc"
-fake_repo "$R2"
-rm -rf "$R2/macos/Sources/NazarAgent"
-expect_fail "missing NazarAgent sources are refused (not silently passed)" "$R2" "$B" "no NazarAgent sources"
+check_usage_and_sources NazarAgent
 
-i=0
 for standin in \
     'ScriptedLoginEvaluator()' 'ScriptedConfirmer()' 'ScriptedAuthContext()' \
     'SoftwareEnclaveBackend()' 'NoUserPresenceBackend(SecureEnclaveBackend())' \
     'MemoryVault()' 'MemoryAudit()' 'RecordedWarnings()' 'TemporaryKeychain()' \
     'SwiftPlatform.testPlatform()' \
     'ScreenLockWatcher(name: "dev.nazar.test.screenIsLocked")' 'FakeCLIRunner()'; do
-    i=$((i + 1))
-    Ri="$tmp/repo-standin-$i"
-    fake_repo "$Ri" "let vault = try KeychainVault.login()
+    refuse_source "nazar-agent source using $standin is refused" "nazar-agent uses a test stand-in" "let vault = try KeychainVault.login()
 let x = $standin"
-    expect_fail "nazar-agent source using $standin is refused" "$Ri" "$B" "nazar-agent uses a test stand-in"
 done
 
-i=0
 for ui in 'import NazarUI' 'import SwiftUI' 'NSStatusBar.system.statusItem(withLength: 10)' \
     'let s: NSStatusItem? = nil' 'NSHostingController(rootView: v)' 'w.makeKeyAndOrderFront(nil)'; do
-    i=$((i + 1))
-    Ri="$tmp/repo-ui-$i"
-    fake_repo "$Ri" "let vault = try KeychainVault.login()
+    refuse_source "nazar-agent source with \"$ui\" is refused" "nazar-agent sources have UI of their own" "let vault = try KeychainVault.login()
 $ui"
-    expect_fail "nazar-agent source with \"$ui\" is refused" "$Ri" "$B" "nazar-agent sources have UI of their own"
 done
 
 # Every Swift file of the agent counts, not only main.swift.

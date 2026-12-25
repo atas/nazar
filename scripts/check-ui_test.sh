@@ -108,20 +108,16 @@ expect_ok "a correctly built bundle passes" "$R" "$B"
 expect_ok "a bundle pinning the agent's CLI passes" "$R" "$B" "$A"
 expect_fail "a bundle pinning another CLI build is refused" "$R" "$B" "Nazar UI pins another CLI build" "$O"
 
-run "$R/scripts/check-ui.sh"
-if [ "$rc" -ne 0 ] && grep -q 'usage: check-ui.sh' <<<"$out"; then pass "no argument prints the usage"; else bad "no argument: rc=$rc $out"; fi
 expect_fail "a folder that is not a bundle" "$R" "$tmp/nothing-here" "no Info.plist"
 
 # Info.plist
-for c in \
-    "CFBundleIdentifier|string|dev.nazar|CFBundleIdentifier is not dev.nazar.ui" \
-    "CFBundleIdentifier|string|dev.nazar.agent|CFBundleIdentifier is not dev.nazar.ui" \
-    "CFBundleIdentifier|string|dev.nazar.ui.evil|CFBundleIdentifier is not dev.nazar.ui" \
-    "CFBundleExecutable|string|nazar|CFBundleExecutable is not NazarUI" \
-    "LSMinimumSystemVersion|string|15.0|LSMinimumSystemVersion is not 26.0"; do
-    IFS='|' read -r k t v msg <<<"$c"
-    refuse_bundle "Info.plist $k=$v is refused" "$msg" plutil -replace "$k" -"$t" "$v" "$B/Contents/Info.plist"
-done
+refuse_plist <<'T'
+CFBundleIdentifier|string|dev.nazar|CFBundleIdentifier is not dev.nazar.ui
+CFBundleIdentifier|string|dev.nazar.agent|CFBundleIdentifier is not dev.nazar.ui
+CFBundleIdentifier|string|dev.nazar.ui.evil|CFBundleIdentifier is not dev.nazar.ui
+CFBundleExecutable|string|nazar|CFBundleExecutable is not NazarUI
+LSMinimumSystemVersion|string|15.0|LSMinimumSystemVersion is not 26.0
+T
 for c in "LSUIElement|bool|true" "LSUIElement|bool|false" "LSBackgroundOnly|bool|true"; do
     IFS='|' read -r k t v <<<"$c"
     refuse_bundle "Info.plist with $k=$v is refused" "Info.plist has $k (Nazar UI is a regular app)" plutil -insert "$k" -"$t" "$v" "$B/Contents/Info.plist"
@@ -208,18 +204,10 @@ refuse_bundle "NazarUI defining NazarCoreStart is refused" "Nazar UI contains th
 refuse_bundle "NazarUI calling SMLoginItemSetEnabled is refused" "Nazar UI registers a login item" swap_exe app-loginitem NazarUI
 
 # The sources
-good_bundle "$B"
-R2="$tmp/repo-nosrc"
-fake_repo "$R2"
-rm -rf "$R2/macos/Sources/NazarUIApp"
-expect_fail "missing NazarUIApp sources are refused (not silently passed)" "$R2" "$B" "no NazarUIApp sources"
-i=0
+check_usage_and_sources NazarUIApp
 for standin in 'FakeCLIRunner()' 'NSStatusBar.system.statusItem(withLength: 10)' 'MenuBarExtra("n") { }' \
     'try SMAppService.mainApp.register()' 'NSApp.setActivationPolicy(.accessory)' 'let id = "dev.nazar.test.x"'; do
-    i=$((i + 1))
-    Ri="$tmp/repo-standin-$i"
-    fake_repo "$Ri" "let x = $standin"
-    expect_fail "NazarUIApp source with \"$standin\" is refused" "$Ri" "$B" "NazarUIApp sources use a test stand-in or a background or menu bar item"
+    refuse_source "NazarUIApp source with \"$standin\" is refused" "NazarUIApp sources use a test stand-in or a background or menu bar item" "let x = $standin"
 done
 
 # ------------------------------------------------------ part 2: the tree

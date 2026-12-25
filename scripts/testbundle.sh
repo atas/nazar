@@ -128,4 +128,32 @@ C
     }
     # swap_exe <file in $bin> <name in Contents/MacOS>: a refuse_bundle change.
     swap_exe() { cp "$bin/$1" "$B/Contents/MacOS/$2"; }
+    # refuse_plist: for each 'key|type|value|message' line on stdin, $B with
+    # that Info.plist value replaced must be refused with the message.
+    refuse_plist() {
+        local k t v msg
+        while IFS='|' read -r k t v msg; do
+            refuse_bundle "Info.plist $k=$v ($t) is refused" "$msg" plutil -replace "$k" -"$t" "$v" "$B/Contents/Info.plist"
+        done
+    }
+    # refuse_source <name> <message> <source text>: $B, checked from a fake
+    # repository of its own whose source is the text, must be refused with
+    # the message.
+    sources=0
+    refuse_source() {
+        sources=$((sources + 1))
+        fake_repo "$tmp/repo-source-$sources" "$3"
+        expect_fail "$1" "$tmp/repo-source-$sources" "$B" "$2"
+    }
+    # check_usage_and_sources <sources folder name>: no argument prints the
+    # usage, and a repository without that folder under macos/Sources is
+    # refused. It leaves $B a good bundle.
+    check_usage_and_sources() {
+        run "$R/scripts/$checker.sh"
+        if [ "$rc" -ne 0 ] && grep -q "usage: $checker.sh" <<<"$out"; then pass "no argument prints the usage"; else bad "no argument: rc=$rc $out"; fi
+        good_bundle "$B"
+        fake_repo "$tmp/repo-nosrc"
+        rm -rf "$tmp/repo-nosrc/macos/Sources/$1"
+        expect_fail "missing $1 sources are refused (not silently passed)" "$tmp/repo-nosrc" "$B" "no $1 sources"
+    }
 }
