@@ -77,12 +77,8 @@ func Denied(name string) (string, bool) {
 
 // IsBase reports whether nazar sets name itself, ignoring case.
 func IsBase(name string) bool {
-	for _, n := range baseNames {
-		if strings.EqualFold(name, n) {
-			return true
-		}
-	}
-	return len(name) >= 3 && strings.EqualFold(name[:3], "LC_")
+	return slices.ContainsFunc(baseNames, func(n string) bool { return strings.EqualFold(name, n) }) ||
+		(len(name) >= 3 && strings.EqualFold(name[:3], "LC_"))
 }
 
 var nameRE = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]{0,127}$`)
@@ -126,25 +122,12 @@ var lcNameRE = regexp.MustCompile(`^LC_[A-Z]+$`)
 // than once has no one value and is not copied. An allowed name that is in
 // the deny set or the base is never copied, whatever the list says.
 func Build(in Input) (env, passed []string) {
-	seen := map[string]int{}
-	val := map[string]string{}
-	var order []string
-	for _, kv := range in.CallerEnv {
-		k, v, ok := strings.Cut(kv, "=")
-		if !ok || k == "" {
-			continue
+	one, order := callerVars(in.CallerEnv)
+	// copyPlain copies the caller's k when its one value is a plain name.
+	copyPlain := func(k string) {
+		if v, ok := one(k); ok && localeRE.MatchString(v) {
+			env = append(env, k+"="+v)
 		}
-		if seen[k] == 0 {
-			order = append(order, k)
-		}
-		seen[k]++
-		val[k] = v
-	}
-	one := func(k string) (string, bool) {
-		if seen[k] != 1 {
-			return "", false
-		}
-		return val[k], true
 	}
 	env = append(env, "PATH="+strings.Join(in.TrustedPath, ":"))
 	for _, kv := range [][2]string{{"HOME", in.Host.Home}, {"USER", in.Host.User}, {"LOGNAME", in.Host.User}, {"TMPDIR", in.Host.TmpDir}} {
@@ -152,19 +135,13 @@ func Build(in Input) (env, passed []string) {
 			env = append(env, kv[0]+"="+kv[1])
 		}
 	}
-	if v, ok := one("LANG"); ok && localeRE.MatchString(v) {
-		env = append(env, "LANG="+v)
-	}
+	copyPlain("LANG")
 	for _, k := range order {
 		if lcNameRE.MatchString(k) {
-			if v, ok := one(k); ok && localeRE.MatchString(v) {
-				env = append(env, k+"="+v)
-			}
+			copyPlain(k)
 		}
 	}
-	if v, ok := one("TERM"); ok && localeRE.MatchString(v) {
-		env = append(env, "TERM="+v)
-	}
+	copyPlain("TERM")
 	for _, k := range in.Allow {
 		if _, denied := Denied(k); denied || IsBase(k) || !ValidName(k) || slices.Contains(passed, k) {
 			continue
@@ -175,4 +152,29 @@ func Build(in Input) (env, passed []string) {
 		}
 	}
 	return append(env, in.Loader...), passed
+}
+
+// callerVars reads the caller's NAME=VALUE lines: one gives the value of a
+// name sent exactly once, and order lists the names as first sent. A line
+// without = or without a name is skipped.
+func callerVars(env []string) (one func(string) (string, bool), order []string) {
+	seen := map[string]int{}
+	val := map[string]string{}
+	for _, kv := range env {
+		k, v, ok := strings.Cut(kv, "=")
+		if !ok || k == "" {
+			continue
+		}
+		if seen[k] == 0 {
+			order = append(order, k)
+		}
+		seen[k]++
+		val[k] = v
+	}
+	return func(k string) (string, bool) {
+		if seen[k] != 1 {
+			return "", false
+		}
+		return val[k], true
+	}, order
 }
