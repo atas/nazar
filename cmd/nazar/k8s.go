@@ -53,7 +53,7 @@ func (a *app) entryArg(t ruleTarget, cmd string, args []string, flags func(fs *f
 		return "", err
 	}
 	if !t.valid(pos[0]) {
-		return "", control.NewProblem(control.CodeUsage, "%s: invalid %s name %q (%s)", cmd, t.noun, pos[0], t.nameHint)
+		return "", usagef(cmd, "invalid %s name %q (%s)", t.noun, pos[0], t.nameHint)
 	}
 	return pos[0], nil
 }
@@ -210,7 +210,7 @@ func (a *app) readSetup(args []string) (ans setupAnswer, onlyWhenUnlocked bool, 
 		return ans, false, nil, "", err
 	}
 	if len(pos) > 2 {
-		return ans, false, nil, "", control.NewProblem(control.CodeUsage, "k8s ca create: expected at most a context and a server, got %d arguments", len(pos))
+		return ans, false, nil, "", usagef("k8s ca create", "expected at most a context and a server, got %d arguments", len(pos))
 	}
 	if set, err = kubeconfig.Load(kubeconfig.Paths(a.getenv, a.home())); err != nil {
 		return ans, false, nil, "", control.NewProblem(control.CodeError, "%v", err)
@@ -293,7 +293,7 @@ func prepareAddition(set *kubeconfig.Set, e kubeconfig.Entries) (*kubeEdit, erro
 // CA of the kubeconfig cluster with exactly that server.
 func setupFromArgs(set *kubeconfig.Set, pos []string) (setupAnswer, error) {
 	if len(pos) != 2 {
-		return setupAnswer{}, control.NewProblem(control.CodeUsage, "k8s ca create: without a terminal, give the context and the server (nazar k8s ca create <context> <server>); the server's CA is then the one of the kubeconfig cluster entry with exactly that server")
+		return setupAnswer{}, usagef("k8s ca create", "without a terminal, give the context and the server (nazar k8s ca create <context> <server>); the server's CA is then the one of the kubeconfig cluster entry with exactly that server")
 	}
 	ans := setupAnswer{name: pos[0], server: pos[1]}
 	src, err := set.ClusterByServer(ans.server)
@@ -301,7 +301,7 @@ func setupFromArgs(set *kubeconfig.Set, pos []string) (setupAnswer, error) {
 		return ans, control.NewProblem(control.CodeError, "%v; run nazar k8s ca create at a terminal and give the server's CA", err)
 	}
 	if src == nil {
-		return ans, control.NewProblem(control.CodeUsage, "k8s ca create: no cluster in the kubeconfig has the server %s exactly; run it at a terminal to give the server's CA (on microk8s: %s on the node)", display.Quote(ans.server), microk8sCA)
+		return ans, usagef("k8s ca create", "no cluster in the kubeconfig has the server %s exactly; run it at a terminal to give the server's CA (on microk8s: %s on the node)", display.Quote(ans.server), microk8sCA)
 	}
 	if src.CAErr != nil {
 		return ans, control.NewProblem(control.CodeError, "%v", src.CAErr)
@@ -315,14 +315,14 @@ func setupFromArgs(set *kubeconfig.Set, pos []string) (setupAnswer, error) {
 // CLI as the exec command) and the hash of the CA.
 func (a *app) setupEntries(ans setupAnswer) (e kubeconfig.Entries, caHash string, err error) {
 	if !config.ValidK8sContextName(ans.name) {
-		return e, "", control.NewProblem(control.CodeUsage, "k8s ca create: invalid context name %s (letters, digits, . _ @ -)", display.Quote(ans.name))
+		return e, "", usagef("k8s ca create", "invalid context name %s (letters, digits, . _ @ -)", display.Quote(ans.name))
 	}
 	if ans.src != nil && ans.src.Insecure {
 		return e, "", control.NewProblem(control.CodeError, "cluster %s has insecure-skip-tls-verify: nazar cannot protect a cluster whose server certificate is not checked", display.Quote(ans.src.Name))
 	}
 	norm, err := cluster.NormalizeServer(ans.server)
 	if err != nil {
-		return e, "", control.NewProblem(control.CodeUsage, "k8s ca create: %v", err)
+		return e, "", usagef("k8s ca create", "%v", err)
 	}
 	if caHash, err = cluster.CAHash(ans.caPEM); err != nil {
 		return e, "", control.NewProblem(control.CodeError, "the server's CA: %v", err)

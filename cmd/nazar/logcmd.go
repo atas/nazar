@@ -136,10 +136,10 @@ func (a *app) parseLog(args []string) (logQuery, error) {
 	}
 	var err error
 	if q.since, err = config.ParseDuration(since); err != nil {
-		return q, control.NewProblem(control.CodeUsage, "log: --since: %v", err)
+		return q, usagef("log", "--since: %v", err)
 	}
 	if q.since < time.Second {
-		return q, control.NewProblem(control.CodeUsage, "log: --since must be at least 1s")
+		return q, usagef("log", "--since must be at least 1s")
 	}
 	return q, nil
 }

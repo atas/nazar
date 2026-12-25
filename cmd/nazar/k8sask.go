@@ -41,10 +41,10 @@ func (a *app) askSetup(set *kubeconfig.Set, cur, name, server string) (ans setup
 	}
 	// A bad answer stops here, before the CA is asked for.
 	if !config.ValidK8sContextName(ans.name) {
-		return ans, control.NewProblem(control.CodeUsage, "k8s ca create: invalid context name %s (letters, digits, . _ @ -)", display.Quote(ans.name))
+		return ans, usagef("k8s ca create", "invalid context name %s (letters, digits, . _ @ -)", display.Quote(ans.name))
 	}
 	if _, err := cluster.NormalizeServer(ans.server); err != nil {
-		return ans, control.NewProblem(control.CodeUsage, "k8s ca create: %v", err)
+		return ans, usagef("k8s ca create", "%v", err)
 	}
 	ans.src, ans.caPEM, err = a.askServerCA(in, w, set, curCl, ans.server)
 	return ans, err
@@ -115,7 +115,7 @@ func (a *app) askServerCA(in *bufio.Reader, w io.Writer, set *kubeconfig.Set, cu
 	}
 	if ans == "" {
 		if def == nil {
-			return nil, nil, control.NewProblem(control.CodeUsage, "k8s ca create: no server CA; copy %s from the node (for example: scp <node>:%s ./ca.crt) and give its path", microk8sCA, microk8sCA)
+			return nil, nil, usagef("k8s ca create", "no server CA; copy %s from the node (for example: scp <node>:%s ./ca.crt) and give its path", microk8sCA, microk8sCA)
 		}
 		return src, def, nil
 	}
@@ -158,15 +158,15 @@ func readAnswer(in *bufio.Reader) (string, error) {
 	line, err := in.ReadSlice('\n')
 	switch {
 	case errors.Is(err, bufio.ErrBufferFull):
-		return "", control.NewProblem(control.CodeUsage, "k8s ca create: the answer is too long")
+		return "", usagef("k8s ca create", "the answer is too long")
 	case errors.Is(err, io.EOF) && len(line) == 0:
-		return "", control.NewProblem(control.CodeUsage, "k8s ca create: no answer (end of input); nothing was made")
+		return "", usagef("k8s ca create", "no answer (end of input); nothing was made")
 	case err != nil && !errors.Is(err, io.EOF):
 		return "", control.NewProblem(control.CodeError, "k8s ca create: reading the answer: %v", err)
 	}
 	s := strings.TrimSpace(string(line))
 	if strings.ContainsFunc(s, func(r rune) bool { return r < ' ' || r == 0x7f || (r >= 0x80 && r <= 0x9f) }) {
-		return "", control.NewProblem(control.CodeUsage, "k8s ca create: the answer has a control character; nothing was made")
+		return "", usagef("k8s ca create", "the answer has a control character; nothing was made")
 	}
 	return s, nil
 }

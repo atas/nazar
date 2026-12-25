@@ -151,13 +151,13 @@ func (a *app) parseInstall(name string, args []string) (installFlags, error) {
 	out.system = sys != nil && *sys
 	out.noLinks = nl != nil && *nl
 	if out.system && (binSet || out.noLinks) {
-		return out, control.NewProblem(control.CodeUsage, "%s: --system takes no other flag", name)
+		return out, usagef(name, "--system takes no other flag")
 	}
 	if out.noLinks && binSet {
-		return out, control.NewProblem(control.CodeUsage, "%s: --no-links and --bin-dir don't go together", name)
+		return out, usagef(name, "--no-links and --bin-dir don't go together")
 	}
 	if !out.system && !filepath.IsAbs(out.binDir) {
-		return out, control.NewProblem(control.CodeUsage, "%s: --bin-dir must be an absolute path", name)
+		return out, usagef(name, "--bin-dir must be an absolute path")
 	}
 	return out, nil
 }
@@ -166,7 +166,7 @@ func (a *app) parseInstall(name string, args []string) (installFlags, error) {
 // install and uninstall need, before anything is written or run.
 func (a *app) checkLaunchSeams(name string) error {
 	if !labelRE.MatchString(a.launchLabel()) {
-		return control.NewProblem(control.CodeUsage, "%s: invalid LaunchAgent label %q", name, a.launchLabel())
+		return usagef(name, "invalid LaunchAgent label %q", a.launchLabel())
 	}
 	if a.launchctl == nil || a.uid == nil {
 		return control.NewProblem(control.CodeError, "%s: not available in this build", name)

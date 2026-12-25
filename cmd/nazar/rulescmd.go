@@ -136,7 +136,7 @@ func (p *policyFlags) args(cmd string, m map[string]string, allowNone bool) erro
 func refsArg(cmd, name string, refs []string) (string, error) {
 	for _, r := range refs {
 		if _, err := config.ParseMatcherRef(r); err != nil {
-			return "", control.NewProblem(control.CodeUsage, "%s: --%s: %v", cmd, name, err)
+			return "", usagef(cmd, "--%s: %v", name, err)
 		}
 	}
 	if refs == nil {
@@ -150,7 +150,7 @@ func refsArg(cmd, name string, refs []string) (string, error) {
 func ruleIndex(cmd, what, v string) (string, error) {
 	n, err := strconv.Atoi(v)
 	if err != nil || n < 1 {
-		return "", control.NewProblem(control.CodeUsage, "%s: %s must be a rule number from 1, not %q", cmd, what, v)
+		return "", usagef(cmd, "%s must be a rule number from 1, not %q", what, v)
 	}
 	return strconv.Itoa(n), nil
 }
@@ -225,7 +225,7 @@ type ruleTarget struct {
 // checkName refuses a name that is not one of t's, as cmd's usage error.
 func (t ruleTarget) checkName(cmd, name string) error {
 	if !t.valid(name) {
-		return control.NewProblem(control.CodeUsage, "%s: invalid %s name %q", cmd, t.noun, name)
+		return usagef(cmd, "invalid %s name %q", t.noun, name)
 	}
 	return nil
 }
@@ -307,11 +307,6 @@ type ruleFlags struct {
 	at       onceFlag
 	pol      policyFlags
 	edit     editFlags
-}
-
-// usagef is a usage problem of cmd.
-func usagef(cmd, format string, args ...any) error {
-	return control.NewProblem(control.CodeUsage, cmd+": "+format, args...)
 }
 
 // ruleAddArgs checks rule add's flags and adds its op and --at to m.

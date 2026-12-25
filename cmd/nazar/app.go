@@ -410,6 +410,12 @@ func (a *app) usageError(format string, args ...any) int {
 	return a.fail(control.NewProblem(control.CodeUsage, format, args...))
 }
 
+// usagef is a usage problem of cmd: its message starts with the command's
+// name.
+func usagef(cmd, format string, args ...any) error {
+	return control.NewProblem(control.CodeUsage, cmd+": "+format, args...)
+}
+
 // errorf is usageError's twin for an ordinary error (exit 1).
 func (a *app) errorf(format string, args ...any) int {
 	return a.fail(control.NewProblem(control.CodeError, format, args...))
@@ -502,7 +508,7 @@ func (a *app) parse(fs *flag.FlagSet, args []string, positional int) ([]string, 
 		return nil, err
 	}
 	if len(pos) != positional {
-		return nil, control.NewProblem(control.CodeUsage, "%s: expected %d argument(s), got %d", fs.Name(), positional, len(pos))
+		return nil, usagef(fs.Name(), "expected %d argument(s), got %d", positional, len(pos))
 	}
 	return pos, nil
 }
@@ -514,9 +520,9 @@ func (a *app) parseArgs(fs *flag.FlagSet, args []string) ([]string, error) {
 	for {
 		if err := fs.Parse(args); err != nil {
 			if errors.Is(err, flag.ErrHelp) {
-				return nil, control.NewProblem(control.CodeUsage, "%s: see `nazar help`", fs.Name())
+				return nil, usagef(fs.Name(), "see `nazar help`")
 			}
-			return nil, control.NewProblem(control.CodeUsage, "%s: %v", fs.Name(), err)
+			return nil, usagef(fs.Name(), "%v", err)
 		}
 		rest := fs.Args()
 		if len(rest) == 0 {

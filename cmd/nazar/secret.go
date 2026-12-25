@@ -88,18 +88,18 @@ func (a *app) readValue(name string) ([]byte, error) {
 	var v []byte
 	if a.stdinTerminal != nil && a.stdinTerminal() {
 		if a.readHidden == nil {
-			return nil, control.NewProblem(control.CodeUsage, "secret add: %v", errNoHiddenPrompt)
+			return nil, usagef("secret add", "%v", errNoHiddenPrompt)
 		}
 		fmt.Fprintf(a.stderr, "value for %s (typing is hidden): ", term(name))
 		line, err := a.readHidden()
 		if err != nil {
 			clear(line)
-			return nil, control.NewProblem(control.CodeUsage, "secret add: %v", err)
+			return nil, usagef("secret add", "%v", err)
 		}
 		v = line
 	} else {
 		if a.stdin == nil {
-			return nil, control.NewProblem(control.CodeUsage, "secret add: no stdin to read the value from")
+			return nil, usagef("secret add", "no stdin to read the value from")
 		}
 		// One buffer, read in place: no growing copies of the value are
 		// left behind uncleared.
@@ -114,9 +114,9 @@ func (a *app) readValue(name string) ([]byte, error) {
 	v = bytes.TrimSuffix(v, []byte("\n"))
 	switch {
 	case len(v) == 0:
-		return v, control.NewProblem(control.CodeUsage, "secret add: the value is empty")
+		return v, usagef("secret add", "the value is empty")
 	case len(v) > seal.MaxValue:
-		return v, control.NewProblem(control.CodeUsage, "secret add: the value is larger than 32 KiB")
+		return v, usagef("secret add", "the value is larger than 32 KiB")
 	}
 	return v, nil
 }
