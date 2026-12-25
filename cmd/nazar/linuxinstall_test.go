@@ -103,64 +103,81 @@ func newLinuxInstall(t *testing.T) *linuxInstall {
 	l.db["group:tss"] = "tss:x:106:"
 	h.a.executable = func() (string, error) { return l.cli, nil }
 	h.a.euid = func() int { return 1000 }
-	h.a.systemctl = func(args ...string) error {
-		call := strings.Join(args, " ")
-		l.systemctl = append(l.systemctl, call)
-		if call == l.failOnCall {
-			return errors.New("systemctl --user " + call + ": exit status 1: boom")
-		}
-		if call == "start nazar-session.service" && !l.noAgent && !l.agentUp {
-			l.agentUp = true
-			l.startAgent()
-		}
-		return nil
-	}
-	h.a.sysSystemctl = func(args ...string) error {
-		call := strings.Join(args, " ")
-		l.sysctl = append(l.sysctl, call)
-		if call == l.sysctlFail {
-			return errors.New("systemctl " + call + ": exit status 1: boom")
-		}
-		return nil
-	}
-	h.a.sysCommand = func(argv0 string, args ...string) error {
-		call := strings.Join(append([]string{argv0}, args...), " ")
-		l.sys = append(l.sys, call)
-		if l.sysFail[argv0] {
-			return errors.New(argv0 + ": exit status 2")
-		}
-		switch {
-		case call == "/usr/sbin/groupadd --system nazar":
-			l.db["group:nazar"] = fmt.Sprintf("nazar:x:%d:", testNazarGID)
-		case call == "/usr/sbin/groupadd --system tss":
-			l.db["group:tss"] = "tss:x:106:"
-		case argv0 == "/usr/sbin/useradd":
-			l.db["passwd:nazar"] = fmt.Sprintf("nazar:x:%d:%d::/var/lib/nazar:/usr/sbin/nologin", testNazarUID, testNazarGID)
-		case argv0 == "/usr/bin/gpasswd" && len(args) == 3 && args[0] == "-d":
-			l.db["group:"+args[2]] = "tss:x:106:"
-		}
-		return nil
-	}
-	h.a.getent = func(db, key string) (string, bool, error) {
-		line, ok := l.db[db+":"+key]
-		return line, ok, nil
-	}
-	h.a.chown = func(f *os.File, uid, gid int) error {
-		fi, err := f.Stat()
-		if err != nil {
-			return err
-		}
-		l.owners = append(l.owners, ownerRec{fi, uid, gid})
-		return nil
-	}
-	h.a.oldAgentAnswers = func(old *os.File, uid int) bool {
-		if uid != l.uid {
-			t.Errorf("the old agent's socket is checked against uid %d, want the user's %d", uid, l.uid)
-		}
-		l.probed = append(l.probed, filepath.Join(old.Name(), "run", "control.sock"))
-		return l.oldAgent
-	}
+	h.a.systemctl, h.a.sysSystemctl, h.a.sysCommand = l.fakeSystemctl, l.fakeSysSystemctl, l.fakeSysCommand
+	h.a.getent, h.a.chown, h.a.oldAgentAnswers = l.fakeGetent, l.fakeChown, l.fakeOldAgent
 	return l
+}
+
+// fakeSystemctl is systemctl --user: it notes the call, and starting the
+// helper's unit brings the stub agent up.
+func (l *linuxInstall) fakeSystemctl(args ...string) error {
+	call := strings.Join(args, " ")
+	l.systemctl = append(l.systemctl, call)
+	if call == l.failOnCall {
+		return errors.New("systemctl --user " + call + ": exit status 1: boom")
+	}
+	if call == "start nazar-session.service" && !l.noAgent && !l.agentUp {
+		l.agentUp = true
+		l.startAgent()
+	}
+	return nil
+}
+
+// fakeSysSystemctl is the system's systemctl: it notes the call.
+func (l *linuxInstall) fakeSysSystemctl(args ...string) error {
+	call := strings.Join(args, " ")
+	l.sysctl = append(l.sysctl, call)
+	if call == l.sysctlFail {
+		return errors.New("systemctl " + call + ": exit status 1: boom")
+	}
+	return nil
+}
+
+// fakeSysCommand is a program install --system runs: it notes the call,
+// and the account tools change the user database.
+func (l *linuxInstall) fakeSysCommand(argv0 string, args ...string) error {
+	call := strings.Join(append([]string{argv0}, args...), " ")
+	l.sys = append(l.sys, call)
+	if l.sysFail[argv0] {
+		return errors.New(argv0 + ": exit status 2")
+	}
+	switch {
+	case call == "/usr/sbin/groupadd --system nazar":
+		l.db["group:nazar"] = fmt.Sprintf("nazar:x:%d:", testNazarGID)
+	case call == "/usr/sbin/groupadd --system tss":
+		l.db["group:tss"] = "tss:x:106:"
+	case argv0 == "/usr/sbin/useradd":
+		l.db["passwd:nazar"] = fmt.Sprintf("nazar:x:%d:%d::/var/lib/nazar:/usr/sbin/nologin", testNazarUID, testNazarGID)
+	case argv0 == "/usr/bin/gpasswd" && len(args) == 3 && args[0] == "-d":
+		l.db["group:"+args[2]] = "tss:x:106:"
+	}
+	return nil
+}
+
+// fakeGetent reads the user database.
+func (l *linuxInstall) fakeGetent(db, key string) (string, bool, error) {
+	line, ok := l.db[db+":"+key]
+	return line, ok, nil
+}
+
+// fakeChown notes the owner a file was given, and changes none.
+func (l *linuxInstall) fakeChown(f *os.File, uid, gid int) error {
+	fi, err := f.Stat()
+	if err != nil {
+		return err
+	}
+	l.owners = append(l.owners, ownerRec{fi, uid, gid})
+	return nil
+}
+
+// fakeOldAgent notes the old install's socket that was probed, and
+// answers as oldAgent says.
+func (l *linuxInstall) fakeOldAgent(old *os.File, uid int) bool {
+	if uid != l.uid {
+		l.t.Errorf("the old agent's socket is checked against uid %d, want the user's %d", uid, l.uid)
+	}
+	l.probed = append(l.probed, filepath.Join(old.Name(), "run", "control.sock"))
+	return l.oldAgent
 }
 
 // setUser makes name, with uid and home, the person who runs sudo.
