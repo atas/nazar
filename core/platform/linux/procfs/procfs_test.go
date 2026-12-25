@@ -453,7 +453,7 @@ func TestUserManagerIsTheFileNotTheName(t *testing.T) {
 	p.managerExes = []string{manager}
 	p.imageOf = func(pid int) (fileID, bool) {
 		if pid == cmd.Process.Pid {
-			return fileID{dev: uint64(st.Dev), ino: uint64(st.Ino)}, true
+			return idOf(&st), true
 		}
 		return imageID(pid)
 	}
@@ -478,6 +478,41 @@ func peerModes(t *testing.T, fn func(t *testing.T, p *Procs)) {
 	})
 }
 
+// connectedChild starts a child that connects to a socket of ours and
+// holds the connection, and returns it with our accepted end. Cleanup
+// closes the connection and the listener and reaps the child.
+func connectedChild(t *testing.T) (*exec.Cmd, *net.UnixConn) {
+	t.Helper()
+	sock := filepath.Join(t.TempDir(), "s")
+	l, err := net.Listen("unix", sock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { l.Close() })
+	cmd, _ := startChild(t, "", "hold", nil, "NAZAR_PROCFS_SOCK="+sock)
+	conn, err := l.Accept()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { conn.Close() })
+	return cmd, conn.(*net.UnixConn)
+}
+
+// peerOfConn is p.PeerOf of conn's descriptor.
+func peerOfConn(t *testing.T, p *Procs, conn *net.UnixConn) (platform.ProcessRef, error) {
+	t.Helper()
+	raw, err := conn.SyscallConn()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var ref platform.ProcessRef
+	var perr error
+	if err := raw.Control(func(fd uintptr) { ref, perr = p.PeerOf(int(fd)) }); err != nil {
+		t.Fatal(err)
+	}
+	return ref, perr
+}
+
 func TestPeerOf(t *testing.T) { peerModes(t, testPeerOf) }
 
 func testPeerOf(t *testing.T, p *Procs) {
@@ -497,27 +532,8 @@ func testPeerOf(t *testing.T, p *Procs) {
 
 	// A child that connects to a listening socket is the peer of the
 	// accepted connection.
-	sock := filepath.Join(t.TempDir(), "s")
-	l, err := net.Listen("unix", sock)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer l.Close()
-	cmd, _ := startChild(t, "", "hold", nil, "NAZAR_PROCFS_SOCK="+sock)
-	conn, err := l.Accept()
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer conn.Close()
-	raw, err := conn.(*net.UnixConn).SyscallConn()
-	if err != nil {
-		t.Fatal(err)
-	}
-	var ref platform.ProcessRef
-	var perr error
-	if err := raw.Control(func(fd uintptr) { ref, perr = p.PeerOf(int(fd)) }); err != nil {
-		t.Fatal(err)
-	}
+	cmd, conn := connectedChild(t)
+	ref, perr := peerOfConn(t, p, conn)
 	if perr != nil {
 		t.Fatalf("PeerOf(accepted): %v", perr)
 	}
@@ -545,29 +561,10 @@ func testPeerOf(t *testing.T, p *Procs) {
 func TestPeerOfExitedPeer(t *testing.T) { peerModes(t, testPeerOfExitedPeer) }
 
 func testPeerOfExitedPeer(t *testing.T, p *Procs) {
-	sock := filepath.Join(t.TempDir(), "s")
-	l, err := net.Listen("unix", sock)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer l.Close()
-	cmd, _ := startChild(t, "", "hold", nil, "NAZAR_PROCFS_SOCK="+sock)
-	conn, err := l.Accept()
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer conn.Close()
+	cmd, conn := connectedChild(t)
 	cmd.Process.Kill()
 	cmd.Wait()
-	raw, err := conn.(*net.UnixConn).SyscallConn()
-	if err != nil {
-		t.Fatal(err)
-	}
-	var perr error
-	var ref platform.ProcessRef
-	if err := raw.Control(func(fd uintptr) { ref, perr = p.PeerOf(int(fd)) }); err != nil {
-		t.Fatal(err)
-	}
+	ref, perr := peerOfConn(t, p, conn)
 	if !errors.Is(perr, platform.ErrNoProcess) {
 		t.Errorf("PeerOf(exited peer) = %v, %v; want ErrNoProcess", ref, perr)
 	}
@@ -1145,29 +1142,10 @@ func TestRecheckSeesExit(t *testing.T) {
 		}
 	})
 	peerModes(t, func(t *testing.T, p *Procs) {
-		sock := filepath.Join(t.TempDir(), "s")
-		l, err := net.Listen("unix", sock)
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer l.Close()
-		cmd, _ := startChild(t, "", "hold", nil, "NAZAR_PROCFS_SOCK="+sock)
-		conn, err := l.Accept()
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer conn.Close()
+		cmd, conn := connectedChild(t)
 		child := fullRef(t, cmd.Process.Pid)
 		p.between = func() { cmd.Process.Kill(); cmd.Wait() }
-		raw, err := conn.(*net.UnixConn).SyscallConn()
-		if err != nil {
-			t.Fatal(err)
-		}
-		var ref platform.ProcessRef
-		var perr error
-		if err := raw.Control(func(fd uintptr) { ref, perr = p.PeerOf(int(fd)) }); err != nil {
-			t.Fatal(err)
-		}
+		ref, perr := peerOfConn(t, p, conn)
 		if p.noPeerPidfd || !peerPidfdHere(t) {
 			// Before Linux 6.5 (or with the seam) there is nothing to
 			// recheck against: the stat that was read is the answer (the
