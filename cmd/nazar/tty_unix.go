@@ -6,7 +6,6 @@ import (
 	"bytes"
 	"errors"
 	"os"
-	"os/signal"
 	"syscall"
 
 	"golang.org/x/sys/unix"
@@ -40,22 +39,11 @@ func readHiddenFrom(fd int) ([]byte, error) {
 	hidden.Lflag |= unix.ICANON | unix.ISIG
 	restore := func() { _ = unix.IoctlSetTermios(fd, tcSetFlush, saved) }
 
-	sigs := make(chan os.Signal, 1)
-	signal.Notify(sigs, syscall.SIGINT, syscall.SIGTERM, syscall.SIGHUP, syscall.SIGQUIT)
-	done := make(chan struct{})
-	defer func() {
-		signal.Stop(sigs)
-		close(done)
-	}()
-	go func() {
-		select {
-		case <-sigs:
-			restore()
-			os.Stderr.WriteString("\n")
-			os.Exit(130)
-		case <-done:
-		}
-	}()
+	defer onSignals(func() {
+		restore()
+		os.Stderr.WriteString("\n")
+		os.Exit(130)
+	}, syscall.SIGINT, syscall.SIGTERM, syscall.SIGHUP, syscall.SIGQUIT)()
 
 	if err := unix.IoctlSetTermios(fd, tcSet, &hidden); err != nil {
 		return nil, err

@@ -9,9 +9,7 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"os/signal"
 	"strings"
-	"sync"
 	"syscall"
 	"time"
 
@@ -382,34 +380,19 @@ func certsOnly(pemData []byte) []byte {
 // exits 130 if the CLI is interrupted before the returned stop runs: the
 // prompt can stay open a minute.
 func guardTemp(p *kubeconfig.Pending) (stop func()) {
-	sigs := make(chan os.Signal, 1)
-	signal.Notify(sigs, syscall.SIGINT, syscall.SIGTERM, syscall.SIGHUP)
-	end := abortOnSignal(sigs, p, func(code int) {
+	return onSignals(abortTemp(p, func(code int) {
 		os.Stderr.WriteString("\nnazar: interrupted; the kubeconfig was not changed\n")
 		os.Exit(code)
-	})
-	return func() { signal.Stop(sigs); end() }
+	}), syscall.SIGINT, syscall.SIGTERM, syscall.SIGHUP)
 }
 
-// abortOnSignal is guardTemp's watch: the first signal on sigs before stop
-// aborts p and calls exit(130).
-func abortOnSignal(sigs <-chan os.Signal, p *kubeconfig.Pending, exit func(int)) (stop func()) {
-	done := make(chan struct{})
-	var once sync.Once
-	go func() {
-		select {
-		case <-sigs:
-			select {
-			case <-done: // stopped first: the file is the commit's now
-				return
-			default:
-			}
-			p.Abort()
-			exit(130)
-		case <-done:
-		}
-	}()
-	return func() { once.Do(func() { close(done) }) }
+// abortTemp is what guardTemp does on a signal: it aborts p and calls
+// exit(130).
+func abortTemp(p *kubeconfig.Pending, exit func(int)) func() {
+	return func() {
+		p.Abort()
+		exit(130)
+	}
 }
 
 // printK8sList is the human view of `nazar k8s list`.

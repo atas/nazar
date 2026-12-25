@@ -2,7 +2,9 @@ package main
 
 import (
 	"context"
+	"os"
 	"os/signal"
+	"sync"
 	"syscall"
 )
 
@@ -21,4 +23,33 @@ func commandContext(follow bool) (context.Context, context.CancelFunc) {
 	ctx, cancel := context.WithCancel(ctx)
 	watchParent(ctx, cancel)
 	return ctx, func() { cancel(); stop() }
+}
+
+// onSignal calls act on the first signal on sigs, unless the returned stop
+// ran before it: a stop that came first wins.
+func onSignal(sigs <-chan os.Signal, act func()) (stop func()) {
+	done := make(chan struct{})
+	var once sync.Once
+	go func() {
+		select {
+		case <-sigs:
+			select {
+			case <-done: // stopped first
+				return
+			default:
+			}
+			act()
+		case <-done:
+		}
+	}()
+	return func() { once.Do(func() { close(done) }) }
+}
+
+// onSignals is onSignal for the signals which, asked for here and given
+// back by stop.
+func onSignals(act func(), which ...os.Signal) (stop func()) {
+	sigs := make(chan os.Signal, 1)
+	signal.Notify(sigs, which...)
+	end := onSignal(sigs, act)
+	return func() { signal.Stop(sigs); end() }
 }

@@ -568,7 +568,7 @@ func TestK8sTempFileGoesOnASignal(t *testing.T) {
 	}
 	sigs := make(chan os.Signal, 1)
 	exited := make(chan int, 1)
-	stop := abortOnSignal(sigs, p, func(code int) { exited <- code })
+	stop := onSignal(sigs, abortTemp(p, func(code int) { exited <- code }))
 	sigs <- os.Interrupt
 	select {
 	case code := <-exited:
@@ -588,7 +588,7 @@ func TestK8sTempFileGoesOnASignal(t *testing.T) {
 	// Stopped before any signal: nothing happens.
 	p2, _ := kubeconfig.PrepareChange(ch)
 	sigs2 := make(chan os.Signal, 1)
-	stop2 := abortOnSignal(sigs2, p2, func(int) { t.Error("no exit after stop") })
+	stop2 := onSignal(sigs2, abortTemp(p2, func(int) { t.Error("no exit after stop") }))
 	stop2()
 	sigs2 <- os.Interrupt
 	time.Sleep(50 * time.Millisecond)
