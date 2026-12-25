@@ -38,43 +38,42 @@ func usageError(format string, a ...any) error {
 	return control.NewProblem(control.CodeUsage, format, a...)
 }
 
+// entryKinds are the kinds of entry config.edit's args can name: the
+// argument, the noun of its invalid-name refusal, the name check, the entry
+// and, for a kind whose rules take no to, that refusal.
+var entryKinds = []struct {
+	arg, noun string
+	valid     func(string) bool
+	entry     func(string) config.Entry
+	noTo      string
+}{
+	{"key", "key", config.ValidKeyName, config.KeyEntry, ""},
+	{"secret", "secret", config.ValidSecretName, config.SecretEntry, ""},
+	{"aws", "aws entry", config.ValidAWSName, config.AWSRef, "aws rules take no to: the program that runs credential_process receives the credential"},
+	{"context", "context", config.ValidK8sContextName, config.K8sEntry, "k8s rules take no to: the program that runs the plugin receives the credential"},
+}
+
 // entryArg is the entry config.edit's args name: exactly one of key,
 // secret, context and aws, with a valid name.
 func entryArg(args map[string]string) (config.Entry, error) {
-	key, isKey := args["key"]
-	secret, isSecret := args["secret"]
-	ctx, isK8s := args["context"]
-	awsName, isAWS := args["aws"]
-	named := 0
-	for _, ok := range []bool{isKey, isSecret, isK8s, isAWS} {
-		if ok {
+	named, kind := 0, entryKinds[0]
+	for _, k := range entryKinds {
+		if _, ok := args[k.arg]; ok {
 			named++
+			kind = k
 		}
 	}
+	name := args[kind.arg]
 	_, hasTo := args["to"]
 	switch {
 	case named != 1:
 		return config.Entry{}, usageError("give exactly one of key, secret, context or aws, not both or neither")
-	case isKey && !config.ValidKeyName(key):
-		return config.Entry{}, usageError("invalid key name %q", key)
-	case isKey:
-		return config.KeyEntry(key), nil
-	case isSecret && !config.ValidSecretName(secret):
-		return config.Entry{}, usageError("invalid secret name %q", secret)
-	case isSecret:
-		return config.SecretEntry(secret), nil
-	case isAWS && !config.ValidAWSName(awsName):
-		return config.Entry{}, usageError("invalid aws entry name %q", awsName)
-	case isAWS && hasTo:
-		return config.Entry{}, usageError("aws rules take no to: the program that runs credential_process receives the credential")
-	case isAWS:
-		return config.AWSRef(awsName), nil
-	case !config.ValidK8sContextName(ctx):
-		return config.Entry{}, usageError("invalid context name %q", ctx)
-	case hasTo:
-		return config.Entry{}, usageError("k8s rules take no to: the program that runs the plugin receives the credential")
+	case !kind.valid(name):
+		return config.Entry{}, usageError("invalid %s name %q", kind.noun, name)
+	case hasTo && kind.noTo != "":
+		return config.Entry{}, usageError("%s", kind.noTo)
 	}
-	return config.K8sEntry(ctx), nil
+	return kind.entry(name), nil
 }
 
 // ruleFields are the rule fields config.edit's args carry. A nil pointer
