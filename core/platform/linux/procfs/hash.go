@@ -122,7 +122,7 @@ func (p *Procs) hashPath(path string) ([]byte, fileID, error) {
 	if err := unix.Fstatfs(int(f.Fd()), &fsys); err != nil {
 		return nil, fileID{}, &fs.PathError{Op: "statfs", Path: path, Err: err}
 	}
-	id := fileID{dev: uint64(st.Dev), ino: uint64(st.Ino)}
+	id := idOf(&st)
 	key := hashKey{dev: id.dev, ino: id.ino, size: st.Size, mtime: st.Mtim, ctime: st.Ctim}
 	cacheable := cacheable(&st, int64(fsys.Type), p.uid, p.cacheOwner, p.now())
 	if cacheable {
@@ -297,20 +297,24 @@ func cacheable(st *unix.Stat_t, fsType int64, uid, owner int, now time.Time) boo
 // sameFile reports whether the file at path, as this process sees it, is
 // the file id names.
 func sameFile(path string, id fileID) bool {
+	got, ok := statID(path)
+	return ok && got == id
+}
+
+// idOf is the file st describes.
+func idOf(st *unix.Stat_t) fileID { return fileID{dev: uint64(st.Dev), ino: uint64(st.Ino)} }
+
+// statID names the file at path, following links; false when it cannot
+// be read.
+func statID(path string) (fileID, bool) {
 	var st unix.Stat_t
 	if err := unix.Stat(path, &st); err != nil {
-		return false
+		return fileID{}, false
 	}
-	return uint64(st.Dev) == id.dev && uint64(st.Ino) == id.ino
+	return idOf(&st), true
 }
 
 // imageID names the file the process pid runs, as /proc/<pid>/exe resolves
 // it, in whatever mount namespace the process lives; false when the kernel
 // won't say (another user's process, or gone).
-func imageID(pid int) (fileID, bool) {
-	var st unix.Stat_t
-	if err := unix.Stat(Path(pid, "exe"), &st); err != nil {
-		return fileID{}, false
-	}
-	return fileID{dev: uint64(st.Dev), ino: uint64(st.Ino)}, true
-}
+func imageID(pid int) (fileID, bool) { return statID(Path(pid, "exe")) }
