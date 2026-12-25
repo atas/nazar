@@ -25,10 +25,8 @@ struct SecretsTab: View {
         ListDetailTab(heading: "Secrets", items: model.secrets, selection: $selection, error: model.error,
                       title: { "Secret: " + $0.name }) { s in
             plain(s.name).bold()
-            let state = Presentation.secretState(s)
-            if !state.isEmpty { plain(state).font(.caption) }
-            let lock = Presentation.lockBadge(s)
-            if !lock.isEmpty { plain(lock).font(.caption).foregroundStyle(.secondary) }
+            Caption(Presentation.secretState(s))
+            Caption(Presentation.lockBadge(s), secondary: true)
         } actions: {
             HStack {
                 Button("Add secret…") { adding = true }.disabled(changes.busy)
@@ -109,7 +107,7 @@ struct AddSecretSheet: View {
 
     var body: some View {
         SheetForm(title: "New secret", width: 480) {
-            Grid(alignment: .leadingFirstTextBaseline, horizontalSpacing: 12, verticalSpacing: 10) {
+            FieldGrid {
                 GridRow {
                     Text("Name").gridColumnAlignment(.trailing)
                     TextField("", text: $name, prompt: Text("GH_TOKEN"))
@@ -124,9 +122,7 @@ struct AddSecretSheet: View {
                 .sheetHelp()
         } footer: {
             Button("Cancel") { value = ""; dismiss() }.keyboardShortcut(.cancelAction)
-            Button("Add") { add() }
-                .keyboardShortcut(.defaultAction)
-                .disabled(name.isEmpty || value.isEmpty)
+            ConfirmButton("Add", disabled: name.isEmpty || value.isEmpty) { add() }
         }
         .onDisappear { value = "" }
     }

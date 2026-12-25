@@ -21,12 +21,9 @@ struct KeysTab: View {
         ListDetailTab(heading: "List of SSH keys", items: model.keys, selection: $selection, error: model.error,
                       title: { "Key: " + $0.name }) { k in
             plain(k.name).bold()
-            let state = Presentation.keyState(k)
-            if !state.isEmpty { plain(state).font(.caption) }
-            let badge = Presentation.keyBadge(k)
-            if !badge.isEmpty { plain(badge).font(.caption).foregroundStyle(.secondary) }
-            let lock = Presentation.lockBadge(k)
-            if !lock.isEmpty { plain(lock).font(.caption).foregroundStyle(.secondary) }
+            Caption(Presentation.keyState(k))
+            Caption(Presentation.keyBadge(k), secondary: true)
+            Caption(Presentation.lockBadge(k), secondary: true)
         } actions: {
             HStack {
                 Button("New key…") { creating = true }
@@ -101,7 +98,7 @@ struct NewKeySheet: View {
 
     var body: some View {
         SheetForm(title: "New SSH key", width: 480) {
-            Grid(alignment: .leadingFirstTextBaseline, horizontalSpacing: 12, verticalSpacing: 10) {
+            FieldGrid {
                 GridRow {
                     Text("Name").gridColumnAlignment(.trailing)
                     TextField("", text: $name, prompt: Text("github"))
@@ -114,11 +111,9 @@ struct NewKeySheet: View {
             plain(Presentation.newKeyHelp(alwaysAsk: alwaysAsk)).sheetHelp()
         } footer: {
             Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
-            Button("Create") {
+            ConfirmButton("Create", disabled: name.isEmpty) {
                 Task { await model.create(name: name, alwaysAsk: alwaysAsk, onlyWhenUnlocked: alwaysAsk || onlyWhenUnlocked); dismiss() }
             }
-                .keyboardShortcut(.defaultAction)
-                .disabled(name.isEmpty)
         }
     }
 }

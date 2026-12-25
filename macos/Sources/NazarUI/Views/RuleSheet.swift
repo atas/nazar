@@ -66,7 +66,7 @@ struct RuleSheet: View {
 
     var body: some View {
         SheetForm(title: isKeyGate ? "Default for callers no rule matches" : "Who may use it, and how they are asked.", width: 560) {
-            Grid(alignment: .leadingFirstTextBaseline, horizontalSpacing: 12, verticalSpacing: 10) {
+            FieldGrid {
                 if !isKeyGate { appsRow }
                 if !isKeyGate && edit.receivers { receiverRow }
                 gateRow
@@ -76,9 +76,7 @@ struct RuleSheet: View {
                 .font(.caption).foregroundStyle(.secondary)
         } footer: {
             Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
-            Button("Save") { Task { await save(); dismiss() } }
-                .keyboardShortcut(.defaultAction)
-                .disabled(!isKeyGate && Presentation.refs(appsField).isEmpty)
+            ConfirmButton("Save", disabled: !isKeyGate && Presentation.refs(appsField).isEmpty) { Task { await save(); dismiss() } }
         }
         .onAppear {
             appsField = edit.draft.apps.joined(separator: ", ")

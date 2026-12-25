@@ -24,8 +24,7 @@ struct K8sTab: View {
         ListDetailTab(heading: "Contexts", items: model.contexts, selection: $selection, error: model.error,
                       title: { "Context: " + $0.name }) { c in
             plain(c.name).bold()
-            let state = Presentation.k8sState(c)
-            if !state.isEmpty { plain(state).font(.caption) }
+            Caption(Presentation.k8sState(c))
         } actions: {
             Button("Refresh") { Task { await model.refresh() } }
         } detail: { c in

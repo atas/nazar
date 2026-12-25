@@ -79,6 +79,27 @@ extension View {
     }
 }
 
+/// A small line under a row's name; nothing for an empty string.
+struct Caption: View {
+    let text: String
+    let secondary: Bool
+
+    init(_ s: String, secondary: Bool = false) {
+        text = s
+        self.secondary = secondary
+    }
+
+    var body: some View {
+        if text.isEmpty {
+            EmptyView()
+        } else if secondary {
+            plain(text).font(.caption).foregroundStyle(.secondary)
+        } else {
+            plain(text).font(.caption)
+        }
+    }
+}
+
 /// A page's warnings, one line each.
 struct WarningLines: View {
     let warnings: [String]
