@@ -93,8 +93,11 @@ one_line() { LC_ALL=C sort | tr '\n' ' ' | sed 's/ $//'; }
 # run for the target of the repository at $repo, and $rc. Nothing runs.
 dry_make() {
     rc=0
-    recipe=$(env -u MAKEFLAGS -u MFLAGS -u MAKELEVEL make -n -C "$repo" "$@" 2>&1) || rc=$?
+    recipe=$(clean_make -n "$@" 2>&1) || rc=$?
 }
+# clean_make <make arguments...>: make in the repository at $repo, with
+# nothing of a make that runs the suite.
+clean_make() { env -u MAKEFLAGS -u MFLAGS -u MAKELEVEL make -C "$repo" "$@"; }
 
 # summary <suite>: the last line of a suite; fails when a test failed.
 summary() {

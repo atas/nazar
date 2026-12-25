@@ -93,7 +93,8 @@ sums="$out/SHA256SUMS"
 same "SHA256SUMS names the three files, sorted" \
     "install.sh nazar-$V-linux-amd64.tar.gz nazar-$V-linux-arm64.tar.gz" \
     "$(awk '{print $2}' "$sums" | tr '\n' ' ' | sed 's/ $//')"
-if (cd "$out" && sha256sum --status --strict -c SHA256SUMS); then pass "SHA256SUMS verifies"; else bad "SHA256SUMS verifies"; fi
+sums_verify() { (cd "$out" && sha256sum --status --strict -c SHA256SUMS); }
+check "SHA256SUMS verifies" sums_verify
 check_not "SHA256SUMS is in sha256sum format" grep -qvE '^[0-9a-f]{64}  [^ ]+$' "$sums"
 
 # Building twice gives the same bytes, so a rerun can't publish a different file.
@@ -147,9 +148,7 @@ expect_fail "an unknown command is refused" "release-linux: " "usage" "$rel" nop
 
 # --- formula ----------------------------------------------------------------
 tap="$tmp/tap"
-rc=0
-"$rel" formula "$V" "$sums" "$tap" >/dev/null || rc=$?
-same "formula exits 0" 0 "$rc"
+expect_ok "formula exits 0" "$rel" formula "$V" "$sums" "$tap"
 rb="$tap/nazar-linux.rb"
 check "formula is at the tap's root, nazar-linux.rb" test -f "$rb"
 # Once a tap has a Formula/ folder Homebrew reads its formulae from there
@@ -189,10 +188,12 @@ same "on_arm has the arm64 url and sum" \
 url \"$url/nazar-$V-linux-arm64.tar.gz\"
 sha256 \"$arm\"
 end" "$(block 'on_arm do' 3)"
-if grep -qiF 'preview' <<<"$(sed -n '/def caveats/,/^ *EOS$/p' "$rb")" && grep -qF 'not yet verified on real hardware' "$rb"; then pass "the caveats say preview, not verified"; else bad "the caveats say preview, not verified"; fi
+caveats_say_preview() { grep -qiF 'preview' <<<"$(sed -n '/def caveats/,/^ *EOS$/p' "$rb")" && grep -qF 'not yet verified on real hardware' "$rb"; }
+check "the caveats say preview, not verified" caveats_say_preview
 # The agent runs as its own system user (design 15): the sudo line is also the upgrade, nobody
 # joins a group, so nobody has to log out.
-if grep -A1 -F 'after every upgrade' "$rb" | grep -qF 'install --system'; then pass "the caveats say the sudo line is run after every upgrade"; else bad "the caveats say the sudo line is run after every upgrade"; fi
+caveats_say_upgrade() { grep -A1 -F 'after every upgrade' "$rb" | grep -qF 'install --system'; }
+check "the caveats say the sudo line is run after every upgrade" caveats_say_upgrade
 check_not "the caveats do not say to log out" grep -qF 'log out' "$rb"
 # The sudo line runs a user-owned file as root (THREAT-MODEL 7.2): the caveats say to check it
 # against SHA256SUMS before following that line from anywhere but this install.
@@ -218,7 +219,8 @@ linux=$(job linux)
 macos=$(job release)
 same "the jobs are plan, release and linux" "plan release linux" \
     "$(awk '/^jobs:/{on=1; next} on' "$wf" | grep -E '^    [a-z_-]+:$' | tr -d ' :' | tr '\n' ' ' | sed 's/ $//')"
-if [ -n "$linux" ] && ! grep -qE 'secrets\.|environment:|ssh-key' <<<"$linux"; then pass "the linux job has no secret and no environment"; else bad "the linux job has no secret and no environment"; fi
+linux_job_is_bare() { [ -n "$linux" ] && ! grep -qE 'secrets\.|environment:|ssh-key' <<<"$linux"; }
+check "the linux job has no secret and no environment" linux_job_is_bare
 check "the linux job needs only plan" grep -qxE ' +needs: plan' <<<"$linux"
 check "the linux job only reads" grep -qxE ' +contents: read' <<<"$linux"
 check "the linux job keeps no token in .git" grep -qxE ' +persist-credentials: false' <<<"$linux"
@@ -319,27 +321,22 @@ tap_subject() { git -C "$w/tap.git" log -1 --format=%s main; }
 # A download that does not match stops before the notes and the formula.
 tb="nazar-$V-linux-arm64.tar.gz"
 echo corrupted >"$w/served/$tb"
-rc=0
-errs=$(in_steps publish.sh 2>&1) || rc=$?
-if [ "$rc" -ne 0 ]; then pass "publish: a bad download fails the step"; else bad "publish: a bad download fails the step"; fi
-check "publish: a bad download is named" grep -qF "$tb: downloaded" <<<"$errs"
+run in_steps publish.sh
+check "publish: a bad download fails the step" test "$rc" -ne 0
+says "publish: a bad download is named" "$tb: downloaded"
 check_not "publish: a bad download adds no notes line" grep -q 'release edit' "$w/gh.log"
 check "publish: a bad download renders no formula" test ! -e "$w/build/tap-out/nazar-linux.rb"
 
 # Casks alone: no formula was rendered, and the push still happens.
 new_tap
-rc=0
-in_steps update.sh >/dev/null 2>&1 || rc=$?
-same "update: the casks are pushed alone when Linux was not published" 0 "$rc"
+expect_ok "update: the casks are pushed alone when Linux was not published" in_steps update.sh
 same "update: only the cask is in the tap" "Casks/nazar.rb autotunnel.rb" "$(tap_files)"
 same "update: the commit is nazar \$V" "nazar $V" "$(tap_subject)"
 
 # The whole of it.
 rm -f "$w/gh.log"
 cp "$tmp/out/$tb" "$w/served/$tb"
-rc=0
-in_steps publish.sh >/dev/null 2>&1 || rc=$?
-same "publish: a good release passes" 0 "$rc"
+expect_ok "publish: a good release passes" in_steps publish.sh
 check "publish: all four files are uploaded" grep -qF "release upload v$V --repo atas/nazar build/release-linux/nazar-$V-linux-amd64.tar.gz build/release-linux/$tb build/release-linux/SHA256SUMS build/release-linux/install.sh" "$w/gh.log"
 same "publish: the notes keep what they said and gain the line" \
     "the generated notes
@@ -348,9 +345,7 @@ Linux (preview, not yet verified on real hardware): nazar-$V-linux-amd64.tar.gz,
     "$(cat "$w/notes" 2>/dev/null)"
 check "publish: the formula is rendered" test -f "$w/build/tap-out/nazar-linux.rb"
 new_tap
-rc=0
-in_steps update.sh >/dev/null 2>&1 || rc=$?
-same "update: the casks and the formula are pushed together" 0 "$rc"
+expect_ok "update: the casks and the formula are pushed together" in_steps update.sh
 # The tap's own formula at its root stays, and no Formula/ folder appears:
 # Homebrew would then read formulae from it alone and autotunnel.rb would
 # be gone from every Mac.

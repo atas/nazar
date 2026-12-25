@@ -12,6 +12,8 @@ repo=$(dirname "$here")
 test_tmp nz-release
 # shellcheck source=scripts/testbundle.sh
 . "$here/testbundle.sh"
+# shellcheck source=scripts/releaselib.sh
+. "$here/releaselib.sh" # sha
 rel="$here/release.sh"
 
 cat >"$bin/cli.c" <<'C'
@@ -57,24 +59,17 @@ R="$tmp/with space/release"
 
 # prepare
 expect_ok "prepare copies both bundles" "$rel" prepare 1.2.3 "$B/nazar-agent.app" "$B/Nazar UI.app" "$R"
-if [ -x "$R/nazar-agent.app/Contents/MacOS/nazar" ] && [ -x "$R/Nazar UI.app/Contents/MacOS/NazarUI" ]; then
-    pass "prepare: both bundles are in the release folder"
-else
-    bad "prepare: both bundles are in the release folder"
-fi
+both_copied() { [ -x "$R/nazar-agent.app/Contents/MacOS/nazar" ] && [ -x "$R/Nazar UI.app/Contents/MacOS/NazarUI" ]; }
+check "prepare: both bundles are in the release folder" both_copied
 # The copy's Info.plist must still be there (and still name the UI): a
 # missing plist would also have no pin.
-if [ "$(plutil -extract CFBundleIdentifier raw -o - "$R/Nazar UI.app/Contents/Info.plist" 2>/dev/null)" != dev.nazar.ui ] ||
-    plutil -extract NazarDevCLICDHash raw -o - "$R/Nazar UI.app/Contents/Info.plist" >/dev/null 2>&1; then
-    bad "prepare removes the UI's development pin"
-else
-    pass "prepare removes the UI's development pin"
-fi
-if plutil -extract NazarDevCLICDHash raw -o - "$B/Nazar UI.app/Contents/Info.plist" >/dev/null 2>&1; then
-    pass "prepare leaves the built UI as it was"
-else
-    bad "prepare changed the built UI"
-fi
+has_dev_pin() { plutil -extract NazarDevCLICDHash raw -o - "$1/Contents/Info.plist" >/dev/null 2>&1; } # has_dev_pin <ui bundle>
+ui_without_pin() {
+    [ "$(plutil -extract CFBundleIdentifier raw -o - "$R/Nazar UI.app/Contents/Info.plist" 2>/dev/null)" = dev.nazar.ui ] &&
+        ! has_dev_pin "$R/Nazar UI.app"
+}
+check "prepare removes the UI's development pin" ui_without_pin
+check "prepare leaves the built UI as it was" has_dev_pin "$B/Nazar UI.app"
 expect_fail "prepare refuses a version that is not MAJOR.MINOR.PATCH" "release: " "version 1.2 is not MAJOR.MINOR.PATCH" "$rel" prepare 1.2 "$B/nazar-agent.app" "$B/Nazar UI.app" "$R"
 expect_fail "prepare refuses an agent of another version" "release: " "says version 1.2.3, not 1.2.4" "$rel" prepare 1.2.4 "$B/nazar-agent.app" "$B/Nazar UI.app" "$R"
 ui_bundle "$tmp/oldui" 1.2.2
@@ -92,7 +87,8 @@ expect_fail "check-signed refuses an unsigned folder" "release: " "is not signed
 agent_bundle "$R" 1.2.3
 ui_bundle "$R" 1.2.3
 expect_fail "zips refuses ad-hoc bundles" "release: " "is not signed with a Developer ID Application certificate" "$rel" zips 1.2.3 "$R"
-if compgen -G "$R/*.zip" >/dev/null || [ -e "$R/Casks" ]; then bad "a refused zips wrote nothing"; else pass "a refused zips wrote nothing"; fi
+wrote_nothing() { ! compgen -G "$1/*.zip" >/dev/null && [ ! -e "$1/Casks" ]; } # wrote_nothing <release folder>
+check "a refused zips wrote nothing" wrote_nothing "$R"
 
 # check-signed past the signature checks, which no test build passes (it
 # needs a notarized Developer ID build): the function run with stubs for
@@ -146,12 +142,13 @@ Z="$tmp/zips"
 mkdir -p "$Z"
 expect_ok "zip archives the agent" "$rel" zip "$B/nazar-agent.app" "$Z/nazar-1.2.3.zip"
 expect_ok "zip archives the UI (a name with a space)" "$rel" zip "$B/Nazar UI.app" "$Z/nazar-ui-1.2.3.zip"
-mkdir -p "$tmp/x"
-if (cd "$tmp/x" && /usr/bin/ditto -x -k "$Z/nazar-1.2.3.zip" . && /usr/bin/codesign --verify --strict --deep nazar-agent.app); then
-    pass "the zipped agent unpacks to a bundle that still verifies"
-else
-    bad "the zipped agent unpacks to a bundle that still verifies"
-fi
+# unzips_to <dir> <zip> <bundle>: the zip unpacks in the folder to the
+# bundle, whose signature verifies.
+unzips_to() {
+    mkdir -p "$1"
+    (cd "$1" && /usr/bin/ditto -x -k "$2" . && /usr/bin/codesign --verify --strict --deep "$3")
+}
+check "the zipped agent unpacks to a bundle that still verifies" unzips_to "$tmp/x" "$Z/nazar-1.2.3.zip" nazar-agent.app
 cp -R "$B/nazar-agent.app" "$tmp/broken.app"
 printf x >>"$tmp/broken.app/Contents/MacOS/nazar-agent"
 expect_fail "zip refuses a bundle whose seal is broken" "release: " "codesign --verify failed" "$rel" zip "$tmp/broken.app" "$Z/broken.zip"
@@ -160,8 +157,8 @@ expect_fail "zip refuses a bundle whose seal is broken" "release: " "codesign --
 C="$tmp/tap"
 expect_ok "casks renders both casks" "$rel" casks 1.2.3 "$Z/nazar-1.2.3.zip" "$Z/nazar-ui-1.2.3.zip" "$C"
 # (|| true: a missing zip is reported by the cases below, not by set -e.)
-asha=$(shasum -a 256 "$Z/nazar-1.2.3.zip" 2>/dev/null | cut -d' ' -f1 || true)
-usha=$(shasum -a 256 "$Z/nazar-ui-1.2.3.zip" 2>/dev/null | cut -d' ' -f1 || true)
+asha=$(sha "$Z/nazar-1.2.3.zip" 2>/dev/null || true)
+usha=$(sha "$Z/nazar-ui-1.2.3.zip" 2>/dev/null || true)
 n="$C/Casks/nazar.rb"
 u="$C/Casks/nazar-ui.rb"
 for want in 'cask "nazar" do' 'version "1.2.3"' "sha256 \"$asha\"" \
@@ -238,7 +235,7 @@ binary \"nazar-agent.app/Contents/MacOS/nazar\" target: \"nazar-sign-git\"
 binary \"nazar-agent.app/Contents/MacOS/nazar\" target: \"git-credential-nazar\"
 postflight {block}
 uninstall_preflight {block}"
-    if [ "$got" = "$want" ]; then pass "nazar.rb declares exactly its stanzas"; else bad "nazar.rb stanzas: $got"; fi
+    same "nazar.rb declares exactly its stanzas" "$want" "$got"
     got=$("$ruby" "$tmp/dsl.rb" "$u" 2>&1 | grep -v '^caveats' || true)
     want="cask nazar-ui
 version 1.2.3
@@ -251,7 +248,7 @@ depends_on arch: :arm64
 depends_on macos: :tahoe
 app \"Nazar UI.app\"
 zap trash: [\"~/Library/Preferences/dev.nazar.ui.plist\", \"~/Library/Saved Application State/dev.nazar.ui.savedState\"]"
-    if [ "$got" = "$want" ]; then pass "nazar-ui.rb declares exactly its stanzas"; else bad "nazar-ui.rb stanzas: $got"; fi
+    same "nazar-ui.rb declares exactly its stanzas" "$want" "$got"
 else
     bad "no ruby to check the casks with (ruby on PATH, or Homebrew's portable Ruby)"
 fi
@@ -321,12 +318,9 @@ expect_fail "release-sign refuses a tree with uncommitted changes" "release: " "
 echo '*' >"$G/.git/info/exclude"
 expect_fail "release-sign refuses a HEAD not tagged vVERSION" "release: " "HEAD is not tagged v1.2.3" \
     clean_env GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 "$devid" NAZAR_NOTARY_PROFILE=nazar "$G/scripts/release-sign.sh" 1.2.3 "$S"
-if [ "$(cdhash "$S/nazar-agent.app/Contents/MacOS/nazar")" = "$cli_before" ] && [ "$(cdhash "$S/nazar-agent.app")" = "$agent_before" ] &&
-    ! compgen -G "$S/*.zip" >/dev/null && [ ! -e "$S/Casks" ]; then
-    pass "a refused release-sign signed and wrote nothing"
-else
-    bad "a refused release-sign signed or wrote something"
-fi
+signed_nothing() { [ "$(cdhash "$S/nazar-agent.app/Contents/MacOS/nazar")" = "$cli_before" ] && [ "$(cdhash "$S/nazar-agent.app")" = "$agent_before" ]; }
+check "a refused release-sign signed nothing" signed_nothing
+check "a refused release-sign wrote nothing" wrote_nothing "$S"
 # Code anywhere but the three executables is refused.
 X="$tmp/extra"
 "$rel" prepare 1.2.3 "$B/nazar-agent.app" "$B/Nazar UI.app" "$X" >/dev/null
@@ -341,24 +335,17 @@ for want in 'DRY_RUN=1: not notarizing or stapling' 'DRY RUN: signed as - and no
     says "dry run says $want" "$want" "$dry_out"
 done
 check_not "dry run never notarizes" grep -q 'notarytool\|stapler staple' <<<"$dry_out"
-asha=$(shasum -a 256 "$S/nazar-1.2.3.zip" 2>/dev/null | cut -d' ' -f1 || true)
-usha=$(shasum -a 256 "$S/nazar-ui-1.2.3.zip" 2>/dev/null | cut -d' ' -f1 || true)
-if [ -n "$asha" ] && grep -qF "nazar     sha256 $asha" <<<"$dry_out" && [ -n "$usha" ] && grep -qF "nazar-ui  sha256 $usha" <<<"$dry_out"; then
-    pass "dry run prints the zips' sha256"
-else
-    bad "dry run prints the zips' sha256"
-fi
+asha=$(sha "$S/nazar-1.2.3.zip" 2>/dev/null || true)
+usha=$(sha "$S/nazar-ui-1.2.3.zip" 2>/dev/null || true)
+check "the dry run's zips have a sha256" test -n "$asha" -a -n "$usha"
+says "dry run prints the agent zip's sha256" "nazar     sha256 $asha" "$dry_out"
+says "dry run prints the UI zip's sha256" "nazar-ui  sha256 $usha" "$dry_out"
 check_has "$S/Casks/nazar.rb" "sha256 \"$asha\""
 check_has "$S/Casks/nazar.rb" 'version "1.2.3"'
 check_has "$S/Casks/nazar-ui.rb" "sha256 \"$usha\""
 check_has "$S/Casks/nazar-ui.rb" 'version "1.2.3"'
-mkdir -p "$tmp/dry"
-if (cd "$tmp/dry" && /usr/bin/ditto -x -k "$S/nazar-1.2.3.zip" . && /usr/bin/ditto -x -k "$S/nazar-ui-1.2.3.zip" . &&
-    /usr/bin/codesign --verify --strict --deep nazar-agent.app && /usr/bin/codesign --verify --strict --deep "Nazar UI.app"); then
-    pass "the dry run's zips unpack to bundles that verify"
-else
-    bad "the dry run's zips unpack to bundles that verify"
-fi
+check "the dry run's agent zip unpacks to a bundle that verifies" unzips_to "$tmp/dry" "$S/nazar-1.2.3.zip" nazar-agent.app
+check "the dry run's UI zip unpacks to a bundle that verifies" unzips_to "$tmp/dry" "$S/nazar-ui-1.2.3.zip" "Nazar UI.app"
 sig_has() { # sig_has <path> <identifier>
     local sig
     sig=$(/usr/bin/codesign -dvv "$1" 2>&1 || true)
@@ -377,11 +364,15 @@ expect_fail "check-signed refuses the dry run's agent" "release: " "is not signe
 # release-sign.sh signs only as NAZAR_SIGN_ID and never uploads or pushes.
 lacks "release-sign.sh never uploads, pushes or runs security" -E 'gh release|git push|curl |security |--keychain ' "$sgn"
 # shellcheck disable=SC2016 # the literal text "$id"
-if grep -- '--sign' "$sgn" | grep -v '^ *#' | grep -qvF -- '--sign "$id"'; then bad "release-sign.sh signs only as \$NAZAR_SIGN_ID"; else pass "release-sign.sh signs only as \$NAZAR_SIGN_ID"; fi
+signs_as_another() { grep -- '--sign' "$sgn" | grep -v '^ *#' | grep -qvF -- '--sign "$id"'; }
+check_not "release-sign.sh signs only as \$NAZAR_SIGN_ID" signs_as_another
 # make release checks the variables before it builds anything, and the
 # rendering into a tap checks the signatures first.
-rc=0
-recipe=$(env -u MAKEFLAGS -u MFLAGS -u MAKELEVEL -u NAZAR_SIGN_ID make -n -C "$repo" release 2>&1) || rc=$?
+# release_make <make arguments...>: clean_make with none of the release's
+# variables.
+release_make() { (unset NAZAR_SIGN_ID NAZAR_NOTARY_PROFILE DRY_RUN && clean_make "$@"); }
+run release_make -n release
+recipe=$out
 first=$(grep -m1 -F 'scripts/' <<<"$recipe" || true)
 if [ "$rc" -eq 0 ] && grep -qF 'scripts/release-sign.sh 0.' <<<"$first" && grep -qF 'scripts/release.sh prepare' <<<"$recipe" &&
     grep -qF 'scripts/release-sign.sh' <<<"$(tail -1 <<<"$recipe")"; then
@@ -390,12 +381,11 @@ else
     bad "make release checks, prepares, then signs: rc=$rc $recipe"
 fi
 check_not "make release names no identity" grep -q 'Apple Development:\|Developer ID Application:\|notarytool' <<<"$recipe"
-rc=0
-mout=$(env -u MAKEFLAGS -u MFLAGS -u MAKELEVEL -u NAZAR_SIGN_ID -u NAZAR_NOTARY_PROFILE -u DRY_RUN make -C "$repo" release 2>&1) || rc=$?
-if [ "$rc" -ne 0 ] && grep -qF 'NAZAR_SIGN_ID is not set' <<<"$mout" && ! grep -q 'go build\|swift build' <<<"$mout"; then
+run release_make release
+if [ "$rc" -ne 0 ] && grep -qF 'NAZAR_SIGN_ID is not set' <<<"$out" && ! grep -q 'go build\|swift build' <<<"$out"; then
     pass "make release refuses a missing identity before building"
 else
-    bad "make release refuses a missing identity before building: rc=$rc $mout"
+    bad "make release refuses a missing identity before building: rc=$rc $out"
 fi
 dry_make release-tap TAP=/nonexistent
 if [ "$rc" -eq 0 ] && [ "$(grep -c 'release.sh check-signed' <<<"$recipe")" -eq 3 ] &&
@@ -404,9 +394,7 @@ if [ "$rc" -eq 0 ] && [ "$(grep -c 'release.sh check-signed' <<<"$recipe")" -eq 
 else
     bad "make release-tap checks all three signatures, then renders: $recipe"
 fi
-rc=0
-mout=$(env -u MAKEFLAGS -u MFLAGS -u MAKELEVEL make -C "$repo" release-tap TAP="$tmp/notatap" 2>&1) || rc=$?
-if [ "$rc" -ne 0 ] && grep -qF 'TAP=path to a tap checkout' <<<"$mout"; then pass "make release-tap refuses a folder that is not a tap"; else bad "make release-tap refuses a folder that is not a tap: $mout"; fi
+expect_fail "make release-tap refuses a folder that is not a tap" "release-tap: " "TAP=path to a tap checkout" clean_make release-tap TAP="$tmp/notatap"
 # Only the release workflow signs, notarizes or releases; it runs on main
 # only (a schedule or a manual run, never a pull request or a push), and
 # only its job in the `release` environment gets the signing secrets.
