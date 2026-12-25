@@ -63,17 +63,14 @@ final class RecordingBackend: EnclaveBackend, @unchecked Sendable {
         let ctx = ScriptedAuthContext()
         let msg = Data("pass".utf8)
         let der = try b.sign(blob: sk, message: msg, context: ctx)
-        #expect(try P256.Signing.PublicKey(x963Representation: spub)
-            .isValidSignature(P256.Signing.ECDSASignature(derRepresentation: der), for: msg))
+        #expect(try verifies(spub, der, msg))
         #expect((inner.contexts.last ?? nil) === ctx)
         #expect(inner.signCalls == 1)
 
         let (ka, kpub) = try b.create(purpose: .keyAgreement, userPresence: false, whileLocked: false)
         let peer = P256.KeyAgreement.PrivateKey()
         let secret = try b.agree(blob: ka, peer: peer.publicKey, context: nil)
-        let want = try peer.sharedSecretFromKeyAgreement(with: P256.KeyAgreement.PublicKey(x963Representation: kpub))
-            .withUnsafeBytes { Data($0) }
-        #expect(secret == want && inner.agreeCalls == 1)
+        #expect(try secret == sharedSecret(peer, kpub) && inner.agreeCalls == 1)
         #expect(throws: PlatformError.notFound) { try b.sign(blob: Data([9]), message: msg, context: nil) }
     }
 }

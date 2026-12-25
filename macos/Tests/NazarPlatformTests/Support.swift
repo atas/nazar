@@ -1,4 +1,5 @@
 import AppKit
+import CryptoKit
 import Darwin
 import Foundation
 import Testing
@@ -20,6 +21,19 @@ func adHocTool(_ dir: URL, _ name: String, of system: String = "/usr/bin/true", 
     try FileManager.default.copyItem(at: URL(fileURLWithPath: system), to: tool)
     try adHocSign(tool.path, identifier: identifier)
     return tool
+}
+
+/// Whether der is a valid ECDSA signature of msg under the X9.63 public
+/// key pub.
+func verifies(_ pub: Data, _ der: Data, _ msg: Data) throws -> Bool {
+    try P256.Signing.PublicKey(x963Representation: pub)
+        .isValidSignature(P256.Signing.ECDSASignature(derRepresentation: der), for: msg)
+}
+
+/// The ECDH shared secret of local with the X9.63 public key pub, in
+/// software.
+func sharedSecret(_ local: P256.KeyAgreement.PrivateKey, _ pub: Data) throws -> Data {
+    try local.sharedSecretFromKeyAgreement(with: P256.KeyAgreement.PublicKey(x963Representation: pub)).withUnsafeBytes { Data($0) }
 }
 
 /// Starts a program (/bin/sleep 60 unless given) and kills it at the end

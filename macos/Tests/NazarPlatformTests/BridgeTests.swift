@@ -221,8 +221,7 @@ func call(_ d: Data, _ body: (UnsafePointer<UInt8>?, Int) -> Int32) -> Int32 {
         let msg = Data("bridge".utf8)
         let (st, der) = e.sign(handle, msg)
         #expect(st == NZ_OK)
-        let key = try P256.Signing.PublicKey(x963Representation: pk)
-        #expect(key.isValidSignature(try P256.Signing.ECDSASignature(derRepresentation: der), for: msg))
+        #expect(try verifies(pk, der, msg))
         #expect(e.deleteKey(handle) == NZ_OK)
         #expect(e.sign(handle, msg).0 == NZ_NOT_FOUND) // the stale output is cleared
         #expect(e.ledger.liveCount == 0 && e.ledger.badFrees == 0 && e.ledger.allocations == 3)
@@ -603,8 +602,7 @@ func call(_ d: Data, _ body: (UnsafePointer<UInt8>?, Int) -> Int32) -> Int32 {
         #expect(e.login.reasons == ["r"])
         let (st, der) = e.sign(handle, msg, approval: ref)
         #expect(st == NZ_OK)
-        let key = try P256.Signing.PublicKey(x963Representation: pk)
-        #expect(key.isValidSignature(try P256.Signing.ECDSASignature(derRepresentation: der), for: msg))
+        #expect(try verifies(pk, der, msg))
         let ctx = try #require((sw.contexts.last ?? nil) as? ScriptedAuthContext)
         #expect(!ctx.invalidated)
 
@@ -654,9 +652,7 @@ func call(_ d: Data, _ body: (UnsafePointer<UInt8>?, Int) -> Int32) -> Int32 {
         let pp = peer.publicKey.x963Representation
         let (st, secret) = e.agree(ka, pp)
         #expect(st == NZ_OK)
-        let want = try peer.sharedSecretFromKeyAgreement(with: P256.KeyAgreement.PublicKey(x963Representation: pub))
-            .withUnsafeBytes { Data($0) }
-        #expect(secret == want && secret.count == 32)
+        #expect(try secret == sharedSecret(peer, pub) && secret.count == 32)
 
         // Purposes do not mix; a bad peer point is refused input.
         let (signKey, _) = e.key(purpose: 1)
