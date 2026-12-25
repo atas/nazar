@@ -83,11 +83,6 @@ final class RawChild {
     deinit { reap() }
 }
 
-extension Confirmer {
-    /// Whether the dialog allowed: the tests' short form of answer.
-    func confirm(_ prompt: PromptSpec) throws -> Bool { try answer(prompt) == .allowed }
-}
-
 extension KernelProc {
     /// The arguments (KERN_PROCARGS2 through ProcArgs), or [] when
     /// unreadable (another user's process) or absent.

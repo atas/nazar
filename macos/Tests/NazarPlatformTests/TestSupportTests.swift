@@ -167,7 +167,7 @@ final class RecordingBackend: EnclaveBackend, @unchecked Sendable {
         #expect(p.dialog === confirm)
         #expect(p.warnings === w)
         confirm.push(true)
-        #expect(try p.dialog.confirm(PromptSpec(title: "c")))
+        #expect(try p.dialog.answer(PromptSpec(title: "c")) == .allowed)
         #expect(confirm.prompts.map(\.title) == ["c"])
         p.warnings.show(WarningSpec(id: "i", title: "t"))
         #expect(w.shown.map(\.id) == ["i"])

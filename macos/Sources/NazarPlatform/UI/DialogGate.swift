@@ -56,12 +56,13 @@ public protocol Confirmer: AnyObject {
 }
 
 /// The real dialog gate. One dialog at a time, with two buttons, Deny and
-/// Allow. The answer is true only for a hardware click on Allow whose
+/// Allow. The answer is `.allowed` only for a hardware click on Allow whose
 /// mouse-down came after the panel had been the key window of the active
 /// app for `armDelay` without a break; Deny, Esc and the timeout answer
-/// false. Secure Event Input is on exactly while the dialog is up. All UI
-/// work runs on uiQueue (main in nazar-agent); confirm blocks only its calling
-/// thread and must never be called on the main thread. A caller's deadline
+/// `.denyButton`, `.escape` and `.timedOut`. Secure Event Input is on
+/// exactly while the dialog is up. All UI work runs on uiQueue (main in
+/// nazar-agent); answer blocks only its calling thread and must never be
+/// called on the main thread. A caller's deadline
 /// counts from its call, so time spent waiting for another dialog is used
 /// up.
 ///

@@ -170,11 +170,8 @@ final class DialogHarness {
         return (done, out)
     }
 
-    /// confirm(p), on another thread.
-    func answer(_ p: PromptSpec) -> (DispatchSemaphore, Box<Bool?>) { ask { try $0.confirm(p) } }
-
     /// answer(p), on another thread: how the dialog ended.
-    func outcome(_ p: PromptSpec) -> (DispatchSemaphore, Box<ConfirmOutcome?>) { ask { try $0.answer(p) } }
+    func answer(_ p: PromptSpec) -> (DispatchSemaphore, Box<ConfirmOutcome?>) { ask { try $0.answer(p) } }
 
     /// Waits until the gate listens for keys: a dialog is open.
     func waitActive() {
@@ -189,9 +186,9 @@ final class DialogHarness {
         return FakeView(ConfirmActions(deny: {}, allow: { _ in }, keyChanged: { _, _ in }))
     }
 
-    /// confirm(p) on another thread, once its dialog is open: the view, the
+    /// answer(p) on another thread, once its dialog is open: the view, the
     /// semaphore and the answer.
-    func open(_ p: PromptSpec) -> (FakeView, DispatchSemaphore, Box<Bool?>) {
+    func open(_ p: PromptSpec) -> (FakeView, DispatchSemaphore, Box<ConfirmOutcome?>) {
         let (done, out) = answer(p)
         return (opened(), done, out)
     }
@@ -214,7 +211,7 @@ final class DialogHarness {
         #expect(out.value == nil)
         v.clickNow(on: q)
         done.wait()
-        #expect(out.value == true)
+        #expect(out.value == .allowed)
         q.sync {}
         #expect(h.secureInput.enabled == 1 && h.secureInput.disabled == 1 && h.keys.stops == 1 && !h.keys.active)
         #expect(h.views.value.count == 1 && v.shown == 1 && v.closed == 1)
@@ -238,7 +235,7 @@ final class DialogHarness {
         #expect(q.sync { v.enabledAt.allSatisfy { $0 >= since + 0.4 } }, "enabled at \(v.enabledAt), key since \(since)")
         h.keys.press(escapePress, on: q)
         done.wait()
-        #expect(out.value == false)
+        #expect(out.value == .escape)
     }
 
     /// The default arming delay is 1 second.
@@ -275,7 +272,7 @@ final class DialogHarness {
         #expect(q.sync { v.enabledAt.last! >= again + 0.3 })
         v.clickNow(on: q)
         done.wait()
-        #expect(out.value == true)
+        #expect(out.value == .allowed)
         #expect(q.sync { v.lastIgnored } == 0) // hardware clicks are never counted as synthetic
     }
 
@@ -290,7 +287,7 @@ final class DialogHarness {
         // Went down after the first report's arming, before the second's.
         v.click(Click(hardware: true, downAt: since + 0.41), on: q)
         done.wait()
-        #expect(out.value == true)
+        #expect(out.value == .allowed)
     }
 
     /// A hardware click counts only if its button went down after arming:
@@ -312,7 +309,7 @@ final class DialogHarness {
         #expect(q.sync { v.lastIgnored } == 0)
         v.click(Click(hardware: true, downAt: since + 0.3), on: q) // exactly armed
         done.wait()
-        #expect(out.value == true)
+        #expect(out.value == .allowed)
     }
 
     /// While the panel is not key, no click allows, even with armDelay 0;
@@ -325,7 +322,7 @@ final class DialogHarness {
         v.key(false, on: q)
         v.clickNow(on: q) // was key, is not now
         done.wait()
-        #expect(out.value == false)
+        #expect(out.value == .timedOut)
         q.sync {}
         #expect(v.lastIgnored == 0 && v.closed == 1 && h.secureInput.disabled == 1)
     }
@@ -345,7 +342,7 @@ final class DialogHarness {
         #expect(out.value == nil)
         #expect(q.sync { v.lastIgnored } == 3) // reported at once, not at the next tick
         done.wait()
-        #expect(out.value == false) // the timeout
+        #expect(out.value == .timedOut) // the timeout
         #expect(q.sync { v.lastIgnored } == 3)
     }
 
@@ -361,7 +358,7 @@ final class DialogHarness {
             done.wait()
             // Half the timeout, whatever the load: a gate that ignored
             // Escape would answer no too, but only when the 30 s ran out.
-            #expect(out.value == false && Date().timeIntervalSince(start) < 15, "armed \(armed)")
+            #expect(out.value == .escape && Date().timeIntervalSince(start) < 15, "armed \(armed)")
         }
         q.sync {}
         #expect(h.secureInput.enabled == 2 && h.secureInput.disabled == 2 && !h.keys.active && h.views.value.allSatisfy { $0.closed == 1 })
@@ -379,7 +376,7 @@ final class DialogHarness {
         q.sync {}
         #expect(out.value == nil && h.keys.active)
         done.wait()
-        #expect(out.value == false)
+        #expect(out.value == .timedOut)
         q.sync {}
         #expect(v.lastIgnored == 0 && h.secureInput.enabled == 1 && h.secureInput.disabled == 1 && !h.keys.active)
     }
@@ -397,12 +394,13 @@ final class DialogHarness {
         #expect(h.eventually { v.allowEnabled })
         for c in burst { h.keys.press(KeyPress(keyCode: c), on: q) }
         done.wait()
-        #expect(out.value == false)
+        #expect(out.value == .timedOut)
         q.sync {}
         #expect(h.secureInput.enabled == h.secureInput.disabled && !h.keys.active)
     }
 
-    /// Deny answers no at once, armed or not; the timeout answers no.
+    /// Deny answers no at once, armed or not; the timeout answers no. Each
+    /// says how it ended.
     @Test func denyAndTimeoutAnswerNo() {
         let h = DialogHarness(q)
         for armed in [false, true] {
@@ -410,12 +408,12 @@ final class DialogHarness {
             if armed { v.key(true, on: q); #expect(h.eventually { v.allowEnabled }) }
             v.deny(on: q)
             done.wait()
-            #expect(out.value == false, "armed \(armed)")
+            #expect(out.value == .denyButton, "armed \(armed)")
         }
         let start = Date()
         let (done, out) = h.answer(PromptSpec(title: "t", timeoutMillis: scaled(300)))
         done.wait()
-        #expect(out.value == false && Date().timeIntervalSince(start) < 2 * loadFactor())
+        #expect(out.value == .timedOut && Date().timeIntervalSince(start) < 2 * loadFactor())
         q.sync {}
         #expect(h.secureInput.enabled == 3 && h.secureInput.disabled == 3 && h.views.value.allSatisfy { $0.closed == 1 })
     }
@@ -425,19 +423,19 @@ final class DialogHarness {
         let (v1, d1, o1) = h.open(PromptSpec(title: "first", timeoutMillis: 30000))
         let (d2, o2) = h.answer(PromptSpec(title: "second", timeoutMillis: scaled(200))) // times out while queued
         d2.wait()
-        #expect(o2.value == false && q.sync { h.views.value.count } == 1)
+        #expect(o2.value == .timedOut && q.sync { h.views.value.count } == 1)
         #expect(q.sync { h.secureInput.enabled } == 1) // the queued caller never turned Secure Event Input on
         v1.key(true, on: q)
         v1.clickNow(on: q)
         d1.wait()
-        #expect(o1.value == true)
+        #expect(o1.value == .allowed)
         // The gate is free again: the next caller gets its own dialog.
         let (v3, d3, o3) = h.open(PromptSpec(title: "third", timeoutMillis: 30000))
         #expect(v3 !== v1)
         v3.key(true, on: q)
         v3.clickNow(on: q)
         d3.wait()
-        #expect(o3.value == true && q.sync { h.views.value.count } == 2)
+        #expect(o3.value == .allowed && q.sync { h.views.value.count } == 2)
         q.sync {}
         #expect(h.secureInput.enabled == 2 && h.secureInput.disabled == 2)
     }
@@ -445,7 +443,7 @@ final class DialogHarness {
     @Test func refusesTheMainThread() async {
         let h = DialogHarness(q)
         await MainActor.run {
-            #expect(throws: PlatformError.failed("confirm called on the main thread")) { try h.gate.confirm(PromptSpec(title: "t")) }
+            #expect(throws: PlatformError.failed("confirm called on the main thread")) { try h.gate.answer(PromptSpec(title: "t")) }
         }
         q.sync {}
         #expect(h.views.value.isEmpty && h.secureInput.enabled == 0 && h.keys.starts == 0)
@@ -460,14 +458,14 @@ final class DialogHarness {
         v1.key(true, on: q)
         v1.clickNow(on: q)
         done.wait()
-        #expect(out.value == true)
+        #expect(out.value == .allowed)
         (done, out) = h.answer(PromptSpec(title: "t", timeoutMillis: scaled(600)))
         let v2 = h.opened()
         v1.key(true, on: q)  // the old panel's actions
         v1.clickNow(on: q)
         v2.clickNow(on: q)   // the new panel was never key
         done.wait()
-        #expect(out.value == false)
+        #expect(out.value == .timedOut)
         #expect(q.sync { !v2.allowEnabled })
     }
 
@@ -497,7 +495,7 @@ final class DialogHarness {
         q.async { probe.actions?.keyChanged(true, uptime()) }
         q.async { probe.actions?.allow(Click(hardware: true, downAt: uptime())) }
         done.wait()
-        #expect(out.value == true)
+        #expect(out.value == .allowed)
         q.sync {}
         #expect(probe.offQueue.isEmpty, "UI work off the UI queue: \(probe.offQueue)")
         #expect(probe.secureOnAtShow == [true] && probe.listeningAtShow == [true] && probe.allowAtShow == [false])
@@ -528,7 +526,7 @@ final class DialogHarness {
         }
         for (done, out) in calls {
             done.wait()
-            #expect(out.value == true)
+            #expect(out.value == .allowed)
         }
         q.sync {}
         #expect(made.value == n && maxOpen.value == 1 && open.value == 0)
@@ -552,10 +550,10 @@ final class DialogHarness {
         v1.key(true, on: q)
         v1.clickNow(on: q)
         d1.wait()
-        #expect(o1.value == true)
+        #expect(o1.value == .allowed)
         d2.wait()
         let took = Date().timeIntervalSince(start)
-        #expect(o2.value == false)
+        #expect(o2.value == .timedOut)
         #expect(took < 1.5 * Double(second) / 1000, "second caller took \(took) s; its 1.2 s ran from its call")
         q.sync {}
         #expect(h.secureInput.enabled == h.secureInput.disabled)
@@ -580,7 +578,7 @@ final class DialogHarness {
         v.clickNow(on: q)
         v.click(Click(hardware: false, downAt: nil), on: q)
         done.wait()
-        #expect(out.value == true)
+        #expect(out.value == .allowed)
         Thread.sleep(forTimeInterval: 0.4) // a few timer ticks
         q.sync {}
         #expect(si.enabled == 1 && si.disabled == 1 && keys.stops == 1)
@@ -591,9 +589,9 @@ final class DialogHarness {
         #expect(q.sync { v.allowCalls.count } == calls) // nothing touches a closed view
     }
 
-    /// A stuck UI queue answers "no" (bounded wait), and when the queue
-    /// comes back the late dialog cleans up: Secure Event Input is never
-    /// left on.
+    /// A stuck UI queue answers "no" (bounded wait: closed without an
+    /// answer, never allowed), and when the queue comes back no dialog is
+    /// shown for it: Secure Event Input is never left on.
     @Test func stuckUIQueueAnswersNoAndNeverLeavesSecureInputOn() {
         let h = DialogHarness(q)
         let release = DispatchSemaphore(value: 0)
@@ -602,10 +600,12 @@ final class DialogHarness {
         let (done, out) = h.answer(PromptSpec(title: "t", timeoutMillis: scaled(300)))
         done.wait()
         let took = Date().timeIntervalSince(start)
-        #expect(out.value == false)
+        #expect(out.value == .closed)
         #expect(took < 8 * loadFactor(), "confirm took \(took) s with a stuck UI queue")
         release.signal()
         #expect(h.eventually { h.secureInput.enabled == h.secureInput.disabled && !h.keys.active && h.views.value.allSatisfy { $0.closed == $0.shown } })
+        q.sync {}
+        #expect(h.views.value.isEmpty && !h.keys.active)
     }
 
     /// The countdown the view shows is positive and never more than the
@@ -616,7 +616,7 @@ final class DialogHarness {
         let timeout = scaled(800)
         let (done, out) = h.answer(PromptSpec(title: "t", timeoutMillis: timeout))
         done.wait()
-        #expect(out.value == false)
+        #expect(out.value == .timedOut)
         q.sync {}
         #expect(!remaining.value.isEmpty)
         #expect(remaining.value.allSatisfy { $0 > 0 && $0 <= Double(timeout) / 1000 }, "remaining \(remaining.value)")
@@ -906,15 +906,15 @@ final class PanelRecorder {
         c.push(true)
         c.push(false)
         c.push(true)
-        #expect(try c.confirm(PromptSpec(title: "a")) == true)
-        #expect(try c.confirm(PromptSpec(title: "b")) == false)
-        #expect(try c.confirm(PromptSpec(title: "c")) == true)
-        #expect(try c.confirm(PromptSpec(title: "d")) == false) // default: deny
+        #expect(try c.answer(PromptSpec(title: "a")) == .allowed)
+        #expect(try c.answer(PromptSpec(title: "b")) == .denied)
+        #expect(try c.answer(PromptSpec(title: "c")) == .allowed)
+        #expect(try c.answer(PromptSpec(title: "d")) == .denied) // default: deny
         #expect(c.prompts.map(\.title) == ["a", "b", "c", "d"])
         let yes = ScriptedConfirmer(defaultAnswer: true)
-        #expect(try yes.confirm(PromptSpec(title: "x")) == true)
+        #expect(try yes.answer(PromptSpec(title: "x")) == .allowed)
         yes.defaultAnswer = false
-        #expect(try yes.confirm(PromptSpec(title: "y")) == false)
+        #expect(try yes.answer(PromptSpec(title: "y")) == .denied)
     }
 
     @Test func safeUnderConcurrentCallers() {
@@ -922,8 +922,7 @@ final class PanelRecorder {
         for i in 0..<100 { c.push(i % 2 == 0) }
         let yes = Box(0)
         DispatchQueue.concurrentPerform(iterations: 200) { i in
-            let a = (try? c.confirm(PromptSpec(title: "p\(i)"))) ?? false
-            if a { yes.mutate { $0 += 1 } }
+            if (try? c.answer(PromptSpec(title: "p\(i)"))) == .allowed { yes.mutate { $0 += 1 } }
         }
         #expect(yes.value == 50)
         #expect(c.prompts.count == 200)

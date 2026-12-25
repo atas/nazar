@@ -23,7 +23,7 @@ final class OutcomeConfirmer: Confirmer, @unchecked Sendable {
     /// and nothing to act on.
     func run(_ timeoutMillis: Int64 = 30000, _ act: (FakeView, FakeKeys) -> Void) -> ConfirmOutcome? {
         let h = DialogHarness(q)
-        let (done, out) = h.outcome(PromptSpec(title: "t", timeoutMillis: timeoutMillis))
+        let (done, out) = h.answer(PromptSpec(title: "t", timeoutMillis: timeoutMillis))
         let end = Date().addingTimeInterval(openWait)
         var answered = false
         while !h.keys.active && !answered && Date() < end {
@@ -39,39 +39,10 @@ final class OutcomeConfirmer: Confirmer, @unchecked Sendable {
         return out.value
     }
 
-    @Test func denyButton() {
-        #expect(run { v, _ in v.deny(on: q) } == .denyButton)
-    }
-
-    @Test func escape() {
-        #expect(run { _, k in k.press(escapePress, on: q) } == .escape)
-    }
-
-    @Test func timedOut() {
-        #expect(run(300) { _, _ in } == .timedOut)
-    }
-
-    @Test func allowed() {
-        #expect(run { v, _ in v.key(true, on: q); v.clickNow(on: q) } == .allowed)
-    }
-
-    /// confirm() stays the Bool contract: true only for .allowed.
-    @Test func confirmIsAllowedOnly() {
-        for o: ConfirmOutcome in [.denied, .denyButton, .escape, .timedOut, .closed] {
-            #expect((try? OutcomeConfirmer(o).confirm(PromptSpec(title: "t"))) == false)
-        }
-        #expect((try? OutcomeConfirmer(.allowed).confirm(PromptSpec(title: "t"))) == true)
+    /// 1 is the only raw value that allows.
+    @Test func rawValues() {
         #expect(ConfirmOutcome.allowed.rawValue == 1 && ConfirmOutcome.denied.rawValue == 0)
         #expect([ConfirmOutcome.denyButton, .escape, .timedOut, .closed].map(\.rawValue) == [2, 3, 4, 5])
-    }
-
-    /// A confirmer that only answers Bool (ScriptedConfirmer) reports 0/1.
-    @Test func boolOnlyConfirmerAnswersDeniedOrAllowed() throws {
-        let s = ScriptedConfirmer()
-        s.push(false)
-        s.push(true)
-        #expect(try s.answer(PromptSpec(title: "t")) == .denied)
-        #expect(try s.answer(PromptSpec(title: "t")) == .allowed)
     }
 
     /// The first way the dialog ended is the answer: a late Esc after Deny
@@ -86,53 +57,8 @@ final class OutcomeConfirmer: Confirmer, @unchecked Sendable {
         #expect(run { v, k in v.key(true, on: q); k.press(escapePress, on: q) } == .escape)
     }
 
-    /// A caller queued behind another dialog whose deadline passes before
-    /// its turn timed out (it never saw a dialog); the open dialog still
-    /// reports its own way.
-    @Test func queuedCallerThatNeverGetsItsTurnTimesOut() {
-        let h = DialogHarness(q)
-        let (d1, o1) = h.outcome(PromptSpec(title: "first", timeoutMillis: 30000))
-        h.waitActive()
-        guard let v1 = q.sync(execute: { h.views.value.last }) else {
-            Issue.record("the first dialog did not open in \(openWait) s")
-            return
-        }
-        let (d2, o2) = h.outcome(PromptSpec(title: "second", timeoutMillis: scaled(200)))
-        d2.wait()
-        #expect(o2.value == .timedOut)
-        #expect(q.sync { h.views.value.count } == 1)
-        v1.deny(on: q)
-        d1.wait()
-        #expect(o1.value == .denyButton)
-    }
-
-    /// A stuck UI queue: the caller gives up after the bounded wait and the
-    /// dialog counts as closed without an answer (never allowed); when the
-    /// queue comes back no dialog is shown for it.
-    @Test func stuckUIQueueIsClosed() {
-        let h = DialogHarness(q)
-        let release = DispatchSemaphore(value: 0)
-        q.async { release.wait() } // the UI queue is stuck
-        let (done, out) = h.outcome(PromptSpec(title: "t", timeoutMillis: scaled(300)))
-        done.wait()
-        #expect(out.value == .closed)
-        release.signal()
-        q.sync {}
-        #expect(h.views.value.isEmpty && !h.keys.active)
-    }
-
-    /// answer() refuses the main thread like confirm() and shows nothing.
-    @Test func answerRefusesTheMainThread() async {
-        let h = DialogHarness(q)
-        await MainActor.run {
-            #expect(throws: PlatformError.failed("confirm called on the main thread")) { try h.gate.answer(PromptSpec(title: "t")) }
-        }
-        q.sync {}
-        #expect(h.views.value.isEmpty && h.keys.starts == 0)
-    }
-
-    /// The default answer() of a confirmer that throws throws too: an
-    /// error is never turned into an outcome (least of all .allowed).
+    /// A confirmer that throws has no outcome: an error is never turned
+    /// into one (least of all .allowed).
     @Test func aThrowingConfirmerStillThrows() {
         let c = ThrowingConfirmer(.failed("x"))
         #expect(throws: PlatformError.failed("x")) { try c.answer(PromptSpec(title: "t")) }
