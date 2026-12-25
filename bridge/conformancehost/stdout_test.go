@@ -11,6 +11,7 @@ package main
 import (
 	"os"
 	"os/exec"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -76,6 +77,74 @@ func peerFD(t *testing.T, pid int, p lsofFD) (int, bool) {
 	return 0, false
 }
 
+// childrenNamed are the children of parent that run a program called
+// name, as pgrep lists them.
+func childrenNamed(t *testing.T, parent int, name string) []int {
+	t.Helper()
+	out, _ := exec.Command("/usr/bin/pgrep", "-P", strconv.Itoa(parent), "-x", name).Output()
+	var pids []int
+	for _, s := range strings.Fields(string(out)) {
+		if pid, err := strconv.Atoi(s); err == nil {
+			pids = append(pids, pid)
+		}
+	}
+	return pids
+}
+
+// anyOther reports whether ok holds for one of pids that is not not.
+func anyOther(pids []int, not int, ok func(pid int) bool) bool {
+	return slices.ContainsFunc(pids, func(pid int) bool { return pid != not && ok(pid) })
+}
+
+// wantCloseOnExec: the read end this host holds of the pipe of the
+// writer's fd 1, f, is close-on-exec, as a pipe it opened itself is, or
+// is not (the inherited case).
+func wantCloseOnExec(t *testing.T, f lsofFD, want bool) {
+	t.Helper()
+	fd, ok := peerFD(t, os.Getpid(), f)
+	flags, err := unix.FcntlInt(uintptr(fd), unix.F_GETFD, 0)
+	if !ok || err != nil || (flags&unix.FD_CLOEXEC != 0) != want {
+		t.Fatalf("this host's fd %d of the pipe: flags %#x, %v", fd, flags, err)
+	}
+}
+
+// wantReadEndShared: this host's other child, not writer, holds the read
+// end too.
+func wantReadEndShared(t *testing.T, writer int, f lsofFD) {
+	t.Helper()
+	sleeps := childrenNamed(t, os.Getpid(), "sleep")
+	if !anyOther(sleeps, writer, func(pid int) bool { return holdsPeer(t, pid, f) }) {
+		t.Fatalf("no other child of this host holds the other end of fd 1's pipe (%v)", sleeps)
+	}
+}
+
+// wantWriteEndShared: this host's other child, not writer, holds the
+// write end too, on its fd 1: the same end (lsof's address of it), not
+// another pipe's.
+func wantWriteEndShared(t *testing.T, writer int, f lsofFD) {
+	t.Helper()
+	sleeps := childrenNamed(t, os.Getpid(), "sleep")
+	if !anyOther(sleeps, writer, func(pid int) bool {
+		cf, ok := fd1(t, pid)
+		return ok && cf.typ == "PIPE" && cf.dev == f.dev
+	}) {
+		t.Fatalf("no other child of this host holds fd 1's write end (%v)", sleeps)
+	}
+}
+
+// wantCatHoldsOtherEnd: the other end of the pipe is held by cat, a child
+// of parent, whose own stdout comes to this host.
+func wantCatHoldsOtherEnd(t *testing.T, parent int, f lsofFD) {
+	t.Helper()
+	cats := childrenNamed(t, parent, "cat")
+	if len(cats) == 0 || !holdsPeer(t, cats[0], f) {
+		t.Fatalf("cat (%v) does not hold the other end of fd 1's pipe", cats)
+	}
+	if cf, ok := fd1(t, cats[0]); !ok || cf.typ != "PIPE" || !holdsPeer(t, os.Getpid(), cf) {
+		t.Fatalf("cat's fd 1 = %+v: not a pipe this host reads", cf)
+	}
+}
+
 func TestStdoutHookSetsUpEachCase(t *testing.T) {
 	self := os.Getpid()
 	for _, tc := range []struct {
@@ -118,59 +187,21 @@ func TestStdoutHookSetsUpEachCase(t *testing.T) {
 			if tc.typ == "PIPE" && holdsPeer(t, self, f) != tc.selfPeer {
 				t.Fatalf("this host holds the other end of fd 1's pipe: %v, want %v", !tc.selfPeer, tc.selfPeer)
 			}
-			// The read end this host holds is close-on-exec, as a pipe it
-			// opened itself is, but for the inherited case.
-			if tc.selfPeer && tc.c != conformance.StdoutReadEnd {
-				fd, ok := peerFD(t, self, f)
-				flags, err := unix.FcntlInt(uintptr(fd), unix.F_GETFD, 0)
-				if !ok || err != nil || (flags&unix.FD_CLOEXEC != 0) != (tc.c != conformance.StdoutInheritedReadEnd) {
-					t.Fatalf("this host's fd %d of the pipe: flags %#x, %v", fd, flags, err)
-				}
-			}
-			// This host's other child holds the read end too.
-			if tc.c == conformance.StdoutSharedReadEnd {
-				out, _ := exec.Command("/usr/bin/pgrep", "-P", strconv.Itoa(self), "-x", "sleep").Output()
-				held := false
-				for _, s := range strings.Fields(string(out)) {
-					if pid, err := strconv.Atoi(s); err == nil && pid != w.PID && holdsPeer(t, pid, f) {
-						held = true
-					}
-				}
-				if !held {
-					t.Fatalf("no other child of this host holds the other end of fd 1's pipe (%q)", out)
-				}
-			}
-			// This host's other child holds the write end too, on its fd 1:
-			// the same end (lsof's address of it), not another pipe's.
-			if tc.c == conformance.StdoutSharedWriteEnd {
-				out, _ := exec.Command("/usr/bin/pgrep", "-P", strconv.Itoa(self), "-x", "sleep").Output()
-				held := false
-				for _, s := range strings.Fields(string(out)) {
-					if pid, err := strconv.Atoi(s); err == nil && pid != w.PID {
-						if cf, ok := fd1(t, pid); ok && cf.typ == "PIPE" && cf.dev == f.dev {
-							held = true
-						}
-					}
-				}
-				if !held {
-					t.Fatalf("no other child of this host holds fd 1's write end (%q)", out)
-				}
-			}
-			// The other pipe ends in cat (the relay's child, or this host's),
-			// whose own stdout comes here.
-			if tc.c == conformance.StdoutRelayed || tc.c == conformance.StdoutPipedElsewhere {
-				parent := self
-				if tc.c == conformance.StdoutRelayed {
-					parent = w.PID
-				}
-				out, _ := exec.Command("/usr/bin/pgrep", "-P", strconv.Itoa(parent), "-x", "cat").Output()
-				cat, err := strconv.Atoi(strings.TrimSpace(strings.Split(string(out), "\n")[0]))
-				if err != nil || !holdsPeer(t, cat, f) {
-					t.Fatalf("cat (%q) does not hold the other end of fd 1's pipe", out)
-				}
-				if cf, ok := fd1(t, cat); !ok || cf.typ != "PIPE" || !holdsPeer(t, self, cf) {
-					t.Fatalf("cat's fd 1 = %+v: not a pipe this host reads", cf)
-				}
+			switch tc.c {
+			case conformance.StdoutPiped:
+				wantCloseOnExec(t, f, true)
+			case conformance.StdoutInheritedReadEnd:
+				wantCloseOnExec(t, f, false)
+			case conformance.StdoutSharedReadEnd:
+				wantCloseOnExec(t, f, true)
+				wantReadEndShared(t, w.PID, f)
+			case conformance.StdoutSharedWriteEnd:
+				wantCloseOnExec(t, f, true)
+				wantWriteEndShared(t, w.PID, f)
+			case conformance.StdoutRelayed:
+				wantCatHoldsOtherEnd(t, w.PID, f) // the relay's child
+			case conformance.StdoutPipedElsewhere:
+				wantCatHoldsOtherEnd(t, self, f) // this host's child
 			}
 		})
 	}
