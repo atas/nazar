@@ -51,11 +51,15 @@ chmod +x "$shims"/*
 
 homes=0
 new_home() { homes=$((homes + 1)); H="$tmp/home$homes"; mkdir -p "$H"; }
-# go <args>: install.sh in the current home, under plain sh, with the shims.
-go_inst() {
-    rc=0
-    out=$(HOME="$H" PATH="$shims:$PATH" NAZAR_RELEASE_URL="$url" sh "$inst" "$@" 2>&1) || rc=$?
+# inst_with <PATH> <shell> [args...]: install.sh in the current home, under
+# the shell, with that PATH. Sets $out and $rc.
+inst_with() {
+    local path=$1 shell=$2
+    shift 2
+    run env HOME="$H" PATH="$path" NAZAR_RELEASE_URL="$url" "$shell" "$inst" "$@"
 }
+# go_inst [args...]: install.sh under plain sh, with the shims.
+go_inst() { inst_with "$shims:$PATH" sh "$@"; }
 refused() { # refused <name> <message>: refused, with the message, nothing installed
     if [ "$rc" -ne 0 ] && grep '^install: ' <<<"$out" | grep -qF -- "$2"; then
         pass "$1"
@@ -64,6 +68,15 @@ refused() { # refused <name> <message>: refused, with the message, nothing insta
     fi
     same "$1: nothing installed" "" "$(cd "$H" && find . -mindepth 1 ! -path './.local' ! -path './.local/lib' ! -path './.local/lib/nazar' ! -path './.local/bin' | one_line)"
     if [ -e "$H/.local/lib/nazar/$V" ] || [ -L "$H/.local/bin/nazar" ]; then bad "$1: no version folder and no link"; else pass "$1: no version folder and no link"; fi
+}
+# refuse_install <name> <message> [args...]: install.sh with the arguments,
+# in a new home, is refused.
+refuse_install() {
+    local name=$1 msg=$2
+    shift 2
+    new_home
+    go_inst "$@"
+    refused "$name" "$msg"
 }
 
 # --- the plain install ------------------------------------------------------
@@ -139,7 +152,7 @@ same "the link moves to a newer version" "$H/.local/lib/nazar/1.2.4/nazar" "$(
     "$here/release-linux.sh" tarballs "$v2" "$tmp/built2" >/dev/null
     mkdir -p "$rel/download/v$v2"
     cp "$tmp/built2"/* "$rel/download/v$v2/"
-    HOME="$H" PATH="$shims:$PATH" NAZAR_RELEASE_URL="$url" sh "$inst" "$v2" >/dev/null 2>&1
+    go_inst "$v2"
     readlink "$H/.local/bin/nazar"
 )"
 check "the older version stays" test -x "$H/.local/lib/nazar/$V/nazar"
@@ -156,39 +169,27 @@ for pair in x86_64:amd64 aarch64:arm64 arm64:arm64; do
     tar -xzf "$rel/download/v$V/nazar-$V-linux-$a.tar.gz" -C "$tmp/x-$m"
     check "uname -m $m installs $a" cmp -s "$tmp/x-$m/nazar-$V-linux-$a/nazar" "$H/.local/lib/nazar/$V/nazar"
 done
-new_home
-FAKE_MACHINE=riscv64 go_inst "$V"
-refused "an unknown uname -m is refused" "riscv64"
-new_home
-FAKE_SYSTEM=Darwin go_inst "$V"
-refused "another system is refused" "Darwin"
+FAKE_MACHINE=riscv64 refuse_install "an unknown uname -m is refused" "riscv64" "$V"
+FAKE_SYSTEM=Darwin refuse_install "another system is refused" "Darwin" "$V"
 
 # --- what it refuses --------------------------------------------------------
 # A tarball that does not match SHA256SUMS.
 tb="nazar-$V-linux-$host.tar.gz"
 new_rel corrupt
 printf 'x' >>"$rel2/download/v$V/$tb"
-new_home
-go_inst "$V"
-refused "a corrupted tarball is refused" "checksum mismatch"
+refuse_install "a corrupted tarball is refused" "checksum mismatch" "$V"
 
 new_rel unlisted
 grep -v "$tb" "$tmp/built/SHA256SUMS" >"$rel2/download/v$V/SHA256SUMS"
-new_home
-go_inst "$V"
-refused "a tarball SHA256SUMS does not list is refused" "SHA256SUMS does not list"
+refuse_install "a tarball SHA256SUMS does not list is refused" "SHA256SUMS does not list" "$V"
 
 new_rel nosums
 rm "$rel2/download/v$V/SHA256SUMS"
-new_home
-go_inst "$V"
-refused "a release with no SHA256SUMS is refused" "SHA256SUMS"
+refuse_install "a release with no SHA256SUMS is refused" "SHA256SUMS" "$V"
 
 new_rel notarball
 rm "$rel2/download/v$V/$tb"
-new_home
-go_inst "$V"
-refused "a release with no tarball for this machine is refused" "$tb"
+refuse_install "a release with no tarball for this machine is refused" "$tb" "$V"
 
 # A tarball whose sum matches but whose contents are not the four paths: the
 # sum is only as good as the site it came from.
@@ -201,38 +202,24 @@ tar -C "$tmp/forged" -czf "$rel2/download/v$V/$tb" "$d"
 (cd "$rel2/download/v$V" && sha256sum "$tb") >"$tmp/forged.sum"
 grep -v "$tb" "$tmp/built/SHA256SUMS" >>"$tmp/forged.sum"
 cp "$tmp/forged.sum" "$rel2/download/v$V/SHA256SUMS"
-new_home
-go_inst "$V"
-refused "a tarball with anything else in it is refused" "unexpected"
+refuse_install "a tarball with anything else in it is refused" "unexpected" "$V"
 
 good_rel
 
 # The version goes into a path and a URL.
-new_home
-go_inst ../../evil
-refused "a version with a path in it is refused" "is not MAJOR.MINOR.PATCH"
-new_home
-go_inst v1.2.3
-refused "a version with a v is refused" "is not MAJOR.MINOR.PATCH"
-new_home
-go_inst "1.2.3
+refuse_install "a version with a path in it is refused" "is not MAJOR.MINOR.PATCH" ../../evil
+refuse_install "a version with a v is refused" "is not MAJOR.MINOR.PATCH" v1.2.3
+refuse_install "a version of two lines is refused" "version 1.2.3" "1.2.3
 evil"
-refused "a version of two lines is refused" "version 1.2.3"
-new_home
-go_inst 1.2.3 1.2.4
-refused "two arguments are refused" "usage"
+refuse_install "two arguments are refused" "usage" 1.2.3 1.2.4
 
 # A latest release with no Linux build (the Linux job failed that week).
 new_rel nolatest
 rm "$rel2/latest/download/SHA256SUMS"
-new_home
-go_inst
-refused "a latest release with no Linux build says to name a version" "name a version"
+refuse_install "a latest release with no Linux build says to name a version" "name a version"
 new_rel badlatest
 echo "$(printf '%064d' 0)  nazar-../../evil-linux-amd64.tar.gz" >"$rel2/latest/download/SHA256SUMS"
-new_home
-go_inst
-refused "a latest SHA256SUMS naming no version is refused" "name a version"
+refuse_install "a latest SHA256SUMS naming no version is refused" "name a version"
 good_rel
 
 # A file of the user's at the link's place is never replaced.
@@ -254,10 +241,8 @@ done
 realsha=$(command -v sha256sum)
 realcp=$(command -v cp)
 realcurl=$(command -v curl)
-minimal() { # minimal <dir of extras>: run install.sh with only the tools and the extras
-    rc=0
-    out=$(HOME="$H" PATH="$1:$tools" NAZAR_RELEASE_URL="$url" "$tools/sh" "$inst" "$V" 2>&1) || rc=$?
-}
+# minimal <dir of extras>: install.sh with only the tools and the extras.
+minimal() { inst_with "$1:$tools" "$tools/sh" "$V"; }
 
 # shasum when there is no sha256sum.
 ex="$tmp/ex-shasum"
