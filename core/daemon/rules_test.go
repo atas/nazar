@@ -60,13 +60,17 @@ func startEdit(t *testing.T) *env {
 }
 
 // startEditOn runs a daemon with every prompt allowed and body written as
-// config.yaml, and waits until the config in force is ready.
+// config.yaml, and waits until the config in force is ready and the
+// background prompt that approved it has ended: the config is in force a
+// moment before the prompt's claim is ended, and an edit in between is
+// refused with "an approval prompt is open".
 func startEditOn(t *testing.T, body string, ready func(*config.Config) bool) *env {
 	t.Helper()
 	e := startWith(t, withClock)
 	e.f.SetDefaults(fake.Answer{Allow: true}, fake.Answer{Allow: true})
 	e.writeConfig(t, body)
 	waitFor(t, func() bool { return ready(e.d.stager.Active()) })
+	waitFor(t, func() bool { return !e.isOpen() })
 	return e
 }
 
