@@ -558,10 +558,7 @@ func (a *app) installLoaders(dir string) error {
 			return &fs.PathError{Op: "open", Path: p, Err: err}
 		}
 		defer f.Close()
-		if err := a.chown(f, 0, 0); err != nil {
-			return err
-		}
-		return f.Chmod(mode)
+		return a.own(f, owner{}, mode)
 	})
 }
 

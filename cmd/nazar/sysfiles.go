@@ -84,16 +84,20 @@ func (a *app) subDir(dir *os.File, name string, mode fs.FileMode, o owner) (*os.
 	if err != nil {
 		return nil, err
 	}
-	// The owner first: a chown may clear the setgid bit.
-	if err := a.chown(f, o.uid, o.gid); err != nil {
-		f.Close()
-		return nil, err
-	}
-	if err := f.Chmod(mode); err != nil {
+	if err := a.own(f, o, mode); err != nil {
 		f.Close()
 		return nil, err
 	}
 	return f, nil
+}
+
+// own gives an open file or folder its owner, then its mode. The owner
+// first: a chown may clear the setgid bit.
+func (a *app) own(f *os.File, o owner, mode fs.FileMode) error {
+	if err := a.chown(f, o.uid, o.gid); err != nil {
+		return err
+	}
+	return f.Chmod(mode)
 }
 
 // putFile writes the file name in dir: a new file under a temporary name,
@@ -112,29 +116,22 @@ func (a *app) putFile(dir *os.File, name string, data []byte, mode fs.FileMode, 
 		return &fs.PathError{Op: "create", Path: filepath.Join(dir.Name(), tmp), Err: err}
 	}
 	f := os.NewFile(uintptr(fd), filepath.Join(dir.Name(), tmp))
-	fail := func(err error) error {
-		f.Close()
+	_, err = f.Write(data)
+	if err == nil {
+		err = a.own(f, o, mode)
+	}
+	if cerr := f.Close(); err == nil {
+		err = cerr
+	}
+	if err == nil {
+		if rerr := unix.Renameat(dfd, tmp, dfd, name); rerr != nil {
+			err = &fs.PathError{Op: "rename", Path: filepath.Join(dir.Name(), name), Err: rerr}
+		}
+	}
+	if err != nil {
 		unix.Unlinkat(dfd, tmp, 0)
-		return err
 	}
-	if _, err := f.Write(data); err != nil {
-		return fail(err)
-	}
-	if err := a.chown(f, o.uid, o.gid); err != nil {
-		return fail(err)
-	}
-	if err := f.Chmod(mode); err != nil {
-		return fail(err)
-	}
-	if err := f.Close(); err != nil {
-		unix.Unlinkat(dfd, tmp, 0)
-		return err
-	}
-	if err := unix.Renameat(dfd, tmp, dfd, name); err != nil {
-		unix.Unlinkat(dfd, tmp, 0)
-		return &fs.PathError{Op: "rename", Path: filepath.Join(dir.Name(), name), Err: err}
-	}
-	return nil
+	return err
 }
 
 // putSysFile writes a root-owned file at a system path, making the folders
@@ -162,10 +159,7 @@ func (a *app) openRootDir(path string) (*os.File, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err = a.chown(dir, 0, 0); err == nil {
-		err = dir.Chmod(0o755)
-	}
-	if err != nil {
+	if err := a.own(dir, owner{}, 0o755); err != nil {
 		dir.Close()
 		return nil, err
 	}
