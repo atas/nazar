@@ -218,10 +218,10 @@ func TestLinuxStdoutCheckUnknownSaysTryAgain(t *testing.T) {
 	} {
 		d := &Daemon{o: Options{Pipes: stubPipes{tc.ok, tc.err}, Logf: func(string, ...any) {}}, traits: tc.traits}
 		if got := d.stdoutRefusal(k8sKind, chain); got != tc.k8s {
-			t.Errorf("%s: k8sStdout = %q, want %q", tc.name, got, tc.k8s)
+			t.Errorf("%s: stdoutRefusal(k8sKind) = %q, want %q", tc.name, got, tc.k8s)
 		}
 		if got := d.stdoutRefusal(awsKind, chain); got != tc.aws {
-			t.Errorf("%s: awsStdout = %q, want %q", tc.name, got, tc.aws)
+			t.Errorf("%s: stdoutRefusal(awsKind) = %q, want %q", tc.name, got, tc.aws)
 		}
 	}
 }

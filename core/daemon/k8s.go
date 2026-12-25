@@ -227,5 +227,5 @@ type stdoutWords struct {
 	cantCheck string // no platform check
 	logf      string // a check that failed, for the log
 	unknown   string // a check that could not tell (stdoutUnknown)
-	through   bool   // a shell between the CLI and its reader is allowed (awsStdout)
+	through   bool   // a shell between the CLI and its reader is allowed (awsKind)
 }
