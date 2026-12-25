@@ -172,46 +172,17 @@ func (s *Set) Add(e Entries) (*Change, error) {
 	if err := e.check(); err != nil {
 		return nil, err
 	}
-	var taken []string
-	exact, file := 0, ""
-	for _, l := range lists {
-		n := names(l.list, e.Context)
-		found := s.findAll(l.list, l.field, n)
-		if len(found) > 0 {
-			taken = append(taken, l.field+" "+display.Quote(n))
-		}
-		if len(found) == 1 && isNazars(l.list, found[0].item, e.Context, &e) {
-			exact, file = exact+1, found[0].file.Path
-		}
-	}
-	if exact == len(lists) {
-		return &Change{Path: file}, ErrSetUp // the context entry's file
+	taken, setUpIn := s.takenBy(e)
+	if setUpIn != "" {
+		return &Change{Path: setUpIn}, ErrSetUp
 	}
 	if len(taken) > 0 {
 		return nil, fmt.Errorf("the kubeconfig already has %s; nazar never changes an entry it did not write: pick another context name, or remove them (kubectl config delete-context, delete-cluster, delete-user)",
 			strings.Join(taken, ", "))
 	}
-	ch := &Change{}
-	var top *yaml.Node
-	switch {
-	case len(s.Files) > 0:
-		f := s.Files[0]
-		ch.Path, ch.Original, top = f.Path, f.Raw, f.doc
-	case len(s.paths) > 0:
-		ch.Path, ch.New = s.paths[0], true
-	default:
-		return nil, errors.New("no kubeconfig path")
-	}
-	base := ch.Original
-	if len(bytes.TrimSpace(base)) == 0 {
-		// A new or empty file: what kubectl writes first.
-		base, top = []byte("apiVersion: v1\nkind: Config\n"), nil
-	}
-	if top == nil {
-		var err error
-		if top, err = parse(base); err != nil || top == nil {
-			return nil, errors.New("the kubeconfig can't be read again")
-		}
+	ch, base, top, err := s.addTarget()
+	if err != nil {
+		return nil, err
 	}
 	edits := map[string]listEdit{}
 	for list, lines := range e.items() {
@@ -223,6 +194,53 @@ func (s *Set) Add(e Entries) (*Change, error) {
 	}
 	ch.Data = data
 	return ch, nil
+}
+
+// takenBy lists which of e's three names the set has already ("cluster
+// "nazar-x""), and, when all three are there once each exactly as nazar
+// writes them for e, the file of the context entry.
+func (s *Set) takenBy(e Entries) (taken []string, setUpIn string) {
+	exact := 0
+	for _, l := range lists {
+		n := names(l.list, e.Context)
+		found := s.findAll(l.list, l.field, n)
+		if len(found) > 0 {
+			taken = append(taken, l.field+" "+display.Quote(n))
+		}
+		if len(found) == 1 && isNazars(l.list, found[0].item, e.Context, &e) {
+			exact, setUpIn = exact+1, found[0].file.Path
+		}
+	}
+	if exact != len(lists) {
+		setUpIn = ""
+	}
+	return taken, setUpIn
+}
+
+// addTarget is where Add writes: the set's first file, or a new one at
+// its first path. base is the text to edit and top its top mapping; a new
+// or empty file starts as what kubectl writes first.
+func (s *Set) addTarget() (ch *Change, base []byte, top *yaml.Node, err error) {
+	ch = &Change{}
+	switch {
+	case len(s.Files) > 0:
+		f := s.Files[0]
+		ch.Path, ch.Original, top = f.Path, f.Raw, f.doc
+	case len(s.paths) > 0:
+		ch.Path, ch.New = s.paths[0], true
+	default:
+		return nil, nil, nil, errors.New("no kubeconfig path")
+	}
+	base = ch.Original
+	if len(bytes.TrimSpace(base)) == 0 {
+		base, top = []byte("apiVersion: v1\nkind: Config\n"), nil
+	}
+	if top == nil {
+		if top, err = parse(base); err != nil || top == nil {
+			return nil, nil, nil, errors.New("the kubeconfig can't be read again")
+		}
+	}
+	return ch, base, top, nil
 }
 
 // IsNazarContext reports whether the set's one context called name is
