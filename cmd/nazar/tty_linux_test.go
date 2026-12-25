@@ -5,7 +5,6 @@ package main
 import (
 	"bytes"
 	"errors"
-	"fmt"
 	"os"
 	"os/exec"
 	"strings"
@@ -93,13 +92,22 @@ func waitingInput(t *testing.T, pts *os.File) int {
 	return n
 }
 
-// hiddenRead runs readHiddenFrom on pts, types typed once echo is off, and
-// returns its result, what the terminal showed, and the terminal's
-// settings before and after.
-func hiddenRead(t *testing.T, typed string) (line []byte, err error, out string, before, after *unix.Termios) {
+// hiddenResult is what a hidden read gave and left behind.
+type hiddenResult struct {
+	line          []byte
+	err           error
+	pending       int    // bytes left for the shell's next read
+	shown         string // what the terminal showed
+	before, after *unix.Termios
+}
+
+// hiddenRead runs readHiddenFrom on a pty, types typed once echo is off,
+// and returns its result, the terminal's settings before and after, what
+// is left for the next read and what the terminal showed.
+func hiddenRead(t *testing.T, typed string) hiddenResult {
 	t.Helper()
 	ptmx, pts := pty.Open(t)
-	before = pty.Termios(t, pts)
+	r := hiddenResult{before: pty.Termios(t, pts)}
 	type result struct {
 		line []byte
 		err  error
@@ -113,28 +121,31 @@ func hiddenRead(t *testing.T, typed string) (line []byte, err error, out string,
 	if _, e := ptmx.WriteString(typed); e != nil {
 		t.Fatal(e)
 	}
-	var r result
 	select {
-	case r = <-done:
+	case got := <-done:
+		r.line, r.err = got.line, got.err
 	case <-time.After(30 * time.Second):
 		t.Fatal("the hidden read did not return")
 	}
-	return r.line, r.err, pty.Shown(t, ptmx, pts), before, pty.Termios(t, pts)
+	r.after = pty.Termios(t, pts)
+	r.pending = waitingInput(t, pts)
+	r.shown = pty.Shown(t, ptmx, pts)
+	return r
 }
 
 // TestHiddenLineOnLinux: a line typed at the prompt is read with echo off,
 // is never shown, and the terminal is as it was afterwards.
 func TestHiddenLineOnLinux(t *testing.T) {
 	const value = "typed-at-the-terminal"
-	line, err, out, before, after := hiddenRead(t, value+"\n")
-	if err != nil || string(line) != value {
-		t.Fatalf("read %q, %v; want %q", line, err, value)
+	r := hiddenRead(t, value+"\n")
+	if r.err != nil || string(r.line) != value {
+		t.Fatalf("read %q, %v; want %q", r.line, r.err, value)
 	}
-	if strings.Contains(out, value) {
-		t.Errorf("the terminal showed the value: %q", out)
+	if strings.Contains(r.shown, value) {
+		t.Errorf("the terminal showed the value: %q", r.shown)
 	}
-	if *after != *before {
-		t.Errorf("the terminal was not restored: %+v, want %+v", after, before)
+	if *r.after != *r.before {
+		t.Errorf("the terminal was not restored: %+v, want %+v", r.after, r.before)
 	}
 }
 
@@ -149,44 +160,27 @@ func TestHiddenLineRefusesOnLinux(t *testing.T) {
 		{"an escape sequence", "\x1b[200~pasted\n", "escape sequence"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			ptmx, pts := pty.Open(t)
-			before := pty.Termios(t, pts)
-			done := make(chan error, 1)
-			go func() {
-				l, err := readHiddenFrom(int(pts.Fd()))
-				if l != nil {
-					err = fmt.Errorf("returned a value: %w", err)
-				}
-				done <- err
-			}()
-			pty.EchoOff(t, pts)
-			if _, err := ptmx.WriteString(c.typed); err != nil {
-				t.Fatal(err)
+			r := hiddenRead(t, c.typed)
+			if r.line != nil {
+				t.Errorf("returned a value")
 			}
-			var err error
-			select {
-			case err = <-done:
-			case <-time.After(30 * time.Second):
-				t.Fatal("the hidden read did not return")
-			}
-			if err == nil || !strings.Contains(err.Error(), c.want) {
-				t.Fatalf("err %v, want %q", err, c.want)
+			if r.err == nil || !strings.Contains(r.err.Error(), c.want) {
+				t.Fatalf("err %v, want %q", r.err, c.want)
 			}
 			for _, typed := range []string{"first-line", "second-line", "xxx", "pasted"} {
-				if strings.Contains(err.Error(), typed) {
-					t.Errorf("the message repeats the input: %v", err)
+				if strings.Contains(r.err.Error(), typed) {
+					t.Errorf("the message repeats the input: %v", r.err)
 				}
 			}
-			if *pty.Termios(t, pts) != *before {
+			if *r.after != *r.before {
 				t.Errorf("the terminal was not restored")
 			}
-			if n := waitingInput(t, pts); n != 0 {
-				t.Errorf("%d bytes left for the shell, want none", n)
+			if r.pending != 0 {
+				t.Errorf("%d bytes left for the shell, want none", r.pending)
 			}
-			out := pty.Shown(t, ptmx, pts)
 			for _, typed := range []string{"first-line", "second-line", "xxx", "pasted"} {
-				if strings.Contains(out, typed) {
-					t.Errorf("the terminal showed the input: %q", out)
+				if strings.Contains(r.shown, typed) {
+					t.Errorf("the terminal showed the input: %q", r.shown)
 				}
 			}
 		})
@@ -197,20 +191,20 @@ func TestHiddenLineRefusesOnLinux(t *testing.T) {
 // read whole.
 func TestHiddenLineAtTheLimitOnLinux(t *testing.T) {
 	value := strings.Repeat("y", maxHiddenLine)
-	line, err, _, _, _ := hiddenRead(t, value+"\n")
-	if err != nil || string(line) != value {
-		t.Fatalf("read %d bytes, %v; want %d", len(line), err, len(value))
+	r := hiddenRead(t, value+"\n")
+	if r.err != nil || string(r.line) != value {
+		t.Fatalf("read %d bytes, %v; want %d", len(r.line), r.err, len(value))
 	}
 }
 
 // TestHiddenLineEmptyOnLinux: Ctrl-D on an empty line ends it: an empty
 // value, which secret add refuses as empty.
 func TestHiddenLineEmptyOnLinux(t *testing.T) {
-	line, err, _, before, after := hiddenRead(t, "\x04")
-	if err != nil || len(line) != 0 {
-		t.Fatalf("read %q, %v; want an empty line", line, err)
+	r := hiddenRead(t, "\x04")
+	if r.err != nil || len(r.line) != 0 {
+		t.Fatalf("read %q, %v; want an empty line", r.line, r.err)
 	}
-	if *after != *before {
+	if *r.after != *r.before {
 		t.Error("the terminal was not restored")
 	}
 }
