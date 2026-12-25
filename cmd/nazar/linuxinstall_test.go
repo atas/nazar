@@ -175,9 +175,12 @@ func (l *linuxInstall) setUser(name string, uid int, home string) {
 // test when it does not exit 0.
 func (l *linuxInstall) systemInstall() {
 	l.t.Helper()
-	l.a.euid = func() int { return 0 }
+	l.asRoot()
 	l.mustRun(l.t, "install", "--system")
 }
+
+// asRoot makes the next commands run as root, as under sudo.
+func (l *linuxInstall) asRoot() { l.a.euid = func() int { return 0 } }
 
 // newInstalledLinux is a machine where bob ran install --system, seen as
 // bob again, with the notes of that run cleared.

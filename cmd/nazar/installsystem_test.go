@@ -1,7 +1,6 @@
 package main
 
 import (
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -65,11 +64,7 @@ func TestInstallSystemWritesFiles(t *testing.T) {
 	}
 	l.wantEntry(filepath.Join(l.lib(), "loaders"), 0o755, "0:0")
 	// The links, to the installed CLI.
-	for _, n := range []string{"nazar", "nazar-sign-git", "git-credential-nazar"} {
-		if tgt, err := os.Readlink(l.sysPath("usr/local/bin/" + n)); err != nil || tgt != filepath.Join(l.lib(), "nazar") {
-			t.Errorf("%s -> %q %v", n, tgt, err)
-		}
-	}
+	wantLinks(t, l.sysPath("usr/local/bin"), filepath.Join(l.lib(), "nazar"), "nazar", "nazar-sign-git", "git-credential-nazar")
 	// The account, then udev. The tss group is there already.
 	wantSys := []string{
 		"/usr/sbin/groupadd --system nazar",
@@ -105,7 +100,7 @@ func TestInstallSystemWritesFiles(t *testing.T) {
 	l = newLinuxInstall(t)
 	delete(l.db, "group:tss")
 	l.db["passwd:nazar"] = "nazar:x:120:130::/var/lib/nazar:/usr/sbin/nologin"
-	l.a.euid = func() int { return 0 }
+	l.asRoot()
 	l.mustRun(t, "--json", "install", "--system")
 	wantSys = []string{
 		"/usr/sbin/groupadd --system tss",
@@ -115,10 +110,10 @@ func TestInstallSystemWritesFiles(t *testing.T) {
 	if !slices.Equal(l.sys, wantSys) {
 		t.Errorf("commands %q, want %q", l.sys, wantSys)
 	}
-	var out SystemInstallation
-	if err := json.Unmarshal(l.out.Bytes(), &out); err != nil || out.Kind != "SystemInstallation" || out.Lib != l.lib() || out.State != l.state() || out.Unit != l.unit() ||
+	out := decodeOut[SystemInstallation](t, l.harness)
+	if out.Kind != "SystemInstallation" || out.Lib != l.lib() || out.State != l.state() || out.Unit != l.unit() ||
 		len(out.Files) != 6 || len(out.Links) != 3 || out.Migration != nil || out.Next != "next, as yourself: nazar install" || out.Uninstalled {
-		t.Fatalf("%s %v", l.out, err)
+		t.Fatalf("%s", l.out)
 	}
 	if rec, err := peertrust.Read(l.a.recordDir()); err != nil || rec.AgentUID != 120 {
 		t.Fatalf("record %+v %v", rec, err)
@@ -242,7 +237,7 @@ func TestInstallSystemRefusesALinkedStateFolder(t *testing.T) {
 	}
 	testutil.Symlink(t, elsewhere, cfg)
 	l.owners = nil
-	l.a.euid = func() int { return 0 }
+	l.asRoot()
 	if code := l.run("install", "--system"); code != control.ExitError || !strings.Contains(l.errb.String(), cfg) {
 		t.Fatalf("exit %d %q", code, l.errb)
 	}
@@ -331,7 +326,7 @@ func TestInstallSystemRefusesAPersonsNazarAccount(t *testing.T) {
 	} {
 		l := newLinuxInstall(t)
 		l.db["passwd:nazar"] = line
-		l.a.euid = func() int { return 0 }
+		l.asRoot()
 		if code := l.run("install", "--system"); code != control.ExitError || !strings.Contains(l.errb.String(), "the account nazar can't be nazar-agent's") || !strings.Contains(l.errb.String(), "nothing was installed") {
 			t.Fatalf("%s: exit %d %q", name, code, l.errb)
 		}
@@ -360,7 +355,7 @@ func TestInstallSystemCommandFails(t *testing.T) {
 	for _, argv0 := range []string{"/usr/sbin/groupadd", "/usr/sbin/useradd", "/usr/bin/udevadm"} {
 		l := newLinuxInstall(t)
 		l.sysFail[argv0] = true
-		l.a.euid = func() int { return 0 }
+		l.asRoot()
 		if code := l.run("install", "--system"); code != control.ExitError || !strings.Contains(l.errb.String(), argv0) || strings.Contains(l.out.String(), "installed") {
 			t.Fatalf("%s: exit %d out %q err %q", argv0, code, l.out, l.errb)
 		}
@@ -371,7 +366,7 @@ func TestInstallSystemCommandFails(t *testing.T) {
 	// No account could be made: nothing is installed.
 	l := newLinuxInstall(t)
 	l.sysFail["/usr/sbin/useradd"] = true
-	l.a.euid = func() int { return 0 }
+	l.asRoot()
 	if code := l.run("install", "--system"); code != control.ExitError {
 		t.Fatalf("exit %d", code)
 	}
@@ -381,7 +376,7 @@ func TestInstallSystemCommandFails(t *testing.T) {
 	for _, call := range []string{"daemon-reload", "enable --now nazar-agent@" + strconv.Itoa(l.uid) + ".service"} {
 		l := newLinuxInstall(t)
 		l.sysctlFail = call
-		l.a.euid = func() int { return 0 }
+		l.asRoot()
 		if code := l.run("install", "--system"); code != control.ExitError || !strings.Contains(l.errb.String(), "boom") || !strings.Contains(l.errb.String(), "is not started") {
 			t.Fatalf("%s: exit %d %q", call, code, l.errb)
 		}
@@ -403,7 +398,7 @@ func TestInstallSystemNeedsSudo(t *testing.T) {
 		"a signed uid":   func(l *linuxInstall) { l.env["SUDO_UID"] = "-1" },
 	} {
 		l := newLinuxInstall(t)
-		l.a.euid = func() int { return 0 }
+		l.asRoot()
 		setup(l)
 		if code := l.run("install", "--system"); code != control.ExitError || l.errb.String() != want {
 			t.Fatalf("%s: exit %d %q", name, code, l.errb)
@@ -423,7 +418,7 @@ func TestInstallSystemNeedsSudo(t *testing.T) {
 		"a relative home": func(l *linuxInstall) { l.setUser("bob", l.uid, "home/bob") },
 	} {
 		l := newLinuxInstall(t)
-		l.a.euid = func() int { return 0 }
+		l.asRoot()
 		setup(l)
 		if code := l.run("install", "--system"); code != control.ExitError || !strings.HasPrefix(l.errb.String(), "nazar: install --system: ") {
 			t.Fatalf("%s: exit %d %q", name, code, l.errb)
@@ -432,7 +427,7 @@ func TestInstallSystemNeedsSudo(t *testing.T) {
 	}
 	// --system takes no other flag.
 	l := newLinuxInstall(t)
-	l.a.euid = func() int { return 0 }
+	l.asRoot()
 	for _, args := range [][]string{{"install", "--system", "--no-links"}, {"install", "--system", "--bin-dir", "/x"}, {"uninstall", "--system", "--bin-dir", "/x"}} {
 		if code := l.run(args...); code != control.ExitUsage {
 			t.Fatalf("%v: exit %d", args, code)
@@ -446,7 +441,7 @@ func TestInstallSystemNeedsTheAgentNextToIt(t *testing.T) {
 	if err := os.Remove(l.agent); err != nil {
 		t.Fatal(err)
 	}
-	l.a.euid = func() int { return 0 }
+	l.asRoot()
 	if code := l.run("install", "--system"); code != control.ExitError || !strings.Contains(l.errb.String(), "no nazar-agent next to "+l.cli) {
 		t.Fatalf("exit %d %q", code, l.errb)
 	}
@@ -458,7 +453,7 @@ func TestInstallSystemNeedsTheAgentNextToIt(t *testing.T) {
 		t.Fatal(err)
 	}
 	l.cli = other
-	l.a.euid = func() int { return 0 }
+	l.asRoot()
 	if code := l.run("install", "--system"); code != control.ExitError || !strings.Contains(l.errb.String(), "named nazar") {
 		t.Fatalf("exit %d %q", code, l.errb)
 	}
@@ -471,7 +466,7 @@ func TestInstallSystemLinkSlots(t *testing.T) {
 	l := newLinuxInstall(t)
 	mine := l.sysPath("usr/local/bin/nazar-sign-git")
 	testutil.WriteFile(t, mine, "the admin's script", 0o755)
-	l.a.euid = func() int { return 0 }
+	l.asRoot()
 	if code := l.run("install", "--system"); code != control.ExitError || !strings.Contains(l.errb.String(), "not a nazar link") || strings.Contains(l.errb.String(), "--bin-dir") {
 		t.Fatalf("exit %d %q", code, l.errb)
 	}
@@ -539,7 +534,7 @@ func TestUninstallSystem(t *testing.T) {
 		t.Fatalf("%v, systemctl %q", err, l.sysctl)
 	}
 	// An agent that can't be stopped still runs: nothing goes.
-	l.a.euid = func() int { return 0 }
+	l.asRoot()
 	l.sysctlFail = "disable --now nazar-agent@" + other + ".service"
 	if code := l.run("uninstall", "--system"); code != control.ExitError || !strings.Contains(l.errb.String(), "nothing was removed") {
 		t.Fatalf("exit %d %q", code, l.errb)
@@ -589,9 +584,9 @@ func TestUninstallSystem(t *testing.T) {
 	// systemctl not knowing them is no error once the unit is gone.
 	l.sysctlFail = "disable --now nazar-agent@" + other + ".service"
 	l.mustRun(t, "--json", "uninstall", "--system")
-	var out SystemInstallation
-	if err := json.Unmarshal(l.out.Bytes(), &out); err != nil || !out.Uninstalled || out.Kind != "SystemInstallation" || len(out.Kept) != 3 || len(out.Files) != 6 || out.Lib != l.lib() {
-		t.Fatalf("%s %v", l.out, err)
+	out := decodeOut[SystemInstallation](t, l.harness)
+	if !out.Uninstalled || out.Kind != "SystemInstallation" || len(out.Kept) != 3 || len(out.Files) != 6 || out.Lib != l.lib() {
+		t.Fatalf("%s", l.out)
 	}
 }
 
@@ -706,11 +701,11 @@ func TestInstallSystemWarnsOfTSSMembers(t *testing.T) {
 
 		l = newLinuxInstall(t)
 		l.db["group:tss"] = c.group
-		l.a.euid = func() int { return 0 }
+		l.asRoot()
 		l.mustRun(t, "--json", "install", "--system")
-		var out SystemInstallation
-		if err := json.Unmarshal(l.out.Bytes(), &out); err != nil || out.Warning != c.want {
-			t.Errorf("%s: --json warning %q, %v; want %q", c.group, out.Warning, err, c.want)
+		out := decodeOut[SystemInstallation](t, l.harness)
+		if out.Warning != c.want {
+			t.Errorf("%s: --json warning %q; want %q", c.group, out.Warning, c.want)
 		}
 	}
 }

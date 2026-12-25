@@ -1,7 +1,6 @@
 package main
 
 import (
-	"encoding/json"
 	"errors"
 	"os"
 	"os/exec"
@@ -45,18 +44,14 @@ func TestInstallWritesAgentFolderAndLinks(t *testing.T) {
 	if err != nil || fi.Mode().Perm() != 0o700 {
 		t.Fatalf("~/.nazar: %v %v", fi, err)
 	}
-	for _, l := range []string{"nazar", "nazar-sign-git"} {
-		if tgt, err := os.Readlink(filepath.Join(bin, l)); err != nil || tgt != h.app.CLI {
-			t.Fatalf("%s -> %q, %v", l, tgt, err)
-		}
-	}
+	wantLinks(t, bin, h.app.CLI, "nazar", "nazar-sign-git")
 	want := []string{"bootout gui/501/dev.nazar.agent", "bootstrap gui/501 " + plist}
 	if strings.Join(h.launchctl, "|") != strings.Join(want, "|") {
 		t.Fatalf("launchctl %q, want %q", h.launchctl, want)
 	}
-	var inst Installation
-	if err := json.Unmarshal(h.out.Bytes(), &inst); err != nil || inst.Kind != "Installation" || inst.App != h.app.Bundle || inst.PathHint == "" {
-		t.Fatalf("%+v %v", inst, err)
+	inst := decodeOut[Installation](t, h)
+	if inst.Kind != "Installation" || inst.App != h.app.Bundle || inst.PathHint == "" {
+		t.Fatalf("%+v", inst)
 	}
 	// Again: idempotent (links to this bundle are replaced, not refused).
 	h.mustRun(t, "install", "--bin-dir", bin)
@@ -121,11 +116,7 @@ func TestUninstallRemovesOnlyWhatInstallMade(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(h.home, "Library", "LaunchAgents", "dev.nazar.agent.plist")); !os.IsNotExist(err) {
 		t.Fatal("plist left behind")
 	}
-	for _, l := range []string{"nazar", "nazar-sign-git"} {
-		if _, err := os.Lstat(filepath.Join(bin, l)); !os.IsNotExist(err) {
-			t.Fatalf("%s left behind", l)
-		}
-	}
+	wantNoLinks(t, bin, "nazar", "nazar-sign-git")
 	if _, err := os.Stat(filepath.Join(h.home, ".nazar", "keep")); err != nil {
 		t.Fatal("~/.nazar was not kept")
 	}
@@ -514,9 +505,9 @@ func TestInstallDefaultBinDirAndPathHint(t *testing.T) {
 	bin := filepath.Join(h.home, ".local", "bin")
 	h.env["PATH"] = "/usr/bin:" + bin + "/:/bin"
 	h.mustRun(t, "--json", "install")
-	var inst Installation
-	if err := json.Unmarshal(h.out.Bytes(), &inst); err != nil || inst.PathHint != "" {
-		t.Fatalf("%+v %v: bin dir is on PATH, no hint expected", inst, err)
+	inst := decodeOut[Installation](t, h)
+	if inst.PathHint != "" {
+		t.Fatalf("%+v: bin dir is on PATH, no hint expected", inst)
 	}
 	// git-credential-nazar is git's credential helper: git runs it
 	// for `credential.<url>.helper = nazar`.
@@ -527,19 +518,13 @@ func TestInstallDefaultBinDirAndPathHint(t *testing.T) {
 	if inst.Plist != filepath.Join(h.home, "Library", "LaunchAgents", "dev.nazar.agent.plist") {
 		t.Fatalf("plist %q", inst.Plist)
 	}
-	for _, l := range []string{"nazar", "nazar-sign-git", "git-credential-nazar"} {
-		if tgt, err := os.Readlink(filepath.Join(bin, l)); err != nil || tgt != h.app.CLI {
-			t.Fatalf("%s -> %q, %v", l, tgt, err)
-		}
-	}
+	wantLinks(t, bin, h.app.CLI, "nazar", "nazar-sign-git", "git-credential-nazar")
 	h.env["PATH"] = "/usr/bin:/bin"
 	if code := h.run("install"); code != 0 || !strings.Contains(h.out.String(), "add "+bin+" to PATH") {
 		t.Fatalf("exit %d %q", code, h.out)
 	}
 	h.mustRun(t, "uninstall")
-	for _, l := range []string{"nazar", "nazar-sign-git", "git-credential-nazar"} {
-		lstatGone(t, filepath.Join(bin, l), "default bin dir")
-	}
+	wantNoLinks(t, bin, "nazar", "nazar-sign-git", "git-credential-nazar")
 }
 
 // Human output prints paths through term: a bundle path with a bidi
@@ -573,9 +558,9 @@ func TestUninstallReplyAndNothingInstalled(t *testing.T) {
 	if !strings.Contains(h.out.String(), `"links":[]`) || !strings.Contains(h.out.String(), `"uninstalled":true`) {
 		t.Fatalf("reply %s", h.out)
 	}
-	var inst Installation
-	if err := json.Unmarshal(h.out.Bytes(), &inst); err != nil || inst.Kind != "Installation" || !inst.Uninstalled {
-		t.Fatalf("%+v %v", inst, err)
+	inst := decodeOut[Installation](t, h)
+	if inst.Kind != "Installation" || !inst.Uninstalled {
+		t.Fatalf("%+v", inst)
 	}
 	kept := strings.Join(inst.Kept, "|")
 	for _, k := range []string{layout.Root(h.home), "Keychain"} {
@@ -598,8 +583,9 @@ func TestUninstallReplyAndNothingInstalled(t *testing.T) {
 	bin = filepath.Join(h.home, "bin")
 	h.mustRun(t, "install", "--bin-dir", bin)
 	h.mustRun(t, "--json", "uninstall", "--bin-dir", bin)
-	if err := json.Unmarshal(h.out.Bytes(), &inst); err != nil || len(inst.Links) != 3 {
-		t.Fatalf("%+v %v", inst, err)
+	inst = decodeOut[Installation](t, h)
+	if len(inst.Links) != 3 {
+		t.Fatalf("%+v", inst)
 	}
 }
 
@@ -638,9 +624,7 @@ func TestUninstallKeepsEverythingThatIsNotANazarCLILink(t *testing.T) {
 		testutil.Symlink(t, "/Applications/Old Nazar.app/Contents/MacOS/nazar", p)
 	}
 	h.mustRun(t, "uninstall", "--bin-dir", bin)
-	for _, l := range []string{"nazar", "nazar-sign-git"} {
-		lstatGone(t, filepath.Join(bin, l), "old Nazar link")
-	}
+	wantNoLinks(t, bin, "nazar", "nazar-sign-git")
 }
 
 // uninstall keeps keys and config: ~/.nazar and all its contents are

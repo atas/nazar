@@ -1,7 +1,6 @@
 package main
 
 import (
-	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -165,10 +164,7 @@ func TestLinuxInstallWarnsWithoutGraphicalSessionTarget(t *testing.T) {
 	l = newInstalledLinux(t)
 	l.failOnCall = "is-active graphical-session.target"
 	l.mustRun(t, "--json", "install")
-	var out LinuxInstallation
-	if err := json.Unmarshal(l.out.Bytes(), &out); err != nil {
-		t.Fatalf("%v:\n%s", err, l.out)
-	}
+	out := decodeOut[LinuxInstallation](t, l.harness)
 	if out.Warning != strings.TrimSuffix(strings.TrimPrefix(want, "  warning: "), "\n") {
 		t.Fatalf("warning field %q", out.Warning)
 	}
@@ -220,15 +216,11 @@ func TestLinuxInstallLinks(t *testing.T) {
 	l := newInstalledLinux(t)
 	target := filepath.Join(l.lib(), "nazar")
 	l.mustRun(t, "--json", "install")
-	for _, n := range []string{"nazar", "nazar-sign-git", "git-credential-nazar"} {
-		if tgt, err := os.Readlink(filepath.Join(l.binDir(), n)); err != nil || tgt != target {
-			t.Fatalf("%s -> %q, %v", n, tgt, err)
-		}
-	}
-	var inst LinuxInstallation
-	if err := json.Unmarshal(l.out.Bytes(), &inst); err != nil || inst.Kind != "Installation" || inst.Unit != "nazar-session.service" ||
+	wantLinks(t, l.binDir(), target, "nazar", "nazar-sign-git", "git-credential-nazar")
+	inst := decodeOut[LinuxInstallation](t, l.harness)
+	if inst.Kind != "Installation" || inst.Unit != "nazar-session.service" ||
 		inst.Agent != l.a.agentUnitForTest() || inst.Root != layout.Root(l.home) || len(inst.Links) != 3 || inst.PathHint == "" || inst.Moved != "" || inst.Uninstalled {
-		t.Fatalf("%+v %v", inst, err)
+		t.Fatalf("%+v", inst)
 	}
 	// Again: links to the CLI are replaced, not refused.
 	l.mustRun(t, "install")
@@ -240,11 +232,7 @@ func TestLinuxInstallLinks(t *testing.T) {
 		testutil.Symlink(t, "/home/bob/.local/lib/nazar/0.1.6/nazar", p)
 	}
 	l.mustRun(t, "install")
-	for _, n := range []string{"nazar", "nazar-sign-git", "git-credential-nazar"} {
-		if tgt, err := os.Readlink(filepath.Join(l.binDir(), n)); err != nil || tgt != target {
-			t.Fatalf("over old links: %s -> %q, %v", n, tgt, err)
-		}
-	}
+	wantLinks(t, l.binDir(), target, "nazar", "nazar-sign-git", "git-credential-nazar")
 	// A folder of its own.
 	other := filepath.Join(l.home, "bin")
 	l.mustRun(t, "install", "--bin-dir", other)
@@ -297,9 +285,9 @@ func TestLinuxInstallNoLinks(t *testing.T) {
 	if _, err := os.Lstat(l.binDir()); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("bin folder: %v", err)
 	}
-	var inst LinuxInstallation
-	if err := json.Unmarshal(l.out.Bytes(), &inst); err != nil || inst.Links == nil || len(inst.Links) != 0 || inst.PathHint != "" {
-		t.Fatalf("%s %v", l.out, err)
+	inst := decodeOut[LinuxInstallation](t, l.harness)
+	if inst.Links == nil || len(inst.Links) != 0 || inst.PathHint != "" {
+		t.Fatalf("%s", l.out)
 	}
 	if code := l.run("install", "--no-links", "--bin-dir", "/x"); code != control.ExitUsage {
 		t.Fatalf("--no-links --bin-dir: exit %d", code)
@@ -308,7 +296,7 @@ func TestLinuxInstallNoLinks(t *testing.T) {
 
 func TestLinuxInstallRefusesAsRoot(t *testing.T) {
 	l := newInstalledLinux(t)
-	l.a.euid = func() int { return 0 }
+	l.asRoot()
 	if code := l.run("install"); code != control.ExitError || !strings.HasPrefix(l.errb.String(), "nazar: install: run it as yourself") {
 		t.Fatalf("exit %d %q", code, l.errb)
 	}
@@ -375,9 +363,9 @@ func TestLinuxInstallMovesTheOldFolder(t *testing.T) {
 	}
 	// Run again: the new folder is not an old one, and nothing moves.
 	l.mustRun(t, "--json", "install")
-	var inst LinuxInstallation
-	if err := json.Unmarshal(l.out.Bytes(), &inst); err != nil || inst.Moved != "" {
-		t.Fatalf("%s %v", l.out, err)
+	inst := decodeOut[LinuxInstallation](t, l.harness)
+	if inst.Moved != "" {
+		t.Fatalf("%s", l.out)
 	}
 
 	// ~/.nazar.v1 is taken: nothing is overwritten and nothing changes.
@@ -469,7 +457,7 @@ func TestLinuxInstallNilSeamsRefuse(t *testing.T) {
 		"executable":      func(a *app) { a.executable = nil },
 	} {
 		l := newLinuxInstall(t)
-		l.a.euid = func() int { return 0 }
+		l.asRoot()
 		clear(l.a)
 		if code := l.run("install", "--system"); code != control.ExitError || !strings.Contains(l.errb.String(), "not available in this build") {
 			t.Fatalf("--system %s: exit %d %q", name, code, l.errb)
@@ -502,11 +490,7 @@ func TestLinuxUninstall(t *testing.T) {
 	if _, err := os.Lstat(root); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("~/.nazar: %v", err)
 	}
-	for _, n := range []string{"nazar", "nazar-sign-git", "git-credential-nazar"} {
-		if _, err := os.Lstat(filepath.Join(l.binDir(), n)); !errors.Is(err, os.ErrNotExist) {
-			t.Fatalf("%s: %v", n, err)
-		}
-	}
+	wantNoLinks(t, l.binDir(), "nazar", "nazar-sign-git", "git-credential-nazar")
 	if _, err := os.Lstat(mine); err != nil {
 		t.Fatalf("another link went: %v", err)
 	}
@@ -516,10 +500,10 @@ func TestLinuxUninstall(t *testing.T) {
 	if got := fileTree(t, l.lib()); got != libBefore {
 		t.Fatalf("the machine's part changed:\n%s", got)
 	}
-	var inst LinuxInstallation
-	if err := json.Unmarshal(l.out.Bytes(), &inst); err != nil || !inst.Uninstalled || inst.Kind != "Installation" || len(inst.Links) != 3 ||
+	inst := decodeOut[LinuxInstallation](t, l.harness)
+	if !inst.Uninstalled || inst.Kind != "Installation" || len(inst.Links) != 3 ||
 		!slices.Equal(inst.Kept, []string{l.state()}) || inst.Unit != "nazar-session.service" {
-		t.Fatalf("%s %v", l.out, err)
+		t.Fatalf("%s", l.out)
 	}
 	// Again, with nothing left: fine.
 	l.mustRun(t, "uninstall")
@@ -597,7 +581,7 @@ func TestLinuxUninstallKeepsWhatItCouldNotStop(t *testing.T) {
 
 func TestLinuxUninstallRefuses(t *testing.T) {
 	l := newInstalledLinux(t)
-	l.a.euid = func() int { return 0 }
+	l.asRoot()
 	if code := l.run("uninstall"); code != control.ExitError || !strings.HasPrefix(l.errb.String(), "nazar: uninstall: run it as yourself") {
 		t.Fatalf("root: exit %d %q", code, l.errb)
 	}

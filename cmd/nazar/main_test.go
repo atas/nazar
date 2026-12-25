@@ -185,6 +185,35 @@ func (h *harness) mustRun(t *testing.T, args ...string) string {
 	return h.out.String()
 }
 
+// decodeOut decodes stdout, a command's --json reply, as a T.
+func decodeOut[T any](t *testing.T, h *harness) T {
+	t.Helper()
+	var v T
+	if err := json.Unmarshal(h.out.Bytes(), &v); err != nil {
+		t.Fatalf("%v:\n%s", err, h.out)
+	}
+	return v
+}
+
+// wantLinks fails the test unless every one of names in dir is a link to
+// target.
+func wantLinks(t *testing.T, dir, target string, names ...string) {
+	t.Helper()
+	for _, n := range names {
+		if tgt, err := os.Readlink(filepath.Join(dir, n)); err != nil || tgt != target {
+			t.Fatalf("%s -> %q, %v; want %s", filepath.Join(dir, n), tgt, err, target)
+		}
+	}
+}
+
+// wantNoLinks fails the test when one of names exists in dir, as anything.
+func wantNoLinks(t *testing.T, dir string, names ...string) {
+	t.Helper()
+	for _, n := range names {
+		lstatGone(t, filepath.Join(dir, n), "link")
+	}
+}
+
 // jsonLines decodes every stdout line as a JSON object and checks that each
 // carries apiVersion nazar/v1 and a kind (spec 6).
 func jsonLines(t *testing.T, out string) []map[string]any {
@@ -1558,10 +1587,9 @@ const hostile = "bad\x1b[2K\rname\u202e"
 // inside a longer quoted string such as a config problem path).
 const hostileEscaped = `bad\x1b[2K\rname\u202e`
 
-// assertEscaped fails when either stream carries a raw non-printing rune
-// (other than the newlines between lines) or when the stream the command
-// reports on does not show the escaped value.
-func assertEscaped(t *testing.T, what string, h *harness, onStderr bool) {
+// wantPrintable fails when either stream carries a raw non-printing rune
+// (other than the newlines between lines).
+func wantPrintable(t *testing.T, what string, h *harness) {
 	t.Helper()
 	for _, r := range h.out.String() + h.errb.String() {
 		if r != '\n' && !unicode.IsPrint(r) {
@@ -1569,6 +1597,13 @@ func assertEscaped(t *testing.T, what string, h *harness, onStderr bool) {
 			return
 		}
 	}
+}
+
+// assertEscaped is wantPrintable, and the stream the command reports on
+// must show the escaped value.
+func assertEscaped(t *testing.T, what string, h *harness, onStderr bool) {
+	t.Helper()
+	wantPrintable(t, what, h)
 	want := h.out.String()
 	if onStderr {
 		want = h.errb.String()

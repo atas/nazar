@@ -2,13 +2,13 @@ package main
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"reflect"
 	"regexp"
 	"strings"
 	"sync"
 	"testing"
-	"unicode"
 
 	"github.com/atas/nazar/core/audit"
 	"github.com/atas/nazar/core/control"
@@ -500,12 +500,7 @@ func TestRuleCommandAttackInputsSendNothing(t *testing.T) {
 		if code := h.run(args...); code != control.ExitUsage {
 			t.Errorf("%q: exit %d, want 2 (%s)", args, code, h.errb)
 		}
-		for _, r := range h.out.String() + h.errb.String() {
-			if r != '\n' && !unicode.IsPrint(r) {
-				t.Errorf("%q: raw non-printing rune %U reached the output: %q", args, r, h.errb)
-				break
-			}
-		}
+		wantPrintable(t, fmt.Sprintf("%q", args), h)
 	}
 	if r := h.requests(); len(r) != 0 {
 		t.Fatalf("refused input reached Nazar.app: %+v", r)
@@ -722,11 +717,7 @@ func TestConfigApplyShowsAndBindsTheStagedChange(t *testing.T) {
 		}
 		// The hash is never printed, and the hostile change lines were not
 		// reached: nothing non-printing on the terminal.
-		for _, r := range h.out.String() + h.errb.String() {
-			if r != '\n' && !unicode.IsPrint(r) {
-				t.Fatalf("hash %q: raw non-printing rune %U reached the output: stdout %q stderr %q", bad, r, h.out, h.errb)
-			}
-		}
+		wantPrintable(t, fmt.Sprintf("hash %q", bad), h)
 	}
 	before = len(h.requests())
 	for _, args := range [][]string{

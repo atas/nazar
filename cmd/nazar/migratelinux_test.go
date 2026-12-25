@@ -1,7 +1,6 @@
 package main
 
 import (
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -158,11 +157,11 @@ func TestMigrationCopiesTheOldState(t *testing.T) {
 func TestMigrationReply(t *testing.T) {
 	l := newLinuxInstall(t)
 	root := l.oldInstall()
-	l.a.euid = func() int { return 0 }
+	l.asRoot()
 	l.mustRun(t, "--json", "install", "--system")
-	var out SystemInstallation
-	if err := json.Unmarshal(l.out.Bytes(), &out); err != nil || out.Migration == nil {
-		t.Fatalf("%s %v", l.out, err)
+	out := decodeOut[SystemInstallation](t, l.harness)
+	if out.Migration == nil {
+		t.Fatalf("%s", l.out)
 	}
 	m := out.Migration
 	if m.From != root || m.Copied != 5 || len(m.Skipped) != 0 || m.TSSRemoved || len(m.Notes) != 3 || !strings.Contains(m.Notes[0], "nazar config apply") {
@@ -194,7 +193,7 @@ func TestMigrationReply(t *testing.T) {
 	l.oldInstall()
 	l.db["group:tss"] = "tss:x:106:bob"
 	l.sysFail["/usr/bin/gpasswd"] = true
-	l.a.euid = func() int { return 0 }
+	l.asRoot()
 	if code := l.run("install", "--system"); code != control.ExitError || !strings.Contains(l.errb.String(), "can't take bob out of the tss group") {
 		t.Fatalf("exit %d %q", code, l.errb)
 	}
@@ -402,7 +401,7 @@ func TestMigrationRefusesWhileTheOldAgentAnswers(t *testing.T) {
 	l := newLinuxInstall(t)
 	root := l.oldInstall()
 	l.oldAgent = true
-	l.a.euid = func() int { return 0 }
+	l.asRoot()
 	const want = "nazar: install --system: the old agent still runs for bob; stop the old agent first: systemctl --user disable --now nazar-agent.service\n"
 	if code := l.run("install", "--system"); code != control.ExitError || l.errb.String() != want {
 		t.Fatalf("exit %d\n%q\nwant\n%q", code, l.errb, want)
