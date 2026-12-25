@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -911,10 +912,10 @@ ssh_agent:
 		}
 	}
 	gs := gatesOf(c, "own-login")
-	if len(gs) != 2 || !containsGate(gs, GateLogin) || !containsGate(gs, GateBlock) {
+	if len(gs) != 2 || !slices.Contains(gs, GateLogin) || !slices.Contains(gs, GateBlock) {
 		t.Errorf("Gates(own-login) = %v", gs)
 	}
-	if gs := gatesOf(c, "rules-login-fallback-dialog"); !containsGate(gs, GateDialog) {
+	if gs := gatesOf(c, "rules-login-fallback-dialog"); !slices.Contains(gs, GateDialog) {
 		t.Errorf("Gates must include defaults.fallback: %v", gs)
 	}
 	if b := c.SSHAgent.Keys["bare"]; b == nil || len(b.Rules) != 0 || b.Own != nil {
@@ -1019,15 +1020,6 @@ func gatesOf(c *Config, key string) []Gate {
 		gs = append(gs, p.Gate)
 	}
 	return gs
-}
-
-func containsGate(gs []Gate, g Gate) bool {
-	for _, x := range gs {
-		if x == g {
-			return true
-		}
-	}
-	return false
 }
 
 // presenceWarnings maps key name → whether a user-presence warning names it.

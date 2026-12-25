@@ -350,7 +350,3 @@ func TestIdentity(t *testing.T) {
 	r.CodeHash = func(string) ([]byte, error) { return nil, errors.New("no signature") }
 	wantRefused(t, r, "code identity", "npx", "-y", "x")
 }
-
-func mkfifoAt(p string) error { return syscallMkfifo(p, 0o600) }
-
-var syscallMkfifo = syscall.Mkfifo

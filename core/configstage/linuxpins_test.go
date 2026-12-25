@@ -2,6 +2,7 @@ package configstage
 
 import (
 	"errors"
+	"slices"
 	"testing"
 
 	"github.com/atas/nazar/core/config"
@@ -56,15 +57,6 @@ func openLinuxPinning(t *testing.T) (*Stager, *fake.Fake, *trust.Store) {
 	return s, plat, st
 }
 
-func hasString(xs []string, want string) bool {
-	for _, x := range xs {
-		if x == want {
-			return true
-		}
-	}
-	return false
-}
-
 // The approval prompt of a config change shows the executable and its
 // hash, and that an update needs nazar trust --app; never a team or a
 // signer.
@@ -76,7 +68,7 @@ func TestLinuxStagedPinWording(t *testing.T) {
 		t.Fatalf("adding rules must be staged: %+v", r)
 	}
 	want := `app:"org.gnome.Terminal": executable hash "sha256:0a0b" pinned from "/usr/bin/gnome-terminal"`
-	if !hasString(r.Diff.Changes, want) {
+	if !slices.Contains(r.Diff.Changes, want) {
 		t.Errorf("changes %q, want %q", r.Diff.Changes, want)
 	}
 	f, ok := findingFor(r.Diff, appTarget(termID))
@@ -99,7 +91,7 @@ func TestMacStagedPinWording(t *testing.T) {
 	pe.f.InstallApp(itermApp, itermID, fake.ITermCode)
 	r := pe.s.Observe(src(base))
 	want := `app:"com.googlecode.iterm2": team "H7V7XYVQ7D" pinned from "/Applications/iTerm.app"`
-	if !hasString(r.Diff.Changes, want) {
+	if !slices.Contains(r.Diff.Changes, want) {
 		t.Errorf("changes %q, want %q", r.Diff.Changes, want)
 	}
 	f, _ := findingFor(r.Diff, appTarget(itermID))
