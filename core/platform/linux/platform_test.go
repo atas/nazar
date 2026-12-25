@@ -71,7 +71,7 @@ func TestTraits(t *testing.T) {
 // signatures, and Code.Team() of a process must never match a signed: or
 // app: pin (only AppInfo and AppBundle carry the hash pin).
 func TestNoProcessIsSigned(t *testing.T) {
-	p := &Platform{procs: procfs.New()}
+	p := &Platform{Procs: procfs.New()}
 	st, err := procfs.ReadStat(os.Getpid())
 	if err != nil {
 		t.Fatal(err)

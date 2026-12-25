@@ -87,12 +87,15 @@ type Screen interface {
 // Platform is platform.Platform on Linux. Every method may be called from
 // any goroutine.
 type Platform struct {
-	keys      *tpm.Keys
+	// The keys in the TPM, the processes and their execs from /proc and
+	// the desktop apps: their methods are the Platform's own.
+	*tpm.Keys
+	*procfs.Procs
+	*desktop.Index
+
 	auth      *polkit.Authority // nil: no connection to polkit
 	screen    Screen            // nil: no dialog gate, no warnings
 	session   *session.Session
-	procs     *procfs.Procs
-	apps      *desktop.Index
 	approvals approvals
 }
 
@@ -118,16 +121,16 @@ func New(o Options) (*Platform, error) {
 	}
 	p := &Platform{
 		screen:  o.Screen,
-		procs:   procfs.NewFor(o.UID),
+		Procs:   procfs.NewFor(o.UID),
 		session: session.New(o.Logind, o.UID),
 	}
 	dataDirs := o.DataDirs
 	if dataDirs == nil {
 		dataDirs = desktop.DefaultDataDirs()
 	}
-	p.apps = desktop.NewIndex(dataDirs, p.procs, o.UID)
+	p.Index = desktop.NewIndex(dataDirs, p.Procs, o.UID)
 	if o.DataDirs != nil {
-		p.apps.AnyOwner()
+		p.AnyOwner()
 	}
 	if o.Polkit != nil {
 		subject := o.Subject
@@ -141,7 +144,7 @@ func New(o Options) (*Platform, error) {
 		p.session.Close()
 		return nil, fmt.Errorf("linux: %w", err)
 	}
-	p.keys = keys
+	p.Keys = keys
 	return p, nil
 }
 
@@ -160,69 +163,17 @@ func (p *Platform) displaySubject() (polkit.Subject, error) {
 // session's goroutines. The bus connections stay the caller's to close.
 func (p *Platform) Close() error {
 	p.session.Close()
-	return p.keys.Close()
+	return p.Keys.Close()
 }
 
 // Traits says this is Linux: no code signatures, and messages that name
 // nazar, the password, the screen and the TPM.
 func (p *Platform) Traits() platform.Traits { return platform.LinuxTraits }
 
-// Keys (tpm.Keys).
-
-func (p *Platform) CreateKey(purpose platform.Purpose, auth platform.AuthPolicy, access platform.Access) (handle, publicKey []byte, err error) {
-	return p.keys.CreateKey(purpose, auth, access)
-}
-
-func (p *Platform) Sign(handle, digestInput []byte, approval platform.ApprovalRef) ([]byte, error) {
-	return p.keys.Sign(handle, digestInput, approval)
-}
-
-func (p *Platform) KeyAgreement(handle, peerPublicKey []byte, approval platform.ApprovalRef) ([]byte, error) {
-	return p.keys.KeyAgreement(handle, peerPublicKey, approval)
-}
-
-func (p *Platform) DeleteKey(handle []byte) error { return p.keys.DeleteKey(handle) }
-
-// Callers (procfs.Procs and desktop.Index).
-
-func (p *Platform) PeerOf(socketFD int) (platform.ProcessRef, error) { return p.procs.PeerOf(socketFD) }
-
-func (p *Platform) Process(ref platform.ProcessRef) (platform.ProcessInfo, error) {
-	return p.procs.Process(ref)
-}
-
-func (p *Platform) AppFor(chain []platform.ProcessInfo) (platform.AppInfo, bool) {
-	return p.apps.AppFor(chain)
-}
-
-func (p *Platform) Apps() []platform.AppInfo { return p.apps.Apps() }
-
-func (p *Platform) CodeHash(path string) ([]byte, error) { return p.procs.CodeHash(path) }
-
-func (p *Platform) ResponsibleFor(ref platform.ProcessRef) (platform.ProcessRef, bool) {
-	return p.procs.ResponsibleFor(ref)
-}
-
-func (p *Platform) InstalledApp(bundleID string) (platform.AppBundle, error) {
-	return p.apps.InstalledApp(bundleID)
-}
-
-// Events (procfs.Procs and session.Session).
-
-func (p *Platform) OnProcessExit(ref platform.ProcessRef, fn func()) { p.procs.OnProcessExit(ref, fn) }
-
+// OnScreenLock is session.Session's. Every other method of
+// platform.Platform, platform.Describer and platform.Exec that is not
+// written out in this package is the embedded part's.
 func (p *Platform) OnScreenLock(fn func()) { p.session.OnScreenLock(fn) }
-
-// Exec, for nazar run (procfs.Procs: a latch on the process's memory
-// image, no root).
-
-func (p *Platform) OnProcessExec(ref platform.ProcessRef, fn func(platform.ProcessInfo)) (func(), error) {
-	return p.procs.OnProcessExec(ref, fn)
-}
-
-func (p *Platform) Environment(ref platform.ProcessRef) ([]string, error) {
-	return p.procs.Environment(ref)
-}
 
 // ShowWarning shows the block warning through the Screen. With none it is
 // dropped.
