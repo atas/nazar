@@ -463,14 +463,20 @@ func (a *app) restartAgent(domain, plist string) error {
 // is not loaded any more) or bootoutWait has passed, and reports whether
 // it is gone.
 func (a *app) waitGone(service string) bool {
-	for waited := time.Duration(0); ; waited += bootoutPoll {
-		if a.launchctl("print", service) != nil {
+	return a.pollFor(bootoutWait, bootoutPoll, func() bool { return a.launchctl("print", service) != nil })
+}
+
+// pollFor tries done, pausing every between tries, until it says true or
+// limit has been waited, and reports whether it did.
+func (a *app) pollFor(limit, every time.Duration, done func() bool) bool {
+	for waited := time.Duration(0); ; waited += every {
+		if done() {
 			return true
 		}
-		if waited >= bootoutWait {
+		if waited >= limit {
 			return false
 		}
-		a.pause(bootoutPoll)
+		a.pause(every)
 	}
 }
 

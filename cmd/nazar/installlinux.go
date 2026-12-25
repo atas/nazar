@@ -369,17 +369,13 @@ const noGraphicalTargetWarning = "graphical-session.target is not active in this
 func (a *app) waitForAgent() error {
 	ctx, cancel := context.WithTimeout(context.Background(), agentAnswerWait)
 	defer cancel()
-	for waited := time.Duration(0); ; waited += agentAnswerPoll {
+	var err error
+	a.pollFor(agentAnswerWait, agentAnswerPoll, func() bool {
 		var st control.Status
-		err := a.client().Call(ctx, control.NewRequest(control.CmdStatus, nil), control.KindStatus, &st)
-		if err == nil {
-			return nil
-		}
-		if waited >= agentAnswerWait || ctx.Err() != nil {
-			return err
-		}
-		a.pause(agentAnswerPoll)
-	}
+		err = a.client().Call(ctx, control.NewRequest(control.CmdStatus, nil), control.KindStatus, &st)
+		return err == nil || ctx.Err() != nil
+	})
+	return err
 }
 
 // uninstallLinux is `nazar uninstall` as the user: it stops the session
