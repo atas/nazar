@@ -63,21 +63,7 @@ func (d *Daemon) configEdit(args map[string]string, peer *caller.Chain, out cont
 	}
 	res := control.ConfigEdit{TypeMeta: control.Meta(control.KindConfigEdit), Op: op, Path: d.o.ConfigPath,
 		Hash: contentHash(newData), Problems: []control.ConfigProblem{}}
-	named := e.Name // a key by its bare name, anything else by its target
-	if !e.IsKey() {
-		named = e.Target()
-	}
-	what := fmt.Sprintf("config edit (%s %s)", op, named)
-	switch {
-	case e.IsSecret():
-		res.Secret = e.Name
-	case e.IsK8s():
-		res.Context = e.Name
-	case e.IsAWS():
-		res.AWS = e.Name
-	default:
-		res.Key = e.Name
-	}
+	what := fmt.Sprintf("config edit (%s %s)", op, nameEdited(&res, e))
 	// What config check says about the file as written, the new rule's
 	// own warnings included.
 	res.Problems = d.fileProblems(nw, probs)
@@ -97,6 +83,24 @@ func (d *Daemon) configEdit(args map[string]string, peer *caller.Chain, out cont
 		return err
 	}
 	return out.Emit(res)
+}
+
+// nameEdited sets the field of res that names entry e (Key, Secret, Context
+// or AWS) and returns what the audit line calls it: a key by its bare
+// name, anything else by its target.
+func nameEdited(res *control.ConfigEdit, e config.Entry) string {
+	switch {
+	case e.IsSecret():
+		res.Secret = e.Name
+	case e.IsK8s():
+		res.Context = e.Name
+	case e.IsAWS():
+		res.AWS = e.Name
+	default:
+		res.Key = e.Name
+		return e.Name
+	}
+	return e.Target()
 }
 
 // editable refuses an edit of entry e unless data, config.yaml as just

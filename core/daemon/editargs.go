@@ -144,69 +144,93 @@ func parseFields(args map[string]string) (ruleFields, error) {
 // editOp is the edit args' op makes to entry e with the fields f, to run
 // on config.yaml's bytes.
 func editOp(args map[string]string, e config.Entry, f ruleFields) (func([]byte) ([]byte, error), error) {
-	index := func(name string, zeroOK bool) (int, error) {
-		v, ok := args[name]
-		if !ok && zeroOK {
-			return 0, nil
-		}
-		n, err := strconv.Atoi(v)
-		if err != nil || n < 1 {
-			return 0, usageError("%s must be a rule number from 1", name)
-		}
-		return n, nil
-	}
 	switch args["op"] {
 	case control.EditRuleAdd:
-		if !f.hasApps || len(f.apps) == 0 || f.gate == nil {
-			return nil, usageError("rule.add needs apps and gate")
-		}
-		at, err := index("at", true)
-		if err != nil {
-			return nil, err
-		}
-		spec := config.RuleSpec{Apps: f.apps, To: f.to, Gate: *f.gate}
-		if f.scope != nil {
-			spec.Scope = *f.scope
-		}
-		if f.expire != nil {
-			spec.Expire = *f.expire
-		}
-		return func(b []byte) ([]byte, error) { return config.AddRule(b, e, spec, at) }, nil
+		return addOp(args, e, f)
 	case control.EditRuleSet:
-		i, err := index("index", false)
-		if err != nil {
-			return nil, err
-		}
-		if f.hasApps && len(f.apps) == 0 {
-			return nil, usageError("a rule needs at least one apps matcher")
-		}
-		p := config.RulePatch{Scope: f.scope, Gate: f.gate, Expire: f.expire}
-		if f.hasApps {
-			p.Apps = f.apps
-		}
-		if f.hasTo {
-			to := f.to
-			if to == nil {
-				to = []string{}
-			}
-			p.To = &to
-		}
-		return func(b []byte) ([]byte, error) { return config.SetRule(b, e, i, p) }, nil
+		return setOp(args, e, f)
 	case control.EditRuleRemove:
-		i, err := index("index", false)
-		if err != nil {
-			return nil, err
-		}
-		return func(b []byte) ([]byte, error) { return config.RemoveRule(b, e, i) }, nil
+		return removeOp(args, e)
 	case control.EditKeySet:
-		if !e.IsKey() {
-			return nil, usageError("key.set is for SSH keys; a %s's own gate stays what config.yaml says", e.Noun())
-		}
-		if f.hasApps || f.hasTo {
-			return nil, usageError("key.set changes scope, gate and expire only")
-		}
-		p := config.PolicyPatch{Scope: f.scope, Gate: f.gate, Expire: f.expire}
-		return func(b []byte) ([]byte, error) { return config.SetKeyPolicy(b, e.Name, p) }, nil
+		return keySetOp(e, f)
 	}
 	return nil, usageError("unknown edit %q (rule.add, rule.set, rule.remove, key.set)", args["op"])
+}
+
+// ruleIndex is the rule number args carry under name, from 1. A missing
+// one is 0 when zeroOK says it may be left out.
+func ruleIndex(args map[string]string, name string, zeroOK bool) (int, error) {
+	v, ok := args[name]
+	if !ok && zeroOK {
+		return 0, nil
+	}
+	n, err := strconv.Atoi(v)
+	if err != nil || n < 1 {
+		return 0, usageError("%s must be a rule number from 1", name)
+	}
+	return n, nil
+}
+
+// addOp is rule.add: a new rule of e, at the place at names or last.
+func addOp(args map[string]string, e config.Entry, f ruleFields) (func([]byte) ([]byte, error), error) {
+	if !f.hasApps || len(f.apps) == 0 || f.gate == nil {
+		return nil, usageError("rule.add needs apps and gate")
+	}
+	at, err := ruleIndex(args, "at", true)
+	if err != nil {
+		return nil, err
+	}
+	spec := config.RuleSpec{Apps: f.apps, To: f.to, Gate: *f.gate}
+	if f.scope != nil {
+		spec.Scope = *f.scope
+	}
+	if f.expire != nil {
+		spec.Expire = *f.expire
+	}
+	return func(b []byte) ([]byte, error) { return config.AddRule(b, e, spec, at) }, nil
+}
+
+// setOp is rule.set: the fields given replace those of rule index of e.
+func setOp(args map[string]string, e config.Entry, f ruleFields) (func([]byte) ([]byte, error), error) {
+	i, err := ruleIndex(args, "index", false)
+	if err != nil {
+		return nil, err
+	}
+	if f.hasApps && len(f.apps) == 0 {
+		return nil, usageError("a rule needs at least one apps matcher")
+	}
+	p := config.RulePatch{Scope: f.scope, Gate: f.gate, Expire: f.expire}
+	if f.hasApps {
+		p.Apps = f.apps
+	}
+	if f.hasTo {
+		to := f.to
+		if to == nil {
+			to = []string{}
+		}
+		p.To = &to
+	}
+	return func(b []byte) ([]byte, error) { return config.SetRule(b, e, i, p) }, nil
+}
+
+// removeOp is rule.remove: rule index of e goes.
+func removeOp(args map[string]string, e config.Entry) (func([]byte) ([]byte, error), error) {
+	i, err := ruleIndex(args, "index", false)
+	if err != nil {
+		return nil, err
+	}
+	return func(b []byte) ([]byte, error) { return config.RemoveRule(b, e, i) }, nil
+}
+
+// keySetOp is key.set: the scope, gate and expire of an SSH key's own
+// policy.
+func keySetOp(e config.Entry, f ruleFields) (func([]byte) ([]byte, error), error) {
+	if !e.IsKey() {
+		return nil, usageError("key.set is for SSH keys; a %s's own gate stays what config.yaml says", e.Noun())
+	}
+	if f.hasApps || f.hasTo {
+		return nil, usageError("key.set changes scope, gate and expire only")
+	}
+	p := config.PolicyPatch{Scope: f.scope, Gate: f.gate, Expire: f.expire}
+	return func(b []byte) ([]byte, error) { return config.SetKeyPolicy(b, e.Name, p) }, nil
 }
