@@ -6,7 +6,6 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/atas/nazar/core/platform"
 	"github.com/atas/nazar/core/platform/fake"
 )
 
@@ -80,18 +79,11 @@ func TestEmptyVaultOpensEmpty(t *testing.T) {
 	}
 }
 
-// failingGetVault is a Vault whose reads fail (a locked or unreachable
-// Keychain), not with ErrNotFound.
-type failingGetVault struct{ *fake.Vault }
-
-func (failingGetVault) Get(string) ([]byte, error) {
-	return nil, errors.New("keychain: interaction not allowed")
-}
-
 // A vault read error is not "no state": opening empty would forget every
 // team pin, and the next impostor with a pinned bundle id would get pinned.
 func TestVaultReadErrorIsAnError(t *testing.T) {
-	if _, err := Open(failingGetVault{fake.NewVault()}); err == nil {
+	locked := &fake.SpyVault{Vault: fake.NewVault(), FailGet: errors.New("keychain: interaction not allowed")}
+	if _, err := Open(locked); err == nil {
 		t.Fatal("a vault read error must fail Open, not start with no pins")
 	}
 }
@@ -187,8 +179,6 @@ func TestPinsPersistTogether(t *testing.T) {
 		t.Fatal("pin lost")
 	}
 }
-
-var _ platform.Vault = failingGetVault{}
 
 // Pin (first writer wins) is how config approval records a new pin.
 // SetPin replaces a pin; it is used only by `nazar trust --app` after the

@@ -340,20 +340,6 @@ func TestRememberedHelpersAreBounded(t *testing.T) {
 	}
 }
 
-// countingVault counts the writes.
-type countingVault struct {
-	*fake.Vault
-	mu   sync.Mutex
-	puts int
-}
-
-func (v *countingVault) Put(name string, value []byte) error {
-	v.mu.Lock()
-	v.puts++
-	v.mu.Unlock()
-	return v.Vault.Put(name, value)
-}
-
 // More live helpers of one team than maxSeen, each seen again and again,
 // change the set on every witness (one is evicted for the next). That must
 // not turn into back-to-back rewrites of the Keychain item: there is at
@@ -361,7 +347,7 @@ func (v *countingVault) Put(name string, value []byte) error {
 // measured 611 writes, 13.6 MB, in 2 s without it).
 func TestHelperWritesAreRateLimited(t *testing.T) {
 	f := fake.New(t0)
-	v := &countingVault{Vault: fake.NewVault()}
+	v := fake.NewSpyVault()
 	r := &Resolver{P: f}
 	r.Remember(v, nil)
 	app := platform.AppInfo{BundleID: "com.googlecode.iterm2", Code: fake.ITermCode}
@@ -376,9 +362,7 @@ func TestHelperWritesAreRateLimited(t *testing.T) {
 		}
 	}
 	r.waitSaved()
-	v.mu.Lock()
-	puts := v.puts
-	v.mu.Unlock()
+	puts := v.Trace.Count("Put ")
 	if puts > 2 || puts == 0 {
 		t.Fatalf("%d writes in 300 ms, want 1 or 2", puts)
 	}

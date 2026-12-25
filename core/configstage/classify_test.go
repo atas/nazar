@@ -1065,22 +1065,15 @@ func TestOpenWithUnusableApprovedConfigFallsBackToDefault(t *testing.T) {
 	}
 }
 
-type getFailVault struct {
-	*fake.Vault
-	err error
-}
-
-func (v getFailVault) Get(string) ([]byte, error) { return nil, v.err }
-
 // A vault that can't be read (locked Keychain) is an error, not "first run":
 // silently starting from the default would forget what was approved.
 func TestOpenVaultReadError(t *testing.T) {
 	locked := errors.New("keychain locked")
-	s, err := Open(env, getFailVault{fake.NewVault(), locked}, nil)
+	s, err := Open(env, &fake.SpyVault{Vault: fake.NewVault(), FailGet: locked}, nil)
 	if err == nil || s != nil {
 		t.Fatalf("want an error, got %v %v", s, err)
 	}
-	if _, err := Open(env, getFailVault{fake.NewVault(), platform.ErrNotFound}, nil); err != nil {
+	if _, err := Open(env, &fake.SpyVault{Vault: fake.NewVault(), FailGet: platform.ErrNotFound}, nil); err != nil {
 		t.Fatalf("ErrNotFound is first run: %v", err)
 	}
 }
