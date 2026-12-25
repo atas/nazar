@@ -333,7 +333,7 @@ func (a *app) printMigration(m *Migration) {
 		return
 	}
 	if m.Label != "" {
-		fmt.Fprintf(a.stdout, "  removed the old LaunchAgent %s (%s)\n", term(m.Label), term(m.Plist))
+		a.printLegacyRemoved(m)
 	}
 	if len(m.Links) > 0 {
 		fmt.Fprintf(a.stdout, "  removed old links %s\n", term(strings.Join(m.Links, ", ")))
@@ -347,6 +347,11 @@ func (a *app) printMigration(m *Migration) {
 	if m.Label != "" {
 		fmt.Fprintln(a.stdout, "  keys, config and Keychain items were not touched; `nazar status` lists any the new agent can't read, and how to replace them")
 	}
+}
+
+// printLegacyRemoved says that the old Nazar.app's LaunchAgent went.
+func (a *app) printLegacyRemoved(m *Migration) {
+	fmt.Fprintf(a.stdout, "  removed the old LaunchAgent %s (%s)\n", term(m.Label), term(m.Plist))
 }
 
 // migrate removes an old Nazar.app install (Milestones 1-5): when the
@@ -363,25 +368,19 @@ func (a *app) printMigration(m *Migration) {
 // (nil: nothing).
 func (a *app) migrate(domain, cli, binDir string, noLinks bool) (*Migration, error) {
 	m := &Migration{}
-	label := a.legacyLabel()
-	service := domain + "/" + label
-	plist := a.plistFor(label)
-	if _, err := os.Lstat(plist); err == nil {
-		if a.plistProgram != nil {
-			if prog, err := a.plistProgram(plist); err == nil {
-				if l, ok := bundleOf(prog); ok {
-					m.App = l.Bundle
-				}
+	plist, app := a.plistFor(a.legacyLabel()), ""
+	if _, err := os.Lstat(plist); err == nil && a.plistProgram != nil {
+		if prog, err := a.plistProgram(plist); err == nil {
+			if l, ok := bundleOf(prog); ok {
+				app = l.Bundle
 			}
 		}
-		_ = a.launchctl("bootout", service) // not loaded is fine
-		if !a.waitGone(service) {
-			return nil, control.NewProblem(control.CodeError, "the old LaunchAgent %s did not stop; run `launchctl bootout %s` and install again", label, service)
-		}
-		if err := removeIfPresent(plist); err != nil {
-			return nil, err
-		}
-		m.Label, m.Plist = label, plist
+	}
+	if old, err := a.removeLegacyAgent(domain, true); err != nil {
+		return nil, err
+	} else if old != nil {
+		m = old
+		m.App = app
 	}
 	if def := a.defaultBinDir(); noLinks || filepath.Clean(def) != filepath.Clean(binDir) {
 		// Links into another bundle's CLI; the user's own files, foreign
@@ -395,6 +394,27 @@ func (a *app) migrate(domain, cli, binDir string, noLinks bool) (*Migration, err
 		}
 	}
 	return m, nil
+}
+
+// removeLegacyAgent boots the old Nazar.app's LaunchAgent (legacyLabel)
+// out of domain and removes its plist. With wait it first waits for that
+// agent to be gone, and removes nothing when it does not go. It returns
+// what it removed, nil when the plist is not there.
+func (a *app) removeLegacyAgent(domain string, wait bool) (*Migration, error) {
+	label := a.legacyLabel()
+	service := domain + "/" + label
+	plist := a.plistFor(label)
+	if _, err := os.Lstat(plist); err != nil {
+		return nil, nil
+	}
+	_ = a.launchctl("bootout", service) // not loaded is fine
+	if wait && !a.waitGone(service) {
+		return nil, control.NewProblem(control.CodeError, "the old LaunchAgent %s did not stop; run `launchctl bootout %s` and install again", label, service)
+	}
+	if err := removeIfPresent(plist); err != nil {
+		return nil, err
+	}
+	return &Migration{Label: label, Plist: plist}, nil
 }
 
 // checkRemovable: the legacy plist path is missing, a file or a link
@@ -495,13 +515,9 @@ func (a *app) uninstall(args []string) int {
 	if err := removeIfPresent(plist); err != nil {
 		return a.fail(err)
 	}
-	var mig *Migration
-	if _, err := os.Lstat(legacy); err == nil {
-		_ = a.launchctl("bootout", domain+"/"+a.legacyLabel()) // it does not wait, as migrate does
-		if err := removeIfPresent(legacy); err != nil {
-			return a.fail(err)
-		}
-		mig = &Migration{Label: a.legacyLabel(), Plist: legacy}
+	mig, err := a.removeLegacyAgent(domain, false) // it does not wait, as migrate does
+	if err != nil {
+		return a.fail(err)
 	}
 	removed := removeLinks(binDir, isNazarCLI)
 	kept := []string{layout.Root(a.home()), "Keychain items of service dev.nazar"}
@@ -509,7 +525,7 @@ func (a *app) uninstall(args []string) int {
 	return a.emit(out, func() {
 		fmt.Fprintf(a.stdout, "uninstalled %s\n", term(a.launchLabel()))
 		if mig != nil {
-			fmt.Fprintf(a.stdout, "  removed the old LaunchAgent %s (%s)\n", term(mig.Label), term(mig.Plist))
+			a.printLegacyRemoved(mig)
 		}
 		fmt.Fprintf(a.stdout, "  kept %s\n", term(strings.Join(kept, ", ")))
 	})
