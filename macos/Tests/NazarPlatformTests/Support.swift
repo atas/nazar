@@ -110,6 +110,29 @@ func liveRef(_ pid: Int32) throws -> ProcessRef {
     ProcessRef(pid: pid, generation: try #require(KernelProc.info(pid)).generation)
 }
 
+/// The four bytes a KERN_PROCARGS2 buffer starts with: argc, little-endian.
+func argcHeader(_ n: Int32) -> [UInt8] { withUnsafeBytes(of: n.littleEndian) { Array($0) } }
+
+/// A KERN_PROCARGS2 buffer: argc, then parts (the exec path first), each
+/// with its NUL; the last one without it when trailingNUL is false.
+func procargs(argc: Int32, _ parts: [String], trailingNUL: Bool = true) -> [UInt8] {
+    var b = argcHeader(argc)
+    for (i, p) in parts.enumerated() {
+        b += Array(p.utf8)
+        if trailingNUL || i < parts.count - 1 { b.append(0) }
+    }
+    return b
+}
+
+/// A KERN_PROCARGS2 buffer with the exec path padded to 8 bytes as the
+/// kernel does, then strings (argv, then the environment) and tail.
+func paddedProcargs(argc: Int32, path: String, strings: [String], tail: [UInt8] = [0, 0]) -> [UInt8] {
+    var b = argcHeader(argc) + Array(path.utf8) + [0]
+    while (b.count - 4) % 8 != 0 { b.append(0) }
+    for s in strings { b += Array(s.utf8) + [0] }
+    return b + tail
+}
+
 extension KernelProc {
     /// The arguments (KERN_PROCARGS2 through ProcArgs), or [] when
     /// unreadable (another user's process) or absent.

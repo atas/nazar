@@ -79,27 +79,19 @@ final class Execs: Sendable {
 }
 
 @Suite struct ProcArgsEnvironmentTests {
-    func buf(argc: Int32, _ path: String, _ strings: [String], tail: [UInt8] = [0, 0]) -> [UInt8] {
-        var b = withUnsafeBytes(of: argc.littleEndian) { Array($0) }
-        b += Array(path.utf8) + [0] // the exec path, padded to 8 bytes as the kernel does
-        while (b.count - 4) % 8 != 0 { b.append(0) }
-        for s in strings { b += Array(s.utf8) + [0] }
-        return b + tail
-    }
-
     @Test func theStringsAfterTheArguments() {
-        let b = buf(argc: 2, "/bin/x", ["x", "a b", "A=1", "B=two words", "C=ü=x"])
+        let b = paddedProcargs(argc: 2, path: "/bin/x", strings: ["x", "a b", "A=1", "B=two words", "C=ü=x"])
         #expect(ProcArgs.parse(b)?.args == ["x", "a b"])
         #expect(ProcArgs.environment(b) == ["A=1", "B=two words", "C=ü=x"])
     }
 
     @Test func endsAtTheFirstEmptyString() {
-        let b = buf(argc: 1, "/bin/x", ["x", "A=1"], tail: [0] + Array("ptr_munge=".utf8) + [0])
+        let b = paddedProcargs(argc: 1, path: "/bin/x", strings: ["x", "A=1"], tail: [0] + Array("ptr_munge=".utf8) + [0])
         #expect(ProcArgs.environment(b) == ["A=1"])
     }
 
     @Test func aLongArgumentIsSkippedToItsTerminator() {
-        #expect(ProcArgs.environment(buf(argc: 1, "/bin/x", [String(repeating: "z", count: 40_000), "A=1"])) == ["A=1"])
+        #expect(ProcArgs.environment(paddedProcargs(argc: 1, path: "/bin/x", strings: [String(repeating: "z", count: 40_000), "A=1"])) == ["A=1"])
     }
 
     /// Hidden, zero-filled, empty, cut or too big: nil, never [] and never a
@@ -107,13 +99,13 @@ final class Execs: Sendable {
     @Test func nothingToCompareIsNilNeverEmpty() {
         #expect(ProcArgs.environment([]) == nil)
         #expect(ProcArgs.environment([1, 0]) == nil)
-        #expect(ProcArgs.environment(buf(argc: 1, "/bin/x", ["x"])) == nil)
-        #expect(ProcArgs.environment(buf(argc: 1, "/bin/x", ["x"], tail: [UInt8](repeating: 0, count: 64))) == nil)
-        #expect(ProcArgs.environment(buf(argc: 3, "/bin/x", ["x"])) == nil)
-        #expect(ProcArgs.environment(buf(argc: -1, "/bin/x", ["A=1"])) == nil)
-        #expect(ProcArgs.environment(buf(argc: Int32(ProcArgs.maxArgs + 1), "/bin/x", ["A=1"])) == nil)
-        #expect(ProcArgs.environment(buf(argc: 1, "/bin/x", ["x", "V=" + String(repeating: "v", count: ProcArgs.maxArgBytes)])) == nil)
-        #expect(ProcArgs.environment(buf(argc: 1, "/bin/x", ["x"] + (0...ProcArgs.maxEnv).map { "V\($0)=1" })) == nil)
+        #expect(ProcArgs.environment(paddedProcargs(argc: 1, path: "/bin/x", strings: ["x"])) == nil)
+        #expect(ProcArgs.environment(paddedProcargs(argc: 1, path: "/bin/x", strings: ["x"], tail: [UInt8](repeating: 0, count: 64))) == nil)
+        #expect(ProcArgs.environment(paddedProcargs(argc: 3, path: "/bin/x", strings: ["x"])) == nil)
+        #expect(ProcArgs.environment(paddedProcargs(argc: -1, path: "/bin/x", strings: ["A=1"])) == nil)
+        #expect(ProcArgs.environment(paddedProcargs(argc: Int32(ProcArgs.maxArgs + 1), path: "/bin/x", strings: ["A=1"])) == nil)
+        #expect(ProcArgs.environment(paddedProcargs(argc: 1, path: "/bin/x", strings: ["x", "V=" + String(repeating: "v", count: ProcArgs.maxArgBytes)])) == nil)
+        #expect(ProcArgs.environment(paddedProcargs(argc: 1, path: "/bin/x", strings: ["x"] + (0...ProcArgs.maxEnv).map { "V\($0)=1" })) == nil)
     }
 }
 

@@ -2,15 +2,6 @@ import Foundation
 import Testing
 @testable import NazarPlatform
 
-func procargs(argc: Int32, _ parts: [String], trailingNUL: Bool = true) -> [UInt8] {
-    var b = withUnsafeBytes(of: argc.littleEndian) { Array($0) }
-    for (i, p) in parts.enumerated() {
-        b += Array(p.utf8)
-        if trailingNUL || i < parts.count - 1 { b.append(0) }
-    }
-    return b
-}
-
 @Suite struct ProcArgsTests {
     @Test func wellFormed() throws {
         var buf = procargs(argc: 3, ["/usr/bin/git"])
@@ -236,11 +227,11 @@ func ownAuditToken() -> audit_token_t? {
 
     @Test func megabyteUnterminatedBuffer() throws {
         // A process can fill its whole argument area without one NUL.
-        let buf = withUnsafeBytes(of: Int32(1).littleEndian) { Array($0) } + [UInt8](repeating: 0x41, count: 4 << 20)
+        let buf = argcHeader(1) + [UInt8](repeating: 0x41, count: 4 << 20)
         let r = try #require(ProcArgs.parse(buf))
         #expect(r.execPath.utf8.count == ProcArgs.maxArgBytes && r.args.isEmpty)
         // and a megabyte of tiny arguments under a huge argc stays bounded
-        var many = withUnsafeBytes(of: Int32.max.littleEndian) { Array($0) } + Array("/bin/x\0".utf8)
+        var many = argcHeader(.max) + Array("/bin/x\0".utf8)
         many += ([0x62, 0] as [UInt8]).repeated(1 << 19)
         let m = try #require(ProcArgs.parse(many))
         #expect(m.args.count == ProcArgs.maxArgs && m.args.allSatisfy { $0 == "b" })
