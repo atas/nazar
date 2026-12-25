@@ -364,17 +364,17 @@ func (x *Index) InstalledApp(id string) (platform.AppBundle, error) {
 	a, ok := tbl.byID[id]
 	if !ok {
 		if why, ok := tbl.noApp[id]; ok {
-			return platform.AppBundle{}, &notAppError{id: id, why: why}
+			return platform.AppBundle{}, notApp(id, why)
 		}
 		return platform.AppBundle{}, platform.ErrNotFound
 	}
 	if first := tbl.byExe[a.exe]; first != id {
-		return platform.AppBundle{}, &notAppError{id: id, why: fmt.Sprintf("another entry, %s, is the app for the same program %s", q(first), q(a.exe))}
+		return platform.AppBundle{}, notApp(id, fmt.Sprintf("another entry, %s, is the app for the same program %s", q(first), q(a.exe)))
 	}
 	sum, err := x.procs.CodeHash(a.exe)
 	if err != nil {
 		if errors.Is(err, platform.ErrNotFound) {
-			return platform.AppBundle{}, &notAppError{id: id, why: fmt.Sprintf("its program %s is gone", q(a.exe))}
+			return platform.AppBundle{}, notApp(id, fmt.Sprintf("its program %s is gone", q(a.exe)))
 		}
 		return platform.AppBundle{}, fmt.Errorf("desktop: %s: %w", id, err)
 	}

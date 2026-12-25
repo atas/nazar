@@ -135,20 +135,15 @@ var serverExes = map[string]string{
 // program take an app's name.
 var binDirs = []string{"/usr/local/bin", "/usr/bin", "/bin", "/usr/local/sbin", "/usr/sbin", "/snap/bin"}
 
-// notAppError is why a shown application entry is no app, or why
-// InstalledApp cannot answer an id: it is platform.ErrNotFound to
-// errors.Is, as the platform contract asks, and its text says what the
-// entry's program is, so a caller that prints the error tells the user
-// why nothing can match app:<id> rather than that nothing is installed.
-type notAppError struct {
-	id, why string
+// notApp is why a shown application entry is no app, or why InstalledApp
+// cannot answer an id: it is platform.ErrNotFound to errors.Is, as the
+// platform contract asks, and a platform.NotFoundError to errors.As, so
+// the core can show why. Its text says what the entry's program is, so a
+// caller that prints the error tells the user why nothing can match
+// app:<id> rather than that nothing is installed.
+func notApp(id, why string) error {
+	return fmt.Errorf("desktop: %s: %w", id, &platform.NotFoundError{Reason: why})
 }
-
-func (e *notAppError) Error() string { return "desktop: " + e.id + ": " + e.why }
-
-// Unwrap makes a notAppError platform.ErrNotFound to errors.Is and a
-// platform.NotFoundError to errors.As, so the core can show why.
-func (e *notAppError) Unwrap() error { return &platform.NotFoundError{Reason: e.why} }
 
 // q quotes a path or a name from a desktop file for a reason: every value
 // the core shows is quoted ASCII-only, so a control character in an Exec
