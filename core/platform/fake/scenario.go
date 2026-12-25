@@ -133,3 +133,14 @@ func (f *Fake) OrphanedClaudeTab() Chain {
 	bash := Proc{Path: "/bin/bash", Args: []string{"bash", "-c", "git fetch"}, Cwd: "/Users/u/projects/foo", Code: AppleCode("com.apple.bash")}
 	return f.OrphanedITermTab(ClaudeProc(), bash, GitProc("fetch"), SSHProc("git@github.com"))
 }
+
+// LaunchApp launches an app as launchd starts it: the executable at path,
+// signed as code, with the bundle ID and name the platform lists it under.
+func (f *Fake) LaunchApp(path, bundleID, name string, code platform.CodeIdentity) platform.ProcessRef {
+	return f.Launch(platform.ProcessRef{}, Proc{Path: path, Code: code, App: &App{BundleID: bundleID, Name: name}})
+}
+
+// ClaudeApp launches Claude.app, which Claude Code's team signs.
+func (f *Fake) ClaudeApp() platform.ProcessRef {
+	return f.LaunchApp("/Applications/Claude.app/Contents/MacOS/Claude", "com.anthropic.claudefordesktop", "Claude", ClaudeCode)
+}

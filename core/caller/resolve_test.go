@@ -2,6 +2,7 @@ package caller
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -888,310 +889,7 @@ func TestOrphanedHelperStandsForItsApp(t *testing.T) {
 // app; none may take an app's identity or a session. The control case
 // (the first) is the one that may.
 func TestOrphanedHelperFailsClosed(t *testing.T) {
-	bash := fake.Proc{Path: "/bin/bash", Code: fake.AppleCode("com.apple.bash")}
-	newITerm := func(f *fake.Fake) platform.ProcessRef { return f.ITermTab(platform.ProcessRef{}).App }
-	cases := []struct {
-		name   string
-		build  func(f *fake.Fake) (peer platform.ProcessRef, r *Resolver)
-		helper bool // may stand for the app
-	}{
-		{"control: orphaned tab, iTerm2 restarted", func(f *fake.Fake) (platform.ProcessRef, *Resolver) {
-			r := &Resolver{P: f}
-			_, _, peer := orphanedTab(f, r)
-			newITerm(f)
-			return peer, r
-		}, true},
-		{"the app is not running", func(f *fake.Fake) (platform.ProcessRef, *Resolver) {
-			r := &Resolver{P: f}
-			_, _, peer := orphanedTab(f, r)
-			return peer, r
-		}, false},
-		{"a LaunchAgent runs the app's own helper binary (never seen below the app)", func(f *fake.Fake) (platform.ProcessRef, *Resolver) {
-			// iTerm2 is running; something launchd started (a LaunchAgent)
-			// runs iTerm2's own server binary and a shell under it.
-			newITerm(f)
-			server := f.Launch(platform.ProcessRef{}, orphanServer)
-			sh := f.Launch(server, bash)
-			return f.Launch(sh, fake.SSHProc("h")), &Resolver{P: f}
-		}, false},
-		{"the app is older than the seen helper (a second copy of the app outlived the tab's)", func(f *fake.Fake) (platform.ProcessRef, *Resolver) {
-			// A second copy of iTerm2 (open -n) has run since before the
-			// tab's iTerm2 started its server. The tab's iTerm2 quits: the
-			// older copy is the only app of the bundle ID, but the helper
-			// is not an orphan of a restart of it.
-			newITerm(f)
-			r := &Resolver{P: f}
-			_, _, peer := orphanedTab(f, r)
-			return peer, r
-		}, false},
-		{"the seen helper is still responsible to a live process", func(f *fake.Fake) (platform.ProcessRef, *Resolver) {
-			// The seen server was started by the new iTerm2 (it answers to
-			// it), not orphaned by the old one: it stays where it is, in
-			// no app's chain.
-			r := &Resolver{P: f}
-			server, _, peer := orphanedTab(f, r)
-			f.SetResponsible(server, newITerm(f))
-			return peer, r
-		}, false},
-		{"the seen helper's code changed under its ref (it execed another team's program)", func(f *fake.Fake) (platform.ProcessRef, *Resolver) {
-			// exec keeps the PID and the start time, so the ref the agent
-			// saw below iTerm2 now runs code of another team. The process
-			// is no longer the helper that was seen.
-			r := &Resolver{P: f}
-			server, _, peer := orphanedTab(f, r)
-			info, _ := f.Process(server)
-			info.Path, info.Code = "/usr/local/bin/other", platform.CodeIdentity{Signed: true, TeamID: "OTHERTEAM1", SigningID: "com.example.other", CDHash: []byte{2}}
-			f.SetProcess(info)
-			newITerm(f)
-			return peer, r
-		}, false},
-		{"an Apple app's own child shell, the app quits and comes back", func(f *fake.Fake) (platform.ProcessRef, *Resolver) {
-			// Terminal's tab shell is Apple-signed like Terminal itself.
-			// Apple's team is not an app's own: no Apple process is ever
-			// remembered as a helper, so the shell heads an unknown chain
-			// once Terminal quits, whatever Terminal opens later.
-			r := &Resolver{P: f}
-			app := terminalApp(f)
-			shell := f.Launch(app, fake.Proc{Path: "/bin/zsh", Args: []string{"-zsh"}, Code: fake.AppleCode("com.apple.zsh")})
-			peer := f.Launch(shell, fake.SSHProc("h"))
-			if c := r.Resolve(peer); c.AppSource != AppFromChain || c.SessionRoot != shell {
-				panic("the shell is not Terminal's tab")
-			}
-			f.Exit(app)
-			terminalApp(f)
-			return peer, r
-		}, false},
-		{"another team's tool directly below the app, an app of the tool's team takes the bundle ID", func(f *fake.Fake) (platform.ProcessRef, *Resolver) {
-			// An editor runs claude directly; claude is right below the
-			// app but not the app's own team, so it is no helper. Bundle
-			// IDs are not unique across teams: an app of claude's team
-			// carrying the editor's bundle ID would otherwise be its app.
-			r := &Resolver{P: f}
-			code := platform.CodeIdentity{Signed: true, TeamID: "VDXQ22DGB9", SigningID: "com.example.editor", CDHash: []byte{0xed}}
-			app := f.Launch(platform.ProcessRef{}, fake.Proc{Path: "/Applications/Editor.app/Contents/MacOS/Editor", Code: code, App: &fake.App{BundleID: "com.example.editor", Name: "Editor"}})
-			claude := f.Launch(app, fake.ClaudeProc())
-			peer := f.Launch(claude, fake.SSHProc("h"))
-			if c := r.Resolve(peer); c.AppSource != AppFromChain {
-				panic("claude is not the editor's")
-			}
-			f.Exit(app)
-			f.Launch(platform.ProcessRef{}, fake.Proc{Path: "/Applications/Editor.app/Contents/MacOS/Editor", Code: fake.ClaudeCode, App: &fake.App{BundleID: "com.example.editor", Name: "Editor"}})
-			return peer, r
-		}, false},
-		{"the helper is still responsible to a live app (detached from a tab)", func(f *fake.Fake) (platform.ProcessRef, *Resolver) {
-			// A tab of a live iTerm2 started claude; claude double-forked a
-			// claude of its own. Claude.app (the same team as claude) opens
-			// later: the detached claude is not its process.
-			tab := f.ITermTab(platform.ProcessRef{}, fake.ClaudeProc())
-			helper := f.Launch(tab.Peer(), bash)
-			detached := f.Launch(helper, fake.ClaudeProc())
-			peer := f.Launch(detached, fake.SSHProc("h"))
-			f.Exit(helper) // detached is re-parented to launchd; it still answers to iTerm2
-			f.Launch(platform.ProcessRef{}, fake.Proc{
-				Path: "/Applications/Claude.app/Contents/MacOS/Claude", Code: fake.ClaudeCode,
-				App: &fake.App{BundleID: "com.anthropic.claudefordesktop", Name: "Claude"},
-			})
-			return peer, &Resolver{P: f}
-		}, false},
-		{"never seen below its app (nazar-agent started after the app restarted)", func(f *fake.Fake) (platform.ProcessRef, *Resolver) {
-			_, _, peer := orphanedTab(f, &Resolver{P: f}) // another agent saw it
-			newITerm(f)
-			return peer, &Resolver{P: f}
-		}, false},
-		{"seen below another app of the team", func(f *fake.Fake) (platform.ProcessRef, *Resolver) {
-			r := &Resolver{P: f}
-			_, _, peer := orphanedTab(f, r)
-			f.Launch(platform.ProcessRef{}, fake.Proc{
-				Path: "/Applications/iTerm2 Nightly.app/Contents/MacOS/iTerm2", Code: fake.ITermCode,
-				App: &fake.App{BundleID: "com.googlecode.iterm2.nightly", Name: "iTerm2 Nightly"},
-			})
-			return peer, r
-		}, false},
-		{"a detached copy of the app's own helper, and the app restarts", func(f *fake.Fake) (platform.ProcessRef, *Resolver) {
-			// Under claude in a live tab, a script detaches iTerm2's own
-			// signed server and runs a shell under it; the agent resolves
-			// both chains while iTerm2 runs. iTerm2 then quits and comes
-			// back: the detached server answers for itself, is iTerm2's
-			// team and is older than the new iTerm2, but was never seen
-			// below an app, so claude's rules are not shed.
-			r := &Resolver{P: f}
-			tab := f.ITermTab(platform.ProcessRef{}, fake.ClaudeProc(), bash)
-			mid := f.Launch(tab.Peer(), bash)
-			server := f.Launch(mid, orphanServer)
-			sh := f.Launch(server, bash)
-			peer := f.Launch(sh, fake.SSHProc("prod"))
-			f.Exit(mid)
-			if c := r.Resolve(tab.Peer()); c.AppSource != AppFromChain {
-				panic("the tab is not iTerm2's")
-			}
-			if c := r.Resolve(peer); !c.Unknown {
-				panic("the detached chain is not unknown while iTerm2 runs")
-			}
-			f.Exit(tab.App)
-			newITerm(f)
-			return peer, r
-		}, false},
-		{"a copy of the app's own helper used while still attached, then detached, and the app restarts", func(f *fake.Fake) (platform.ProcessRef, *Resolver) {
-			// The same copy, but the script uses ssh through it while it
-			// is still in the tab's chain (iTerm2 is that chain's app),
-			// and only then detaches. Only the process directly below
-			// iTerm2 is remembered, never one further down, so the copy
-			// does not stand for the next iTerm2.
-			r := &Resolver{P: f}
-			tab := f.ITermTab(platform.ProcessRef{}, fake.ClaudeProc(), bash)
-			mid := f.Launch(tab.Peer(), bash)
-			server := f.Launch(mid, orphanServer)
-			sh := f.Launch(server, bash)
-			peer := f.Launch(sh, fake.SSHProc("prod"))
-			if c := r.Resolve(peer); c.AppSource != AppFromChain || indexOf(c.Procs, server) < 0 {
-				panic("the attached copy's chain is not iTerm2's")
-			}
-			f.Exit(mid)
-			f.Exit(tab.App)
-			newITerm(f)
-			return peer, r
-		}, false},
-		{"a detached claude, the tab's app quits, Claude.app opens", func(f *fake.Fake) (platform.ProcessRef, *Resolver) {
-			r := &Resolver{P: f}
-			tab := f.ITermTab(platform.ProcessRef{}, fake.ClaudeProc())
-			h := f.Launch(tab.Peer(), bash)
-			detached := f.Launch(h, fake.ClaudeProc())
-			peer := f.Launch(detached, fake.SSHProc("h"))
-			r.Resolve(tab.Peer())
-			f.Exit(h)
-			r.Resolve(peer)
-			f.Exit(tab.App)
-			f.Launch(platform.ProcessRef{}, fake.Proc{
-				Path: "/Applications/Claude.app/Contents/MacOS/Claude", Code: fake.ClaudeCode,
-				App: &fake.App{BundleID: "com.anthropic.claudefordesktop", Name: "Claude"},
-			})
-			return peer, r
-		}, false},
-		{"another team's tool started directly by the app, the app quits, its own app opens", func(f *fake.Fake) (platform.ProcessRef, *Resolver) {
-			// iTerm2 runs claude as a tab's command; claude is seen right
-			// below iTerm2 but is not iTerm2's team, so it is no helper.
-			r := &Resolver{P: f}
-			app := newITerm(f)
-			claude := f.Launch(app, fake.ClaudeProc())
-			peer := f.Launch(claude, fake.SSHProc("h"))
-			if c := r.Resolve(peer); c.AppSource != AppFromChain {
-				panic("claude is not iTerm2's")
-			}
-			f.Exit(app)
-			f.Launch(platform.ProcessRef{}, fake.Proc{
-				Path: "/Applications/Claude.app/Contents/MacOS/Claude", Code: fake.ClaudeCode,
-				App: &fake.App{BundleID: "com.anthropic.claudefordesktop", Name: "Claude"},
-			})
-			return peer, r
-		}, false},
-		{"the seen helper's PID was recycled", func(f *fake.Fake) (platform.ProcessRef, *Resolver) {
-			// The seen server exited; a process of the same team now holds
-			// its PID under another generation, launchd's child, answering
-			// for itself.
-			r := &Resolver{P: f}
-			server, _, _ := orphanedTab(f, r)
-			info, _ := f.Process(server)
-			f.Exit(server)
-			impostor := platform.ProcessRef{PID: server.PID, Generation: server.Generation + 1}
-			info.Ref, info.Parent, info.StartTime = impostor, f.Launchd, info.StartTime.Add(time.Millisecond)
-			f.SetProcess(info)
-			f.SetResponsible(impostor, impostor)
-			peer := f.Launch(impostor, fake.SSHProc("h"))
-			newITerm(f)
-			return peer, r
-		}, false},
-		{"the top is Apple-signed (a double-forked ssh), an Apple app opened after it", func(f *fake.Fake) (platform.ProcessRef, *Resolver) {
-			// The ssh heads its own chain and answers for itself once
-			// iTerm2 is gone; Terminal (Apple's team, the only one
-			// running, younger) would otherwise be its app.
-			tab := f.ITermTab(platform.ProcessRef{}, fake.ClaudeProc(), bash)
-			helper := f.Launch(tab.Peer(), bash)
-			peer := f.Launch(helper, fake.SSHProc("h"))
-			f.Exit(helper)
-			f.Exit(tab.App)
-			newITerm(f)
-			f.Launch(platform.ProcessRef{}, fake.Proc{
-				Path: "/System/Applications/Utilities/Terminal.app/Contents/MacOS/Terminal", Code: fake.AppleCode("com.apple.Terminal"),
-				App: &fake.App{BundleID: "com.apple.Terminal", Name: "Terminal"},
-			})
-			return peer, &Resolver{P: f}
-		}, false},
-		{"the top is unsigned", func(f *fake.Fake) (platform.ProcessRef, *Resolver) {
-			d := f.Launch(platform.ProcessRef{}, fake.Proc{Path: "/usr/local/bin/daemon"})
-			peer := f.Launch(d, fake.SSHProc("h"))
-			newITerm(f)
-			return peer, &Resolver{P: f}
-		}, false},
-		{"the top is ad-hoc signed with the app's team id", func(f *fake.Fake) (platform.ProcessRef, *Resolver) {
-			adhoc := orphanServer
-			adhoc.Code = platform.CodeIdentity{Signed: true, AdHoc: true, TeamID: "H7V7XYVQ7D", SigningID: "iTermServer"}
-			d := f.Launch(platform.ProcessRef{}, adhoc)
-			peer := f.Launch(d, fake.SSHProc("h"))
-			newITerm(f)
-			return peer, &Resolver{P: f}
-		}, false},
-		{"the running app is another team's", func(f *fake.Fake) (platform.ProcessRef, *Resolver) {
-			r := &Resolver{P: f}
-			_, _, peer := orphanedTab(f, r)
-			f.Launch(platform.ProcessRef{}, fake.Proc{
-				Path: "/Applications/Other.app/Contents/MacOS/Other",
-				Code: platform.CodeIdentity{Signed: true, TeamID: "OTHERTEAM1", SigningID: "com.example.other", CDHash: []byte{1}},
-				App:  &fake.App{BundleID: "com.example.other", Name: "Other"},
-			})
-			return peer, r
-		}, false},
-		{"the running app carries the bundle ID under another team", func(f *fake.Fake) (platform.ProcessRef, *Resolver) {
-			// Bundle IDs are not unique across teams: the identity is
-			// team:bundle, and the helper binds only to the pair it was
-			// seen under.
-			r := &Resolver{P: f}
-			_, _, peer := orphanedTab(f, r)
-			f.Launch(platform.ProcessRef{}, fake.Proc{
-				Path: "/Applications/iTerm.app/Contents/MacOS/iTerm2",
-				Code: platform.CodeIdentity{Signed: true, TeamID: "OTHERTEAM1", SigningID: "com.googlecode.iterm2", CDHash: []byte{3}},
-				App:  &fake.App{BundleID: "com.googlecode.iterm2", Name: "iTerm2"},
-			})
-			return peer, r
-		}, false},
-		{"two running apps of the team", func(f *fake.Fake) (platform.ProcessRef, *Resolver) {
-			r := &Resolver{P: f}
-			_, _, peer := orphanedTab(f, r)
-			newITerm(f)
-			f.Launch(platform.ProcessRef{}, fake.Proc{
-				Path: "/Applications/iTerm Beta.app/Contents/MacOS/iTerm2", Code: fake.ITermCode,
-				App: &fake.App{BundleID: "com.googlecode.iterm2", Name: "iTerm2"},
-			})
-			return peer, r
-		}, false},
-		{"the running app is another user's", func(f *fake.Fake) (platform.ProcessRef, *Resolver) {
-			r := &Resolver{P: f}
-			_, _, peer := orphanedTab(f, r)
-			f.Launch(platform.ProcessRef{}, fake.Proc{
-				Path: "/Applications/iTerm.app/Contents/MacOS/iTerm2", Code: fake.ITermCode, Root: true,
-				App: &fake.App{BundleID: "com.googlecode.iterm2", Name: "iTerm2"},
-			})
-			return peer, r
-		}, false},
-		{"the chain is truncated", func(f *fake.Fake) (platform.ProcessRef, *Resolver) {
-			r := &Resolver{P: f}
-			_, _, peer := orphanedTab(f, r)
-			newITerm(f)
-			r.MaxDepth = 3 // ssh, claude, bash: the helper is never reached
-			return peer, r
-		}, false},
-		{"the chain is truncated at the helper (its parent vanished mid-walk)", func(f *fake.Fake) (platform.ProcessRef, *Resolver) {
-			// The helper is the last process the walk reached, but not
-			// the top: what is above it is unknown.
-			r := &Resolver{P: f}
-			server, _, peer := orphanedTab(f, r)
-			newITerm(f)
-			info, _ := f.Process(server)
-			info.Parent = platform.ProcessRef{PID: 31337, Generation: 31337001}
-			f.SetProcess(info)
-			return peer, r
-		}, false},
-	}
-	for _, tc := range cases {
+	for _, tc := range slices.Concat(orphanAppCases, orphanHelperCases, orphanDetachedCases, orphanTruncatedCases) {
 		t.Run(tc.name, func(t *testing.T) {
 			peer, r := tc.build(fake.New(t0))
 			c := r.Resolve(peer)
@@ -1209,6 +907,307 @@ func TestOrphanedHelperFailsClosed(t *testing.T) {
 		})
 	}
 }
+
+// orphanCase is one chain of TestOrphanedHelperFailsClosed: build makes
+// it and returns its peer with the Resolver that asks.
+type orphanCase struct {
+	name   string
+	build  func(f *fake.Fake) (peer platform.ProcessRef, r *Resolver)
+	helper bool // may stand for the app
+}
+
+// bashProc is a plain bash, a step in a chain.
+var bashProc = fake.Proc{Path: "/bin/bash", Code: fake.AppleCode("com.apple.bash")}
+
+// newITerm launches an iTerm2, as after a restart, and returns it.
+func newITerm(f *fake.Fake) platform.ProcessRef { return f.ITermTab(platform.ProcessRef{}).App }
+
+// orphanAppCases: which app is running when the orphaned tab asks.
+var orphanAppCases = []orphanCase{
+	{"control: orphaned tab, iTerm2 restarted", func(f *fake.Fake) (platform.ProcessRef, *Resolver) {
+		r := &Resolver{P: f}
+		_, _, peer := orphanedTab(f, r)
+		newITerm(f)
+		return peer, r
+	}, true},
+	{"the app is not running", func(f *fake.Fake) (platform.ProcessRef, *Resolver) {
+		r := &Resolver{P: f}
+		_, _, peer := orphanedTab(f, r)
+		return peer, r
+	}, false},
+	{"the app is older than the seen helper (a second copy of the app outlived the tab's)", func(f *fake.Fake) (platform.ProcessRef, *Resolver) {
+		// A second copy of iTerm2 (open -n) has run since before the
+		// tab's iTerm2 started its server. The tab's iTerm2 quits: the
+		// older copy is the only app of the bundle ID, but the helper
+		// is not an orphan of a restart of it.
+		newITerm(f)
+		r := &Resolver{P: f}
+		_, _, peer := orphanedTab(f, r)
+		return peer, r
+	}, false},
+	{"seen below another app of the team", func(f *fake.Fake) (platform.ProcessRef, *Resolver) {
+		r := &Resolver{P: f}
+		_, _, peer := orphanedTab(f, r)
+		f.LaunchApp("/Applications/iTerm2 Nightly.app/Contents/MacOS/iTerm2", "com.googlecode.iterm2.nightly", "iTerm2 Nightly", fake.ITermCode)
+		return peer, r
+	}, false},
+	{"the running app is another team's", func(f *fake.Fake) (platform.ProcessRef, *Resolver) {
+		r := &Resolver{P: f}
+		_, _, peer := orphanedTab(f, r)
+		f.LaunchApp("/Applications/Other.app/Contents/MacOS/Other", "com.example.other", "Other",
+			platform.CodeIdentity{Signed: true, TeamID: "OTHERTEAM1", SigningID: "com.example.other", CDHash: []byte{1}})
+		return peer, r
+	}, false},
+	{"the running app carries the bundle ID under another team", func(f *fake.Fake) (platform.ProcessRef, *Resolver) {
+		// Bundle IDs are not unique across teams: the identity is
+		// team:bundle, and the helper binds only to the pair it was
+		// seen under.
+		r := &Resolver{P: f}
+		_, _, peer := orphanedTab(f, r)
+		f.LaunchApp("/Applications/iTerm.app/Contents/MacOS/iTerm2", "com.googlecode.iterm2", "iTerm2",
+			platform.CodeIdentity{Signed: true, TeamID: "OTHERTEAM1", SigningID: "com.googlecode.iterm2", CDHash: []byte{3}})
+		return peer, r
+	}, false},
+	{"two running apps of the team", func(f *fake.Fake) (platform.ProcessRef, *Resolver) {
+		r := &Resolver{P: f}
+		_, _, peer := orphanedTab(f, r)
+		newITerm(f)
+		f.LaunchApp("/Applications/iTerm Beta.app/Contents/MacOS/iTerm2", "com.googlecode.iterm2", "iTerm2", fake.ITermCode)
+		return peer, r
+	}, false},
+	{"the running app is another user's", func(f *fake.Fake) (platform.ProcessRef, *Resolver) {
+		r := &Resolver{P: f}
+		_, _, peer := orphanedTab(f, r)
+		f.Launch(platform.ProcessRef{}, fake.Proc{
+			Path: "/Applications/iTerm.app/Contents/MacOS/iTerm2", Code: fake.ITermCode, Root: true,
+			App: &fake.App{BundleID: "com.googlecode.iterm2", Name: "iTerm2"},
+		})
+		return peer, r
+	}, false},
+}
+
+// orphanHelperCases: which process heads the chain, and what the agent saw of it.
+var orphanHelperCases = []orphanCase{
+	{"a LaunchAgent runs the app's own helper binary (never seen below the app)", func(f *fake.Fake) (platform.ProcessRef, *Resolver) {
+		// iTerm2 is running; something launchd started (a LaunchAgent)
+		// runs iTerm2's own server binary and a shell under it.
+		newITerm(f)
+		server := f.Launch(platform.ProcessRef{}, orphanServer)
+		sh := f.Launch(server, bashProc)
+		return f.Launch(sh, fake.SSHProc("h")), &Resolver{P: f}
+	}, false},
+	{"the seen helper is still responsible to a live process", func(f *fake.Fake) (platform.ProcessRef, *Resolver) {
+		// The seen server was started by the new iTerm2 (it answers to
+		// it), not orphaned by the old one: it stays where it is, in
+		// no app's chain.
+		r := &Resolver{P: f}
+		server, _, peer := orphanedTab(f, r)
+		f.SetResponsible(server, newITerm(f))
+		return peer, r
+	}, false},
+	{"the seen helper's code changed under its ref (it execed another team's program)", func(f *fake.Fake) (platform.ProcessRef, *Resolver) {
+		// exec keeps the PID and the start time, so the ref the agent
+		// saw below iTerm2 now runs code of another team. The process
+		// is no longer the helper that was seen.
+		r := &Resolver{P: f}
+		server, _, peer := orphanedTab(f, r)
+		info, _ := f.Process(server)
+		info.Path, info.Code = "/usr/local/bin/other", platform.CodeIdentity{Signed: true, TeamID: "OTHERTEAM1", SigningID: "com.example.other", CDHash: []byte{2}}
+		f.SetProcess(info)
+		newITerm(f)
+		return peer, r
+	}, false},
+	{"an Apple app's own child shell, the app quits and comes back", func(f *fake.Fake) (platform.ProcessRef, *Resolver) {
+		// Terminal's tab shell is Apple-signed like Terminal itself.
+		// Apple's team is not an app's own: no Apple process is ever
+		// remembered as a helper, so the shell heads an unknown chain
+		// once Terminal quits, whatever Terminal opens later.
+		r := &Resolver{P: f}
+		app := terminalApp(f)
+		shell := f.Launch(app, fake.Proc{Path: "/bin/zsh", Args: []string{"-zsh"}, Code: fake.AppleCode("com.apple.zsh")})
+		peer := f.Launch(shell, fake.SSHProc("h"))
+		if c := r.Resolve(peer); c.AppSource != AppFromChain || c.SessionRoot != shell {
+			panic("the shell is not Terminal's tab")
+		}
+		f.Exit(app)
+		terminalApp(f)
+		return peer, r
+	}, false},
+	{"another team's tool directly below the app, an app of the tool's team takes the bundle ID", func(f *fake.Fake) (platform.ProcessRef, *Resolver) {
+		// An editor runs claude directly; claude is right below the
+		// app but not the app's own team, so it is no helper. Bundle
+		// IDs are not unique across teams: an app of claude's team
+		// carrying the editor's bundle ID would otherwise be its app.
+		r := &Resolver{P: f}
+		const editor = "/Applications/Editor.app/Contents/MacOS/Editor"
+		code := platform.CodeIdentity{Signed: true, TeamID: "VDXQ22DGB9", SigningID: "com.example.editor", CDHash: []byte{0xed}}
+		app := f.LaunchApp(editor, "com.example.editor", "Editor", code)
+		claude := f.Launch(app, fake.ClaudeProc())
+		peer := f.Launch(claude, fake.SSHProc("h"))
+		if c := r.Resolve(peer); c.AppSource != AppFromChain {
+			panic("claude is not the editor's")
+		}
+		f.Exit(app)
+		f.LaunchApp(editor, "com.example.editor", "Editor", fake.ClaudeCode)
+		return peer, r
+	}, false},
+	{"never seen below its app (nazar-agent started after the app restarted)", func(f *fake.Fake) (platform.ProcessRef, *Resolver) {
+		_, _, peer := orphanedTab(f, &Resolver{P: f}) // another agent saw it
+		newITerm(f)
+		return peer, &Resolver{P: f}
+	}, false},
+	{"another team's tool started directly by the app, the app quits, its own app opens", func(f *fake.Fake) (platform.ProcessRef, *Resolver) {
+		// iTerm2 runs claude as a tab's command; claude is seen right
+		// below iTerm2 but is not iTerm2's team, so it is no helper.
+		r := &Resolver{P: f}
+		app := newITerm(f)
+		claude := f.Launch(app, fake.ClaudeProc())
+		peer := f.Launch(claude, fake.SSHProc("h"))
+		if c := r.Resolve(peer); c.AppSource != AppFromChain {
+			panic("claude is not iTerm2's")
+		}
+		f.Exit(app)
+		f.ClaudeApp()
+		return peer, r
+	}, false},
+	{"the seen helper's PID was recycled", func(f *fake.Fake) (platform.ProcessRef, *Resolver) {
+		// The seen server exited; a process of the same team now holds
+		// its PID under another generation, launchd's child, answering
+		// for itself.
+		r := &Resolver{P: f}
+		server, _, _ := orphanedTab(f, r)
+		info, _ := f.Process(server)
+		f.Exit(server)
+		impostor := platform.ProcessRef{PID: server.PID, Generation: server.Generation + 1}
+		info.Ref, info.Parent, info.StartTime = impostor, f.Launchd, info.StartTime.Add(time.Millisecond)
+		f.SetProcess(info)
+		f.SetResponsible(impostor, impostor)
+		peer := f.Launch(impostor, fake.SSHProc("h"))
+		newITerm(f)
+		return peer, r
+	}, false},
+	{"the top is unsigned", func(f *fake.Fake) (platform.ProcessRef, *Resolver) {
+		d := f.Launch(platform.ProcessRef{}, fake.Proc{Path: "/usr/local/bin/daemon"})
+		peer := f.Launch(d, fake.SSHProc("h"))
+		newITerm(f)
+		return peer, &Resolver{P: f}
+	}, false},
+	{"the top is ad-hoc signed with the app's team id", func(f *fake.Fake) (platform.ProcessRef, *Resolver) {
+		adhoc := orphanServer
+		adhoc.Code = platform.CodeIdentity{Signed: true, AdHoc: true, TeamID: "H7V7XYVQ7D", SigningID: "iTermServer"}
+		d := f.Launch(platform.ProcessRef{}, adhoc)
+		peer := f.Launch(d, fake.SSHProc("h"))
+		newITerm(f)
+		return peer, &Resolver{P: f}
+	}, false},
+}
+
+// orphanDetachedCases: a process that left a live tab and outlived the tab's app.
+var orphanDetachedCases = []orphanCase{
+	{"the helper is still responsible to a live app (detached from a tab)", func(f *fake.Fake) (platform.ProcessRef, *Resolver) {
+		// A tab of a live iTerm2 started claude; claude double-forked a
+		// claude of its own. Claude.app (the same team as claude) opens
+		// later: the detached claude is not its process.
+		tab := f.ITermTab(platform.ProcessRef{}, fake.ClaudeProc())
+		helper := f.Launch(tab.Peer(), bashProc)
+		detached := f.Launch(helper, fake.ClaudeProc())
+		peer := f.Launch(detached, fake.SSHProc("h"))
+		f.Exit(helper) // detached is re-parented to launchd; it still answers to iTerm2
+		f.ClaudeApp()
+		return peer, &Resolver{P: f}
+	}, false},
+	{"a detached copy of the app's own helper, and the app restarts", func(f *fake.Fake) (platform.ProcessRef, *Resolver) {
+		// Under claude in a live tab, a script detaches iTerm2's own
+		// signed server and runs a shell under it; the agent resolves
+		// both chains while iTerm2 runs. iTerm2 then quits and comes
+		// back: the detached server answers for itself, is iTerm2's
+		// team and is older than the new iTerm2, but was never seen
+		// below an app, so claude's rules are not shed.
+		r := &Resolver{P: f}
+		tab := f.ITermTab(platform.ProcessRef{}, fake.ClaudeProc(), bashProc)
+		mid := f.Launch(tab.Peer(), bashProc)
+		server := f.Launch(mid, orphanServer)
+		sh := f.Launch(server, bashProc)
+		peer := f.Launch(sh, fake.SSHProc("prod"))
+		f.Exit(mid)
+		if c := r.Resolve(tab.Peer()); c.AppSource != AppFromChain {
+			panic("the tab is not iTerm2's")
+		}
+		if c := r.Resolve(peer); !c.Unknown {
+			panic("the detached chain is not unknown while iTerm2 runs")
+		}
+		f.Exit(tab.App)
+		newITerm(f)
+		return peer, r
+	}, false},
+	{"a copy of the app's own helper used while still attached, then detached, and the app restarts", func(f *fake.Fake) (platform.ProcessRef, *Resolver) {
+		// The same copy, but the script uses ssh through it while it
+		// is still in the tab's chain (iTerm2 is that chain's app),
+		// and only then detaches. Only the process directly below
+		// iTerm2 is remembered, never one further down, so the copy
+		// does not stand for the next iTerm2.
+		r := &Resolver{P: f}
+		tab := f.ITermTab(platform.ProcessRef{}, fake.ClaudeProc(), bashProc)
+		mid := f.Launch(tab.Peer(), bashProc)
+		server := f.Launch(mid, orphanServer)
+		sh := f.Launch(server, bashProc)
+		peer := f.Launch(sh, fake.SSHProc("prod"))
+		if c := r.Resolve(peer); c.AppSource != AppFromChain || indexOf(c.Procs, server) < 0 {
+			panic("the attached copy's chain is not iTerm2's")
+		}
+		f.Exit(mid)
+		f.Exit(tab.App)
+		newITerm(f)
+		return peer, r
+	}, false},
+	{"a detached claude, the tab's app quits, Claude.app opens", func(f *fake.Fake) (platform.ProcessRef, *Resolver) {
+		r := &Resolver{P: f}
+		tab := f.ITermTab(platform.ProcessRef{}, fake.ClaudeProc())
+		h := f.Launch(tab.Peer(), bashProc)
+		detached := f.Launch(h, fake.ClaudeProc())
+		peer := f.Launch(detached, fake.SSHProc("h"))
+		r.Resolve(tab.Peer())
+		f.Exit(h)
+		r.Resolve(peer)
+		f.Exit(tab.App)
+		f.ClaudeApp()
+		return peer, r
+	}, false},
+	{"the top is Apple-signed (a double-forked ssh), an Apple app opened after it", func(f *fake.Fake) (platform.ProcessRef, *Resolver) {
+		// The ssh heads its own chain and answers for itself once
+		// iTerm2 is gone; Terminal (Apple's team, the only one
+		// running, younger) would otherwise be its app.
+		tab := f.ITermTab(platform.ProcessRef{}, fake.ClaudeProc(), bashProc)
+		helper := f.Launch(tab.Peer(), bashProc)
+		peer := f.Launch(helper, fake.SSHProc("h"))
+		f.Exit(helper)
+		f.Exit(tab.App)
+		newITerm(f)
+		terminalApp(f)
+		return peer, &Resolver{P: f}
+	}, false},
+}
+
+// orphanTruncatedCases: a walk that did not reach the top.
+var orphanTruncatedCases = []orphanCase{
+	{"the chain is truncated", func(f *fake.Fake) (platform.ProcessRef, *Resolver) {
+		r := &Resolver{P: f}
+		_, _, peer := orphanedTab(f, r)
+		newITerm(f)
+		r.MaxDepth = 3 // ssh, claude, bash: the helper is never reached
+		return peer, r
+	}, false},
+	{"the chain is truncated at the helper (its parent vanished mid-walk)", func(f *fake.Fake) (platform.ProcessRef, *Resolver) {
+		// The helper is the last process the walk reached, but not
+		// the top: what is above it is unknown.
+		r := &Resolver{P: f}
+		server, _, peer := orphanedTab(f, r)
+		newITerm(f)
+		info, _ := f.Process(server)
+		info.Parent = platform.ProcessRef{PID: 31337, Generation: 31337001}
+		f.SetProcess(info)
+		return peer, r
+	}, false}}
 
 // staleApps lists the running apps under a ref whose generation is not the
 // live one (the app's PID was recycled, or the platform's list is stale).
