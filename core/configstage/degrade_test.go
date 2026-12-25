@@ -9,7 +9,7 @@ import (
 )
 
 // Milestone 5: an approved config the vault can't read (an item of
-// another build of Nazar.app) is "no approved config yet": the built-in
+// another build of nazar-agent) is "no approved config yet": the built-in
 // default is active, the file is staged against it, and nothing applies
 // without the gate.
 func TestOpenOrDefaultTreatsAnUnreadableApprovedConfigAsNone(t *testing.T) {

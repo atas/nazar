@@ -10,7 +10,7 @@ import (
 )
 
 // switchVault is a fake vault whose reads of the trust item fail while
-// refuse is set: the item of another build of Nazar.app, which the
+// refuse is set: the item of another build of nazar-agent, which the
 // Keychain no longer lets this build read.
 type switchVault struct {
 	*fake.Vault

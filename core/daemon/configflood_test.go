@@ -540,7 +540,7 @@ func TestReaddedContentPromptsAgainAfterApply(t *testing.T) {
 }
 
 // A relaunch does not reset the suppression. A same-user process can kill
-// Nazar.app (same uid) and let launchd or `open -a Nazar` start it again,
+// nazar-agent (same uid) and let launchd or `open -a Nazar` start it again,
 // so state that lived only in memory would hand it a fresh prompt per
 // relaunch (write X; kill; relaunch; prompt). The suppression and the
 // cooldown are kept in the vault: the new process stages the file,

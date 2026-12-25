@@ -341,7 +341,7 @@ func peerTokenErr(t *testing.T, c *net.UnixConn) error {
 //     closed, never the servicer and never a stale token.
 //
 // Together, 1 is the spoof the CLI's check cannot see: the token names a
-// genuine code-signed Nazar.app process, the bytes come from this test.
+// genuine code-signed nazar-agent process, the bytes come from this test.
 func TestTokenNamesTheLastTouchingProcessNotTheServicer(t *testing.T) {
 	nazar := bundle(t, t.TempDir(), "Nazar", "dev.nazar.test")
 	req, err := DesignatedRequirement(nazar)
@@ -355,8 +355,8 @@ func TestTokenNamesTheLastTouchingProcessNotTheServicer(t *testing.T) {
 	}
 	defer l.Close()
 
-	// 1. This test made the socket; a Nazar.app process listen()s on it
-	// last. Before anyone accepts, the token names Nazar.app and the
+	// 1. This test made the socket; a nazar-agent process listen()s on it
+	// last. Before anyone accepts, the token names nazar-agent and the
 	// check passes — the spoof.
 	owner := startOwner(t, nazar, l)
 	c := dial(t, sock)
@@ -368,7 +368,7 @@ func TestTokenNamesTheLastTouchingProcessNotTheServicer(t *testing.T) {
 		t.Fatalf("the Nazar.app listen-owner was refused: %v (the known limit assumes it passes)", err)
 	}
 
-	// 2. This test (not Nazar.app) services the connection; read after the
+	// 2. This test (not nazar-agent) services the connection; read after the
 	// reply, the token names this test and the check fails.
 	s, err := l.AcceptUnix()
 	if err != nil {

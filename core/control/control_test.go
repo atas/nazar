@@ -174,7 +174,7 @@ func rawExchange(t *testing.T, path, line string, wait time.Duration) []map[stri
 }
 
 // fakeServer is a hand-written control-socket peer (e.g. an impostor or a
-// buggy/hostile Nazar.app) for client tests. For every connection it reads
+// buggy/hostile nazar-agent) for client tests. For every connection it reads
 // what the client sends (up to a newline, EOF or 2 s) into received, then
 // calls reply, then closes. Its cleanup closes the listener and every
 // connection it accepted, then waits for the accept goroutine and the
@@ -859,7 +859,7 @@ func TestServeStopsItsConnectionsBeforeReturning(t *testing.T) {
 // TestServeSurvivesAcceptFailure: a transient accept error must not end
 // Serve. The socket stays bound while nobody accepts, so a dead loop would
 // make every later `nazar revoke/status/config` hang instead of being
-// answered, and any same-user process (or plain fd pressure in Nazar.app)
+// answered, and any same-user process (or plain fd pressure in nazar-agent)
 // could provoke it. Here accept fails with EMFILE: every fd number below a
 // lowered RLIMIT_NOFILE is used up except one, which the client's socket()
 // takes, so the server's accept() has none left.

@@ -64,7 +64,7 @@ func (e *env) launch(t *testing.T) {
 	})
 }
 
-// relaunch is what a same-user process gets by killing Nazar.app (SIGKILL,
+// relaunch is what a same-user process gets by killing nazar-agent (SIGKILL,
 // same uid) and letting launchd or `open -a Nazar` start it again: a new
 // daemon on the same home, vault, platform and audit log, with nothing of
 // the old process's memory. The old daemon is not waited for, as a killed

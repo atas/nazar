@@ -19,7 +19,7 @@ import (
 	"github.com/atas/nazar/core/trust"
 )
 
-// otherBuildVault is the vault after an ad-hoc rebuild of Nazar.app (every
+// otherBuildVault is the vault after an ad-hoc rebuild of nazar-agent (every
 // rebuild is a new program to the Keychain), or after any other new
 // signature of the agent: the items the previous build made are listed,
 // but this build can neither read, replace nor delete them, the way

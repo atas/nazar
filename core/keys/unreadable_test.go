@@ -9,7 +9,7 @@ import (
 )
 
 // Milestone 5: a record the Vault refuses (an item of another build
-// of Nazar.app) is listed as broken AND unreadable, with what failed, and
+// of nazar-agent) is listed as broken AND unreadable, with what failed, and
 // can still be deleted so the key can be re-created.
 func TestUnreadableRecordSaysWhy(t *testing.T) {
 	r, _, v, _ := newReg(t)
