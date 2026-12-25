@@ -33,14 +33,14 @@ func main() {
 	}
 	f := fake.New(time.Now())
 	testd.New(f, *script)
-	var sink audit.Sink = &audit.WriterSink{W: os.Stderr}
+	var sink audit.Sink = &testd.WriterSink{W: os.Stderr}
 	if *auditPath != "" {
 		af, err := os.OpenFile(*auditPath, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
 		if err != nil {
 			log.Fatal(err)
 		}
 		defer af.Close()
-		sink = &audit.WriterSink{W: af}
+		sink = &testd.WriterSink{W: af}
 	}
 	d, err := daemon.New(daemon.Options{
 		Platform: f, Vault: fake.NewVault(), AuditSink: sink, Home: *home, KnownHosts: *knownHosts,
