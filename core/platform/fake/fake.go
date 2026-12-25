@@ -80,6 +80,10 @@ func New(start time.Time) *Fake {
 		installed:   map[string]platform.AppBundle{},
 		peers:       map[int]platform.ProcessRef{},
 		stdout:      map[platform.ProcessRef]stdoutPipe{},
+		execWatches: map[platform.ProcessRef][]*execWatch{},
+		envs:        map[platform.ProcessRef][]string{},
+		envHidden:   map[platform.ProcessRef]bool{},
+		unseen:      map[platform.ProcessRef][]platform.ProcessInfo{},
 	}
 	f.gates.init()
 	f.enclave.init()
