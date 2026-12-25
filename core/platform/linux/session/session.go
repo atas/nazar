@@ -146,10 +146,15 @@ func (s *Session) displaySession(ctx context.Context) (dbus.ObjectPath, sessionR
 	return userPath, ref, err
 }
 
+// sessionProp reads the property name of the logind session at path into v.
+func (s *Session) sessionProp(ctx context.Context, path dbus.ObjectPath, name string, v any) error {
+	return logind.Property(ctx, s.logind.Object(logind.Name, path), logind.SessionIface, name, v)
+}
+
 // sessionType reads the Type of the session ref names.
 func (s *Session) sessionType(ctx context.Context, ref sessionRef) (string, error) {
 	var typ string
-	if err := logind.Property(ctx, s.logind.Object(logind.Name, ref.Path), logind.SessionIface, "Type", &typ); err != nil {
+	if err := s.sessionProp(ctx, ref.Path, "Type", &typ); err != nil {
 		return "", fmt.Errorf("logind: session %s: %w", ref.ID, err)
 	}
 	return typ, nil
@@ -171,7 +176,7 @@ func (s *Session) activeGraphical(ctx context.Context, user dbus.BusObject) (ses
 			continue
 		}
 		var active bool
-		if err := logind.Property(ctx, s.logind.Object(logind.Name, ref.Path), logind.SessionIface, "Active", &active); err != nil {
+		if err := s.sessionProp(ctx, ref.Path, "Active", &active); err != nil {
 			return sessionRef{}, fmt.Errorf("logind: session %s: %w", ref.ID, err)
 		}
 		if active {
@@ -197,7 +202,7 @@ func (s *Session) DisplaySession() (string, error) {
 // lockedHint reads the LockedHint of the session at path.
 func (s *Session) lockedHint(ctx context.Context, path dbus.ObjectPath) (bool, error) {
 	var locked bool
-	if err := logind.Property(ctx, s.logind.Object(logind.Name, path), logind.SessionIface, "LockedHint", &locked); err != nil {
+	if err := s.sessionProp(ctx, path, "LockedHint", &locked); err != nil {
 		return false, fmt.Errorf("logind: %w", err)
 	}
 	return locked, nil
@@ -275,8 +280,8 @@ var lockMatches = [][]dbus.MatchOption{
 }
 
 // lockWatch is the state of the watch goroutine. Only that goroutine
-// touches it, so its bus calls hold no lock and never hold up ShowWarning,
-// Locked or Close.
+// touches it, so its bus calls hold no lock and never hold up Locked or
+// Close.
 //
 // The display session and its hint are kept across a lookup that fails,
 // so the signals that keep coming for it are still understood; known says
@@ -606,14 +611,13 @@ func (s *Session) fireLock() {
 	s.mu.Unlock()
 }
 
-// Close stops the lock events and drops warnings not yet sent. The
-// connections stay open: they are the caller's. Close twice is fine. Close
-// waits for the event goroutine, unless a callback is running at the
-// time: the caller may be that callback (a platform shutting down on
-// lock) and a wait would never end. So a callback that is running, or
-// was about to run, when Close was called may still be finishing when it
-// returns; the callbacks after it do not run, and no lock after Close
-// runs any.
+// Close stops the lock events. The connection stays open: it is the
+// caller's. Close twice is fine. Close waits for the event goroutine,
+// unless a callback is running at the time: the caller may be that
+// callback (a platform shutting down on lock) and a wait would never end.
+// So a callback that is running, or was about to run, when Close was
+// called may still be finishing when it returns; the callbacks after it
+// do not run, and no lock after Close runs any.
 func (s *Session) Close() {
 	s.mu.Lock()
 	if s.closed {
