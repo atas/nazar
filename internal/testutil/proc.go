@@ -1,6 +1,7 @@
 package testutil
 
 import (
+	"errors"
 	"io"
 	"os"
 	"os/exec"
@@ -31,6 +32,16 @@ func Start(cmd *exec.Cmd) (*Proc, error) {
 // Err is what Wait returned. Call it only once Exited has closed.
 func (p *Proc) Err() error { return p.err }
 
+// Gone reports whether the program has exited.
+func (p *Proc) Gone() bool {
+	select {
+	case <-p.Exited:
+		return true
+	default:
+		return false
+	}
+}
+
 // ExitedWithin waits up to d for the program to exit, and says whether it
 // has.
 func (p *Proc) ExitedWithin(d time.Duration) bool {
@@ -46,14 +57,25 @@ func (p *Proc) ExitedWithin(d time.Duration) bool {
 // there after grace. It returns once the program is gone. A program that
 // has exited already is sent nothing.
 func (p *Proc) Stop(sig os.Signal, grace time.Duration) {
-	select {
-	case <-p.Exited:
+	if p.Gone() {
 		return
-	default:
 	}
 	p.Cmd.Process.Signal(sig)
 	if !p.ExitedWithin(grace) {
 		p.Cmd.Process.Kill()
 		<-p.Exited
 	}
+}
+
+// ExitCode is the exit code of a program whose Wait (or Run) returned err:
+// 0 for nil and the code of an *exec.ExitError. Any other error is returned.
+func ExitCode(err error) (int, error) {
+	var ee *exec.ExitError
+	switch {
+	case errors.As(err, &ee):
+		return ee.ExitCode(), nil
+	case err != nil:
+		return 0, err
+	}
+	return 0, nil
 }

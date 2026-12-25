@@ -3,7 +3,6 @@ package testutil
 import (
 	"bytes"
 	"crypto/sha256"
-	"errors"
 	"fmt"
 	"io/fs"
 	"os"
@@ -38,27 +37,20 @@ func RunCombined(t testing.TB, cmd *exec.Cmd, timeout time.Duration) (out string
 
 func run(t testing.TB, cmd *exec.Cmd, timeout time.Duration, output func() string) int {
 	t.Helper()
-	if err := cmd.Start(); err != nil {
+	p, err := Start(cmd)
+	if err != nil {
 		t.Fatal(err)
 	}
-	done := make(chan error, 1)
-	go func() { done <- cmd.Wait() }()
-	var err error
-	select {
-	case err = <-done:
-	case <-time.After(timeout):
+	if !p.ExitedWithin(timeout) {
 		cmd.Process.Kill()
-		<-done
+		<-p.Exited
 		t.Fatalf("%s %v hung: %s", cmd.Path, cmd.Args[1:], output())
 	}
-	var ee *exec.ExitError
-	switch {
-	case errors.As(err, &ee):
-		return ee.ExitCode()
-	case err != nil:
+	code, err := ExitCode(p.Err())
+	if err != nil {
 		t.Fatal(err)
 	}
-	return 0
+	return code
 }
 
 // CurrentUser is the name of the user the test runs as.

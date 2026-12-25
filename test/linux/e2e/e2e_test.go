@@ -247,18 +247,16 @@ func (w *world) openTerminal() *terminal {
 		w.t.Fatal(err)
 	}
 	cmd.Stderr = logf
-	if err := cmd.Start(); err != nil {
+	p, err := testutil.Start(cmd)
+	if err != nil {
 		w.t.Fatal(err)
 	}
 	w.t.Cleanup(func() {
+		// The shell ends with its stdin.
 		in.Close()
-		done := make(chan struct{})
-		go func() { cmd.Wait(); close(done) }()
-		select {
-		case <-done:
-		case <-time.After(5 * time.Second):
+		if !p.ExitedWithin(5 * time.Second) {
 			cmd.Process.Kill()
-			<-done
+			<-p.Exited
 		}
 		logf.Close()
 		if w.t.Failed() {

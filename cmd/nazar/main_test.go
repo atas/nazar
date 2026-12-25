@@ -1085,28 +1085,15 @@ func TestSignGitBinaryReachesNazarAgent(t *testing.T) {
 		cmd.Env = []string{"HOME=" + dir, "PATH=" + fake + ":/usr/bin:/bin", "NAZAR_AGENT_SOCK=" + sock,
 			"SSH_AUTH_SOCK=" + filepath.Join(dir, "wrong.sock"), "NAZAR_CONTROL_SOCKET=" + filepath.Join(dir, "c.sock")}
 		cmd.Stdin = nil
-		done := make(chan error, 1)
-		var out bytes.Buffer
-		cmd.Stdout, cmd.Stderr = &out, &out
-		if err := cmd.Start(); err != nil {
-			t.Fatal(err)
-		}
-		go func() { done <- cmd.Wait() }()
-		select {
-		case <-done:
-		case <-time.After(20 * time.Second):
-			cmd.Process.Kill()
-			<-done
-			t.Fatalf("%v: ssh-keygen hung\n%s", argv, out.String())
-		}
+		out, _ := testutil.RunCombined(t, cmd, 20*time.Second)
 		l.Close()
 		select {
 		case <-connected:
 		default:
-			t.Errorf("%v: nothing connected to NAZAR_AGENT_SOCK\n%s", argv, out.String())
+			t.Errorf("%v: nothing connected to NAZAR_AGENT_SOCK\n%s", argv, out)
 		}
-		if strings.Contains(out.String(), "usage: nazar") {
-			t.Errorf("%v: nazar parsed git's arguments itself:\n%s", argv, out.String())
+		if strings.Contains(out, "usage: nazar") {
+			t.Errorf("%v: nazar parsed git's arguments itself:\n%s", argv, out)
 		}
 	}
 	if _, err := os.Stat(marker); err == nil {

@@ -14,7 +14,6 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
-	"errors"
 	"io"
 	"io/fs"
 	"net/http"
@@ -69,7 +68,7 @@ type Run struct {
 	Out        *testutil.SyncBuf // stdout and stderr
 	ReportPath string            // where the probe writes its Report
 	stdin      io.WriteCloser
-	waitErr    chan error
+	proc       *testutil.Proc
 }
 
 // Start runs `cli run --secret Secret -- argv...` in dir with env, the
@@ -78,7 +77,7 @@ type Run struct {
 // run's process group is killed at t's cleanup.
 func Start(t testing.TB, cli string, env []string, dir, report string, argv ...string) *Run {
 	t.Helper()
-	r := &Run{Out: &testutil.SyncBuf{}, ReportPath: report, waitErr: make(chan error, 1)}
+	r := &Run{Out: &testutil.SyncBuf{}, ReportPath: report}
 	r.Cmd = exec.Command(cli, append([]string{"run", "--secret", Secret, "--"}, argv...)...)
 	r.Cmd.Env = append(slices.Clone(env), "E2E_REPORT="+report,
 		"NODE_OPTIONS=--require /nonexistent/evil.cjs", "PYTHONPATH=/nonexistent", "npm_config_registry=http://127.0.0.1:1/")
@@ -90,14 +89,13 @@ func Start(t testing.TB, cli string, env []string, dir, report string, argv ...s
 		t.Fatal(err)
 	}
 	r.Cmd.Stdout, r.Cmd.Stderr = r.Out, r.Out
-	if err := r.Cmd.Start(); err != nil {
+	if r.proc, err = testutil.Start(r.Cmd); err != nil {
 		t.Fatal(err)
 	}
-	go func() { r.waitErr <- r.Cmd.Wait() }()
 	t.Cleanup(func() {
 		r.stdin.Close()
 		syscall.Kill(-r.Cmd.Process.Pid, syscall.SIGKILL)
-		<-r.waitErr
+		<-r.proc.Exited
 	})
 	return r
 }
@@ -124,21 +122,14 @@ func (r *Run) Report(t testing.TB) Report {
 func (r *Run) Wait(t testing.TB) int {
 	t.Helper()
 	r.stdin.Close()
-	select {
-	case err := <-r.waitErr:
-		r.waitErr <- err // for the cleanup
-		var ee *exec.ExitError
-		if errors.As(err, &ee) {
-			return ee.ExitCode()
-		}
-		if err != nil {
-			t.Fatalf("the run: %v", err)
-		}
-		return 0
-	case <-time.After(30 * time.Second):
+	if !r.proc.ExitedWithin(30 * time.Second) {
 		t.Fatalf("the run did not end with its stdin\n%s", r.Out.String())
 	}
-	return -1
+	code, err := testutil.ExitCode(r.proc.Err())
+	if err != nil {
+		t.Fatalf("the run: %v", err)
+	}
+	return code
 }
 
 // NoValueIn checks that no regular file under roots holds the value: npm's

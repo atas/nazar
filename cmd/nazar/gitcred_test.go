@@ -1,7 +1,6 @@
 package main
 
 import (
-	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/json"
@@ -201,30 +200,18 @@ func TestGitRunsTheHelperThroughGitConfig(t *testing.T) {
 			ValueBase64: base64.StdEncoding.EncodeToString([]byte(helperValue))})
 	})
 
-	fill := func(in string) (string, error) {
+	fill := func(in string) (string, int) {
 		cmd := exec.Command(gitBin, "credential", "fill")
 		cmd.Env = []string{"HOME=" + dir, "PATH=" + dir + ":/usr/bin:/bin", "GIT_CONFIG_GLOBAL=" + gitconfig, "GIT_CONFIG_NOSYSTEM=1",
 			"GIT_TERMINAL_PROMPT=0", "GIT_ASKPASS=/bin/false", "SSH_ASKPASS=/bin/false",
 			"NAZAR_CONTROL_SOCKET=" + sock, "NAZAR_TEST_PEER=same-user"}
 		cmd.Stdin = strings.NewReader(in)
-		var out, errb bytes.Buffer
-		cmd.Stdout, cmd.Stderr = &out, &errb
-		done := make(chan error, 1)
-		if err := cmd.Start(); err != nil {
-			return "", err
-		}
-		go func() { done <- cmd.Wait() }()
-		select {
-		case err := <-done:
-			return out.String(), err
-		case <-time.After(20 * time.Second):
-			cmd.Process.Kill()
-			return out.String(), <-done
-		}
+		out, _, code := testutil.RunCmd(t, cmd, 20*time.Second)
+		return out, code
 	}
-	out, err := fill("protocol=https\nhost=github.com\n\n")
-	if err != nil || strings.Contains(out, "from-the-old-helper") || !strings.Contains(out, "username=atas\n") || !strings.Contains(out, "password="+helperValue+"\n") {
-		t.Fatalf("git credential fill: %v, %d bytes", err, len(out))
+	out, code := fill("protocol=https\nhost=github.com\n\n")
+	if code != 0 || strings.Contains(out, "from-the-old-helper") || !strings.Contains(out, "username=atas\n") || !strings.Contains(out, "password="+helperValue+"\n") {
+		t.Fatalf("git credential fill: exit %d, %d bytes", code, len(out))
 	}
 	select {
 	case r := <-reqs:

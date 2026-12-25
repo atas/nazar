@@ -25,7 +25,6 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -170,15 +169,7 @@ func reexecFromReachable(dir string) (int, error) {
 	cmd := exec.Command(again, os.Args[1:]...)
 	cmd.Env = append(os.Environ(), envReexec+"=1")
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
-	err = cmd.Run()
-	var ee *exec.ExitError
-	switch {
-	case errors.As(err, &ee):
-		return ee.ExitCode(), nil
-	case err != nil:
-		return 0, err
-	}
-	return 0, nil
+	return testutil.ExitCode(cmd.Run())
 }
 
 // buildInstall makes dir and builds into it what an install would put in
@@ -404,10 +395,11 @@ func (w *world) startSessionProcess() {
 	t := w.t
 	t.Helper()
 	session := exec.Command("/bin/sleep", "86400")
-	if err := session.Start(); err != nil {
+	p, err := testutil.Start(session)
+	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { session.Process.Kill(); session.Wait() })
+	t.Cleanup(func() { p.Stop(os.Kill, 0) })
 	system, err := dbus.ConnectSystemBus()
 	if err != nil {
 		t.Fatalf("system bus: %v", err)
