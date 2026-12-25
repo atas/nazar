@@ -49,9 +49,7 @@ func certFile(t *testing.T, dir string, srv *httptest.Server) string {
 	t.Helper()
 	p := filepath.Join(dir, "server.crt")
 	// A certificate is public: the agent, another user, reads it too.
-	if err := os.WriteFile(p, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: srv.Certificate().Raw}), 0o644); err != nil {
-		t.Fatal(err)
-	}
+	testutil.WriteFile(t, p, string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: srv.Certificate().Raw})), 0o644)
 	return p
 }
 

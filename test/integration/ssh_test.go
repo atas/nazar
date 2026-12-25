@@ -279,12 +279,8 @@ func TestUnknownHostNamedByFingerprint(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(sshKH, b, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(w.kh, nil, 0o600); err != nil { // nazar knows no host now
-		t.Fatal(err)
-	}
+	testutil.WriteFile(t, sshKH, string(b), 0o600)
+	testutil.WriteFile(t, w.kh, "", 0o600) // nazar knows no host now
 	if out, code := w.sshWith(s, pub, sshOpts{knownHosts: sshKH}, "true"); code != 0 {
 		t.Fatalf("login: %d %s", code, out)
 	}
@@ -339,9 +335,7 @@ func TestAgentRefusesKeyManagement(t *testing.T) {
 	w := newWorld(t, testd.Script{Chain: "iterm", Auth: "allow"})
 	pub := w.createKey("itest")
 	askpass := filepath.Join(w.home, "askpass")
-	if err := os.WriteFile(askpass, []byte("#!/bin/sh\necho nazar-lock-pw\n"), 0o700); err != nil {
-		t.Fatal(err)
-	}
+	testutil.WriteFile(t, askpass, "#!/bin/sh\necho nazar-lock-pw\n", 0o700)
 	run := func(args ...string) (string, int) {
 		t.Helper()
 		return w.run([]string{"SSH_AUTH_SOCK=" + w.sock, "SSH_ASKPASS=" + askpass, "SSH_ASKPASS_REQUIRE=force", "DISPLAY=none"}, "/usr/bin/ssh-add", args...)
@@ -442,7 +436,7 @@ func (w *world) sshsign(pub, namespace, msg string) (string, int) {
 func TestSSHSIGThroughAgentVerifies(t *testing.T) {
 	w, pub := keyWorld(t, "itest", itermRule)
 	msg := filepath.Join(w.home, "msg.txt")
-	os.WriteFile(msg, []byte("nazar integration message\n"), 0o600)
+	testutil.WriteFile(t, msg, "nazar integration message\n", 0o600)
 	if out, code := w.sshsign(pub, "file", msg); code != 0 {
 		t.Fatalf("ssh-keygen -Y sign: %d %s", code, out)
 	}
@@ -485,7 +479,7 @@ func TestCraftedNamespaceCannotForgeAuditFields(t *testing.T) {
 	}
 	for i, ns := range namespaces {
 		msg := filepath.Join(w.home, fmt.Sprintf("m%d", i))
-		os.WriteFile(msg, []byte("data\n"), 0o600)
+		testutil.WriteFile(t, msg, "data\n", 0o600)
 		before := len(w.auditLines())
 		out, code := w.sshsign(pub, ns, msg)
 		lines := w.auditLines()

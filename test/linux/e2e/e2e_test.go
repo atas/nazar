@@ -207,17 +207,10 @@ func installTerminalApp(w *world) {
 	testutil.CopyFile(w.t, "/bin/bash", exe)
 	// The script the app runs: a shell that reads its commands from stdin
 	// (the session's root), then exit, so bash never execs over itself.
-	if err := os.WriteFile(filepath.Join(dir, "session.sh"), []byte("/bin/bash\nexit $?\n"), 0o644); err != nil {
-		w.t.Fatal(err)
-	}
+	testutil.WriteFile(w.t, filepath.Join(dir, "session.sh"), "/bin/bash\nexit $?\n", 0o644)
 	apps := filepath.Join(w.home, ".local", "share", "applications")
-	if err := os.MkdirAll(apps, 0o755); err != nil {
-		w.t.Fatal(err)
-	}
 	entry := "[Desktop Entry]\nType=Application\nName=E2E Terminal\nExec=" + exe + " %U\n"
-	if err := os.WriteFile(filepath.Join(apps, termAppID+".desktop"), []byte(entry), 0o644); err != nil {
-		w.t.Fatal(err)
-	}
+	testutil.WriteFile(w.t, filepath.Join(apps, termAppID+".desktop"), entry, 0o644)
 }
 
 // terminal is a shell running under the terminal app, as a tab's shell

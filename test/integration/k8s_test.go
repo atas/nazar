@@ -33,9 +33,7 @@ func TestK8sCommandsAsTheDocsSay(t *testing.T) {
 	k := &k8sDocs{t: t, cli: nazartestCLI(t), w: newWorld(t, testd.Script{Auth: "allow"})}
 	k.kc = filepath.Join(k.w.home, "kubeconfig") // the world's KUBECONFIG
 	k.original, k.secrets = adminKubeconfig(t)
-	if err := os.WriteFile(k.kc, k.original, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.WriteFile(t, k.kc, string(k.original), 0o600)
 	k.crt = filepath.Join(layout.KeysDir(k.w.home), "k8s-ca-hydra-nazar.crt")
 	// kubectl on the world's PATH, for the run at the end; set up needs
 	// none (no program is pinned, k8s design 2.1).

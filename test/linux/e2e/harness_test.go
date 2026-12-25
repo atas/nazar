@@ -361,9 +361,7 @@ func newHome(t *testing.T) *world {
 	if err := os.Mkdir(filepath.Dir(w.kh), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(w.kh, nil, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.WriteFile(t, w.kh, "", 0o600)
 	return w
 }
 
@@ -382,9 +380,7 @@ func (w *world) installWorld() {
 func (w *world) writeDialog() {
 	w.t.Helper()
 	script := "#!/bin/sh\nexport NAZAR_TEST_ANSWERS='" + w.q.Socket() + "'\nexport NAZAR_TEST_DIALOG_LOG='" + w.dialogLog + "'\nexec '" + filepath.Join(bin, "fakedialog") + "' \"$@\"\n"
-	if err := os.WriteFile(filepath.Join(w.home, "dialog"), []byte(script), 0o700); err != nil {
-		w.t.Fatal(err)
-	}
+	testutil.WriteFile(w.t, filepath.Join(w.home, "dialog"), script, 0o700)
 }
 
 // startSessionProcess starts the polkit subject: a process of the test
@@ -628,9 +624,7 @@ func (w *world) configCheck() control.ConfigCheck {
 func (w *world) editConfig(body string) (string, int) {
 	w.t.Helper()
 	src := filepath.Join(w.home, "edit-body.yaml")
-	if err := os.WriteFile(src, []byte(body), 0o600); err != nil {
-		w.t.Fatal(err)
-	}
+	testutil.WriteFile(w.t, src, body, 0o600)
 	ptmx, pts := pty.Open(w.t)
 	defer pts.Close()
 	defer ptmx.Close()

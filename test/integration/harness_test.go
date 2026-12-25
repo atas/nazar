@@ -160,9 +160,7 @@ func newHome(t *testing.T, prefix string) *world {
 	}
 	trackDir(home)
 	w := &world{t: t, home: home, kh: filepath.Join(home, "known_hosts"), sock: layout.AgentSocket(home), ctlSock: layout.ControlSocket(home)}
-	if err := os.WriteFile(w.kh, nil, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.WriteFile(t, w.kh, "", 0o600)
 	return w
 }
 
@@ -211,9 +209,7 @@ func (w *world) setScript(s testd.Script) {
 	if err != nil {
 		w.t.Fatal(err)
 	}
-	if err := os.WriteFile(w.script, b, 0o600); err != nil {
-		w.t.Fatal(err)
-	}
+	testutil.WriteFile(w.t, w.script, string(b), 0o600)
 }
 
 // keyWorld is a world with key `key` and the given config approved, under
@@ -316,9 +312,7 @@ func (w *world) configPath() string {
 func (w *world) writeConfig(body string) {
 	p := w.configPath()
 	os.MkdirAll(filepath.Dir(p), 0o700)
-	if err := os.WriteFile(p, []byte(body), 0o600); err != nil {
-		w.t.Fatal(err)
-	}
+	testutil.WriteFile(w.t, p, body, 0o600)
 }
 
 func (w *world) readConfig() string {

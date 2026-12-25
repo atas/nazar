@@ -27,9 +27,7 @@ func setUpHydra(w *world, srv *k8stest.Server, nazar func(args ...string) (strin
 		t.Fatalf("no kubectl at %s, and the test image has one: %v", kubectlPath, err)
 	}
 	kc := filepath.Join(w.home, "kubeconfig")
-	if err := os.WriteFile(kc, []byte(srv.SeedKubeconfig()), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.WriteFile(t, kc, srv.SeedKubeconfig(), 0o600)
 	w.q.Push(true)
 	out, code := nazar("--json", "k8s", "ca", "create", "hydra", srv.URL)
 	if code != 0 {

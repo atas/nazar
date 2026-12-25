@@ -70,13 +70,9 @@ func runWorld(t *testing.T) (w *world, probe, report string) {
 	// script by its path (design 15.5).
 	dir := testutil.OpenDir(t)
 	probe, report = filepath.Join(dir, "probe.py"), filepath.Join(dir, "report.json")
-	if err := os.WriteFile(probe, []byte(probeScript), 0o644); err != nil {
-		t.Fatal(err)
-	}
+	testutil.WriteFile(t, probe, probeScript, 0o644)
 	// fakedialog's log exists before any run, for the same reason.
-	if err := os.WriteFile(w.dialogLog, nil, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.WriteFile(t, w.dialogLog, "", 0o600)
 	w.addSecret(rune2e.Secret, rune2e.Value)
 	w.approveConfig(probeConfig(probe))
 	return w, probe, report

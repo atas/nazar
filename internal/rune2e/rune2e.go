@@ -190,12 +190,7 @@ func CopyLoaders(t testing.TB, from, to string) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := os.MkdirAll(filepath.Dir(filepath.Join(to, f)), 0o755); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(filepath.Join(to, f), body, 0o644); err != nil {
-			t.Fatal(err)
-		}
+		testutil.WriteFile(t, filepath.Join(to, f), string(body), 0o644)
 	}
 }
 
@@ -228,22 +223,15 @@ func Npmrc(t testing.TB, rhome string, reg *Registry, more string) {
 	t.Helper()
 	rc := "registry=" + reg.URL() + "/\ncache=" + filepath.Join(rhome, ".npm") +
 		"\naudit=false\nfund=false\nupdate-notifier=false\n" + more
-	if err := os.WriteFile(filepath.Join(rhome, ".npmrc"), []byte(rc), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.WriteFile(t, filepath.Join(rhome, ".npmrc"), rc, 0o600)
 }
 
 // WriteProbe writes the probe program body as dir/name, makes dir, and
 // returns the file's path.
 func WriteProbe(t testing.TB, dir, name, body string) string {
 	t.Helper()
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		t.Fatal(err)
-	}
 	p := filepath.Join(dir, name)
-	if err := os.WriteFile(p, []byte(body), 0o644); err != nil {
-		t.Fatal(err)
-	}
+	testutil.WriteFile(t, p, body, 0o644)
 	return p
 }
 

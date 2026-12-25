@@ -499,17 +499,11 @@ func TestLoginGateWithNazarAsTheOnlyOwner(t *testing.T) {
 // run starts as the nazar user. A script in a folder that user can't enter
 // is refused, the message names the path, and nothing runs (design 15.5).
 func TestRunRefusesAProgramTheAgentCannotReach(t *testing.T) {
-	w, probeFile, report := runWorld(t)
+	w, _, report := runWorld(t)
 	// 0700, as a home is: the nazar user can't enter it.
 	private := testutil.RealShortDir(t)
 	script := filepath.Join(private, "probe.py")
-	body, err := os.ReadFile(probeFile)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(script, body, 0o644); err != nil {
-		t.Fatal(err)
-	}
+	testutil.WriteFile(t, script, probeScript, 0o644)
 	w.approveConfig(probeConfig(script))
 	w.q.Push(true)
 	out, code := runProbe(w, report, script)
