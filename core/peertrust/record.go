@@ -195,10 +195,7 @@ func Write(dir string, r Record) error {
 	if err := atomicfile.Write(File(dir), data, 0o644); err != nil {
 		return fmt.Errorf("peertrust: %w", err)
 	}
-	if d, err := os.Open(dir); err == nil {
-		d.Sync()
-		d.Close()
-	}
+	atomicfile.SyncDir(dir)
 	return nil
 }
 

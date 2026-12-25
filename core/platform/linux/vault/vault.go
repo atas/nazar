@@ -90,28 +90,25 @@ func (v *Vault) Get(name string) ([]byte, error) {
 
 // Put stores a copy of value under name, replacing any previous item.
 func (v *Vault) Put(name string, value []byte) error {
-	file, err := itemFile(name)
-	if err != nil {
-		return err
-	}
-	v.mu.Lock()
-	defer v.mu.Unlock()
-	dir, err := v.lock()
-	if err != nil {
-		return err
-	}
-	defer dir.Close()
-	if err := atomicfile.Write(filepath.Join(v.dir, file), itemBytes(name, value), 0o600); err != nil {
-		return fmt.Errorf("vault: %w", err)
-	}
-	if err := dir.Sync(); err != nil {
-		return fmt.Errorf("vault: %w", err)
-	}
-	return nil
+	return v.change(name, func(path string) error {
+		return atomicfile.Write(path, itemBytes(name, value), 0o600)
+	})
 }
 
 // Delete removes the item, or returns platform.ErrNotFound.
 func (v *Vault) Delete(name string) error {
+	return v.change(name, func(path string) error {
+		err := os.Remove(path)
+		if errors.Is(err, fs.ErrNotExist) {
+			return platform.ErrNotFound
+		}
+		return err
+	})
+}
+
+// change runs act on the item's file under the folder's lock and syncs
+// the folder after it. act's platform.ErrNotFound is returned as it is.
+func (v *Vault) change(name string, act func(path string) error) error {
 	file, err := itemFile(name)
 	if err != nil {
 		return err
@@ -123,9 +120,9 @@ func (v *Vault) Delete(name string) error {
 		return err
 	}
 	defer dir.Close()
-	if err := os.Remove(filepath.Join(v.dir, file)); err != nil {
-		if errors.Is(err, fs.ErrNotExist) {
-			return platform.ErrNotFound
+	if err := act(filepath.Join(v.dir, file)); err != nil {
+		if err == platform.ErrNotFound {
+			return err
 		}
 		return fmt.Errorf("vault: %w", err)
 	}

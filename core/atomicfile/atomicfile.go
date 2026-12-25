@@ -60,3 +60,14 @@ func Write(path string, data []byte, mode fs.FileMode) error {
 	}
 	return err
 }
+
+// SyncDir asks the system to write the folder dir itself to disk, so a
+// file just renamed into it or removed from it stays so after a crash. It
+// is best effort: a folder that cannot be opened or synced is left as it
+// is.
+func SyncDir(dir string) {
+	if d, err := os.Open(dir); err == nil {
+		_ = d.Sync()
+		d.Close()
+	}
+}

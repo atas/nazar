@@ -204,7 +204,7 @@ func (p *Pending) commitNew() error {
 	if err := os.Link(p.tmp, p.target); err != nil {
 		return fmt.Errorf("%s could not be created (%v); run the command again", display.Quote(p.target), errors.Unwrap(err))
 	}
-	syncDir(filepath.Dir(p.target))
+	atomicfile.SyncDir(filepath.Dir(p.target))
 	return nil
 }
 
@@ -238,15 +238,8 @@ func (p *Pending) replace() error {
 	if err := os.Rename(p.tmp, p.target); err != nil {
 		return err
 	}
-	syncDir(filepath.Dir(p.target))
+	atomicfile.SyncDir(filepath.Dir(p.target))
 	return nil
-}
-
-func syncDir(dir string) {
-	if d, err := os.Open(dir); err == nil {
-		_ = d.Sync()
-		d.Close()
-	}
 }
 
 // Abort removes the temp file.
