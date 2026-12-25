@@ -5,6 +5,7 @@ package display
 import (
 	"strconv"
 	"strings"
+	"unicode"
 )
 
 // max bounds a value in a message, in bytes.
@@ -18,6 +19,32 @@ func Quote(s string) string {
 		s = s[:max]
 	}
 	return strconv.QuoteToASCII(s)
+}
+
+// Cut is s cut to max runes, with an ellipsis when something was cut off.
+// It changes no rune: s is text made safe already.
+func Cut(s string, max int) string {
+	n := 0
+	for i := range s {
+		if n == max {
+			return s[:i] + "…"
+		}
+		n++
+	}
+	return s
+}
+
+// Printable strips non-printable runes (controls, escapes, bidi overrides,
+// zero-width characters) and truncates to max runes with an ellipsis, for
+// showing attacker-controlled strings in dialogs and logs. Invalid UTF-8
+// becomes U+FFFD, so the result is always valid UTF-8.
+func Printable(s string, max int) string {
+	return Cut(strings.Map(func(r rune) rune {
+		if !unicode.IsPrint(r) {
+			return -1
+		}
+		return r
+	}, s), max)
 }
 
 // Plain reports whether s is only ASCII letters, digits and the characters

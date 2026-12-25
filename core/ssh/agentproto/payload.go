@@ -3,10 +3,10 @@ package agentproto
 import (
 	"bytes"
 	"fmt"
-	"strings"
-	"unicode"
 
 	"golang.org/x/crypto/ssh"
+
+	"github.com/atas/nazar/core/display"
 )
 
 // PayloadKind classifies the data of a SIGN_REQUEST.
@@ -134,33 +134,12 @@ func Describe(p Payload, destination string) string {
 		if destination == "" {
 			destination = "an unidentified server"
 		}
-		return fmt.Sprintf("login to %s as %s", Printable(destination, 128), Printable(p.UserAuth.User, maxShown))
+		return fmt.Sprintf("login to %s as %s", display.Printable(destination, 128), display.Printable(p.UserAuth.User, maxShown))
 	case PayloadSSHSig:
 		if p.SSHSig.Namespace == "git" {
 			return "sign a git commit/tag"
 		}
-		return fmt.Sprintf("sign data (namespace %q)", Printable(p.SSHSig.Namespace, maxShown))
+		return fmt.Sprintf("sign data (namespace %q)", display.Printable(p.SSHSig.Namespace, maxShown))
 	}
 	return fmt.Sprintf("sign unrecognized data (%d bytes)", p.Len)
-}
-
-// Printable strips non-printable runes (controls, escapes, bidi overrides,
-// zero-width characters) and truncates to max runes with an ellipsis, for
-// showing attacker-controlled strings in dialogs and logs. Invalid UTF-8
-// becomes U+FFFD, so the result is always valid UTF-8.
-func Printable(s string, max int) string {
-	var b strings.Builder
-	n := 0
-	for _, r := range s {
-		if !unicode.IsPrint(r) {
-			continue
-		}
-		if n == max {
-			b.WriteString("…")
-			break
-		}
-		b.WriteRune(r)
-		n++
-	}
-	return b.String()
 }

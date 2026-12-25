@@ -13,6 +13,7 @@ import (
 	"github.com/atas/nazar/core/audit"
 	"github.com/atas/nazar/core/caller"
 	"github.com/atas/nazar/core/config"
+	"github.com/atas/nazar/core/display"
 	"github.com/atas/nazar/core/layout"
 	"github.com/atas/nazar/core/platform"
 	"github.com/atas/nazar/core/policy"
@@ -36,20 +37,12 @@ const (
 // ellipsis. Nothing a caller chooses can add a line, move the cursor or
 // reverse the reading direction of a prompt.
 func clean(s string, max int) string {
-	var b strings.Builder
-	n := 0
-	for _, r := range s {
-		if n == max {
-			b.WriteString("…")
-			break
-		}
+	return display.Cut(strings.Map(func(r rune) rune {
 		if !unicode.IsPrint(r) {
-			r = '?'
+			return '?'
 		}
-		b.WriteRune(r)
-		n++
-	}
-	return b.String()
+		return r
+	}, s), max)
 }
 
 // appName is the chain's app name, cut and cleaned for a headline.

@@ -248,7 +248,7 @@ func TestEveryCallerFieldIsInjectionSafe(t *testing.T) {
 
 // Pinned against the round-2 review: a blank-looking or look-alike rune in
 // any directly quoted caller field (app from a bundle ID the caller chose,
-// cwd from the peer, operation from agentproto.Printable, which keeps U+2800
+// cwd from the peer, operation from display.Printable, which keeps U+2800
 // and U+3164, destination from the request) is escaped, never shown, in
 // every field, so `app="com.googlecode.iterm2\u2800"` can never pass for the
 // real iTerm2 in the raw line or once `nazar log` unquotes and re-quotes it.
@@ -273,7 +273,7 @@ func TestCallerNonASCIIIsEscapedInEveryField(t *testing.T) {
 		{"com.googlecode.iterm2\u2800", `"com.googlecode.iterm2\u2800"`},   // braille blank
 		{"com.googlecode.\u0456term2", `"com.googlecode.\u0456term2"`},     // Cyrillic і
 		{"/Users/u/projects/foo\u3164", `"/Users/u/projects/foo\u3164"`},   // Hangul filler
-		{"sign data namespace=g\u0456t", `"sign data namespace=g\u0456t"`}, // from agentproto.Printable
+		{"sign data namespace=g\u0456t", `"sign data namespace=g\u0456t"`}, // from display.Printable
 		{"g\u0456thub.com", `"g\u0456thub.com"`},                           // destination
 		{"gi\uff0ehub.com", `"gi\uff0ehub.com"`},                           // fullwidth full stop
 		{"\u0455\u0455h", `"\u0455\u0455h"`},                               // Cyrillic ѕ

@@ -21,6 +21,7 @@ import (
 	"github.com/atas/nazar/core/broker"
 	"github.com/atas/nazar/core/caller"
 	"github.com/atas/nazar/core/config"
+	"github.com/atas/nazar/core/display"
 	"github.com/atas/nazar/core/keys"
 	"github.com/atas/nazar/core/platform"
 	"github.com/atas/nazar/core/ssh/agentproto"
@@ -57,7 +58,7 @@ func (s *Server) logf(format string, args ...any) {
 // one), so the text is reduced to printable runes and bounded before it is
 // interpolated: a client never gets to write its own log lines.
 func errText(err error) string {
-	return agentproto.Printable(err.Error(), 200)
+	return display.Printable(err.Error(), 200)
 }
 
 // checkPeer runs the UID gate: CheckPeer when set, else
@@ -274,7 +275,7 @@ func (s *Server) sign(body []byte, chain *caller.Chain, st *conn) []byte {
 	}
 	p := agentproto.ParsePayload(req.Data)
 	refuse := func(why error) []byte {
-		s.logf("agent: refusing to sign with %s: %s", agentproto.Printable(key.Name, 64), why.Error())
+		s.logf("agent: refusing to sign with %s: %s", display.Printable(key.Name, 64), why.Error())
 		s.Broker.Refuse(broker.Request{
 			Entry: config.KeyEntry(key.Name), Chain: chain, Operation: operation(p), Forwarded: st.forwarded(),
 		}, why.Error())
@@ -312,7 +313,7 @@ func operation(p agentproto.Payload) string {
 		if p.SSHSig.Namespace == "git" {
 			return "sign git commit"
 		}
-		return fmt.Sprintf("sign data namespace=%s", agentproto.Printable(p.SSHSig.Namespace, 64))
+		return fmt.Sprintf("sign data namespace=%s", display.Printable(p.SSHSig.Namespace, 64))
 	case agentproto.PayloadUnknown:
 		return "sign unrecognized data"
 	}
@@ -342,7 +343,7 @@ func covers(p agentproto.Payload, bound ssh.PublicKey, dest string) approval.Op 
 			return approval.Op{ID: "sign:git", Text: "git commits and tags"}
 		}
 		ns := p.SSHSig.Namespace
-		shown := agentproto.Printable(ns, 64)
+		shown := display.Printable(ns, 64)
 		id := "sign:ns:" + ns
 		if shown != ns {
 			sum := sha256.Sum256([]byte(ns))
