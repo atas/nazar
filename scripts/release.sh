@@ -91,22 +91,18 @@ shalit() {
     if [ "$1" = - ]; then echo ':no_check'; else echo "\"$(sha "$1")\""; fi
 }
 
-render() { # render <template> <out> <VERSION> <agent sha256 value> <ui sha256 value>
-    sed -e "s/@VERSION@/$3/g" -e "s/\"@AGENT_SHA256@\"/$4/g" -e "s/\"@UI_SHA256@\"/$5/g" "$1" >"$2"
-    if grep -q '@[A-Z0-9_]*@' "$2"; then fail "$2 still has a placeholder"; fi
-}
-
 casks() {
     local version=$1 agentzip=$2 uizip=$3 out=$4
     check_version "$version"
     [ "$agentzip" = - ] || [ -f "$agentzip" ] || fail "no $agentzip"
     [ "$uizip" = - ] || [ -f "$uizip" ] || fail "no $uizip"
     mkdir -p "$out/Casks"
-    local a u
+    local a u cask
     a=$(shalit "$agentzip")
     u=$(shalit "$uizip")
-    render "$repo/packaging/homebrew/nazar.rb.in" "$out/Casks/nazar.rb" "$version" "$a" "$u"
-    render "$repo/packaging/homebrew/nazar-ui.rb.in" "$out/Casks/nazar-ui.rb" "$version" "$a" "$u"
+    for cask in nazar nazar-ui; do
+        render "$repo/packaging/homebrew/$cask.rb.in" "$out/Casks/$cask.rb" "@VERSION@=$version" "\"@AGENT_SHA256@\"=$a" "\"@UI_SHA256@\"=$u"
+    done
     echo "release: $out/Casks/nazar.rb (sha256 $a) and $out/Casks/nazar-ui.rb (sha256 $u)"
 }
 
