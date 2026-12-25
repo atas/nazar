@@ -2,6 +2,7 @@ package certs
 
 import (
 	"bytes"
+	"crypto"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
@@ -113,14 +114,8 @@ func (s *Store) Create(name string, access platform.Access) (ca *CA, err error) 
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	names, err := s.v.List(k.prefix)
-	if err != nil {
-		return nil, fmt.Errorf("%s: listing CA records: %w", k.tag, err)
-	}
-	for _, n := range names {
-		if strings.EqualFold(strings.TrimPrefix(n, k.prefix), name) {
-			return nil, k.errExists
-		}
+	if err := s.free(name); err != nil {
+		return nil, err
 	}
 	handle, pubRaw, err := s.p.CreateKey(platform.PurposeSign, platform.AuthNone, access)
 	if errors.Is(err, platform.ErrLocked) {
@@ -139,12 +134,51 @@ func (s *Store) Create(name string, access platform.Access) (ca *CA, err error) 
 		return nil, fmt.Errorf("%s: the %s returned an unusable public key: %w", k.tag, platform.TraitsOf(s.p).KeyChip(), err)
 	}
 	now := s.now().UTC()
+	tmpl, err := k.caTemplate(name, pubRaw, now)
+	if err != nil {
+		return nil, err
+	}
+	cert, err := k.selfSign(tmpl, pub, &signer{p: s.p, handle: handle, pub: pub, tag: k.tag})
+	if err != nil {
+		return nil, err
+	}
+	rec := caRecord{Version: 1, Name: name, Handle: handle, PublicKey: pubRaw, Created: now, CertDER: cert.Raw, Access: access}
+	b, err := json.Marshal(rec)
+	if err != nil {
+		return nil, err
+	}
+	if err := s.v.Put(k.prefix+name, b); err != nil {
+		return nil, err
+	}
+	return &CA{Name: name, Handle: handle, PublicKey: pubRaw, Created: now, Cert: cert, Access: access, kind: k, pub: pub}, nil
+}
+
+// free is nil when no record has name, ignoring letter case; ErrExists
+// when one does.
+func (s *Store) free(name string) error {
+	k := s.k
+	names, err := s.v.List(k.prefix)
+	if err != nil {
+		return fmt.Errorf("%s: listing CA records: %w", k.tag, err)
+	}
+	for _, n := range names {
+		if strings.EqualFold(strings.TrimPrefix(n, k.prefix), name) {
+			return k.errExists
+		}
+	}
+	return nil
+}
+
+// caTemplate is the certificate of a new CA named name with the public key
+// pubRaw, before it is signed: a random serial, caYears from now, and no
+// CA below it.
+func (k *Kind) caTemplate(name string, pubRaw []byte, now time.Time) (*x509.Certificate, error) {
 	serial, err := randomSerial()
 	if err != nil {
 		return nil, err
 	}
 	ski := sha256.Sum256(pubRaw)
-	tmpl := &x509.Certificate{
+	return &x509.Certificate{
 		SerialNumber:          serial,
 		Subject:               pkix.Name{CommonName: k.subject + name},
 		NotBefore:             now.Add(-time.Minute),
@@ -155,10 +189,13 @@ func (s *Store) Create(name string, access platform.Access) (ca *CA, err error) 
 		MaxPathLenZero:        true,
 		KeyUsage:              x509.KeyUsageCertSign,
 		SubjectKeyId:          ski[:20],
-	}
-	sg := &signer{p: s.p, handle: handle, pub: pub, tag: k.tag}
-	// CreateCertificate checks the signature against sg.Public(), so a
-	// platform whose key is not the public key it returned fails here.
+	}, nil
+}
+
+// selfSign signs tmpl for pub with sg, the key's own signing, and checks
+// the result. CreateCertificate checks the signature against sg.Public(),
+// so a platform whose key is not the public key it returned fails here.
+func (k *Kind) selfSign(tmpl *x509.Certificate, pub *ecdsa.PublicKey, sg crypto.Signer) (*x509.Certificate, error) {
 	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, pub, sg)
 	if err != nil {
 		return nil, fmt.Errorf("%s: making the CA certificate: %w", k.tag, err)
@@ -170,15 +207,7 @@ func (s *Store) Create(name string, access platform.Access) (ca *CA, err error) 
 	if err := cert.CheckSignatureFrom(cert); err != nil {
 		return nil, fmt.Errorf("%s: the CA certificate does not verify: %w", k.tag, err)
 	}
-	rec := caRecord{Version: 1, Name: name, Handle: handle, PublicKey: pubRaw, Created: now, CertDER: der, Access: access}
-	b, err := json.Marshal(rec)
-	if err != nil {
-		return nil, err
-	}
-	if err := s.v.Put(k.prefix+name, b); err != nil {
-		return nil, err
-	}
-	return &CA{Name: name, Handle: handle, PublicKey: pubRaw, Created: now, Cert: cert, Access: access, kind: k, pub: pub}, nil
+	return cert, nil
 }
 
 // Get returns the CA named name: ErrNotFound, ErrUnreadable or ErrBroken
