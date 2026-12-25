@@ -214,7 +214,7 @@ import Testing
         let l = try Fixture.first("ssh-key-list", kind: Kind.sshKeyList, as: SSHKeyList.self)
         let p = try #require(l.items[0].policy)
         #expect(p.rules.allSatisfy(Presentation.editable))
-        let src = try String(contentsOf: Self.views.appendingPathComponent("RuleSheet.swift"), encoding: .utf8)
+        let src = try UISources.view("RuleSheet.swift")
         #expect(src.contains("let canEdit = Presentation.editable(r)"))
         #expect(src.contains("guard canEdit else { return }"))
         #expect(src.contains(".disabled(!canEdit)"))
@@ -225,9 +225,9 @@ import Testing
         #expect(editing.components(separatedBy: "kind: .change(").count == 2)
         // The Secrets tab shows a secret's rules with the same
         // RuleRows (its gated Edit…), never with rule buttons of its own.
-        let secrets = try String(contentsOf: Self.views.appendingPathComponent("SecretsTab.swift"), encoding: .utf8)
+        let secrets = try UISources.view("SecretsTab.swift")
         #expect(src.contains("struct RuleRows<Model: RuleEditing>: View") && secrets.contains("RuleRows(") && !secrets.contains("Button(\"Edit…\")"))
-        for (name, view) in try sources(Self.views) {
+        for (name, view) in try sources(UISources.views) {
             #expect(!view.contains("kind: .change("), "\(name)")
             #expect(!view.contains("changeEdit(") || name == "RuleSheet.swift", "\(name)")
         }
@@ -402,7 +402,7 @@ import Testing
     /// each is a line of docs/CLI.md, so the two can't drift, and none runs
     /// the plugin. The forget alert says what forget leaves behind.
     @Test func k8sSetupStepsAndForgetWarning() throws {
-        let docs = try String(contentsOf: Self.nazarUI.appendingPathComponent("../../../docs/CLI.md").standardized, encoding: .utf8)
+        let docs = try String(contentsOf: UISources.root.appendingPathComponent("../../../docs/CLI.md").standardized, encoding: .utf8)
         let lines = docs.split(separator: "\n").map(String.init)
         #expect(Presentation.k8sSetup.map(\.command) == ["nazar k8s ca create", "nazar k8s ca show hydra-nazar --microk8s"])
         for s in Presentation.k8sSetup {
@@ -420,9 +420,8 @@ import Testing
     /// models make take it from the holder's owner (a context names no
     /// receiver), and the sheet hides the row and saves no receiver for it.
     @MainActor @Test func pagesShareTheRuleEditorAndTheLogView() throws {
-        func read(_ f: String) throws -> String { try String(contentsOf: Self.views.appendingPathComponent(f), encoding: .utf8) }
-        let rules = try read("RuleSheet.swift"), logs = try read("LogViews.swift"), keys = try read("KeysTab.swift")
-        let secrets = try read("SecretsTab.swift"), k8s = try read("K8sTab.swift")
+        let rules = try UISources.view("RuleSheet.swift"), logs = try UISources.view("LogViews.swift"), keys = try UISources.view("KeysTab.swift")
+        let secrets = try UISources.view("SecretsTab.swift"), k8s = try UISources.view("K8sTab.swift")
         #expect(logs.contains("struct RecentActivity: View") && rules.contains("struct RuleRows<Model: RuleEditing>: View"))
         for (name, src) in [("SecretsTab.swift", secrets), ("K8sTab.swift", k8s)] {
             #expect(src.contains("RecentActivity(log: model.activityLog"), "\(name)")
@@ -433,7 +432,7 @@ import Testing
         // has no apps or receivers at all.
         #expect(keys.components(separatedBy: "RuleEdit(").count == 2 && keys.contains("RuleEdit(kind: .keyGate"))
         for f in ["NazarWindowView.swift", "Banners.swift", "RuleSheet.swift", "LogViews.swift"] {
-            #expect(!(try read(f)).contains("RuleEdit("), "\(f)")
+            #expect(!(try UISources.view(f)).contains("RuleEdit("), "\(f)")
         }
         let editing = try UISources.text(UISources.root.appendingPathComponent("RuleEditing.swift"))
         #expect(editing.components(separatedBy: "RuleEdit(").count == 3
@@ -519,12 +518,9 @@ import Testing
 
     // MARK: the source scan
 
-    static let nazarUI = UISources.root
-    static let views = UISources.views
-
     func sources(_ dir: URL) throws -> [(String, String)] {
         try FileManager.default.contentsOfDirectory(atPath: dir.path).filter { $0.hasSuffix(".swift") }.sorted().map {
-            ($0, try String(contentsOf: dir.appendingPathComponent($0), encoding: .utf8))
+            ($0, try UISources.text(dir.appendingPathComponent($0)))
         }
     }
 
@@ -552,43 +548,52 @@ import Testing
                 problems.append("\(at) uses \(never): \(rawLine)")
             }
             for call in textCalls {
-                var from = line.startIndex
-                while let r = line.range(of: call, range: from..<line.endIndex) {
-                    from = r.upperBound
-                    // Text( must be the call itself, not plainText( or TextField(.
-                    if !call.hasPrefix("."), r.lowerBound > line.startIndex {
-                        let before = line[line.index(before: r.lowerBound)]
-                        if before.isLetter || before.isNumber || before == "_" { continue }
-                    }
-                    let arg = line[r.upperBound...].drop { $0 == " " }
-                    if arg.hasPrefix("\"\"\"") || arg.hasPrefix("#") {
-                        problems.append("\(at): \(call) with a multi-line or raw literal: \(rawLine)")
-                    } else if arg.hasPrefix("\"") {
-                        switch literalEnd(arg.dropFirst()) {
-                        case .interpolates:
-                            problems.append("\(at) interpolates into a \(call)…\") literal: \(rawLine)")
-                        case .unterminated:
-                            problems.append("\(at): \(call) literal not closed on its line: \(rawLine)")
-                        case .ends(let rest):
-                            let next = rest.drop { $0 == " " }
-                            if next.hasPrefix("+") {
-                                problems.append("\(at) appends a value to a \(call)…\") literal: \(rawLine)")
-                            }
-                        }
-                    } else if arg.hasPrefix("verbatim:") {
-                        if call == "Text(" { verbatim += 1 } else { problems.append("\(at): \(call)verbatim: \(rawLine)") }
-                    } else if arg.hasPrefix(")") || arg.isEmpty {
-                        continue
-                    } else if let colon = arg.firstIndex(of: ":"),
-                              arg[..<colon].allSatisfy({ $0.isLetter || $0.isNumber || $0 == "_" }), !arg[..<colon].isEmpty {
-                        continue // a labelled argument: action:, role:, selection:, isPresented:, item:, …
-                    } else {
-                        problems.append("\(at): \(call) takes a value, not a literal (use plain()): \(rawLine)")
-                    }
+                for arg in callArguments(of: call, in: line) {
+                    if call == "Text(", arg.hasPrefix("verbatim:") { verbatim += 1 }
+                    if let p = problem(call: call, argument: arg) { problems.append("\(at)\(p): \(rawLine)") }
                 }
             }
         }
         return (problems, verbatim)
+    }
+
+    /// What follows each call of `call` in line, without leading spaces.
+    static func callArguments(of call: String, in line: Substring) -> [Substring] {
+        var args: [Substring] = []
+        var from = line.startIndex
+        while let r = line.range(of: call, range: from..<line.endIndex) {
+            from = r.upperBound
+            // Text( must be the call itself, not plainText( or TextField(.
+            if !call.hasPrefix("."), r.lowerBound > line.startIndex {
+                let before = line[line.index(before: r.lowerBound)]
+                if before.isLetter || before.isNumber || before == "_" { continue }
+            }
+            args.append(line[r.upperBound...].drop { $0 == " " })
+        }
+        return args
+    }
+
+    /// What is wrong with a text call's first argument, as the words that
+    /// follow file:line; nil for a plain literal, a labelled argument, no
+    /// argument and `Text(verbatim:` (scan counts those).
+    static func problem(call: String, argument arg: Substring) -> String? {
+        if arg.hasPrefix("\"\"\"") || arg.hasPrefix("#") {
+            return ": \(call) with a multi-line or raw literal"
+        }
+        if arg.hasPrefix("\"") {
+            switch literalEnd(arg.dropFirst()) {
+            case .interpolates: return " interpolates into a \(call)…\") literal"
+            case .unterminated: return ": \(call) literal not closed on its line"
+            case .ends(let rest): return rest.drop { $0 == " " }.hasPrefix("+") ? " appends a value to a \(call)…\") literal" : nil
+            }
+        }
+        if arg.hasPrefix("verbatim:") { return call == "Text(" ? nil : ": \(call)verbatim" }
+        if arg.hasPrefix(")") || arg.isEmpty { return nil }
+        if let colon = arg.firstIndex(of: ":"),
+           arg[..<colon].allSatisfy({ $0.isLetter || $0.isNumber || $0 == "_" }), !arg[..<colon].isEmpty {
+            return nil // a labelled argument: action:, role:, selection:, isPresented:, item:, …
+        }
+        return ": \(call) takes a value, not a literal (use plain())"
     }
 
     enum LiteralEnd { case interpolates, unterminated, ends(Substring) }
@@ -685,7 +690,7 @@ import Testing
     /// other text-taking call) interpolates a value into a literal or takes
     /// a String value.
     @Test func untrustedTextGoesThroughPlain() throws {
-        let views = try sources(Self.views)
+        let views = try sources(UISources.views)
         for f in ["Presentation.swift", "NazarWindowView.swift", "Banners.swift", "KeysTab.swift", "RuleSheet.swift", "LogViews.swift"] {
             #expect(views.contains { $0.0 == f }, "\(f)")
         }
@@ -700,7 +705,7 @@ import Testing
         let pres = try #require(views.first { $0.0 == "Presentation.swift" }?.1)
         #expect(pres.contains("Text(verbatim: PlainText.clean("))
         // Outside Views, NazarUI calls no Text at all.
-        for (name, src) in try sources(Self.nazarUI) {
+        for (name, src) in try sources(UISources.root) {
             #expect(Self.scan(name, src).verbatim == 0, "\(name) calls Text(verbatim:) outside plain()")
         }
     }
@@ -709,7 +714,7 @@ import Testing
     /// models and put nothing on screen themselves (the app, NazarUIApp,
     /// owns the window); no process, no URL opening.
     @Test func viewsPutNothingOnScreenThemselves() throws {
-        for (name, src) in try sources(Self.views) {
+        for (name, src) in try sources(UISources.views) {
             let code = src.split(separator: "\n").map { Self.stripComment(String($0)) }.joined(separator: "\n")
             for never in ["NSStatusBar", "makeKeyAndOrderFront", "NSApp.run", "NSApplication.shared.run",
                           "NSWindow(", "Process(", "NSWorkspace", "openURL", "NSAppleScript", "CGEvent"] {

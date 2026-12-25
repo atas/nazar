@@ -50,6 +50,9 @@ enum UISources {
 
     static func text(_ file: URL) throws -> String { try String(contentsOf: file, encoding: .utf8) }
 
+    /// The text of one file of Views.
+    static func view(_ name: String) throws -> String { try text(views.appendingPathComponent(name)) }
+
     /// A file's lines, trimmed, without the lines that are only a comment.
     static func code(_ file: URL) throws -> [String] {
         try text(file).split(separator: "\n").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.hasPrefix("//") }
