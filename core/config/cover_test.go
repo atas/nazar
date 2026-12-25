@@ -194,7 +194,7 @@ func TestShadowedByMatchesCovers(t *testing.T) {
 		for i := range rules {
 			rules[i] = Rule{Index: i + 1, Apps: pick(pool, 3), To: pick(toPool, 2)}
 		}
-		got := shadowedBy(rules)
+		got := shadowedBy(rules, internRules(rules))
 		for j := range rules {
 			want := 0
 			for i := 0; i < j; i++ {

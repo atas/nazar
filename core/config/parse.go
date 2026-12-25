@@ -1252,7 +1252,8 @@ func (p *parser) checkRuleOrder(c *Config) {
 }
 
 func (p *parser) checkRules(path string, rules []Rule) {
-	shadowed := shadowedBy(rules)
+	sets := internRules(rules)
+	shadowed := shadowedBy(rules, sets)
 	for j, by := range shadowed {
 		if by > 0 {
 			p.warnf(nil, fmt.Sprintf("%s.rules[%d]", path, rules[j].Index), "can never match: rule %d always matches first", by)
@@ -1260,7 +1261,7 @@ func (p *parser) checkRules(path string, rules []Rule) {
 	}
 	// fallThroughs returns positions in rules, never Index values: rules
 	// that failed to parse are not in the slice, so the two differ.
-	for j, from := range fallThroughs(rules, shadowed) {
+	for j, from := range fallThroughs(rules, sets, shadowed) {
 		if from >= 0 {
 			r, ri := rules[j], rules[from]
 			p.warnf(nil, fmt.Sprintf("%s.rules[%d]", path, r.Index),

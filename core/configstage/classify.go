@@ -394,8 +394,18 @@ func loosenings(target string, os, ns []slot) []Finding {
 	// Requests reaching old slot i failed every earlier old slot, so if
 	// firstOld[j] < i no request of new slot j reached old slot i. The
 	// same holds the other way round with firstNew[i] < j.
-	firstOld := firstCovering(os, ns)
-	firstNew := firstCovering(ns, os)
+	// to: [any] is not an open to: here: see config.NewMatcherSets.
+	sets := config.NewMatcherSets(false)
+	conds := func(ss []slot) []config.MatcherSets {
+		out := make([]config.MatcherSets, len(ss))
+		for k, s := range ss {
+			out[k] = sets(s.rule)
+		}
+		return out
+	}
+	oc, nc := conds(os), conds(ns)
+	firstOld := firstCovering(oc, nc)
+	firstNew := firstCovering(nc, oc)
 	var out []Finding
 	for j := range ns {
 		for i := range os {
@@ -433,25 +443,15 @@ func sameSlots(os, ns []slot) bool {
 // firstCovering returns, for each slot j of b, the lowest index i such that
 // every request reaching slot b[j]'s condition also matches slot a[i]'s
 // (config.MatcherSets.Covers; a fallback slot, nil rule, matches every
-// request), or -1. The matchers are interned once: two rule lists near
-// config.MaxFileSize would otherwise spend minutes rebuilding Canonical
-// strings.
-func firstCovering(a, b []slot) []int {
-	// to: [any] is not an open to: here: see config.NewMatcherSets.
-	sets := config.NewMatcherSets(false)
-	conds := func(ss []slot) []config.MatcherSets {
-		out := make([]config.MatcherSets, len(ss))
-		for k, s := range ss {
-			out[k] = sets(s.rule)
-		}
-		return out
-	}
-	ac, bc := conds(a), conds(b)
+// request), or -1. The slots come interned, once for both directions: two
+// rule lists near config.MaxFileSize would otherwise spend minutes
+// rebuilding Canonical strings.
+func firstCovering(a, b []config.MatcherSets) []int {
 	out := make([]int, len(b))
 	for j := range b {
 		out[j] = -1
 		for i := range a {
-			if ac[i].Covers(bc[j]) {
+			if a[i].Covers(b[j]) {
 				out[j] = i
 				break
 			}

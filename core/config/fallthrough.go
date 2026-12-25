@@ -41,15 +41,14 @@ func (k ftRule) catches(i ftRule) bool {
 // earliest to:-restricted earlier rule whose fall-through reaches this rule
 // with a weaker gate, or -1. It is a position, not a Rule.Index: key() drops
 // rules that fail to parse, so the two differ as soon as an earlier rule is
-// invalid, and a caller must index rules by position. shadowed is
-// shadowedBy(rules): a rule that can never match neither falls through nor
+// invalid, and a caller must index rules by position. sets is
+// internRules(rules) and shadowed is shadowedBy of the two: a rule that can never match neither falls through nor
 // catches anything. One warning per later rule keeps the output (and the
 // work) bounded by the number of rules.
-func fallThroughs(rules []Rule, shadowed []int) []int {
-	in := interner{}
+func fallThroughs(rules []Rule, sets []ruleSets, shadowed []int) []int {
 	x := make([]ftRule, len(rules))
 	for k, r := range rules {
-		f := ftRule{ruleSets: in.sets(r, true), strength: r.Policy.Gate.Strength()}
+		f := ftRule{ruleSets: sets[k], strength: r.Policy.Gate.Strength()}
 		for _, m := range r.Apps {
 			switch m.Kind {
 			case MatchAny: // appsAny, from sets

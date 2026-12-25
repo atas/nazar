@@ -3,12 +3,13 @@ package config
 import "slices"
 
 // shadowedBy returns, for each rule, the Index of the first earlier rule that
-// covers it, or 0. It is exactly coversSets applied pairwise under
-// first-match, but with the matchers interned once and candidates found
-// through posting lists, so a file at MaxFileSize (about 22k rules) takes
-// milliseconds where a loop over Canonical strings took over a minute.
-func shadowedBy(rules []Rule) []int {
-	x := newCoverIndex(rules)
+// covers it, or 0; sets is internRules(rules). It is exactly coversSets
+// applied pairwise under first-match, but with the matchers interned once
+// and candidates found through posting lists, so a file at MaxFileSize
+// (about 22k rules) takes milliseconds where a loop over Canonical strings
+// took over a minute.
+func shadowedBy(rules []Rule, sets []ruleSets) []int {
+	x := newCoverIndex(sets)
 	out := make([]int, len(rules))
 	for j := range rules {
 		if i := x.firstCovering(j); i >= 0 {
@@ -48,6 +49,17 @@ type ruleSets struct {
 func (in interner) sets(r Rule, toAnyOpen bool) ruleSets {
 	return ruleSets{appsAny: hasKind(r.Apps, MatchAny), toOpen: len(r.To) == 0 || (toAnyOpen && hasKind(r.To, MatchAny)),
 		apps: in.ids(r.Apps), to: in.ids(r.To)}
+}
+
+// internRules interns the rules of one list, for the checks of their order:
+// a to: [any] is an open to: there.
+func internRules(rules []Rule) []ruleSets {
+	in := interner{}
+	out := make([]ruleSets, len(rules))
+	for k, r := range rules {
+		out[k] = in.sets(r, true)
+	}
+	return out
 }
 
 // MatcherSets is the condition of one slot of a rule list, a rule or the
@@ -104,16 +116,13 @@ type coverIndex struct {
 	postTo, postToAny      map[int32][]int
 }
 
-func newCoverIndex(rules []Rule) *coverIndex {
-	in := interner{}
+func newCoverIndex(sets []ruleSets) *coverIndex {
 	x := &coverIndex{
-		sets:     make([]ruleSets, len(rules)),
+		sets:     sets,
 		postApps: map[int32][]int{}, postAppsOpen: map[int32][]int{},
 		postTo: map[int32][]int{}, postToAny: map[int32][]int{},
 	}
-	for k, r := range rules {
-		s := in.sets(r, true)
-		x.sets[k] = s
+	for k, s := range sets {
 		if s.appsAny && s.toOpen {
 			x.coverAll = append(x.coverAll, k)
 		}
