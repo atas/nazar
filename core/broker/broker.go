@@ -43,7 +43,7 @@ type Request struct {
 	// approval.
 	Forwarded bool
 	// Op is what a remembered approval for this request would cover (spec
-	// 4.3, Milestone 7): its ID joins the approval key, its Text is shown.
+	// 4.3): its ID joins the approval key, its Text is shown.
 	// A request with no Op.ID is one-shot: nothing could tell its approval
 	// from another's, so none is remembered and none is used. For anything
 	// but an ssh key the broker sets it itself (evaluate).
@@ -479,7 +479,7 @@ func (b *Broker) Refuse(req Request, reason string) Result {
 const opListKeys = "list keys"
 
 // Offer decides which of keys, those nazar holds, REQUEST_IDENTITIES may
-// list for the caller chain (spec 5, Milestone 7): the keys of the active
+// list for the caller chain (spec 5): the keys of the active
 // config whose policy for the chain is not block. ssh and ssh-keygen never
 // ask to sign with a key the agent did not list, so this is where a caller
 // outside a key's rules now stops. A caller offered nothing is reported as
@@ -581,7 +581,7 @@ func classify(ok bool, ref platform.ApprovalRef, err error) gateResult {
 }
 
 // classifyDialog is classify for the dialog gate, keeping how a denied
-// dialog ended (since Milestone 5): "user denied (Deny button)", "user
+// dialog ended: "user denied (Deny button)", "user
 // denied (Esc)", "the dialog closed without an answer", or "user denied"
 // when the platform did not say; the dialog's own countdown is a timeout,
 // like the broker's.

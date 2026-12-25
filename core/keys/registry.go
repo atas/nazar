@@ -68,7 +68,7 @@ type Info struct {
 	Created       time.Time
 	Broken        bool // the record could not be read; only Name and the fields below are set
 	// Unreadable: the Vault refused to return the record (an item of
-	// another build of Nazar.app, a locked keychain), as opposed to a
+	// another build of nazar-agent, a locked keychain), as opposed to a
 	// record that was read but does not decode. Problem says what failed.
 	Unreadable bool
 	Problem    string

@@ -310,7 +310,7 @@ func (w vaultWords) retrust() string {
 	return retrust
 }
 
-// vaultProblems lists the vault items Nazar.app runs without in the order
+// vaultProblems lists the vault items nazar-agent runs without in the order
 // that fixes them when followed top to bottom (every item of another
 // build, after an ad-hoc rebuild):
 //

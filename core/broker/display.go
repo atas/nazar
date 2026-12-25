@@ -177,7 +177,7 @@ func programText(prog string) string {
 }
 
 // scopeNoun names what an approval would be remembered for: the run of the
-// tool that satisfied the rule ("this claude run", Milestone 7), the tab,
+// tool that satisfied the rule ("this claude run"), the tab,
 // the app, or nothing. The tool's name is rendered like a program name.
 func scopeNoun(out policy.Outcome, c *caller.Chain) string {
 	switch out.Policy.Scope {
@@ -194,7 +194,7 @@ func scopeNoun(out policy.Outcome, c *caller.Chain) string {
 }
 
 // scopeText says what an approval would cover (the "Scope:" line): the
-// scope, and within it only what this request does (spec 4.3, Milestone 7:
+// scope, and within it only what this request does (spec 4.3:
 // "this terminal session, for github.com only").
 func scopeText(out policy.Outcome, c *caller.Chain, covers string) string {
 	if out.OneShot {
@@ -211,7 +211,7 @@ func scopeText(out policy.Outcome, c *caller.Chain, covers string) string {
 }
 
 // alsoCovered lists what the same scope already holds under this rule and
-// receiver for other ops (Milestone 7), oldest first, so that a prompt in
+// receiver for other ops, oldest first, so that a prompt in
 // an approved tab says it is for a new destination or kind of signature.
 // Nothing for a one-shot request.
 func (b *Broker) alsoCovered(req Request, out policy.Outcome) []string {
@@ -282,7 +282,7 @@ func (b *Broker) prompt(req Request, out policy.Outcome, timeout time.Duration) 
 // The audit `rule` field (spec 4.6) when no rule of the key matched: the
 // key's own scope/gate/expire (a key without rules, like `hydra`, or a
 // caller none of its rules match) is RuleKeyGate, and defaults.fallback is
-// RuleFallback. Before Milestone 5 both were "fallback".
+// RuleFallback.
 const (
 	RuleKeyGate  = "key-gate"
 	RuleFallback = "fallback"
@@ -373,7 +373,7 @@ func AuditProc(p platform.ProcessInfo) audit.Proc {
 
 // AuditChain is the audit chain field for c (spec 4.6): what the user
 // thinks of as the command (Below, outermost first), preceded by the helper
-// standing for the app when there is one (Milestone 7), so the line says
+// standing for the app when there is one, so the line says
 // the chain reached its app through an orphaned helper, and which, as the
 // dialog's chain line does with "(via …)".
 func AuditChain(c *caller.Chain) []audit.Proc {

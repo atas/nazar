@@ -1,5 +1,5 @@
 // Package daemon wires the core together: config staging, policy, approval
-// cache, broker, SSH agent socket and control socket. Nazar.app (Milestone 3)
+// cache, broker, SSH agent socket and control socket. nazar-agent
 // runs it with the Swift platform; tests and nazar-testd run it with the fake.
 package daemon
 
@@ -147,7 +147,7 @@ type Daemon struct {
 	broker   *broker.Broker
 	resolver *caller.Resolver
 	agent    *sshagent.Server
-	uses     keyUses   // last use of each key (Milestone 5)
+	uses     keyUses   // last use of each key
 	started  time.Time // when New ran: uses covers the time since
 
 	// reloadMu serialises observing the config file with the one handler
@@ -231,7 +231,7 @@ func New(o Options) (*Daemon, error) {
 	d.prompts = loginPrompts{vault: o.Vault, logf: o.Logf}
 	// The suppression a previous process left behind is honoured before the
 	// first Reload, so a relaunch is not a fresh prompt. Vault items
-	// this build can't read (an item of another build of Nazar.app: every
+	// this build can't read (an item of another build of nazar-agent: every
 	// ad-hoc rebuild is a new app to the Keychain) don't stop the app: each
 	// degrades on its own, failing closed, and `nazar status` names it with
 	// the command that fixes it (vaulthealth.go).

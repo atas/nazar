@@ -2,7 +2,7 @@ package control
 
 import "time"
 
-// The k8s commands (k8s design 7, Milestone 12).
+// The k8s commands (k8s design 7).
 const (
 	// CmdK8sCredential is the exec plugin's request (args: name, execInfo):
 	// gated, and a value command, answered only to the genuine nazar CLI.

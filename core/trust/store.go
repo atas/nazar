@@ -1,5 +1,5 @@
 // Package trust keeps nazar's pinned state: app team pins (`app:` matchers,
-// spec 4.2). It is persisted in the platform Vault, which only Nazar.app
+// spec 4.2). It is persisted in the platform Vault, which only nazar-agent
 // can read or write, so no other process can add a pin.
 //
 // An older version also recorded binaries there for path: matchers, which
@@ -65,8 +65,8 @@ func Open(v platform.Vault) (*Store, error) {
 	return st, nil
 }
 
-// OpenOrDegrade is Open for Nazar.app's start (since Milestone 5): an item
-// that can't be read or parsed (an item of another build of Nazar.app,
+// OpenOrDegrade is Open for nazar-agent's start: an item
+// that can't be read or parsed (an item of another build of nazar-agent,
 // which the Keychain no longer lets this build read; a locked keychain; a
 // corrupt value) does not stop the app. It
 // gives a store that knows no pins, so no app: matcher it would have

@@ -7,7 +7,7 @@ import (
 	"time"
 )
 
-// Sink receives formatted audit lines. The macOS implementation (Milestone 3)
+// Sink receives formatted audit lines. The macOS implementation
 // writes os_log at .default level, subsystem dev.nazar, category audit,
 // with every field marked public. Lines are at most MaxLine bytes, below
 // what the unified log stores before truncating a message. Implementations
@@ -27,8 +27,8 @@ type Logger struct {
 }
 
 // SetObserver registers fn to see every event after it was written (nil
-// removes it). The daemon uses it to remember when each key was last used
-// (Milestone 5). fn runs on the logging goroutine and must not block or
+// removes it). The daemon uses it to remember when each key was last used.
+// fn runs on the logging goroutine and must not block or
 // call Log.
 func (l *Logger) SetObserver(fn func(Event)) {
 	l.mu.Lock()

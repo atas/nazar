@@ -411,8 +411,8 @@ type Platform interface {
 	ShowWarning(w Warning)
 }
 
-// Vault stores small values that only Nazar.app can read: on macOS a login
-// Keychain item whose access list trusts only Nazar.app (spec 4.5, 4.8).
+// Vault stores small values that only nazar-agent can read: on macOS a login
+// Keychain item whose access list trusts only nazar-agent (spec 4.5, 4.8).
 // Get returns ErrNotFound for a missing name.
 type Vault interface {
 	Get(name string) ([]byte, error)

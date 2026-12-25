@@ -182,9 +182,9 @@ func migrateApproved(v platform.Vault, c *config.Config, pathsOK bool) {
 	_ = v.Put(ApprovedVaultItem, c.Raw)
 }
 
-// OpenOrDefault is OpenWithTrust for Nazar.app's start (since Milestone
-// 5): an approved config the vault can't read (an item of another build
-// of Nazar.app, a locked keychain) is treated
+// OpenOrDefault is OpenWithTrust for nazar-agent's start: an
+// approved config the vault can't read (an item of another build
+// of nazar-agent, a locked keychain) is treated
 // like no approved config at all. The built-in default, which blocks every
 // key, is active, so config.yaml is staged against it and takes effect only
 // through the login gate, showing every rule as new: never fail open.

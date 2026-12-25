@@ -18,8 +18,8 @@ const (
 )
 
 // PeerVerifier checks that the process listening on the control socket is
-// Nazar.app before the CLI sends anything. Milestone 3 adds a code-signature
-// check; SameUserVerifier is the baseline every build runs.
+// nazar-agent before the CLI sends anything. The CLI's own verifier adds a
+// code-signature check; SameUserVerifier is the baseline every build runs.
 type PeerVerifier interface {
 	VerifyPeer(c *net.UnixConn) error
 }

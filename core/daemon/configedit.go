@@ -171,7 +171,7 @@ func (d *Daemon) parseEdited(newData []byte) (*config.Config, config.Problems, e
 // behind one that shadows it is no loosening when added, and removing the
 // shadowing rule later adds no unfit policy, so a loosening-only check let
 // it through (a security review of --always-ask). One already in the
-// approved entry (a hand edit, or a rule added before Milestone 7) never
+// approved entry (a hand edit, or a rule added before that check) never
 // stops a tightening or a fitting rule: only a growing count is refused.
 // Only nazar's own edits are refused; a hand edit of the file is staged and
 // warned about as before.

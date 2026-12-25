@@ -2,24 +2,24 @@
 
 // Package codesign checks the code signature of a socket peer: the
 // nazar CLI uses it as a necessary — but on its own NOT sufficient — gate
-// that the process listening on the control socket is Nazar.app before
+// that the process listening on the control socket is nazar-agent before
 // sending anything (spec 6; core/control PeerVerifier). The peer is named
 // by its audit token (LOCAL_PEERTOKEN), never by PID, so a recycled PID
 // can't stand in for it (spike S3).
 //
 // KNOWN LIMIT (open; a Phase 1 decision where the spec is silent):
-// a pass means "the process the token names is Nazar.app", not "the
-// process answering me is Nazar.app". Same-user malware can own
+// a pass means "the process the token names is nazar-agent", not "the
+// process answering me is nazar-agent". Same-user malware can own
 // ~/.nazar/run/control.sock (the daemon, not launchd, binds it, and ~/.nazar
-// is the user's own 0700 folder), make a genuine Nazar.app process the one
+// is the user's own 0700 folder), make a genuine nazar-agent process the one
 // the token names, and serve forged replies from a process of its own.
 // Nothing in Phase 1 closes this, on purpose: the CLI finds
-// the Nazar.app it trusts through ~/.local/bin/nazar and
+// the nazar-agent it trusts through ~/.local/bin/nazar and
 // ~/Library/LaunchAgents/dev.nazar.plist, which that same attacker can
 // rewrite, so neither a launchd-owned socket nor an S5 per-connection
 // challenge would buy a guarantee against it. The check does refuse every
 // wrong peer short of that attacker: another user, a stale or foreign
-// daemon at the path, a different build of Nazar.app, a dead peer or a
+// daemon at the path, a different build of nazar-agent, a dead peer or a
 // recycled PID, a non-bundle test daemon.
 //
 // Kernel facts the check rests on (XNU bsd/kern/uipc_usrreq.c,
@@ -45,7 +45,7 @@
 // The CLI reads the token once, before sending, i.e. against the listening
 // socket's last toucher. Reading it again after the reply and requiring
 // the same token would force the forging process to be a genuine
-// Nazar.app image at both reads; that raises the bar but is not a closure
+// nazar-agent image at both reads; that raises the bar but is not a closure
 // (by the first fact, any write a genuine binary can be made to do on the
 // connection, e.g. through a dup2 onto its stderr, moves last_pid too) and
 // is not implemented.

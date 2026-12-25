@@ -320,7 +320,7 @@ func operation(p agentproto.Payload) string {
 }
 
 // covers is what an approval for this request would cover, as the approval
-// cache keys and shows it (spec 4.3, Milestone 7): a login by the host key
+// cache keys and shows it (spec 4.3): a login by the host key
 // the session-bind proved, never by the name known_hosts gives it (a file
 // anything running as the user can edit); a login nothing proved, as one
 // kind of its own; a signature by its exact namespace, under a prefix of its
@@ -396,7 +396,7 @@ func (s *Server) destination(p agentproto.Payload, keyBlob []byte, chain *caller
 		// itself carries (publickey-hostbound) is the client's own word, so
 		// it names nothing either: a client in an approved tab could put
 		// github.com's host key into a userauth for a session with any
-		// server that skips the hostbound check (Milestone 7, THREAT-MODEL
+		// server that skips the hostbound check (THREAT-MODEL
 		// 4.11). Real ssh always binds before its first signature.
 		return "", nil, nil
 	}

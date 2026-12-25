@@ -9,8 +9,8 @@ import (
 )
 
 // keyUses remembers, per key, the last request the agent signed for
-// (allowed or approved), from the audit events (Milestone 5: the Nazar
-// window's "last used"). It lives in memory: since Nazar.app started.
+// (allowed or approved), from the audit events (the Nazar window's "last
+// used"). It lives in memory: since nazar-agent started.
 type keyUses struct {
 	mu sync.Mutex
 	m  map[string]control.KeyUse

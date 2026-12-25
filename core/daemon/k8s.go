@@ -15,7 +15,7 @@ import (
 	"github.com/atas/nazar/core/platform"
 )
 
-// The k8s commands (k8s design 7, Milestone 12). k8s.credential is the
+// The k8s commands (k8s design 7). k8s.credential is the
 // exec plugin's request: a value command, so Serve has checked its peer is
 // the genuine nazar CLI (check 0) before it gets here.
 

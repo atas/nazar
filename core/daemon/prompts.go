@@ -25,7 +25,7 @@ const maxSeenHashes = 4096
 
 // PromptsVaultItem is the vault item that carries the config-prompt
 // suppression and the cooldown across restarts. A same-user process
-// can kill Nazar.app and let launchd relaunch it, so state that lived only
+// can kill nazar-agent and let launchd relaunch it, so state that lived only
 // in memory would hand it a fresh prompt per relaunch. The item is written
 // when a prompt opens (so a process killed with the prompt on screen counts
 // as not approved) and when it ends; it is removed once nothing is
@@ -95,7 +95,7 @@ type loginPrompts struct {
 
 // load restores, at now, the suppression and cooldown a previous process
 // left in the vault. A missing item means nothing is pending. An item that
-// can't be read (an item of another build of Nazar.app, a locked keychain)
+// can't be read (an item of another build of nazar-agent, a locked keychain)
 // or parsed is taken as suppressed (fail closed) and remembered in
 // unreadable for `nazar status`: every claim must
 // write the item first, so no login prompt opens until the user deletes it

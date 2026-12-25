@@ -13,8 +13,7 @@ import (
 	"github.com/atas/nazar/core/keys"
 )
 
-// The commands the Nazar window needs from the CLI (spec 6, 6.1; Milestone
-// 5): a key's rules, the top-level apps, and edits of config.yaml that go
+// The commands the Nazar window needs from the CLI (spec 6, 6.1): a key's rules, the top-level apps, and edits of config.yaml that go
 // through the usual staging. The window runs the CLI and nothing else, so
 // everything it shows or changes is here, for people and agents too.
 
