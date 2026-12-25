@@ -287,6 +287,31 @@ func (s *terminal) run(command string) (string, int) {
 	return "", -1
 }
 
+// wantLogin fails the test unless an ssh login to srv with the key works
+// from the terminal's shell.
+func (s *terminal) wantLogin(srv *sshd, pub string) {
+	s.w.t.Helper()
+	testutil.WantLogin(s.w.t, func(command string) (string, int) {
+		return s.run(shellQuote(append([]string{sshPath}, append(s.w.sshArgs(srv, pub), command)...)))
+	}, func() string { return s.w.log() })
+}
+
+// loginUntilAsked runs login, which must work, until a dialog is shown for
+// it, and reports whether one was. A login that was still remembered did
+// not use the answer queued for it, which is taken back.
+func (w *world) loginUntilAsked(login func()) bool {
+	return testutil.Poll(30*time.Second, 100*time.Millisecond, func() bool {
+		before := w.dialogs()
+		w.q.Push(true)
+		login()
+		if w.dialogs() > before {
+			return true
+		}
+		w.q.Pop(0)
+		return false
+	})
+}
+
 // shellQuote quotes every argument for the shell.
 func shellQuote(args []string) string {
 	q := make([]string, len(args))
@@ -311,18 +336,13 @@ func TestScreenLockEndsSessions(t *testing.T) {
 	}
 	s := w.startSSHD(pub)
 	sh := w.openTerminal()
-	ssh := shellQuote(append([]string{sshPath}, append(w.sshArgs(s, pub), "echo nazar-ok")...))
 
 	w.q.Push(true)
-	if out, code := sh.run(ssh); code != 0 || !strings.Contains(out, "nazar-ok") {
-		t.Fatalf("first ssh: exit %d\n%s", code, out)
-	}
+	sh.wantLogin(s, pub)
 	w.wantDialogs(1)
 	// The same session, nothing queued: only the remembered approval can
 	// let it through (a dialog would wait for an answer and time out).
-	if out, code := sh.run(ssh); code != 0 || !strings.Contains(out, "nazar-ok") {
-		t.Fatalf("second ssh in the session: exit %d\n%s", code, out)
-	}
+	sh.wantLogin(s, pub)
 	w.wantDialogs(1)
 	w.wantLog([]string{"--decision", "allowed"}, "target=ssh:term")
 
@@ -330,21 +350,7 @@ func TestScreenLockEndsSessions(t *testing.T) {
 	// request that was still remembered is tried again until the lock has
 	// ended the session.
 	w.logind.EmitLock()
-	prompted := false
-	for i := 0; i < 50 && !prompted; i++ {
-		before := w.dialogs()
-		w.q.Push(true)
-		if out, code := sh.run(ssh); code != 0 || !strings.Contains(out, "nazar-ok") {
-			t.Fatalf("ssh after the lock: exit %d\n%s", code, out)
-		}
-		if w.dialogs() > before {
-			prompted = true
-		} else {
-			w.q.Pop(0) // still remembered: the answer was not used
-			time.Sleep(100 * time.Millisecond)
-		}
-	}
-	if !prompted {
+	if !w.loginUntilAsked(func() { sh.wantLogin(s, pub) }) {
 		t.Fatalf("the lock did not end the session: no new dialog after it\n%s", w.log())
 	}
 	w.wantDialogs(2)
