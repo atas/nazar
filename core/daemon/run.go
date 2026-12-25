@@ -672,43 +672,48 @@ func (h *handover) refusePeer(chain *caller.Chain, reason string) {
 }
 
 // peerOK decides whether c's peer is the run's target: for an interpreter
-// the exec'd process itself, read again now (a later image in its pid, an
-// exec event not yet seen, must not pass) with its environment still the
-// plan's; for npx a strict descendant of it running the pinned image with
-// a bin of the target package as its main module (D2, run.IsBinOf).
+// the exec'd process itself (sameInterpreter); for npx a process below it
+// that runs a bin of the target package (targetBin).
 func (h *handover) peerOK(c *net.UnixConn) (bool, platform.ProcessRef) {
-	d := h.d
 	var who platform.ProcessRef
 	if err := unixsock.WithFD(c, func(fd int) error {
 		var err error
-		who, err = d.o.Platform.PeerOf(fd)
+		who, err = h.d.o.Platform.PeerOf(fd)
 		return err
 	}); err != nil || who.IsZero() {
 		return false, platform.ProcessRef{}
 	}
 	if h.res.Kind == run.KindInterpreter {
-		if who != h.cli {
-			return false, who
-		}
-		p, err := d.o.Platform.Process(who)
-		return err == nil && p.Ref == who && h.samePlan(p) == nil && h.checkEnv() == nil, who
+		return h.sameInterpreter(who), who
 	}
+	return h.targetBin(who), who
+}
+
+// sameInterpreter reports whether who is the exec'd process itself, read
+// again now (a later image in its pid, an exec event not yet seen, must
+// not pass) with its environment still the plan's.
+func (h *handover) sameInterpreter(who platform.ProcessRef) bool {
+	if who != h.cli {
+		return false
+	}
+	p, err := h.d.o.Platform.Process(who)
+	return err == nil && p.Ref == who && h.samePlan(p) == nil && h.checkEnv() == nil
+}
+
+// targetBin reports whether who is npx's target: a strict descendant of
+// the exec'd process running the pinned image with a bin of the target
+// package as its main module (D2, run.IsBinOf).
+func (h *handover) targetBin(who platform.ProcessRef) bool {
 	if who == h.cli {
-		return false, who // the launcher itself
+		return false // the launcher itself
 	}
-	chain := d.resolver.Resolve(who)
+	chain := h.d.resolver.Resolve(who)
 	p, ok := chain.Peer()
 	if !ok || p.Ref != who || p.Path != h.res.Image.Path || len(p.Args) < 2 || !filepath.IsAbs(p.Args[1]) {
-		return false, who
+		return false
 	}
-	below := false
-	for _, q := range chain.Procs[1:] {
-		if q.Ref == h.cli {
-			below = true
-			break
-		}
-	}
-	return below && run.IsBinOf(p.Args[1], h.res.Target), who
+	below := slices.ContainsFunc(chain.Procs[1:], func(q platform.ProcessInfo) bool { return q.Ref == h.cli })
+	return below && run.IsBinOf(p.Args[1], h.res.Target)
 }
 
 // write sends the one line, NAME\tbase64(value)\n, then EOF.
