@@ -10,11 +10,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/atas/nazar/bridge/cbridge/cfake"
-	"github.com/atas/nazar/core/audit"
 	"github.com/atas/nazar/core/launchagent"
 	"github.com/atas/nazar/core/layout"
-	"github.com/atas/nazar/core/platform/fake"
 	"github.com/atas/nazar/internal/testutil"
 )
 
@@ -69,10 +66,7 @@ func startLaunchWorld(t *testing.T, grace time.Duration) *launchWorld {
 			return errors.New("not run in tests")
 		},
 	}
-	if st := start(cfake.Install(fake.New(time.Now()), fake.NewVault(), &audit.MemorySink{}), home); st != 0 {
-		t.Fatalf("start: status %d", st)
-	}
-	waitFor(t, func() bool { _, err := os.Stat(w.ctl); return err == nil })
+	startCore(t, home)
 	return w
 }
 

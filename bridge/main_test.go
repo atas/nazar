@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unsafe"
 
 	"github.com/atas/nazar/bridge/cbridge"
 	"github.com/atas/nazar/bridge/cbridge/cfake"
@@ -22,21 +23,16 @@ import (
 // here cfake's, so no Swift is needed.
 func TestStartRunsTheCoreAndStopEndsIt(t *testing.T) {
 	home := testutil.ShortDir(t)
-	cb := cfake.Install(fake.New(time.Now()), fake.NewVault(), &audit.MemorySink{})
-	if st := start(cb, "relative/home"); st != 7 {
-		t.Fatalf("relative home: status %d, want NZ_INVALID", st)
-	}
-	if st := start(cb, home); st != 0 {
-		t.Fatalf("start: status %d", st)
-	}
-	ctl := layout.ControlSocket(home)
-	waitFor(t, func() bool { _, err := os.Stat(ctl); return err == nil })
+	cb, ctl := startCore(t, home)
 	if st := start(cb, home); st != 1 {
 		t.Fatalf("second start: status %d, want NZ_ERR", st)
 	}
 	stop()
 	waitFor(t, func() bool { _, err := os.Stat(ctl); return os.IsNotExist(err) })
 	stop() // stopping twice is harmless
+	if st := start(cb, "relative/home"); st != 7 {
+		t.Fatalf("relative home: status %d, want NZ_INVALID", st)
+	}
 	bad, free := cfake.BadTable(true)
 	defer free()
 	if st := start(bad, home); st != 7 {
@@ -47,6 +43,20 @@ func TestStartRunsTheCoreAndStopEndsIt(t *testing.T) {
 func waitFor(t *testing.T, cond func() bool) {
 	t.Helper()
 	testutil.WaitFor(t, 10*time.Second, "the condition", cond)
+}
+
+// startCore starts the core for home over a new fake platform and waits for
+// its control socket. It returns the callbacks table and that socket's path;
+// the caller stops the core.
+func startCore(t *testing.T, home string) (cb unsafe.Pointer, ctl string) {
+	t.Helper()
+	cb = cfake.Install(fake.New(time.Now()), fake.NewVault(), &audit.MemorySink{})
+	if st := start(cb, home); st != 0 {
+		t.Fatalf("start: status %d", st)
+	}
+	ctl = layout.ControlSocket(home)
+	waitFor(t, func() bool { _, err := os.Stat(ctl); return err == nil })
+	return cb, ctl
 }
 
 // Milestone 6: the agent has no window. Nothing about one crosses the C
@@ -86,14 +96,8 @@ func TestNoWindowCrossesTheBridge(t *testing.T) {
 			}
 		}
 	}
-	home := testutil.ShortDir(t)
-	cb := cfake.Install(fake.New(time.Now()), fake.NewVault(), &audit.MemorySink{})
-	if st := start(cb, home); st != 0 {
-		t.Fatalf("start: status %d", st)
-	}
+	_, ctl := startCore(t, testutil.ShortDir(t))
 	defer stop()
-	ctl := layout.ControlSocket(home)
-	waitFor(t, func() bool { _, err := os.Stat(ctl); return err == nil })
 	c := &control.Client{Socket: ctl, Verifier: control.SameUserVerifier{}}
 	err = c.Call(context.Background(), control.NewRequest("ui.show", nil), control.KindUI, &struct{}{})
 	if p := control.AsProblem(err); p == nil || p.ExitCode() != control.ExitUsage {
@@ -136,12 +140,7 @@ func TestCoreOptionsWireExecAndLoaders(t *testing.T) {
 func TestLoaderDir(t *testing.T) {
 	root := testutil.RealDir(t)
 	mk := func(p string) string {
-		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(p, []byte("x"), 0o755); err != nil {
-			t.Fatal(err)
-		}
+		testutil.WriteFile(t, p, "x", 0o755)
 		return p
 	}
 	app := filepath.Join(root, "nazar-agent.app")
@@ -151,17 +150,13 @@ func TestLoaderDir(t *testing.T) {
 		t.Fatal(err)
 	}
 	link := filepath.Join(root, "agent-link")
-	if err := os.Symlink(exe, link); err != nil {
-		t.Fatal(err)
-	}
+	testutil.Symlink(t, exe, link)
 	noLoaders := mk(filepath.Join(root, "empty.app/Contents/MacOS/nazar-agent"))
 	linked := mk(filepath.Join(root, "linked.app/Contents/MacOS/nazar-agent"))
 	if err := os.MkdirAll(filepath.Join(root, "linked.app/Contents/Resources"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Symlink(want, filepath.Join(root, "linked.app/Contents/Resources/loaders")); err != nil {
-		t.Fatal(err)
-	}
+	testutil.Symlink(t, want, filepath.Join(root, "linked.app/Contents/Resources/loaders"))
 	file := mk(filepath.Join(root, "file.app/Contents/MacOS/nazar-agent"))
 	mk(filepath.Join(root, "file.app/Contents/Resources/loaders"))
 	notApp := mk(filepath.Join(root, "bundle/Contents/MacOS/nazar-agent"))
