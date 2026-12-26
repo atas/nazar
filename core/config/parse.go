@@ -652,17 +652,12 @@ func (p *parser) pathMatcher(n *yaml.Node, path string) Matcher {
 
 // commandMatcher reads {command: [argv…]}.
 func (p *parser) commandMatcher(n *yaml.Node, path string) Matcher {
-	if n.Kind != yaml.SequenceNode || len(n.Content) == 0 {
-		p.errorf(n, join(path, "command"), "must be a non-empty list of arguments")
-		return Matcher{}
-	}
+	path = join(path, "command")
 	before := len(p.probs)
 	m := Matcher{Kind: MatchCommand}
-	for _, a := range n.Content {
-		m.Command = append(m.Command, p.str(a, join(path, "command")))
-	}
+	p.list(n, path, "must be a non-empty list of arguments", func(_ *yaml.Node, a string) { m.Command = append(m.Command, a) })
 	if !p.errorsSince(before) {
-		p.command(n, join(path, "command"), m.Command)
+		p.command(n, path, m.Command)
 	}
 	return m
 }
