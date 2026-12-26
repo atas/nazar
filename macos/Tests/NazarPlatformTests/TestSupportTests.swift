@@ -10,27 +10,6 @@ import Testing
 // real Secure Enclave to create a key that would need a person to sign.
 // Nothing here touches a Keychain, a prompt or a window.
 
-/// Wraps a software backend and records what it was asked to create.
-final class RecordingBackend: EnclaveBackend, @unchecked Sendable {
-    let inner = SoftwareEnclaveBackend()
-    private let lock = NSLock()
-    private var _creates: [Bool] = []
-    var creates: [Bool] { lock.lock(); defer { lock.unlock() }; return _creates }
-    func create(purpose: KeyPurpose, userPresence: Bool, whileLocked: Bool) throws -> (blob: Data, publicKey: Data) {
-        lock.lock()
-        _creates.append(userPresence)
-        lock.unlock()
-        return try inner.create(purpose: purpose, userPresence: userPresence, whileLocked: whileLocked)
-    }
-    func isKey(_ blob: Data, purpose: KeyPurpose) -> Bool { inner.isKey(blob, purpose: purpose) }
-    func sign(blob: Data, message: Data, context: AuthContext?) throws -> Data {
-        try inner.sign(blob: blob, message: message, context: context)
-    }
-    func agree(blob: Data, peer: P256.KeyAgreement.PublicKey, context: AuthContext?) throws -> Data {
-        try inner.agree(blob: blob, peer: peer, context: context)
-    }
-}
-
 @Suite struct NoUserPresenceBackendTests {
     @Test func refusesPresenceKeysAndPassesTheRest() throws {
         let s = EnclaveStore(backend: NoUserPresenceBackend(SoftwareEnclaveBackend()), approvals: ApprovalStore())
@@ -42,7 +21,7 @@ final class RecordingBackend: EnclaveBackend, @unchecked Sendable {
     /// The refusal happens before the wrapped backend is asked: the real
     /// Secure Enclave never even sees a user-presence request.
     @Test func innerBackendNeverSeesAPresenceRequest() throws {
-        let rec = RecordingBackend()
+        let rec = SoftwareEnclaveBackend()
         let b = NoUserPresenceBackend(rec)
         for purpose in [KeyPurpose.sign, .keyAgreement] {
             #expect(throws: PlatformError.invalid("user-presence keys are disabled in automated runs")) {
