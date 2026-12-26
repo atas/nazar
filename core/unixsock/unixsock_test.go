@@ -605,11 +605,7 @@ func TestPeerUIDIsCurrentUser(t *testing.T) {
 		defer c.Close()
 		done <- RequireSameUser(c)
 	}()
-	c, err := net.Dial("unix", p)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer c.Close()
+	testutil.Dial(t, p)
 	if err := <-done; err != nil {
 		t.Fatal(err)
 	}

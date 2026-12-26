@@ -21,6 +21,7 @@ import (
 	"github.com/atas/nazar/core/platform"
 	"github.com/atas/nazar/core/platform/fake"
 	"github.com/atas/nazar/core/secrets/envpolicy"
+	"github.com/atas/nazar/internal/testutil"
 )
 
 // Cases the code reviews of the late-env handover added.
@@ -30,12 +31,7 @@ import (
 func (r *runEnv) dialAs(t *testing.T, plan control.RunPlan, ref platform.ProcessRef) net.Conn {
 	t.Helper()
 	r.f.SetDefaultPeer(ref)
-	c, err := net.Dial("unix", envVal(plan.Env, "NAZAR_SECRET_SOCK"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { c.Close() })
-	return c
+	return testutil.Dial(t, envVal(plan.Env, "NAZAR_SECRET_SOCK"))
 }
 
 func readAll(c net.Conn) string {

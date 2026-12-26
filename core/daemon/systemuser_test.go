@@ -342,11 +342,7 @@ func sharedHome(t *testing.T, o *Options) {
 // closed with nothing sent back.
 func closedUnread(t *testing.T, path string, req []byte) {
 	t.Helper()
-	conn, err := net.Dial("unix", path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer conn.Close()
+	conn := testutil.Dial(t, path)
 	conn.Write(req) // may fail when the server closed already
 	conn.SetReadDeadline(time.Now().Add(3 * time.Second))
 	b, err := io.ReadAll(conn)
@@ -398,11 +394,7 @@ func TestSharedSocketsServeTheServedUID(t *testing.T) {
 	if err := e.call(t, control.CmdStatus, nil, control.KindStatus, &st); err != nil {
 		t.Fatalf("status from the served uid: %v", err)
 	}
-	conn, err := net.Dial("unix", e.d.AgentSocket())
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer conn.Close()
+	conn := testutil.Dial(t, e.d.AgentSocket())
 	conn.Write([]byte{0, 0, 0, 1, 11})
 	conn.SetReadDeadline(time.Now().Add(3 * time.Second))
 	head := make([]byte, 5)
@@ -492,15 +484,12 @@ func TestRunDir(t *testing.T) {
 // dialPair connects to l and returns the accepted end.
 func dialPair(t *testing.T, l *net.UnixListener) *net.UnixConn {
 	t.Helper()
-	c, err := net.Dial("unix", l.Addr().String())
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.Dial(t, l.Addr().String())
 	s, err := l.AcceptUnix()
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { c.Close(); s.Close() })
+	t.Cleanup(func() { s.Close() })
 	return s
 }
 

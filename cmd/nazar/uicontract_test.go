@@ -6,7 +6,6 @@ import (
 	"encoding/base64"
 	"encoding/binary"
 	"encoding/json"
-	"net"
 	"os"
 	"path/filepath"
 	"slices"
@@ -98,11 +97,7 @@ func (w *uiWorld) mustCLI(t *testing.T, want int, args ...string) string {
 // dialog/session rule, and the key's last use).
 func (w *uiWorld) sign(t *testing.T) {
 	t.Helper()
-	conn, err := net.Dial("unix", w.d.AgentSocket())
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer conn.Close()
+	conn := testutil.Dial(t, w.d.AgentSocket())
 	ag := agent.NewClient(conn)
 	ks, err := ag.List()
 	if err != nil || len(ks) == 0 {

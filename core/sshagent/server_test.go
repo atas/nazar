@@ -603,11 +603,7 @@ func TestServeOverUnixSocket(t *testing.T) {
 	e.f.SetDefaultPeer(e.peer)
 	go e.srv.Serve(l)
 	defer l.Close()
-	conn, err := net.Dial("unix", path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer conn.Close()
+	conn := testutil.Dial(t, path)
 	if _, err := agent.NewClient(conn).Sign(e.pub, testutil.SSHSIG("git")); err != nil {
 		t.Fatal(err)
 	}
@@ -1121,11 +1117,7 @@ func TestServeResolvesCallerFromSocketPeer(t *testing.T) {
 	stranger := e.f.Launch(platform.ProcessRef{}, fake.SSHProc("h"))
 	e.f.SetDefaultPeer(stranger)
 	path, _, _ := listenAgent(t, e)
-	conn, err := net.Dial("unix", path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer conn.Close()
+	conn := testutil.Dial(t, path)
 	c := agent.NewClient(conn)
 	if ks, err := c.List(); err != nil || len(ks) != 0 {
 		t.Fatalf("identities for a caller outside the rules: %v %v, want none", ks, err)
@@ -1143,11 +1135,7 @@ func TestServeResolvesCallerFromSocketPeer(t *testing.T) {
 func TestServeUnidentifiedPeerFailsClosed(t *testing.T) {
 	e := newEnv(t) // no peer scripted: the fake's PeerOf fails
 	path, _, _ := listenAgent(t, e)
-	conn, err := net.Dial("unix", path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer conn.Close()
+	conn := testutil.Dial(t, path)
 	if _, err := agent.NewClient(conn).Sign(e.pub, testutil.SSHSIG("git")); err == nil {
 		t.Fatal("an unidentified peer must not get a signature")
 	}
@@ -1225,11 +1213,7 @@ func TestServeDropsPeerTheCheckRejects(t *testing.T) {
 		return errors.New("unixsock: peer uid 0 is not 501")
 	}
 	path, _, _ := listenAgent(t, e)
-	conn, err := net.Dial("unix", path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer conn.Close()
+	conn := testutil.Dial(t, path)
 	// A write may fail if the server already closed its end; that is fine.
 	conn.Write(frame([]byte{msgRequestIdentities}))
 	conn.SetReadDeadline(time.Now().Add(3 * time.Second))
@@ -1279,11 +1263,7 @@ func TestServeRunsPeerCheckBeforeResolving(t *testing.T) {
 		return nil
 	}
 	path, _, _ := listenAgent(t, e)
-	conn, err := net.Dial("unix", path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer conn.Close()
+	conn := testutil.Dial(t, path)
 	if _, err := agent.NewClient(conn).Sign(e.pub, testutil.SSHSIG("git")); err != nil {
 		t.Fatalf("a same-user peer passing the check must be served: %v", err)
 	}
@@ -1895,11 +1875,7 @@ func TestServeCheckPeerOption(t *testing.T) {
 	}
 	e.srv.CheckPeer = func(c *net.UnixConn) error { return unixsock.RequireUID(c, os.Getuid()+1) }
 	path, _, _ := listenAgent(t, e)
-	conn, err := net.Dial("unix", path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer conn.Close()
+	conn := testutil.Dial(t, path)
 	conn.Write(frame([]byte{msgRequestIdentities}))
 	conn.SetReadDeadline(time.Now().Add(3 * time.Second))
 	b, err := io.ReadAll(conn)
@@ -1920,11 +1896,7 @@ func TestServeCheckPeerOption(t *testing.T) {
 	e2.f.PeerFunc = func(fd int) (platform.ProcessRef, error) { return e2.peer, nil }
 	e2.srv.CheckPeer = func(c *net.UnixConn) error { return unixsock.RequireUID(c, os.Getuid()) }
 	path2, _, _ := listenAgent(t, e2)
-	conn2, err := net.Dial("unix", path2)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer conn2.Close()
+	conn2 := testutil.Dial(t, path2)
 	if _, err := agent.NewClient(conn2).Sign(e2.pub, testutil.SSHSIG("git")); err != nil {
 		t.Fatalf("a peer of the served uid must be served: %v", err)
 	}

@@ -83,11 +83,7 @@ type raw struct {
 func (w *world) dial() *raw {
 	w.t.Helper()
 	before, gen := w.seen.Load(), w.s.generation()
-	conn, err := net.Dial("unix", w.path)
-	if err != nil {
-		w.t.Fatal(err)
-	}
-	w.t.Cleanup(func() { conn.Close() })
+	conn := testutil.Dial(w.t, w.path)
 	h := &raw{t: w.t, conn: conn, r: bufio.NewReaderSize(conn, 64<<10)}
 	if !testutil.Poll(5*time.Second, time.Millisecond, func() bool {
 		return w.seen.Load() > before && (w.refuse.Load() || w.s.generation() > gen)
@@ -481,11 +477,7 @@ func TestVerifyComesBeforeAnyRead(t *testing.T) {
 	}
 	go s.Serve(l)
 	t.Cleanup(func() { l.Close(); s.Close() })
-	conn, err := net.Dial("unix", l.Addr().String())
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer conn.Close()
+	conn := testutil.Dial(t, l.Addr().String())
 	conn.Write(sent)
 	select {
 	case n := <-unread:
@@ -507,11 +499,7 @@ func TestNoVerifyRefusesEveryone(t *testing.T) {
 	}
 	go s.Serve(l)
 	t.Cleanup(func() { l.Close(); s.Close() })
-	conn, err := net.Dial("unix", l.Addr().String())
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer conn.Close()
+	conn := testutil.Dial(t, l.Addr().String())
 	h := &raw{t: t, conn: conn, r: bufio.NewReader(conn)}
 	if !h.closed() || s.Connected() {
 		t.Fatal("a server with no Verify took a helper")
@@ -663,10 +651,7 @@ func TestRunServesTheAgent(t *testing.T) {
 	}
 	file := []byte("example.org ssh-ed25519 AAAA\n")
 	hostsErr := atomic.Bool{}
-	conn, err := net.Dial("unix", w.path)
-	if err != nil {
-		t.Fatal(err)
-	}
+	conn := testutil.Dial(t, w.path)
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
 	go func() {
@@ -743,10 +728,7 @@ func TestRunServesTheAgent(t *testing.T) {
 // fails closed; an op it does not know is an error too.
 func TestRunWithoutHandlers(t *testing.T) {
 	w := newWorld(t)
-	conn, err := net.Dial("unix", w.path)
-	if err != nil {
-		t.Fatal(err)
-	}
+	conn := testutil.Dial(t, w.path)
 	done := make(chan error, 1)
 	go func() { done <- Run(context.Background(), conn, Handlers{}) }()
 	w.waitConnected()

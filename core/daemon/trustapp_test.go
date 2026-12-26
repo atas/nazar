@@ -2,7 +2,6 @@ package daemon
 
 import (
 	"fmt"
-	"net"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -156,11 +155,7 @@ func (e *env) signAs(t *testing.T, peer platform.ProcessRef) error {
 	if err != nil {
 		t.Fatal(err)
 	}
-	conn, err := net.Dial("unix", e.d.AgentSocket())
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer conn.Close()
+	conn := testutil.Dial(t, e.d.AgentSocket())
 	_, err = agent.NewClient(conn).Sign(pub, testutil.SSHSIG("git"))
 	return err
 }
@@ -170,11 +165,7 @@ func (e *env) signAs(t *testing.T, peer platform.ProcessRef) error {
 func (e *env) offeredTo(t *testing.T, peer platform.ProcessRef) int {
 	t.Helper()
 	e.f.SetDefaultPeer(peer)
-	conn, err := net.Dial("unix", e.d.AgentSocket())
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer conn.Close()
+	conn := testutil.Dial(t, e.d.AgentSocket())
 	ks, err := agent.NewClient(conn).List()
 	if err != nil {
 		t.Fatal(err)

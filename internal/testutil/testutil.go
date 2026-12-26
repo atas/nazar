@@ -62,6 +62,18 @@ func realDir(t testing.TB, dir string) string {
 	return real
 }
 
+// Dial connects to the unix socket at path. The connection is closed after
+// the test.
+func Dial(t testing.TB, path string) net.Conn {
+	t.Helper()
+	c, err := net.Dial("unix", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { c.Close() })
+	return c
+}
+
 // SelfConn is the dialled end of a unix socket connection whose other end
 // this process accepted, so its peer is the test itself. All of it is
 // closed after the test.
@@ -72,11 +84,7 @@ func SelfConn(t testing.TB) *net.UnixConn {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { l.Close() })
-	c, err := net.Dial("unix", l.Addr().String())
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { c.Close() })
+	c := Dial(t, l.Addr().String())
 	s, err := l.Accept()
 	if err != nil {
 		t.Fatal(err)

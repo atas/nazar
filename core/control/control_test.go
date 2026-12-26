@@ -146,11 +146,7 @@ func ignore(string, json.RawMessage) error { return nil }
 // in its own goroutine so an oversized request cannot deadlock the test.
 func rawExchange(t *testing.T, path, line string, wait time.Duration) []map[string]any {
 	t.Helper()
-	conn, err := net.Dial("unix", path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer conn.Close()
+	conn := testutil.Dial(t, path)
 	asyncWrite(t, conn, []byte(line))
 	conn.SetReadDeadline(time.Now().Add(wait))
 	var out []map[string]any
@@ -749,17 +745,9 @@ func TestSlowClientIsCutOffAndDoesNotBlockOthers(t *testing.T) {
 
 	// Slowloris: half a request and then silence; another connects and says
 	// nothing at all.
-	partial, err := net.Dial("unix", ts.path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer partial.Close()
+	partial := testutil.Dial(t, ts.path)
 	partial.Write([]byte(`{"apiVersion":"nazar/v1","kind":"Requ`))
-	silent, err := net.Dial("unix", ts.path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer silent.Close()
+	silent := testutil.Dial(t, ts.path)
 
 	// Meanwhile a well-behaved client is served at once.
 	start := time.Now()
@@ -819,11 +807,7 @@ func TestServeStopsItsConnectionsBeforeReturning(t *testing.T) {
 	}})
 	var conns []net.Conn
 	for range clients {
-		conn, err := net.Dial("unix", ts.path)
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer conn.Close()
+		conn := testutil.Dial(t, ts.path)
 		conns = append(conns, conn)
 		asyncWrite(t, conn, []byte(mustJSON(t, Request{TypeMeta: Meta(KindRequest), Command: CmdStatus, Follow: true})+"\n"))
 	}
@@ -918,11 +902,7 @@ func TestServeSurvivesAcceptFailure(t *testing.T) {
 // check refuses. It returns once the server's side has had time to finish.
 func wantClosedUnread(t *testing.T, path string) {
 	t.Helper()
-	conn, err := net.Dial("unix", path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer conn.Close()
+	conn := testutil.Dial(t, path)
 	asyncWrite(t, conn, []byte(mustJSON(t, NewRequest(CmdRevoke, map[string]string{"all": "true"}))+"\n"))
 	conn.SetReadDeadline(time.Now().Add(3 * time.Second))
 	b, err := io.ReadAll(conn)

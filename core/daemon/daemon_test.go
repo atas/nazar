@@ -541,11 +541,7 @@ func TestAgentSignsThroughDaemonAndRevoke(t *testing.T) {
 	e.call(t, control.CmdConfigApply, nil, control.KindConfigDiff, &control.ConfigDiff{})
 	waitFor(t, func() bool { k := e.d.stager.Active().SSHAgent.Keys["github"]; return k != nil && len(k.Rules) == 1 })
 
-	conn, err := net.Dial("unix", e.d.AgentSocket())
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer conn.Close()
+	conn := testutil.Dial(t, e.d.AgentSocket())
 	ag := agent.NewClient(conn)
 	ks, err := ag.List()
 	if err != nil || len(ks) != 1 {
