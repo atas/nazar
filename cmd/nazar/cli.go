@@ -602,8 +602,10 @@ func (t *tree) installCmd() *cobra.Command {
 	c := newCmd("install [--bin-dir DIR | --no-links]", "Install nazar-agent's LaunchAgent and the nazar links", `
 Set up the LaunchAgent for the nazar-agent.app this CLI ships in, the private ~/.nazar folder,
 and the links nazar, nazar-sign-git and git-credential-nazar in the bin folder. Run it from the
-CLI inside nazar-agent.app; run it again to repair the setup or after moving the app. It never
-touches keys, config or shell startup files.`, "  /Applications/nazar-agent.app/Contents/MacOS/nazar install")
+CLI inside nazar-agent.app; run it again to repair the setup or after moving the app. Run through
+a package manager's link (Homebrew's), once is enough: it makes no links of its own, and the
+LaunchAgent starts the agent through the nazar-agent link next to it, which an upgrade moves.
+It never touches keys, config or shell startup files.`, "  /Applications/nazar-agent.app/Contents/MacOS/nazar install")
 	c.Flags().String("bin-dir", "~/.local/bin", "where the links go: `DIR`, an absolute path")
 	c.Flags().Bool("no-links", false, "make no links (a package manager links the CLI itself)")
 	if t.a.linux {

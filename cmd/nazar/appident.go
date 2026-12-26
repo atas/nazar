@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/atas/nazar/core/control"
+	"github.com/atas/nazar/core/launchagent"
 )
 
 // appLocation is an agent bundle: the one the CLI runs from
@@ -66,7 +67,7 @@ func (a *app) legacyLabel() string {
 func (a *app) launchAgentPlist() string { return a.plistFor(a.launchLabel()) }
 
 func (a *app) plistFor(label string) string {
-	return filepath.Join(a.home(), "Library", "LaunchAgents", label+".plist")
+	return launchagent.PlistPath(a.home(), label)
 }
 
 // defaultBinDir is where install links the CLI unless told otherwise, and

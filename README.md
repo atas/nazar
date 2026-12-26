@@ -21,6 +21,7 @@ macOS 26 or later, Apple silicon:
 
 ```bash
 brew install atas/tap/nazar
+nazar install                      # once; upgrades need nothing
 brew install atas/tap/nazar-ui     # optional window
 ```
 

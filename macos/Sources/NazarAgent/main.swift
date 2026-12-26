@@ -13,6 +13,10 @@ import CNazarCore
 import Foundation
 import NazarPlatform
 
+// Started through a link: run again by the real path, so that the main
+// bundle is nazar-agent.app (LinkedLaunch).
+LinkedLaunch.reexec(executable: LinkedLaunch.executablePath(), arguments: CommandLine.arguments)
+
 setvbuf(stderr, nil, _IOLBF, 0)
 func fail(_ msg: String) -> Never {
     FileHandle.standardError.write(Data("nazar-agent: \(msg)\n".utf8))

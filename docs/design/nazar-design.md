@@ -124,7 +124,8 @@ nazar is a macOS SSH agent, later a general credential broker, where:
     warning (sections 4.4, 4.8).
   - It has to be an app bundle, for two reasons: it shows those dialogs, and the public release
     must be signed and notarized. It is not installed in `/Applications`: it lives in its
-    Homebrew package (section 12), and `nazar install` registers whatever place it runs from.
+    Homebrew package (section 12), and `nazar install` registers whatever place it runs from,
+    or the `nazar-agent` link a package manager keeps to it (section 12).
   - It is the only process that touches Secure Enclave keys.
   - **Identity is the signature, not the place** (Milestone 6). Its Keychain items, the
     socket check of the CLI and the vault's own "is this my item" check trust its designated
@@ -1722,8 +1723,32 @@ before any real code is written.
   packages ship as Developer ID–signed, notarized downloads: Homebrew casks in the user's
   existing tap (`atas/homebrew-tap`). Upgrades keep the keys because identity is the
   signature, not the path (section 4).
-- **Installing** `nazar` runs `nazar install` (LaunchAgent `dev.nazar.agent`, `~/.nazar`, the
-  links); uninstalling runs `nazar uninstall`, which keeps keys, config and Keychain items.
+- **The cask runs nothing.** It links `nazar`, `nazar-sign-git`, `git-credential-nazar` and
+  `nazar-agent` in `$(brew --prefix)/bin`; it has no flight block (Homebrew deprecates them), no
+  `*_steps` (their sandbox has a temporary HOME and no launchd) and no `uninstall launchctl:`
+  (Homebrew runs it on every upgrade too). Three things replace them:
+  - **Install, once by the user:** `nazar install` (LaunchAgent `dev.nazar.agent`, `~/.nazar`).
+    Run through a link that has a `nazar-agent` link beside it which resolves to this bundle's
+    agent, it writes that link as the LaunchAgent's program, not the versioned Caskroom path, and
+    makes no links of its own (`--bin-dir` still makes them). Any other `nazar-agent` there (a
+    link to another file, a copy, a dangling link) is ignored. Nothing in it is about Homebrew:
+    it is the link next to the one you ran.
+  - **Upgrade, by the agent:** started through a link, the agent first runs itself again by its
+    real path (`execv`, argv[0] kept: the main bundle of a process started through a link is the
+    link's folder, with no Info.plist and no Resources). The core then looks at argv[0] every 3
+    seconds (`core/launchagent`). When it resolves to a program that is not the file the agent
+    runs, the agent stops the core, as it does on SIGTERM, and exits with status 75; the
+    LaunchAgent's `KeepAlive` (`SuccessfulExit` false) starts the new version. While the link
+    dangles, in the middle of an upgrade, it waits. The same holds for an agent registered by
+    its own path when a new build is written there.
+  - **Uninstall, by the agent:** when the launch path and the agent's own file have both been
+    gone for 5 minutes, the agent removes its LaunchAgent plist (only when that plist starts the
+    launch path; the label is launchd's `XPC_SERVICE_NAME`), boots itself out and exits 0.
+    `nazar uninstall` before `brew uninstall` does the same at once and is the documented way.
+    Keys, config and Keychain items are kept either way.
+  A path in a plist is no boundary (identity is the signature): whoever can move the link could
+  rewrite the plist. An upgrade from 0.1.10 or older runs the old cask's `nazar uninstall`, so
+  the user runs `nazar install` once more after it.
 - **Development builds:** `make agent` and `make ui` build both bundles ad hoc; the developer's
   installed copies are signed with their Apple Development identity so that rebuilds keep
   their keys (section 4: same certificate, same identity). An Apple Development build and the

@@ -156,7 +156,8 @@ Walk the user through these; they run the commands that prompt and make the edit
 
 1. **Install** (Apple silicon, macOS 26 or later; the user runs it):
    ```bash
-   brew install atas/tap/nazar        # the agent and CLI; starts the agent, no brew services needed
+   brew install atas/tap/nazar        # the agent and CLI
+   nazar install                      # once: starts the agent (no brew services needed)
    brew install atas/tap/nazar-ui     # optional window
    ```
    Upgrades (`brew upgrade nazar`) keep keys. A build from source is a different signature, so

@@ -165,7 +165,9 @@ for want in 'cask "nazar" do' 'version "1.2.3"' "sha256 \"$asha\"" \
     'url "https://github.com/atas/nazar/releases/download/v#{version}/nazar-#{version}.zip"' \
     'binary "nazar-agent.app/Contents/MacOS/nazar"' 'binary "nazar-agent.app/Contents/MacOS/nazar", target: "nazar-sign-git"' \
     'binary "nazar-agent.app/Contents/MacOS/nazar", target: "git-credential-nazar"' \
-    'args:         ["install", "--no-links"]' 'args:         ["uninstall"]' 'uninstall_preflight do' 'postflight do' \
+    'binary "nazar-agent.app/Contents/MacOS/nazar-agent"' \
+    '    Once after the first install, or an upgrade from 0.1.10 or older: nazar install' \
+    '    Before brew uninstall: nazar uninstall' \
     'depends_on arch: :arm64' 'depends_on macos: :tahoe'; do
     check_has "$n" "$want"
 done
@@ -174,12 +176,18 @@ for want in 'cask "nazar-ui" do' 'version "1.2.3"' "sha256 \"$usha\"" \
     'app "Nazar UI.app"' 'depends_on arch: :arm64' 'depends_on macos: :tahoe'; do
     check_has "$u" "$want"
 done
-# nazar.rb keeps its two legacy flight blocks (brew style's Cask/InstallSteps
-# wants *_steps, whose sandbox has a temporary HOME and no launchctl; the
-# exact-stanza check below pins that there are two and no more), so brew
-# style reports those two offenses and nothing else; it also forbids
-# rubocop directives, hence 'rubocop:' in the never list.
-lacks "nazar.rb has no *_steps stanza" -E '^ *(uninstall_)?(pre|post)flight_steps' "$n"
+# Neither cask runs anything: no flight block (Homebrew deprecates them) and
+# no *_steps (its sandbox has a temporary HOME and no launchd, so it could
+# not run `nazar install`). The user runs `nazar install` once (the caveats),
+# an upgrade moves the nazar-agent link and the running agent restarts
+# itself. Not `uninstall launchctl:` either: Homebrew runs it on every
+# upgrade too. So brew style has nothing to report; it forbids rubocop
+# directives, hence 'rubocop:' in the never list.
+for f in "$n" "$u"; do
+    lacks "$(basename "$f") has no flight block or *_steps" -E '^ *(uninstall_)?(pre|post)flight' "$f"
+    lacks "$(basename "$f") has no uninstall stanza" -E '^ *uninstall[ (]' "$f"
+    lacks "$(basename "$f") runs no command" -F 'system_command' "$f"
+done
 for f in "$n" "$u"; do
     lacks "$(basename "$f") has no placeholder left" '@[A-Z0-9_]*@' "$f"
     for never in 'app "nazar-agent.app"' 'sudo' 'launchctl' 'security ' 'rm -rf' 'Keychain"' 'zap trash: ["~/.config' 'rubocop:'; do
@@ -191,8 +199,8 @@ ruby=$(command -v ruby || true)
 [ -n "$ruby" ] || ruby=$(ls /opt/homebrew/Library/Homebrew/vendor/portable-ruby/current/bin/ruby 2>/dev/null || true)
 # The casks evaluated against a stand-in of Homebrew's cask DSL (Homebrew
 # itself loads casks only from a tap, and no tap is added here): the
-# stanzas each cask declares, in order, with their arguments. Blocks
-# (postflight, uninstall_preflight) are recorded, not run.
+# stanzas each cask declares, in order, with their arguments. A block
+# would be recorded, not run.
 cat >"$tmp/dsl.rb" <<'RUBY'
 class StandIn
   attr_reader :log
@@ -233,8 +241,7 @@ depends_on macos: :tahoe
 binary \"nazar-agent.app/Contents/MacOS/nazar\"
 binary \"nazar-agent.app/Contents/MacOS/nazar\" target: \"nazar-sign-git\"
 binary \"nazar-agent.app/Contents/MacOS/nazar\" target: \"git-credential-nazar\"
-postflight {block}
-uninstall_preflight {block}"
+binary \"nazar-agent.app/Contents/MacOS/nazar-agent\""
     same "nazar.rb declares exactly its stanzas" "$want" "$got"
     got=$("$ruby" "$tmp/dsl.rb" "$u" 2>&1 | grep -v '^caveats' || true)
     want="cask nazar-ui
@@ -266,9 +273,10 @@ expect_fail "casks refuses a bad version" "release: " "version v1.2.3 is not MAJ
 expect_fail "casks refuses a missing zip" "release: " "no $Z/missing.zip" "$rel" casks 1.2.3 "$Z/missing.zip" "$Z/nazar-ui-1.2.3.zip" "$C"
 expect_fail "an unknown subcommand prints the usage" "release: " "usage: release.sh" "$rel" sign 1.2.3
 
-# The postflight and uninstall commands are real CLI commands (the CLI's
-# own flag parser: --no-links exists for install, uninstall takes none).
-check "nazar install has --no-links" grep -qF '"no-links"' "$repo/cmd/nazar/install.go"
+# The link the cask makes for the agent has the name `nazar install` looks
+# for next to the link it was run through (agentLink).
+check "nazar install looks for a nazar-agent link" grep -qE '^[[:space:]]*appExeName[[:space:]]*= "nazar-agent"$' "$repo/cmd/nazar/appident.go"
+check "nazar install names the agent link" grep -qF 'filepath.Join(filepath.Dir(self), appExeName)' "$repo/cmd/nazar/install.go"
 
 # The tooling never signs, notarizes or uploads; make's release targets
 # exist, sign nothing with a real identity and never start an app.

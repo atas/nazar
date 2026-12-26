@@ -5,7 +5,7 @@ A release is two zips attached to the GitHub release `vX.Y.Z` of `atas/nazar`, a
 
 | Zip | Holds | Cask |
 |---|---|---|
-| `nazar-X.Y.Z.zip` | `nazar-agent.app`, with the `nazar` CLI inside it | `nazar` (links the CLI, runs `nazar install`) |
+| `nazar-X.Y.Z.zip` | `nazar-agent.app`, with the `nazar` CLI inside it | `nazar` (links the CLI and the agent; runs nothing) |
 | `nazar-ui-X.Y.Z.zip` | `Nazar UI.app` | `nazar-ui` (into `/Applications`) |
 
 Both bundles are signed with a Developer ID Application certificate (hardened runtime, secure
@@ -122,16 +122,26 @@ with the released CLI (spec 12).
 
    ```bash
    brew update
-   brew install --cask atas/tap/nazar
+   brew install --cask atas/tap/nazar   # no deprecation warning; the caveats name nazar install
+   nazar install                    # the LaunchAgent names $(brew --prefix)/bin/nazar-agent
    nazar version                    # nazar X.Y.Z
    nazar status                     # the agent answers
    spctl -a -vv -t exec "$(brew --prefix)/Caskroom/nazar/X.Y.Z/nazar-agent.app"   # source=Notarized Developer ID
    brew install --cask atas/tap/nazar-ui && open -a "Nazar UI"
    ```
 
-   Upgrade, on an account with the previous release and a key: `brew upgrade --cask nazar`, then
-   `nazar ssh-key list` still lists the key and `ssh -T git@github.com` signs with it. Uninstall:
-   `brew uninstall --cask nazar` stops the agent and keeps `~/.nazar`.
+   Upgrade, on an account with the previous release and a key: `brew upgrade --cask nazar`, and
+   nothing else. Within about 15 seconds `pgrep -lf nazar-agent` shows a new pid, `nazar status`
+   answers, `nazar ssh-key list` still lists the key and `ssh -T git@github.com` signs with it.
+   Uninstall: `nazar uninstall`, then `brew uninstall --cask nazar`; `~/.nazar` is kept. Without
+   `nazar uninstall`, the agent removes `~/Library/LaunchAgents/dev.nazar.agent.plist` and leaves
+   by itself five minutes after `brew uninstall` (`launchctl print gui/$(id -u)/dev.nazar.agent`
+   then finds nothing).
+
+   **From 0.1.10 or older, once.** Those casks ran `nazar install` and `nazar uninstall`
+   themselves, in flight blocks Homebrew deprecates. An upgrade from one runs the old cask's
+   `nazar uninstall`, and the new cask runs nothing, so the agent is not registered afterwards:
+   the user runs `nazar install` once (the caveats say so). Later upgrades need nothing.
 5. **You.** Linux, on a machine or VM with a TPM and systemd. The automated tests use a software
    TPM and a container without systemd, so this is the step that can end the preview. Every check
    below is one a person runs: no test runs any of it (threat model 7.6).
