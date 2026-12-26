@@ -114,14 +114,9 @@ func (p *parser) k8s(n *yaml.Node, c *Config) {
 	if cn == nil {
 		return
 	}
-	p.entries(cn, "k8s.contexts", ValidK8sContextName,
+	readEntries(p, cn, c, entryK8s, c.K8s, p.k8sContext,
 		"context names are letters, digits, . _ @ and -, at most 128 bytes (the kubeconfig context name; rename it with kubectl config rename-context)",
-		"context names must differ in more than letter case (k8s-ca-<name>.crt lives on a case-insensitive file system; %q already defined)",
-		func(name string, v *yaml.Node, path string) {
-			if ctx := p.k8sContext(name, v, path, c); ctx != nil {
-				c.K8s[name] = ctx
-			}
-		})
+		"context names must differ in more than letter case (k8s-ca-<name>.crt lives on a case-insensitive file system; %q already defined)")
 }
 
 // k8sContext parses one context.

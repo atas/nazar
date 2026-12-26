@@ -320,16 +320,17 @@ func (p *parser) matching(n *yaml.Node, path string, valid func(string) bool, fo
 	return s
 }
 
-// entries reads the named entries of section n at path: each name must be
-// valid (badName says what a name is) and differ from the others in more
-// than letter case (dupName, a format that takes the earlier name); f reads
-// the entry.
-func (p *parser) entries(n *yaml.Node, path string, valid func(string) bool, badName, dupName string, f func(name string, v *yaml.Node, path string)) {
+// readEntries reads the named entries of n, the section of kind, into into:
+// each name must be valid (badName says what a name is) and differ from the
+// others in more than letter case (dupName, a format that takes the earlier
+// name); read reads an entry, nil when it is wrong (reported).
+func readEntries[T any](p *parser, n *yaml.Node, c *Config, kind entryKind, into map[string]*T, read func(name string, v *yaml.Node, path string, c *Config) *T, badName, dupName string) {
+	path := strings.Join(kinds[kind].section, ".")
 	seenFold := map[string]string{}
 	for _, kv := range p.pairs(n, path) {
 		k, v := kv[0], kv[1]
 		at := path + "." + k.Value
-		if !valid(k.Value) {
+		if !kinds[kind].valid(k.Value) {
 			p.errorf(k, at, "%s", badName)
 			continue
 		}
@@ -339,7 +340,9 @@ func (p *parser) entries(n *yaml.Node, path string, valid func(string) bool, bad
 			continue
 		}
 		seenFold[fold] = k.Value
-		f(k.Value, v, at)
+		if e := read(k.Value, v, at, c); e != nil {
+			into[k.Value] = e
+		}
 	}
 }
 
@@ -790,14 +793,9 @@ func (p *parser) sshAgent(n *yaml.Node, c *Config) {
 	// Key names become keys/<name>.pub on a case-insensitive APFS home, so
 	// "Github" and "github" would share one file while staying two Secure
 	// Enclave keys with different policies (whichever exports last wins).
-	p.entries(kn, "ssh_agent.keys", ValidKeyName,
+	readEntries(p, kn, c, entryKey, c.SSHAgent.Keys, p.key,
 		fmt.Sprintf("key names must match %s (they become file names)", keyNameRE),
-		"key names must differ in more than letter case (keys/<name>.pub lives on a case-insensitive file system; %q already defined)",
-		func(name string, v *yaml.Node, path string) {
-			if key := p.key(name, v, path, c); key != nil {
-				c.SSHAgent.Keys[name] = key
-			}
-		})
+		"key names must differ in more than letter case (keys/<name>.pub lives on a case-insensitive file system; %q already defined)")
 }
 
 // entryKind says whose rules are read: ssh keys, secrets and k8s contexts
@@ -893,14 +891,9 @@ func (p *parser) entry(f map[string]*yaml.Node, n *yaml.Node, path string, c *Co
 // ValidSecretName and, like key names, must differ in more than letter
 // case: the store compares names case-insensitively.
 func (p *parser) secrets(n *yaml.Node, c *Config) {
-	p.entries(n, "secrets", ValidSecretName,
+	readEntries(p, n, c, entrySecret, c.Secrets, p.secret,
 		"secret names are letters, digits, _ . - and /, at most 64 bytes",
-		"secret names must differ in more than letter case (%q already defined)",
-		func(name string, v *yaml.Node, path string) {
-			if s := p.secret(name, v, path, c); s != nil {
-				c.Secrets[name] = s
-			}
-		})
+		"secret names must differ in more than letter case (%q already defined)")
 	// One secret per host: git asks by host, so two would be a guess.
 	hosts := map[string]string{}
 	for _, kv := range p.pairs(n, "secrets") {
