@@ -1,6 +1,7 @@
 package sshagent
 
 import (
+	"slices"
 	"strings"
 	"testing"
 
@@ -40,11 +41,11 @@ func TestIdentitiesOfferOnlyKeysTheCallerMayUse(t *testing.T) {
 	if _, err := e.reg.Create("work", platform.AuthNone, platform.AccessWhenUnlocked); err != nil {
 		t.Fatal(err)
 	}
-	if got := e.listNames(t, e.peer); !equalNames(got, "github") {
+	if got := e.listNames(t, e.peer); !slices.Equal(got, []string{"github"}) {
 		t.Fatalf("iTerm tab: identities %v, want [github]", got)
 	}
 	claude := e.f.ITermTab(platform.ProcessRef{}, fake.ClaudeProc(), fake.SSHProc("git@github.com")).Peer()
-	if got := e.listNames(t, claude); !equalNames(got, "github", "work") {
+	if got := e.listNames(t, claude); !slices.Equal(got, []string{"github", "work"}) {
 		t.Fatalf("Claude Code in a tab: identities %v, want [github work]", got)
 	}
 	if len(e.sink.Lines()) != 0 || len(e.f.Warnings()) != 0 || len(e.f.Shown()) != 0 {
@@ -52,7 +53,7 @@ func TestIdentitiesOfferOnlyKeysTheCallerMayUse(t *testing.T) {
 			e.sink.Lines(), len(e.f.Warnings()), len(e.f.Shown()))
 	}
 	e.reload(t, strings.Replace(twoKeysSrc, "- apps: [claude]", "- apps: [iterm, claude]", 1))
-	if got := e.listNames(t, e.peer); !equalNames(got, "github", "work") {
+	if got := e.listNames(t, e.peer); !slices.Equal(got, []string{"github", "work"}) {
 		t.Fatalf("after the rule for the tab: identities %v, want [github work]", got)
 	}
 }
