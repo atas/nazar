@@ -46,14 +46,15 @@ func waitFor(t *testing.T, cond func() bool) {
 }
 
 // startCore starts the core for home over a new fake platform and waits for
-// its control socket. It returns the callbacks table and that socket's path;
-// the caller stops the core.
+// its control socket. It returns the callbacks table and that socket's path.
+// Cleanup stops the core.
 func startCore(t *testing.T, home string) (cb unsafe.Pointer, ctl string) {
 	t.Helper()
 	cb = cfake.Install(fake.New(time.Now()), fake.NewVault(), &audit.MemorySink{})
 	if st := start(cb, home); st != 0 {
 		t.Fatalf("start: status %d", st)
 	}
+	t.Cleanup(stop)
 	ctl = layout.ControlSocket(home)
 	waitFor(t, func() bool { _, err := os.Stat(ctl); return err == nil })
 	return cb, ctl
@@ -97,7 +98,6 @@ func TestNoWindowCrossesTheBridge(t *testing.T) {
 		}
 	}
 	_, ctl := startCore(t, testutil.ShortDir(t))
-	defer stop()
 	c := &control.Client{Socket: ctl, Verifier: control.SameUserVerifier{}}
 	err = c.Call(context.Background(), control.NewRequest("ui.show", nil), control.KindUI, &struct{}{})
 	if p := control.AsProblem(err); p == nil || p.ExitCode() != control.ExitUsage {

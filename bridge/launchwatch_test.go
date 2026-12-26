@@ -42,10 +42,7 @@ func startLaunchWorld(t *testing.T, grace time.Duration) *launchWorld {
 	testutil.Symlink(t, w.v1, w.link)
 
 	old := launchSeams
-	t.Cleanup(func() {
-		stop()
-		launchSeams = old
-	})
+	t.Cleanup(func() { launchSeams = old })
 	launchSeams = launchWatch{
 		every: 5 * time.Millisecond,
 		grace: grace,
