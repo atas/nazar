@@ -4,6 +4,7 @@ import (
 	"errors"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 
 	"github.com/atas/nazar/core/control"
@@ -221,14 +222,10 @@ func TestK8sCredentialWithNoParentIsCheckOnes(t *testing.T) {
 // The output is checked again at mint time: an answer that turns to no
 // while the request waits mints nothing.
 func TestK8sCredentialChecksTheOutputAgainAtMint(t *testing.T) {
-	var mu sync.Mutex
-	calls := 0
+	var calls atomic.Int32
 	e := startK8sWith(t, func(f *fake.Fake, _ *Options) {
 		f.StdoutFunc = func(platform.ProcessRef, platform.ProcessRef) (bool, error) {
-			mu.Lock()
-			defer mu.Unlock()
-			calls++
-			return calls == 1, nil
+			return calls.Add(1) == 1, nil
 		}
 	})
 	e.f.SetDefaults(fake.Answer{Allow: true}, fake.Answer{Allow: true})
@@ -241,9 +238,7 @@ func TestK8sCredentialChecksTheOutputAgainAtMint(t *testing.T) {
 	if e.f.SignCalls() != signs {
 		t.Fatal("a certificate was signed")
 	}
-	mu.Lock()
-	defer mu.Unlock()
-	if calls != 2 {
-		t.Fatalf("%d checks, want one before the prompt and one at mint", calls)
+	if n := calls.Load(); n != 2 {
+		t.Fatalf("%d checks, want one before the prompt and one at mint", n)
 	}
 }

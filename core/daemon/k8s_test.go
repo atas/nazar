@@ -343,18 +343,7 @@ func TestK8sCredentialChecksAgainAtMint(t *testing.T) {
 			done := e.callInBackground(t, control.CmdK8sCredential, map[string]string{"name": "hydra", "execInfo": e.ok(t)}, control.KindK8sCredential, &c)
 			waitFor(t, func() bool { return e.f.CountShown(fake.KindConfirm) == 1 })
 			signs := e.f.SignCalls()
-			body := edit(e)
-			e.f.SetDefaults(fake.Answer{Allow: true}, fake.Answer{})
-			e.writeConfig(t, body)
-			// A removal applies at once; a re-pointed cluster loosens and
-			// needs config apply (the login gate, allowed here).
-			waitFor(t, func() bool {
-				if string(e.d.stager.Active().Raw) == body {
-					return true
-				}
-				_, _ = e.apply(t)
-				return string(e.d.stager.Active().Raw) == body
-			})
+			e.approved(t, edit(e))
 			close(hold)
 			p := <-done
 			if p == nil || c.ClientKeyData != "" || e.f.SignCalls() != signs {

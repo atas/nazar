@@ -6,7 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -302,14 +302,10 @@ func TestAWSCredentialRefusesAnOutputThatDoesNotGoStraightToTheProgram(t *testin
 // The stdout check runs again at mint time: a pipe that passed before the
 // prompt and fails after it gets nothing, and AWS is never called.
 func TestAWSCredentialChecksTheOutputAgainAtMint(t *testing.T) {
-	var mu sync.Mutex
-	calls := 0
+	var calls atomic.Int32
 	e := startAWSWith(t, func(f *fake.Fake) {
 		f.StdoutFunc = func(platform.ProcessRef, platform.ProcessRef) (bool, error) {
-			mu.Lock()
-			defer mu.Unlock()
-			calls++
-			return calls == 1, nil
+			return calls.Add(1) == 1, nil
 		}
 	})
 	e.f.SetDefaults(fake.Answer{Allow: true}, fake.Answer{Allow: true})
@@ -322,10 +318,8 @@ func TestAWSCredentialChecksTheOutputAgainAtMint(t *testing.T) {
 	if e.f.SignCalls() != signs || len(e.fake.Seen()) != 0 {
 		t.Fatal("nothing may be signed or sent")
 	}
-	mu.Lock()
-	defer mu.Unlock()
-	if calls != 2 {
-		t.Fatalf("%d checks, want one before the prompt and one at mint", calls)
+	if n := calls.Load(); n != 2 {
+		t.Fatalf("%d checks, want one before the prompt and one at mint", n)
 	}
 }
 
@@ -404,16 +398,7 @@ func TestAWSCredentialChecksAgainAtMint(t *testing.T) {
 			done := e.callInBackground(t, control.CmdAWSCredential, map[string]string{"name": "dev"}, control.KindAWSCredential, &c)
 			waitFor(t, func() bool { return e.f.CountShown(fake.KindConfirm) == 1 })
 			signs := e.f.SignCalls()
-			body := edit(awsConfig)
-			e.f.SetDefaults(fake.Answer{Allow: true}, fake.Answer{})
-			e.writeConfig(t, body)
-			waitFor(t, func() bool {
-				if string(e.d.stager.Active().Raw) == body {
-					return true
-				}
-				_, _ = e.apply(t)
-				return string(e.d.stager.Active().Raw) == body
-			})
+			e.approved(t, edit(awsConfig))
 			close(hold)
 			p := <-done
 			if p == nil || c.SecretAccessKey != "" || e.f.SignCalls() != signs || len(e.fake.Seen()) != 0 {
