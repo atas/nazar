@@ -56,7 +56,7 @@ func (w *Watch) Check() State {
 	fi, err := os.Stat(w.path)
 	if err == nil {
 		w.since = time.Time{}
-		if fi.Mode().IsRegular() && fi.Mode()&0o111 != 0 && !os.SameFile(fi, w.self) {
+		if fi.Mode().IsRegular() && fi.Mode()&0o111 != 0 && !w.same(fi) {
 			return Replaced
 		}
 		return Running
@@ -80,7 +80,14 @@ func (w *Watch) exeGone() bool {
 	if err != nil {
 		return errors.Is(err, fs.ErrNotExist)
 	}
-	return !os.SameFile(fi, w.self)
+	return !w.same(fi)
+}
+
+// same reports whether fi is the file the agent started from: the same
+// file, not written since. A filesystem may give a new file the number of
+// one just removed, and a build may write over a file in place.
+func (w *Watch) same(fi os.FileInfo) bool {
+	return os.SameFile(fi, w.self) && fi.Size() == w.self.Size() && fi.ModTime().Equal(w.self.ModTime())
 }
 
 // Run checks every interval until the state is not Running, and returns

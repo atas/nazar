@@ -98,8 +98,12 @@ func TestWatchSeesItsOwnPathReplaced(t *testing.T) {
 	if got := w.Check(); got != Running {
 		t.Fatalf("state %d", got)
 	}
-	remove(t, s.v1)
-	testutil.Script(t, s.v1)
+	// The new build exists before the old one goes, so the filesystem
+	// cannot give it the old one's file number.
+	testutil.Script(t, s.v1+".new")
+	if err := os.Rename(s.v1+".new", s.v1); err != nil {
+		t.Fatal(err)
+	}
 	if got := w.Check(); got != Replaced {
 		t.Fatalf("after a new build: state %d, want Replaced", got)
 	}
@@ -216,5 +220,21 @@ func TestValidLabel(t *testing.T) {
 		if ValidLabel(l) != want {
 			t.Errorf("ValidLabel(%q) = %v", l, !want)
 		}
+	}
+}
+
+// A build written over the agent's file in place keeps the file's number:
+// it is another program all the same.
+func TestWatchSeesItsOwnFileWrittenOver(t *testing.T) {
+	s := newWorld(t)
+	w, err := NewWatch(s.v1, s.v1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(s.v1, []byte("#!/bin/sh\nexit 0 # a new build\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if got := w.Check(); got != Replaced {
+		t.Fatalf("after a build written in place: state %d, want Replaced", got)
 	}
 }
