@@ -74,6 +74,15 @@ func world<M>(_ model: @MainActor (CLIClient, ChangeRunner) -> M) -> (FakeCLIRun
     return (r, model(c, ch))
 }
 
+/// The same, once the model has read the recorded `<noun> list`.
+@MainActor
+func loaded<M: RuleEditing>(_ model: @MainActor (CLIClient, ChangeRunner) -> M, _ noun: String) async throws -> (FakeCLIRunner, M) {
+    let (r, m) = world(model)
+    r.on([noun, "list"], try Fixture.result(noun + "-list", exit: 0))
+    await m.refresh()
+    return (r, m)
+}
+
 /// A page's recent activity is its own audit lines (`nazar log --since 24h
 /// --target T`), newest first, shown only under the name they were read
 /// for: one read of fixture for name runs exactly that command, and its
