@@ -12,8 +12,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/godbus/dbus/v5"
-
 	"github.com/atas/nazar/core/platform/linux/polkit"
 	"github.com/atas/nazar/internal/linuxtest/answers"
 	"github.com/atas/nazar/internal/linuxtest/container"
@@ -37,11 +35,7 @@ func TestSwtpmStarts(t *testing.T) {
 const implicitAuthSelf = 1
 
 func TestSystemBusHasPolkit(t *testing.T) {
-	conn, err := dbus.ConnectSystemBus()
-	if err != nil {
-		t.Fatalf("system bus: %v", err)
-	}
-	defer conn.Close()
+	conn := dbustest.SystemBus(t)
 
 	var owner string
 	if err := conn.BusObject().Call("org.freedesktop.DBus.GetNameOwner", 0, polkit.BusName).Store(&owner); err != nil {

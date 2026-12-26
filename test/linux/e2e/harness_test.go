@@ -396,11 +396,7 @@ func (w *world) startSessionProcess() {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { p.Stop(os.Kill, 0) })
-	system, err := dbus.ConnectSystemBus()
-	if err != nil {
-		t.Fatalf("system bus: %v", err)
-	}
-	t.Cleanup(func() { system.Close() })
+	system := dbustest.SystemBus(t)
 	st, err := procfs.ReadStat(session.Process.Pid)
 	if err != nil {
 		t.Fatal(err)

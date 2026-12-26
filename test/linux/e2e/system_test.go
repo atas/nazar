@@ -21,13 +21,13 @@ import (
 	"testing"
 	"time"
 
-	"github.com/godbus/dbus/v5"
 	"golang.org/x/sys/unix"
 
 	"github.com/atas/nazar/core/control"
 	"github.com/atas/nazar/core/platform"
 	"github.com/atas/nazar/core/platform/linux/polkit"
 	"github.com/atas/nazar/internal/linuxtest/container"
+	"github.com/atas/nazar/internal/linuxtest/dbustest"
 	"github.com/atas/nazar/internal/rune2e"
 	"github.com/atas/nazar/internal/testutil"
 )
@@ -469,11 +469,7 @@ func TestLoginGateWithNazarAsTheOnlyOwner(t *testing.T) {
 	// The test user asks polkit for nazar's action with a text of its
 	// own, about the same subject: polkitd takes the text only from an
 	// owner, so no prompt is raised.
-	system, err := dbus.ConnectSystemBus()
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer system.Close()
+	system := dbustest.SystemBus(t)
 	subject := w.subject
 	shown := w.loginPrompts()
 	w.q.Push(true)

@@ -21,6 +21,18 @@ func Connect(t testing.TB, address string) *dbus.Conn {
 	return conn
 }
 
+// SystemBus opens one connection to the container's own system bus, closed
+// at cleanup.
+func SystemBus(t testing.TB) *dbus.Conn {
+	t.Helper()
+	conn, err := dbus.ConnectSystemBus()
+	if err != nil {
+		t.Fatalf("dbustest: system bus: %v", err)
+	}
+	t.Cleanup(func() { conn.Close() })
+	return conn
+}
+
 // OwnName makes conn the owner of name on its bus, for a fake that stands
 // in for a system service. The name is released at cleanup; conn stays the
 // caller's to close.

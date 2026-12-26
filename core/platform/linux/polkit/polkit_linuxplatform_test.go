@@ -14,28 +14,17 @@ import (
 	"testing"
 	"time"
 
-	"github.com/godbus/dbus/v5"
-
 	"github.com/atas/nazar/core/platform"
 	"github.com/atas/nazar/core/platform/linux/polkit"
 	"github.com/atas/nazar/core/platform/linux/procfs"
 	"github.com/atas/nazar/internal/linuxtest/answers"
 	"github.com/atas/nazar/internal/linuxtest/container"
+	"github.com/atas/nazar/internal/linuxtest/dbustest"
 	"github.com/atas/nazar/internal/linuxtest/polkitagent"
 	"github.com/atas/nazar/internal/testutil"
 )
 
 func TestMain(m *testing.M) { os.Exit(container.Require(m)) }
-
-func systemBus(t *testing.T) *dbus.Conn {
-	t.Helper()
-	conn, err := dbus.ConnectSystemBus()
-	if err != nil {
-		t.Fatalf("system bus: %v", err)
-	}
-	t.Cleanup(func() { conn.Close() })
-	return conn
-}
 
 // selfSubject is this test process, as polkit identifies it.
 func selfSubject(t *testing.T) polkit.Subject {
@@ -51,7 +40,7 @@ func selfSubject(t *testing.T) polkit.Subject {
 // for it from q.
 func gate(t *testing.T) (*polkit.Authority, *polkitagent.Agent, *answers.Queue) {
 	t.Helper()
-	conn := systemBus(t)
+	conn := dbustest.SystemBus(t)
 	subject := selfSubject(t)
 	q := answers.NewQueue(t)
 	agent := polkitagent.Register(t, conn, subject, container.TestUser, container.TestPassword, q)
@@ -146,7 +135,7 @@ func TestPromptShowsTheRequest(t *testing.T) {
 // A subject with no agent (a child of ours; the agent is registered for
 // this process only) is an error, not an approval, and does not hang.
 func TestNoAgentIsAnError(t *testing.T) {
-	conn := systemBus(t)
+	conn := dbustest.SystemBus(t)
 	child := testutil.StartKilled(t, exec.Command("sleep", "60"))
 	st, err := procfs.ReadStat(child.Process.Pid)
 	if err != nil {
@@ -179,7 +168,7 @@ func TestRootSubjectIsRefused(t *testing.T) {
 		t.Fatalf("pid 1 stat: %v", err)
 	}
 	subject := polkit.ProcessSubject(1, st.StartTicks, 0)
-	auth := polkit.New(systemBus(t), os.Getuid(), func() (polkit.Subject, error) { return subject, nil })
+	auth := polkit.New(dbustest.SystemBus(t), os.Getuid(), func() (polkit.Subject, error) { return subject, nil })
 	err = auth.Check(prompt(5 * time.Second))
 	if err == nil || errors.Is(err, platform.ErrDenied) {
 		t.Fatalf("Check = %v, want an error other than ErrDenied", err)
@@ -194,7 +183,7 @@ func TestSubjectLyingAboutItsUIDIsNotApproved(t *testing.T) {
 		t.Fatalf("pid 1 stat: %v", err)
 	}
 	subject := polkit.ProcessSubject(1, st.StartTicks, os.Getuid())
-	auth := polkit.New(systemBus(t), os.Getuid(), func() (polkit.Subject, error) { return subject, nil })
+	auth := polkit.New(dbustest.SystemBus(t), os.Getuid(), func() (polkit.Subject, error) { return subject, nil })
 	err = auth.Check(prompt(5 * time.Second))
 	if err == nil {
 		t.Fatal("Check = nil for pid 1 named as this user, want a refusal")
@@ -204,7 +193,7 @@ func TestSubjectLyingAboutItsUIDIsNotApproved(t *testing.T) {
 
 // A subject that cannot be determined fails closed before polkit is asked.
 func TestSubjectErrorFailsClosed(t *testing.T) {
-	conn := systemBus(t)
+	conn := dbustest.SystemBus(t)
 	boom := errors.New("no session")
 	auth := polkit.New(conn, os.Getuid(), func() (polkit.Subject, error) { return polkit.Subject{}, boom })
 	err := auth.Check(prompt(5 * time.Second))
