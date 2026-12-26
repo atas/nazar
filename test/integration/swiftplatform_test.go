@@ -269,12 +269,7 @@ func TestSwiftPlatformRefusesUserPresenceKeys(t *testing.T) {
 func TestSwiftPlatformSmokeHostRefusesUnsafeArguments(t *testing.T) {
 	host := smokeHost(t)
 	searchBefore := userSearchList(t)
-	home, err := os.MkdirTemp("/tmp", "nzsa")
-	if err != nil {
-		t.Fatal(err)
-	}
-	trackDir(home)
-	defer os.RemoveAll(home)
+	home := newHome(t, "nzsa").home
 	kc := filepath.Join(home, "kc")
 	good := "dev.nazar.test.args"
 	cases := map[string][]string{

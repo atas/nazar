@@ -151,7 +151,7 @@ func newWorld(t *testing.T, script testd.Script) *world {
 }
 
 // newHome makes a world's home under /tmp (short: sun_path is 104 bytes)
-// with an empty known_hosts. It has no daemon yet.
+// with an empty known_hosts, removed at cleanup. It has no daemon yet.
 func newHome(t *testing.T, prefix string) *world {
 	t.Helper()
 	home, err := os.MkdirTemp("/tmp", prefix)
@@ -159,6 +159,7 @@ func newHome(t *testing.T, prefix string) *world {
 		t.Fatal(err)
 	}
 	trackDir(home)
+	t.Cleanup(func() { os.RemoveAll(home) }) // last: startDaemon's cleanup reads the log first
 	w := &world{t: t, home: home, kh: filepath.Join(home, "known_hosts"), sock: layout.AgentSocket(home), ctlSock: layout.ControlSocket(home)}
 	testutil.WriteFile(t, w.kh, "", 0o600)
 	return w
@@ -168,13 +169,12 @@ func newHome(t *testing.T, prefix string) *world {
 // environment and its output in the home's logName, and waits for both
 // sockets. At cleanup it is interrupted, killed if still there after
 // grace, and after (if any) runs; a failed test prints the log and the
-// audit file, and the home is removed.
+// audit file.
 func (w *world) startDaemon(cmd *exec.Cmd, logName string, grace time.Duration, after func()) {
 	t := w.t
 	t.Helper()
 	w.daemon = cmd
 	cmd.Env = w.env()
-	t.Cleanup(func() { os.RemoveAll(w.home) }) // last: the log is read first
 	p := testutil.StartLogged(t, cmd, filepath.Join(w.home, logName))
 	track(cmd)
 	t.Cleanup(func() {
