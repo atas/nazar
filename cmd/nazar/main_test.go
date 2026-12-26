@@ -1496,11 +1496,10 @@ func seamUses(t *testing.T, f string) []string {
 	return out
 }
 
-// No command but secret add touches the stdin seams: with a reader and a
-// hidden prompt that count every use, every other command leaves them
-// alone, refused or not.
-func TestNoOtherCommandUsesTheStdinSeams(t *testing.T) {
-	h := newHarness(t)
+// runEveryCommand runs the commands that never read stdin, first with
+// nazar-agent answering each and then with it refusing each.
+func runEveryCommand(t *testing.T, h *harness) {
+	t.Helper()
 	refuse := false
 	h.serve(t, func(ctx context.Context, req control.Request, out control.Emitter) {
 		if refuse {
@@ -1509,11 +1508,6 @@ func TestNoOtherCommandUsesTheStdinSeams(t *testing.T) {
 		}
 		replyFor(ctx, req, out)
 	})
-	r := strings.NewReader("y\nyes\n")
-	asked := 0
-	h.a.stdin = r
-	h.a.stdinTerminal = func() bool { asked++; return true }
-	h.a.readHidden = func() ([]byte, error) { asked++; return []byte("y"), nil }
 	writeConfig(t, h, "apiVersion: nazar/v1\nkind: Config\n")
 	for _, ref := range []bool{false, true} {
 		refuse = ref
@@ -1526,6 +1520,19 @@ func TestNoOtherCommandUsesTheStdinSeams(t *testing.T) {
 			h.run(args...)
 		}
 	}
+}
+
+// No command but secret add touches the stdin seams: with a reader and a
+// hidden prompt that count every use, every other command leaves them
+// alone, refused or not.
+func TestNoOtherCommandUsesTheStdinSeams(t *testing.T) {
+	h := newHarness(t)
+	r := strings.NewReader("y\nyes\n")
+	asked := 0
+	h.a.stdin = r
+	h.a.stdinTerminal = func() bool { asked++; return true }
+	h.a.readHidden = func() ([]byte, error) { asked++; return []byte("y"), nil }
+	runEveryCommand(t, h)
 	if asked != 0 || r.Len() != len("y\nyes\n") {
 		t.Fatalf("a stdin seam was used: %d prompts, %d bytes read", asked, len("y\nyes\n")-r.Len())
 	}
@@ -1535,14 +1542,6 @@ func TestNoOtherCommandUsesTheStdinSeams(t *testing.T) {
 // no command (loosening ones included, refused or not) consumes a byte.
 func TestNoCommandConsumesStdin(t *testing.T) {
 	h := newHarness(t)
-	refuse := false
-	h.serve(t, func(ctx context.Context, req control.Request, out control.Emitter) {
-		if refuse {
-			out.Emit(control.NewProblem(control.CodeRefused, "denied"))
-			return
-		}
-		replyFor(ctx, req, out)
-	})
 	r, w, err := os.Pipe()
 	if err != nil {
 		t.Fatal(err)
@@ -1554,16 +1553,7 @@ func TestNoCommandConsumesStdin(t *testing.T) {
 	old := os.Stdin
 	os.Stdin = r
 	defer func() { os.Stdin = old }()
-	writeConfig(t, h, "apiVersion: nazar/v1\nkind: Config\n")
-	for _, ref := range []bool{false, true} {
-		refuse = ref
-		for _, args := range [][]string{
-			{"ssh-key", "create", "work"}, {"ssh-key", "delete", "work"}, {"config", "apply"}, {"trust", "--app", "com.googlecode.iterm2"},
-			{"revoke", "--all"}, {"status"}, {"config", "check"}, {"help"}, {"bogus"},
-		} {
-			h.run(args...)
-		}
-	}
+	runEveryCommand(t, h)
 	os.Stdin = old
 	rest, _ := io.ReadAll(r)
 	if string(rest) != answer {
