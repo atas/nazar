@@ -21,6 +21,15 @@ final class Counter: Sendable {
 @Suite(.serialized) struct ExitWatcherTests {
     let w = ExitWatcher()
 
+    /// A watch on r fires within timeout, and exactly once.
+    func expectFiresOnce(_ r: ProcessRef, timeout: TimeInterval = 2, sourceLocation: SourceLocation = #_sourceLocation) {
+        let c = Counter()
+        w.watch(r) { c.hit() }
+        #expect(c.wait(for: 1, timeout: timeout), "ref \(r)", sourceLocation: sourceLocation)
+        Thread.sleep(forTimeInterval: 0.1)
+        #expect(c.count == 1, "ref \(r)", sourceLocation: sourceLocation)
+    }
+
     // MARK: core behaviour
 
     @Test func firesOnceAfterExit() throws {
@@ -43,11 +52,7 @@ final class Counter: Sendable {
         gone.kill()
         for r in [goneRef, ProcessRef(pid: .max, generation: 1), ProcessRef(pid: live.pid, generation: live.generation + 1),
                   ProcessRef(pid: live.pid, generation: 0), ProcessRef(pid: 0, generation: 0)] {
-            let c = Counter()
-            w.watch(r) { c.hit() }
-            #expect(c.wait(for: 1), "ref \(r)")
-            Thread.sleep(forTimeInterval: 0.05)
-            #expect(c.count == 1)
+            expectFiresOnce(r, timeout: 5)
         }
         s.kill()
     }
@@ -102,11 +107,7 @@ final class Counter: Sendable {
                   ProcessRef(pid: live.pid, generation: 1),
                   ProcessRef(pid: live.pid, generation: .max),
                   ProcessRef(pid: 1, generation: 1)] { // launchd, wrong instance
-            let c = Counter()
-            w.watch(r) { c.hit() }
-            #expect(c.wait(for: 1, timeout: 2), "ref \(r)")
-            Thread.sleep(forTimeInterval: 0.05)
-            #expect(c.count == 1, "ref \(r)")
+            expectFiresOnce(r)
         }
         #expect(w.pending == 0)
         // The live process is untouched and still running.
@@ -121,11 +122,7 @@ final class Counter: Sendable {
         let refs = [ProcessRef(pid: 0, generation: 1), ProcessRef(pid: -1, generation: 0), ProcessRef(pid: -1, generation: 7),
                     ProcessRef(pid: .min, generation: .max), ProcessRef(pid: .max, generation: 0)]
         for r in refs {
-            let c = Counter()
-            w.watch(r) { c.hit() }
-            #expect(c.wait(for: 1, timeout: 2), "ref \(r)")
-            Thread.sleep(forTimeInterval: 0.05)
-            #expect(c.count == 1, "ref \(r)")
+            expectFiresOnce(r)
         }
         #expect(w.pending == 0)
     }
@@ -138,11 +135,8 @@ final class Counter: Sendable {
         let r = try liveRef(child.pid)
         child.killKeepingZombie()
         #expect(child.waitUntilZombie())
-        let c = Counter()
-        w.watch(r) { c.hit() }
-        #expect(c.wait(for: 1, timeout: 2))
-        Thread.sleep(forTimeInterval: 0.1)
-        #expect(c.count == 1 && w.pending == 0)
+        expectFiresOnce(r)
+        #expect(w.pending == 0)
     }
 
     /// NOTE_EXIT fires at exit, not when the parent reaps: a watch on a
