@@ -425,30 +425,7 @@ func TestAWSCredentialLeavesOnlyThroughTheReply(t *testing.T) {
 	}
 	e.fake.Fail(403, "AccessDeniedException", "denied")
 	_, refused := e.credential(t, "dev")
-	var st control.Status
-	_ = e.call(t, control.CmdStatus, nil, control.KindStatus, &st)
-	stJSON, _ := json.Marshal(st)
-	hay := map[string]string{
-		"audit":   strings.Join(e.sink.Lines(), "\n"),
-		"logs":    e.logs.String(),
-		"status":  string(stJSON),
-		"problem": refused.Message,
-		"config":  e.readConfig(t),
-	}
-	_ = filepath.Walk(e.home, func(path string, info os.FileInfo, err error) error {
-		if err == nil && info.Mode().IsRegular() {
-			b, _ := os.ReadFile(path)
-			hay["file "+path] = string(b)
-		}
-		return nil
-	})
-	for where, text := range hay {
-		for _, n := range []string{awstest.AccessKeyID, awstest.SecretAccessKey, awstest.SessionToken, awstest.SecretAccessKey[:16], awstest.SessionToken[:16]} {
-			if strings.Contains(text, n) {
-				t.Fatalf("credential material in %s", where)
-			}
-		}
-	}
+	wantNowhere(t, e.env, e.logs, refused.Message, []string{awstest.AccessKeyID, awstest.SecretAccessKey, awstest.SessionToken, awstest.SecretAccessKey[:16], awstest.SessionToken[:16]})
 }
 
 // --- ca create, show, list, forget, rules ---
