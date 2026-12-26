@@ -44,7 +44,7 @@ func main() {
 		a.sysSystemctl = runSystemSystemctl
 		a.sysCommand = runSysCommand
 		a.getent = runGetent
-		a.chown = chownFile
+		a.chown = (*os.File).Chown
 		a.oldAgentAnswers = socketAnswers
 		a.euid = os.Geteuid
 		// /proc/self/exe is the versioned file an upgrade removes; the

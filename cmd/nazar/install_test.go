@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/atas/nazar/core/launchagent"
 	"github.com/atas/nazar/core/layout"
 	"github.com/atas/nazar/internal/testutil"
 )
@@ -150,7 +151,7 @@ func TestInstallUsesTheTestLabelAndRefusesBadOnes(t *testing.T) {
 }
 
 func TestLaunchAgentPlistEscapes(t *testing.T) {
-	p := string(launchAgentPlist("dev.nazar", "/Apps/A&B <x>.app/Contents/MacOS/nazar-agent"))
+	p := string(launchagent.Plist("dev.nazar", "/Apps/A&B <x>.app/Contents/MacOS/nazar-agent"))
 	if !strings.Contains(p, "/Apps/A&amp;B &lt;x&gt;.app/Contents/MacOS/nazar-agent") {
 		t.Fatalf("%s", p)
 	}
@@ -211,7 +212,7 @@ func TestLaunchAgentPlistRoundTripsHostilePaths(t *testing.T) {
 		"/Users/zoë/Applications/Nazar 🧿.app/Contents/MacOS/nazar-agent",
 	} {
 		p := filepath.Join(dir, "a"+string(rune('0'+i))+".plist")
-		if err := os.WriteFile(p, launchAgentPlist("dev.nazar.test-x1", prog), 0o644); err != nil {
+		if err := os.WriteFile(p, launchagent.Plist("dev.nazar.test-x1", prog), 0o644); err != nil {
 			t.Fatal(err)
 		}
 		plutil(t, "-lint", p)

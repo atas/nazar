@@ -15,9 +15,6 @@ import (
 // The file primitives of install --system: folders and files made through
 // open folders, never through a link, with root's or the agent's owner.
 
-// chownFile gives an open file or folder to uid and gid.
-func chownFile(f *os.File, uid, gid int) error { return f.Chown(uid, gid) }
-
 // rooted is a system path under a.sysRoot ("" in production).
 func (a *app) rooted(p string) string { return filepath.Join(a.sysRoot, p) }
 

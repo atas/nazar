@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/atas/nazar/core/launchagent"
 	"github.com/atas/nazar/core/layout"
 	"github.com/atas/nazar/internal/testutil"
 )
@@ -33,7 +34,7 @@ func oldInstall(t *testing.T, h *harness) string {
 		}
 	}
 	legacy := filepath.Join(agents, "dev.nazar.plist")
-	if err := os.WriteFile(legacy, launchAgentPlist("dev.nazar", oldApp+"/Contents/MacOS/NazarApp"), 0o644); err != nil {
+	if err := os.WriteFile(legacy, launchagent.Plist("dev.nazar", oldApp+"/Contents/MacOS/NazarApp"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	h.a.plistProgram = func(p string) (string, error) {

@@ -34,10 +34,6 @@ func runProgram(label, argv0 string, args ...string) error {
 // runLaunchctl runs /bin/launchctl.
 func runLaunchctl(args ...string) error { return runProgram("launchctl", "/bin/launchctl", args...) }
 
-// launchAgentPlist is the user LaunchAgent that starts nazar-agent at login
-// (spec 4, 12) and restarts it if it crashes.
-func launchAgentPlist(label, program string) []byte { return launchagent.Plist(label, program) }
-
 // plistSafe reports whether s survives a round trip through an XML plist
 // byte for byte: valid UTF-8 whose every rune XML 1.0 can carry, and no
 // control character (xml.EscapeText would write U+FFFD for one, so launchd
@@ -293,7 +289,7 @@ func (a *app) writeLaunchAgent(plist, program string) error {
 	if err := os.MkdirAll(filepath.Dir(plist), 0o755); err != nil {
 		return err
 	}
-	return atomicfile.Write(plist, launchAgentPlist(a.launchLabel(), program), 0o644)
+	return atomicfile.Write(plist, launchagent.Plist(a.launchLabel(), program), 0o644)
 }
 
 // printInstallation is the human view of `nazar install`.
