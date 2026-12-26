@@ -9,7 +9,7 @@
 # golang:1.26.4-bookworm; bump it with go.mod's go line), the Debian
 # packages by the bookworm snapshot of the day this file was written, and
 # kubectl by its published sha256 for each architecture.
-FROM golang:1.26.4-bookworm@sha256:b305420a68d0f229d91eb3b3ed9e519fcf2cf5461da4bef997bf927e8c0bfd2b
+FROM golang:1.27.5-bookworm@sha256:d545147393d9f53226bb60624f0f53a6173493c9d3eb456ec800e15b9152036e
 
 ARG DEBIAN_SNAPSHOT=20261107T000000Z
 ARG KUBECTL_VERSION=v1.37.2
