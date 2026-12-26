@@ -15,14 +15,15 @@ import Testing
 // in memory (no Keychain API is called), warnings are recorded, and the
 // screen-lock watcher listens to a random dev.nazar.test.* name.
 
-/// A Confirmer that always throws (a dialog that timed out or failed).
-final class ThrowingConfirmer: Confirmer, @unchecked Sendable {
-    let error: PlatformError
+/// A Confirmer that always answers with one outcome, or throws one error
+/// (a dialog that failed).
+final class FixedConfirmer: Confirmer, @unchecked Sendable {
+    let result: Result<ConfirmOutcome, PlatformError>
     private(set) var calls = 0
-    init(_ error: PlatformError) { self.error = error }
+    init(_ result: Result<ConfirmOutcome, PlatformError>) { self.result = result }
     func answer(_ prompt: PromptSpec) throws -> ConfirmOutcome {
         calls += 1
-        throw error
+        return try result.get()
     }
 }
 
@@ -703,11 +704,11 @@ func call(_ d: Data, _ body: (UnsafePointer<UInt8>?, Int) -> Int32) -> Int32 {
     }
 
     @Test func aFailingDialogReturnsItsStatus() {
-        let dialog = ThrowingConfirmer(.denied)
+        let dialog = FixedConfirmer(.failure(.denied))
         let e = Env(.init(dialog: dialog))
         #expect(e.confirm(Self.prompt) == (Int32(NZ_DENIED), 0))
         #expect(dialog.calls == 1)
-        let failing = ThrowingConfirmer(.failed("no window"))
+        let failing = FixedConfirmer(.failure(.failed("no window")))
         let e2 = Env(.init(dialog: failing))
         #expect(e2.confirm(Self.prompt) == (Int32(NZ_ERR), 0))
     }

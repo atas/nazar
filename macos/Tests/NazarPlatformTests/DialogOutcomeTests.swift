@@ -8,13 +8,6 @@ import Testing
 // 4 timed out, 5 closed without an answer. Nothing here shows a window,
 // posts an event or turns on Secure Event Input (fakes from DialogGateTests).
 
-/// A confirmer that answers with a fixed outcome.
-final class OutcomeConfirmer: Confirmer, @unchecked Sendable {
-    let outcome: ConfirmOutcome
-    init(_ o: ConfirmOutcome) { outcome = o }
-    func answer(_ prompt: PromptSpec) throws -> ConfirmOutcome { outcome }
-}
-
 @Suite(.serialized) struct DialogOutcomeTests {
     let q = DispatchQueue(label: "test.ui.outcome")
 
@@ -60,7 +53,7 @@ final class OutcomeConfirmer: Confirmer, @unchecked Sendable {
     /// A confirmer that throws has no outcome: an error is never turned
     /// into one (least of all .allowed).
     @Test func aThrowingConfirmerStillThrows() {
-        let c = ThrowingConfirmer(.failed("x"))
+        let c = FixedConfirmer(.failure(.failed("x")))
         #expect(throws: PlatformError.failed("x")) { try c.answer(PromptSpec(title: "t")) }
         #expect(c.calls == 1)
     }
@@ -71,7 +64,7 @@ extension BridgeTests {
     @Test func confirmWritesHowTheDialogEnded() {
         for o: ConfirmOutcome in [.allowed, .denied, .denyButton, .escape, .timedOut, .closed] {
             var parts = Env.Parts()
-            parts.dialog = OutcomeConfirmer(o)
+            parts.dialog = FixedConfirmer(.success(o))
             let e = Env(parts)
             #expect(e.confirm(Self.prompt) == (Int32(NZ_OK), o.rawValue))
         }
