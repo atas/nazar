@@ -26,7 +26,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
-	"sync"
 	"testing"
 	"time"
 	"unsafe"
@@ -36,6 +35,7 @@ import (
 	"github.com/atas/nazar/core/platform/conformance"
 	"github.com/atas/nazar/core/platform/mounts"
 	"github.com/atas/nazar/core/platform/pipes"
+	"github.com/atas/nazar/internal/proctest"
 	"golang.org/x/sys/unix"
 )
 
@@ -111,11 +111,11 @@ func main() {}
 
 // newEnv gives one subtest the platform and hooks over real processes.
 func newEnv(t *testing.T, b *cbridge.Bridge, h hostHooks, mode int) conformance.Env {
-	procs := &children{t: t}
-	t.Cleanup(procs.killAll)
-	env := conformance.Env{P: b, Spawn: procs.spawn, Exit: procs.exit, Peer: procs.peer,
+	procs := newChildren(t)
+	t.Cleanup(procs.KillAll)
+	env := conformance.Env{P: b, Spawn: procs.Spawn, Exit: procs.Exit, Peer: procs.peer,
 		Exec: b.Exec(), Execer: procs.execer, Mounts: mounts.New(), Mount: mountScratch,
-		Pipes: pipes.New(), Stdout: procs.stdout}
+		Pipes: pipes.New(), Stdout: procs.Stdout}
 	if mode == modeSeamed {
 		env.Answer = h.answer
 	} else {
@@ -124,31 +124,19 @@ func newEnv(t *testing.T, b *cbridge.Bridge, h hostHooks, mode int) conformance.
 	return env
 }
 
-// children starts and ends real processes for the suite: /bin/sleep for
-// Spawn, /usr/bin/nc -U connected to a socket of ours for Peer.
-type children struct {
-	t     *testing.T
-	mu    sync.Mutex
-	cmds  map[int]*exec.Cmd
-	close []func()
-}
+// children starts and ends real processes for the suite (proctest, with
+// the macOS seams): /bin/sleep for Spawn, /usr/bin/nc -U connected to a
+// socket of ours for Peer.
+type children struct{ *proctest.Children }
 
-func (c *children) start(cmd *exec.Cmd) *exec.Cmd {
-	if err := cmd.Start(); err != nil {
-		c.t.Fatalf("start %s: %v", cmd.Path, err)
-	}
-	c.mu.Lock()
-	if c.cmds == nil {
-		c.cmds = map[int]*exec.Cmd{}
-	}
-	c.cmds[cmd.Process.Pid] = cmd
-	c.mu.Unlock()
-	return cmd
-}
-
-func (c *children) spawn() platform.ProcessRef {
-	cmd := c.start(exec.Command("/bin/sleep", "600"))
-	return platform.ProcessRef{PID: cmd.Process.Pid, Generation: generation(c.t, cmd.Process.Pid)}
+func newChildren(t *testing.T) *children {
+	return &children{&proctest.Children{
+		T: t,
+		Ref: func(t *testing.T, pid int) platform.ProcessRef {
+			return platform.ProcessRef{PID: pid, Generation: generation(t, pid)}
+		},
+		Terminal: openTerminal,
+	}}
 }
 
 // execer starts NazarExecProbe (built next to this host by `swift build`)
@@ -161,26 +149,24 @@ func (c *children) execer(env []string) conformance.Execer {
 		exe, err = filepath.EvalSymlinks(filepath.Join(filepath.Dir(exe), "NazarExecProbe"))
 	}
 	if err != nil {
-		c.t.Fatalf("NazarExecProbe (make swift-build builds it next to this host): %v", err)
+		c.T.Fatalf("NazarExecProbe (make swift-build builds it next to this host): %v", err)
 	}
 	p := exe
 	cmd := exec.Command(p, p, p, "/bin/sleep", "600")
 	cmd.Env, cmd.Dir = env, "/"
 	in, err := cmd.StdinPipe()
 	if err != nil {
-		c.t.Fatal(err)
+		c.T.Fatal(err)
 	}
-	c.start(cmd)
-	c.mu.Lock()
-	c.close = append(c.close, func() { in.Close() })
-	c.mu.Unlock()
+	c.Start(cmd)
+	c.Keep(func() { in.Close() })
 	steps := []conformance.Image{
 		{Path: p, Args: []string{p, p, "/bin/sleep", "600"}},
 		{Path: p, Args: []string{p, "/bin/sleep", "600"}},
 		{Path: "/bin/sleep", Args: []string{"/bin/sleep", "600"}, Hidden: true},
 	}
 	return conformance.Execer{
-		Ref: platform.ProcessRef{PID: cmd.Process.Pid, Generation: generation(c.t, cmd.Process.Pid)},
+		Ref: c.Ref(c.T, cmd.Process.Pid),
 		Next: func() conformance.Image {
 			s := steps[0]
 			steps = steps[1:]
@@ -197,60 +183,31 @@ func generation(t *testing.T, pid int) uint64 {
 	if err != nil {
 		t.Fatalf("kinfo %d: %v", pid, err)
 	}
-	st := k.Proc.P_starttime
-	return uint64(st.Sec)*1_000_000 + uint64(st.Usec)
-}
-
-func (c *children) exit(ref platform.ProcessRef) {
-	c.mu.Lock()
-	cmd := c.cmds[ref.PID]
-	delete(c.cmds, ref.PID)
-	c.mu.Unlock()
-	if cmd == nil {
-		c.t.Fatalf("Exit of %v, which the suite did not spawn", ref)
-	}
-	cmd.Process.Kill()
-	cmd.Wait() // reaped: gone for the platform too
+	return pipes.Generation(k)
 }
 
 func (c *children) peer() (int, int) {
 	dir, err := os.MkdirTemp("/tmp", "nzcf") // short: sun_path is 104 bytes
 	if err != nil {
-		c.t.Fatal(err)
+		c.T.Fatal(err)
 	}
 	path := filepath.Join(dir, "p.sock")
 	l, err := net.ListenUnix("unix", &net.UnixAddr{Name: path, Net: "unix"})
 	if err != nil {
-		c.t.Fatal(err)
+		c.T.Fatal(err)
 	}
 	nc := exec.Command("/usr/bin/nc", "-U", path)
 	stdin, _ := nc.StdinPipe() // held open: nc stays connected until cleanup
-	c.start(nc)
+	c.Start(nc)
 	l.SetDeadline(time.Now().Add(10 * time.Second))
 	conn, err := l.AcceptUnix()
 	if err != nil {
-		c.t.Fatalf("accept: %v", err)
+		c.T.Fatalf("accept: %v", err)
 	}
 	f, err := conn.File()
 	if err != nil {
-		c.t.Fatal(err)
+		c.T.Fatal(err)
 	}
-	c.mu.Lock()
-	c.close = append(c.close, func() { stdin.Close(); f.Close(); conn.Close(); l.Close(); os.RemoveAll(dir) })
-	c.mu.Unlock()
+	c.Keep(func() { stdin.Close(); f.Close(); conn.Close(); l.Close(); os.RemoveAll(dir) })
 	return int(f.Fd()), nc.Process.Pid
-}
-
-func (c *children) killAll() {
-	c.mu.Lock()
-	cmds, closers := c.cmds, c.close
-	c.cmds, c.close = nil, nil
-	c.mu.Unlock()
-	for _, cmd := range cmds {
-		cmd.Process.Kill()
-		cmd.Wait()
-	}
-	for _, f := range closers {
-		f()
-	}
 }

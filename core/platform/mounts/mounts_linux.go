@@ -3,8 +3,6 @@
 package mounts
 
 import (
-	"sync"
-
 	"github.com/atas/nazar/core/platform"
 	"golang.org/x/sys/unix"
 )
@@ -30,31 +28,15 @@ func (m mountinfo) WatchMounts() (func() bool, func(), error) {
 	if err != nil {
 		return nil, nil, err
 	}
-	var mu sync.Mutex
-	seen, closed := false, false
-	changed := func() bool {
-		mu.Lock()
-		defer mu.Unlock()
-		for !seen && !closed {
-			fds := []unix.PollFd{{Fd: int32(fd), Events: unix.POLLPRI}}
-			n, err := unix.Poll(fds, 0)
-			if err == unix.EINTR {
-				continue
-			}
-			// POLLIN alone is not asked for and not a change; anything
-			// reported at all is POLLPRI, POLLERR or a broken fd.
-			seen = err != nil || n != 0
-			break
+	changed, stop := watchFD(fd, func() (seen, again bool) {
+		fds := []unix.PollFd{{Fd: int32(fd), Events: unix.POLLPRI}}
+		n, err := unix.Poll(fds, 0)
+		if err == unix.EINTR {
+			return false, true
 		}
-		return seen || closed
-	}
-	stop := func() {
-		mu.Lock()
-		defer mu.Unlock()
-		if !closed {
-			closed = true
-			unix.Close(fd)
-		}
-	}
+		// POLLIN alone is not asked for and not a change; anything
+		// reported at all is POLLPRI, POLLERR or a broken fd.
+		return err != nil || n != 0, false
+	})
 	return changed, stop, nil
 }

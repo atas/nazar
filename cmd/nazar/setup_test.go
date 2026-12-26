@@ -19,6 +19,7 @@ import (
 
 	"github.com/atas/nazar/core/layout"
 	"github.com/atas/nazar/core/ssh/agentproto"
+	"github.com/atas/nazar/internal/testutil"
 )
 
 // sshGText renders what `ssh -G` prints for a host, in ssh's spelling: one
@@ -129,13 +130,11 @@ func TestStatusChecksTheClientSide(t *testing.T) {
 		}
 	}
 	link := filepath.Join(h.home, ".local", "bin", signGitName)
-	if err := os.Symlink(h.app.CLI, link); err != nil {
-		t.Fatal(err)
-	}
+	testutil.Symlink(t, h.app.CLI, link)
 	// Patterns and negations are not destinations; `Host=` is accepted; a
 	// host may come from an Include; github.com is always asked about.
-	writeFile(t, filepath.Join(sshDir, "config"), "Host github.com\n  IdentityAgent ~/.nazar/run/agent.sock\n\nHost *.example.com !bastion\n\nHost old\nHost=cm\nHost bare\nInclude conf.d/*\n")
-	writeFile(t, filepath.Join(sshDir, "conf.d", "work"), "Host work\n")
+	testutil.WriteFile(t, filepath.Join(sshDir, "config"), "Host github.com\n  IdentityAgent ~/.nazar/run/agent.sock\n\nHost *.example.com !bastion\n\nHost old\nHost=cm\nHost bare\nInclude conf.d/*\n", 0o600)
+	testutil.WriteFile(t, filepath.Join(sshDir, "conf.d", "work"), "Host work\n", 0o600)
 	apple := filepath.Join(h.home, "apple.sock")
 	h.env["SSH_AUTH_SOCK"] = apple
 	conns := fakeAgent(t, apple, []agentproto.Identity{testIdentity(t, "old laptop key"), testIdentity(t, "")})
@@ -148,10 +147,7 @@ func TestStatusChecksTheClientSide(t *testing.T) {
 		"/usr/bin/ssh -T -G -- bare":       sshGText("bare", sock, "no", "false", "~/.ssh/id_ed25519"),
 		"/usr/bin/ssh -T -G -- work":       sshGText("work", "none", "no", "false", "~/.ssh/id_ed25519"),
 	})
-	if code := h.run("status"); code != 0 {
-		t.Fatalf("exit %d %s", code, h.errb)
-	}
-	out := h.out.String()
+	out := h.mustRun(t, "status")
 	for _, want := range []string{
 		// A host naming nazar's key needs only IdentitiesOnly; one naming
 		// no key of nazar's needs the IdentityFile too, or IdentitiesOnly
@@ -176,9 +172,7 @@ func TestStatusChecksTheClientSide(t *testing.T) {
 	if n := conns.Load(); n != 1 {
 		t.Errorf("the other agent got %d connections, want 1", n)
 	}
-	if code := h.run("--json", "status"); code != 0 {
-		t.Fatal(code)
-	}
+	h.mustRun(t, "--json", "status")
 	objs := jsonLines(t, h.out.String())
 	setup, _ := objs[0]["setup"].([]any)
 	if len(setup) != 6 {
@@ -205,9 +199,7 @@ func TestStatusChecksTheClientSide(t *testing.T) {
 	if code := h.run("status"); code != 0 || strings.Contains(h.out.String(), "setup:") {
 		t.Fatalf("all well: exit %d\n%s", code, h.out)
 	}
-	if code := h.run("--json", "status"); code != 0 {
-		t.Fatal(code)
-	}
+	h.mustRun(t, "--json", "status")
 	if _, has := jsonLines(t, h.out.String())[0]["setup"]; has {
 		t.Fatalf("all well: --json has a setup field:\n%s", h.out)
 	}
@@ -224,9 +216,7 @@ func TestStatusChecksTheClientSide(t *testing.T) {
 	for _, xcode := range []map[string]string{{}, {"/usr/bin/xcode-select -p": "\n"}} {
 		var ran []string
 		h.a.output = recording(fakeOutput(t, xcode), &ran)
-		if code := h.run("status"); code != 0 {
-			t.Fatalf("exit %d %s", code, h.errb)
-		}
+		h.mustRun(t, "status")
 		out = h.out.String()
 		if n := strings.Count(out, "setup: error: ~/.ssh/config: ssh can't evaluate it"); n != 1 || strings.Contains(out, "git config") {
 			t.Fatalf("failing programs:\n%s", out)
@@ -257,32 +247,23 @@ func TestStatusChecksGitTheOtherWay(t *testing.T) {
 		t.Fatal(err)
 	}
 	link := filepath.Join(h.home, ".local", "bin", signGitName)
-	if err := os.Symlink(h.app.CLI, link); err != nil {
-		t.Fatal(err)
-	}
+	testutil.Symlink(t, h.app.CLI, link)
 	table := map[string]string{
 		"/usr/bin/xcode-select -p":         devDir + "\n",
 		gitLine:                            "gpg.format ssh\ngpg.ssh.program " + link + "\nuser.signingkey ~/.ssh/id_ed25519.pub\n",
 		"/usr/bin/ssh -T -G -- github.com": sshGText("github.com", "", "no", "false", "~/.ssh/id_ed25519"),
 	}
 	h.a.output = fakeOutput(t, table)
-	if code := h.run("status"); code != 0 {
-		t.Fatalf("exit %d %s", code, h.errb)
-	}
+	h.mustRun(t, "status")
 	if out := h.out.String(); !strings.Contains(out, "setup: warning: git config --global: git signs through nazar but user.signingkey is `~/.ssh/id_ed25519.pub`, not a key in ~/.nazar/keys; set it with `git config --global user.signingkey ~/.nazar/keys/<name>.pub`") || strings.Count(out, "setup:") != 1 {
 		t.Fatalf("other key:\n%s", out)
 	}
 	// An absolute program that is not named nazar-sign-git (ssh-keygen,
 	// which signs against $SSH_AUTH_SOCK): git does not sign through nazar.
 	other := filepath.Join(h.home, ".local", "bin", "ssh-keygen")
-	writeFile(t, other, "#!/bin/sh\n")
-	if err := os.Chmod(other, 0o700); err != nil {
-		t.Fatal(err)
-	}
+	testutil.WriteFile(t, other, "#!/bin/sh\n", 0o700)
 	table[gitLine] = "gpg.format ssh\ngpg.ssh.program " + other + "\nuser.signingkey ~/.nazar/keys/github.pub\n"
-	if code := h.run("status"); code != 0 {
-		t.Fatal(code)
-	}
+	h.mustRun(t, "status")
 	if out := h.out.String(); !strings.Contains(out, "setup: error: git config --global: git signs with nazar's key github but gpg.ssh.program is `"+other+"`, not a link named nazar-sign-git (git signs through nazar only by that name); set it with `git config --global gpg.ssh.program "+link+"`") {
 		t.Fatalf("another program:\n%s", out)
 	}
@@ -299,9 +280,7 @@ func TestStatusChecksGitTheOtherWay(t *testing.T) {
 		t.Fatal(err)
 	}
 	table[gitLine] = "gpg.format ssh\ngpg.ssh.program " + link + "\nuser.signingkey ~/.nazar/keys/github.pub\n"
-	if code := h.run("status"); code != 0 {
-		t.Fatal(code)
-	}
+	h.mustRun(t, "status")
 	// The fix is install (no link anywhere) or, on a Mac that has the cask's
 	// link in Homebrew's bin, that link.
 	if out := h.out.String(); !strings.Contains(out, "gpg.ssh.program is `"+link+"`, which doesn't exist or isn't executable") ||
@@ -335,14 +314,12 @@ func TestStatusSetupBudgetIsSilence(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(h.home, ".ssh"), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	writeFile(t, filepath.Join(h.home, ".ssh", "config"), "Host one\nHost two\n")
+	testutil.WriteFile(t, filepath.Join(h.home, ".ssh", "config"), "Host one\nHost two\n", 0o600)
 	h.a.output = fakeOutput(t, map[string]string{
 		"/usr/bin/ssh -T -G -- one":        sshGText("one", "", "no", "false", "~/.ssh/id_ed25519"),
 		"/usr/bin/ssh -T -G -- github.com": sshGText("github.com", "none", "yes", "false", "~/.nazar/keys/github.pub"),
 	})
-	if code := h.run("status"); code != 0 {
-		t.Fatalf("exit %d %s", code, h.errb)
-	}
+	h.mustRun(t, "status")
 	if out := h.out.String(); strings.Contains(out, "can't evaluate") || !strings.Contains(out, "setup: error: ~/.ssh/config: github.com names nazar's key github (IdentityFile) but ssh uses no agent for it") {
 		t.Fatalf("a later host failing:\n%s", out)
 	}
@@ -361,7 +338,7 @@ func TestStatusSSHChecksOnlyInTheAccountsHome(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(h.home, ".ssh"), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	writeFile(t, filepath.Join(h.home, ".ssh", "config"), "Host one\n")
+	testutil.WriteFile(t, filepath.Join(h.home, ".ssh", "config"), "Host one\n", 0o600)
 	table := map[string]string{
 		"/usr/bin/ssh -T -G -- one":        sshGText("one", "", "no", "false", "~/.nazar/keys/one.pub"),
 		"/usr/bin/ssh -T -G -- github.com": sshGText("github.com", "none", "yes", "false", "~/.nazar/keys/github.pub"),
@@ -373,10 +350,7 @@ func TestStatusSSHChecksOnlyInTheAccountsHome(t *testing.T) {
 		h.a.accountHome = func() string { return account }
 		var ran []string
 		h.a.output = recording(fakeOutput(t, table), &ran)
-		if code := h.run("status"); code != 0 {
-			t.Fatalf("exit %d %s", code, h.errb)
-		}
-		out := h.out.String()
+		out := h.mustRun(t, "status")
 		if slices.Contains(ran, sshExe) || strings.Contains(out, sshConfigPath) {
 			t.Fatalf("account home %q, HOME %q: ssh ran (%v):\n%s", account, h.home, ran, out)
 		}
@@ -387,14 +361,10 @@ func TestStatusSSHChecksOnlyInTheAccountsHome(t *testing.T) {
 
 	// $HOME is the account's home (here through a symlink): ssh is asked.
 	link := filepath.Join(other, "home")
-	if err := os.Symlink(h.home, link); err != nil {
-		t.Fatal(err)
-	}
+	testutil.Symlink(t, h.home, link)
 	h.a.accountHome = func() string { return link }
 	h.a.output = fakeOutput(t, table)
-	if code := h.run("status"); code != 0 {
-		t.Fatalf("exit %d %s", code, h.errb)
-	}
+	h.mustRun(t, "status")
 	if out := h.out.String(); !strings.Contains(out, "setup: error: ~/.ssh/config: one names nazar's key one (IdentityFile)") {
 		t.Fatalf("the account's home: ssh not checked:\n%s", out)
 	}
@@ -415,11 +385,9 @@ func TestAccountHomeIsNotHOME(t *testing.T) {
 func TestSamePathThroughLinksAndFirmlinks(t *testing.T) {
 	dir := t.TempDir()
 	sock := filepath.Join(dir, "agent.sock")
-	writeFile(t, sock, "")
+	testutil.WriteFile(t, sock, "", 0o600)
 	link := filepath.Join(dir, "link")
-	if err := os.Symlink(dir, link); err != nil {
-		t.Fatal(err)
-	}
+	testutil.Symlink(t, dir, link)
 	if !samePath(sock, filepath.Join(link, "agent.sock")) || samePath(sock, filepath.Join(dir, "other.sock")) {
 		t.Fatal("samePath through a link")
 	}
@@ -450,9 +418,7 @@ func TestStatusSetupEscapesHostileText(t *testing.T) {
 		gitLine:                            "gpg.format ssh\ngpg.ssh.program " + hostile + "\nuser.signingkey ~/.nazar/keys/github.pub\n",
 		"/usr/bin/ssh -T -G -- github.com": sshGText("github.com", hostile, "yes", "false", "~/.nazar/keys/github.pub"),
 	})
-	if code := h.run("status"); code != 0 {
-		t.Fatalf("exit %d %s", code, h.errb)
-	}
+	h.mustRun(t, "status")
 	assertEscaped(t, "setup findings", h, false)
 	if n := strings.Count(h.out.String(), hostileEscaped); n != 3 {
 		t.Fatalf("%d escaped values, want 3 (agent path, git program, key comment):\n%s", n, h.out)
@@ -471,9 +437,9 @@ func TestSSHConfigHosts(t *testing.T) {
 		t.Fatal(err)
 	}
 	cfg := filepath.Join(home, ".ssh", "config")
-	writeFile(t, cfg, "# comment\nHost github.com GitHub.com gitlab.com\n  User git\nHost *.example.com !bastion ? \"a b\"\nHost \"quoted\"\nHost=eq\n\tHost my_server\nInclude conf.d/* ~/other missing-*\nMatch host nope\nHost -oProxyCommand=x --flag\n")
-	writeFile(t, filepath.Join(d, "a"), "Host a1 a2\nInclude config\n") // a loop: bounded by depth
-	writeFile(t, filepath.Join(home, "other"), "Host ok.host github.com\n")
+	testutil.WriteFile(t, cfg, "# comment\nHost github.com GitHub.com gitlab.com\n  User git\nHost *.example.com !bastion ? \"a b\"\nHost \"quoted\"\nHost=eq\n\tHost my_server\nInclude conf.d/* ~/other missing-*\nMatch host nope\nHost -oProxyCommand=x --flag\n", 0o600)
+	testutil.WriteFile(t, filepath.Join(d, "a"), "Host a1 a2\nInclude config\n", 0o600) // a loop: bounded by depth
+	testutil.WriteFile(t, filepath.Join(home, "other"), "Host ok.host github.com\n", 0o600)
 	got := sshConfigHosts(cfg, home)
 	want := []string{"github.com", "gitlab.com", "quoted", "eq", "my_server", "a1", "a2", "ok.host"}
 	if !slices.Equal(got, want) {
@@ -491,7 +457,7 @@ func TestSSHConfigHosts(t *testing.T) {
 	for i := 0; i < 2*maxSetupHosts; i++ {
 		fmt.Fprintf(&many, "Host h%d\n", i)
 	}
-	writeFile(t, cfg, many.String())
+	testutil.WriteFile(t, cfg, many.String(), 0o600)
 	if got := sshConfigHosts(cfg, home); len(got) != maxSetupHosts || got[0] != "h0" {
 		t.Fatalf("cap: %d hosts, first %v", len(got), got[:1])
 	}
@@ -504,7 +470,7 @@ func TestRunOutputStopsAtTheBudget(t *testing.T) {
 		t.Skip("no /usr/bin/ssh")
 	}
 	cfg := filepath.Join(t.TempDir(), "config")
-	writeFile(t, cfg, "Match exec \"/bin/sleep 2\"\n  User x\n")
+	testutil.WriteFile(t, cfg, "Match exec \"/bin/sleep 2\"\n  User x\n", 0o600)
 	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
 	defer cancel()
 	start := time.Now()
@@ -526,8 +492,8 @@ func TestGitConfigArgsFollowIncludes(t *testing.T) {
 		t.Skip("no developer tools")
 	}
 	dir := t.TempDir()
-	writeFile(t, filepath.Join(dir, "local"), "[gpg \"ssh\"]\n\tprogram = /x/nazar-sign-git\n")
-	writeFile(t, filepath.Join(dir, "gitconfig"), "[gpg]\n\tformat = ssh\n[include]\n\tpath = "+filepath.Join(dir, "local")+"\n")
+	testutil.WriteFile(t, filepath.Join(dir, "local"), "[gpg \"ssh\"]\n\tprogram = /x/nazar-sign-git\n", 0o600)
+	testutil.WriteFile(t, filepath.Join(dir, "gitconfig"), "[gpg]\n\tformat = ssh\n[include]\n\tpath = "+filepath.Join(dir, "local")+"\n", 0o600)
 	t.Setenv("HOME", dir)
 	t.Setenv("GIT_CONFIG_GLOBAL", filepath.Join(dir, "gitconfig"))
 	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
@@ -547,7 +513,7 @@ func TestSSHGParsesTheRealSSH(t *testing.T) {
 		t.Skip("no /usr/bin/ssh")
 	}
 	cfg := filepath.Join(t.TempDir(), "config")
-	writeFile(t, cfg, "Host one\n  IdentityAgent ~/.nazar/run/agent.sock\n  IdentitiesOnly yes\n  ControlMaster auto\n  IdentityFile ~/.nazar/keys/one.pub\nHost two\n  IdentityAgent SSH_AUTH_SOCK\nHost three\n  IdentityAgent none\n")
+	testutil.WriteFile(t, cfg, "Host one\n  IdentityAgent ~/.nazar/run/agent.sock\n  IdentitiesOnly yes\n  ControlMaster auto\n  IdentityFile ~/.nazar/keys/one.pub\nHost two\n  IdentityAgent SSH_AUTH_SOCK\nHost three\n  IdentityAgent none\n", 0o600)
 	ctx := context.Background()
 	out, err := runOutput(ctx, sshExe, "-T", "-G", "-F", cfg, "--", "one")
 	if err != nil {
@@ -597,12 +563,10 @@ func TestStatusNamesTheOldLayout(t *testing.T) {
 		}
 	}
 	link := filepath.Join(h.home, ".local", "bin", signGitName)
-	if err := os.Symlink(h.app.CLI, link); err != nil {
-		t.Fatal(err)
-	}
+	testutil.Symlink(t, h.app.CLI, link)
 	sshConfig := "Host github.com work\n  IdentityAgent ~/.nazar/agent.sock\n  IdentityFile ~/.config/nazar/keys/github.pub\n  IdentitiesOnly yes\nHost plain\n"
-	writeFile(t, filepath.Join(h.home, ".ssh", "config"), sshConfig)
-	writeFile(t, filepath.Join(layout.OldConfigDir(h.home), "keys", "github.pub"), "ecdsa github\n")
+	testutil.WriteFile(t, filepath.Join(h.home, ".ssh", "config"), sshConfig, 0o600)
+	testutil.WriteFile(t, filepath.Join(layout.OldConfigDir(h.home), "keys", "github.pub"), "ecdsa github\n", 0o600)
 	old := filepath.Join(h.home, ".nazar", "agent.sock")
 	h.env["SSH_AUTH_SOCK"] = old
 	h.a.output = fakeOutput(t, map[string]string{
@@ -612,10 +576,7 @@ func TestStatusNamesTheOldLayout(t *testing.T) {
 		"/usr/bin/ssh -T -G -- work":       sshGText("work", old, "yes", "false", "~/.config/nazar/keys/github.pub"),
 		"/usr/bin/ssh -T -G -- plain":      sshGText("plain", "", "yes", "false", "~/.nazar/keys/github.pub"),
 	})
-	if code := h.run("status"); code != 0 {
-		t.Fatalf("exit %d %s", code, h.errb)
-	}
-	out := h.out.String()
+	out := h.mustRun(t, "status")
 	want := []string{
 		"setup: error: ~/.ssh/config: `IdentityAgent ~/.nazar/agent.sock` (github.com, work) is nazar's old socket; replace it with `IdentityAgent ~/.nazar/run/agent.sock`\n",
 		"setup: error: ~/.ssh/config: `IdentityFile ~/.config/nazar/keys/github.pub` (github.com, work) is nazar's key github at its old path; replace it with `IdentityFile ~/.nazar/keys/github.pub`\n",

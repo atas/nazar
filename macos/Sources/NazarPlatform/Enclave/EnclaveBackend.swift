@@ -5,7 +5,7 @@ import Security
 
 /// The key operations the EnclaveStore needs. SecureEnclaveBackend is the
 /// real one; SoftwareEnclaveBackend backs tests and the seamed conformance
-/// run, never Nazar.app.
+/// run, never nazar-agent.
 public protocol EnclaveBackend: AnyObject {
     /// whileLocked: the key also works while the Mac is locked, once the
     /// user has logged in (platform.AccessAfterFirstUnlock).
@@ -78,33 +78,29 @@ public final class SecureEnclaveBackend: EnclaveBackend, @unchecked Sendable {
     }
 
     public func sign(blob: Data, message: Data, context: AuthContext?) throws -> Data {
-        let k: SecureEnclave.P256.Signing.PrivateKey
-        do {
-            k = try SecureEnclave.P256.Signing.PrivateKey(dataRepresentation: blob,
-                                                          authenticationContext: Self.operationContext(context))
-        } catch {
-            throw PlatformError.notFound
+        let k = try Self.opened {
+            try SecureEnclave.P256.Signing.PrivateKey(dataRepresentation: blob, authenticationContext: Self.operationContext(context))
         }
-        do {
-            return try k.signature(for: message).derRepresentation
-        } catch {
-            throw Self.mapOperationError(error)
-        }
+        return try Self.operated { try k.signature(for: message).derRepresentation }
     }
 
     public func agree(blob: Data, peer: P256.KeyAgreement.PublicKey, context: AuthContext?) throws -> Data {
-        let k: SecureEnclave.P256.KeyAgreement.PrivateKey
-        do {
-            k = try SecureEnclave.P256.KeyAgreement.PrivateKey(dataRepresentation: blob,
-                                                               authenticationContext: Self.operationContext(context))
-        } catch {
-            throw PlatformError.notFound
+        let k = try Self.opened {
+            try SecureEnclave.P256.KeyAgreement.PrivateKey(dataRepresentation: blob, authenticationContext: Self.operationContext(context))
         }
-        do {
-            return try k.sharedSecretFromKeyAgreement(with: peer).withUnsafeBytes { Data($0) }
-        } catch {
-            throw Self.mapOperationError(error)
-        }
+        return try Self.operated { try k.sharedSecretFromKeyAgreement(with: peer).withUnsafeBytes { Data($0) } }
+    }
+
+    /// Opens a key from its blob: a blob that is no key of this chip is
+    /// .notFound, whatever the error.
+    private static func opened<T>(_ f: () throws -> T) throws -> T {
+        do { return try f() } catch { throw PlatformError.notFound }
+    }
+
+    /// One operation with an opened key; its error goes through
+    /// mapOperationError.
+    private static func operated<T>(_ f: () throws -> T) throws -> T {
+        do { return try f() } catch { throw mapOperationError(error) }
     }
 
     /// A LocalAuthentication error during a key operation means the
@@ -122,98 +118,5 @@ public final class SecureEnclaveBackend: EnclaveBackend, @unchecked Sendable {
             return .locked
         }
         return .failed("key operation: \(error)")
-    }
-}
-
-/// Software P-256 keys (tests, seamed conformance). The blob is the raw
-/// private scalar plus one byte recording the purpose.
-public final class SoftwareEnclaveBackend: EnclaveBackend, @unchecked Sendable {
-    private let lock = NSLock()
-    private var _signCalls = 0
-    private var _agreeCalls = 0
-    private var _contexts: [AuthContext?] = []
-    private var _locked = false
-    private var _unlockedOnly = Set<Data>()
-
-    public init() {}
-
-    public var signCalls: Int {
-        lock.lock()
-        defer { lock.unlock() }
-        return _signCalls
-    }
-
-    public var agreeCalls: Int {
-        lock.lock()
-        defer { lock.unlock() }
-        return _agreeCalls
-    }
-
-    /// The contexts passed to sign/agree, in order (tests).
-    public var contexts: [AuthContext?] {
-        lock.lock()
-        defer { lock.unlock() }
-        return _contexts
-    }
-
-    public func create(purpose: KeyPurpose, userPresence: Bool, whileLocked: Bool) throws -> (blob: Data, publicKey: Data) {
-        // As on the chip: no when-unlocked key is made while locked.
-        if !whileLocked && locked { throw PlatformError.locked }
-        let blob: Data, pub: Data
-        switch purpose {
-        case .sign:
-            let k = P256.Signing.PrivateKey()
-            (blob, pub) = (k.rawRepresentation + [purpose.rawValue], k.publicKey.x963Representation)
-        case .keyAgreement:
-            let k = P256.KeyAgreement.PrivateKey()
-            (blob, pub) = (k.rawRepresentation + [purpose.rawValue], k.publicKey.x963Representation)
-        }
-        lock.lock()
-        if !whileLocked { _unlockedOnly.insert(blob) }
-        lock.unlock()
-        return (blob, pub)
-    }
-
-    /// Makes the software Mac locked or unlocked: while locked, a key
-    /// without whileLocked can't be made or used (.locked), as on the chip.
-    public var locked: Bool {
-        get { lock.lock(); defer { lock.unlock() }; return _locked }
-        set { lock.lock(); _locked = newValue; lock.unlock() }
-    }
-
-    private func refuseWhileLocked(_ blob: Data) throws {
-        lock.lock()
-        defer { lock.unlock() }
-        if _locked && _unlockedOnly.contains(blob) { throw PlatformError.locked }
-    }
-
-    public func isKey(_ blob: Data, purpose: KeyPurpose) -> Bool {
-        blob.count == 33 && blob.last == purpose.rawValue
-            && (try? P256.Signing.PrivateKey(rawRepresentation: blob.prefix(32))) != nil
-    }
-
-    public func sign(blob: Data, message: Data, context: AuthContext?) throws -> Data {
-        lock.lock()
-        _signCalls += 1
-        _contexts.append(context)
-        lock.unlock()
-        guard isKey(blob, purpose: .sign), let k = try? P256.Signing.PrivateKey(rawRepresentation: blob.prefix(32)) else {
-            throw PlatformError.notFound
-        }
-        try refuseWhileLocked(blob)
-        return try k.signature(for: message).derRepresentation
-    }
-
-    public func agree(blob: Data, peer: P256.KeyAgreement.PublicKey, context: AuthContext?) throws -> Data {
-        lock.lock()
-        _agreeCalls += 1
-        _contexts.append(context)
-        lock.unlock()
-        guard isKey(blob, purpose: .keyAgreement),
-              let k = try? P256.KeyAgreement.PrivateKey(rawRepresentation: blob.prefix(32)) else {
-            throw PlatformError.notFound
-        }
-        try refuseWhileLocked(blob)
-        return try k.sharedSecretFromKeyAgreement(with: peer).withUnsafeBytes { Data($0) }
     }
 }

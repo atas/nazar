@@ -2,6 +2,7 @@ package certs
 
 import (
 	"bytes"
+	"crypto"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
@@ -20,6 +21,7 @@ import (
 	"time"
 
 	"github.com/atas/nazar/core/platform"
+	"github.com/atas/nazar/core/vaultrec"
 )
 
 // caYears is how long a CA certificate is valid (k8s design 6.1).
@@ -105,21 +107,15 @@ func (ca *CA) Info() CAInfo {
 func (s *Store) Create(name string, access platform.Access) (ca *CA, err error) {
 	k := s.k
 	if !k.valid(name) {
-		return nil, k.errInvalidName
+		return nil, k.errs.InvalidName
 	}
 	if !access.Valid() {
 		return nil, fmt.Errorf("%s: unknown access %v", k.tag, access)
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	names, err := s.v.List(k.prefix)
-	if err != nil {
-		return nil, fmt.Errorf("%s: listing CA records: %w", k.tag, err)
-	}
-	for _, n := range names {
-		if strings.EqualFold(strings.TrimPrefix(n, k.prefix), name) {
-			return nil, k.errExists
-		}
+	if err := s.free(name); err != nil {
+		return nil, err
 	}
 	handle, pubRaw, err := s.p.CreateKey(platform.PurposeSign, platform.AuthNone, access)
 	if errors.Is(err, platform.ErrLocked) {
@@ -138,12 +134,51 @@ func (s *Store) Create(name string, access platform.Access) (ca *CA, err error) 
 		return nil, fmt.Errorf("%s: the %s returned an unusable public key: %w", k.tag, platform.TraitsOf(s.p).KeyChip(), err)
 	}
 	now := s.now().UTC()
+	tmpl, err := k.caTemplate(name, pubRaw, now)
+	if err != nil {
+		return nil, err
+	}
+	cert, err := k.selfSign(tmpl, pub, &signer{p: s.p, handle: handle, pub: pub, tag: k.tag})
+	if err != nil {
+		return nil, err
+	}
+	rec := caRecord{Version: 1, Name: name, Handle: handle, PublicKey: pubRaw, Created: now, CertDER: cert.Raw, Access: access}
+	b, err := json.Marshal(rec)
+	if err != nil {
+		return nil, err
+	}
+	if err := s.v.Put(k.prefix+name, b); err != nil {
+		return nil, err
+	}
+	return &CA{Name: name, Handle: handle, PublicKey: pubRaw, Created: now, Cert: cert, Access: access, kind: k, pub: pub}, nil
+}
+
+// free is nil when no record has name, ignoring letter case; ErrExists
+// when one does.
+func (s *Store) free(name string) error {
+	k := s.k
+	names, err := s.v.List(k.prefix)
+	if err != nil {
+		return fmt.Errorf("%s: listing CA records: %w", k.tag, err)
+	}
+	for _, n := range names {
+		if strings.EqualFold(strings.TrimPrefix(n, k.prefix), name) {
+			return k.errs.Exists
+		}
+	}
+	return nil
+}
+
+// caTemplate is the certificate of a new CA named name with the public key
+// pubRaw, before it is signed: a random serial, caYears from now, and no
+// CA below it.
+func (k *Kind) caTemplate(name string, pubRaw []byte, now time.Time) (*x509.Certificate, error) {
 	serial, err := randomSerial()
 	if err != nil {
 		return nil, err
 	}
 	ski := sha256.Sum256(pubRaw)
-	tmpl := &x509.Certificate{
+	return &x509.Certificate{
 		SerialNumber:          serial,
 		Subject:               pkix.Name{CommonName: k.subject + name},
 		NotBefore:             now.Add(-time.Minute),
@@ -154,10 +189,13 @@ func (s *Store) Create(name string, access platform.Access) (ca *CA, err error) 
 		MaxPathLenZero:        true,
 		KeyUsage:              x509.KeyUsageCertSign,
 		SubjectKeyId:          ski[:20],
-	}
-	sg := &signer{p: s.p, handle: handle, pub: pub, tag: k.tag}
-	// CreateCertificate checks the signature against sg.Public(), so a
-	// platform whose key is not the public key it returned fails here.
+	}, nil
+}
+
+// selfSign signs tmpl for pub with sg, the key's own signing, and checks
+// the result. CreateCertificate checks the signature against sg.Public(),
+// so a platform whose key is not the public key it returned fails here.
+func (k *Kind) selfSign(tmpl *x509.Certificate, pub *ecdsa.PublicKey, sg crypto.Signer) (*x509.Certificate, error) {
 	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, pub, sg)
 	if err != nil {
 		return nil, fmt.Errorf("%s: making the CA certificate: %w", k.tag, err)
@@ -169,15 +207,7 @@ func (s *Store) Create(name string, access platform.Access) (ca *CA, err error) 
 	if err := cert.CheckSignatureFrom(cert); err != nil {
 		return nil, fmt.Errorf("%s: the CA certificate does not verify: %w", k.tag, err)
 	}
-	rec := caRecord{Version: 1, Name: name, Handle: handle, PublicKey: pubRaw, Created: now, CertDER: der, Access: access}
-	b, err := json.Marshal(rec)
-	if err != nil {
-		return nil, err
-	}
-	if err := s.v.Put(k.prefix+name, b); err != nil {
-		return nil, err
-	}
-	return &CA{Name: name, Handle: handle, PublicKey: pubRaw, Created: now, Cert: cert, Access: access, kind: k, pub: pub}, nil
+	return cert, nil
 }
 
 // Get returns the CA named name: ErrNotFound, ErrUnreadable or ErrBroken
@@ -186,21 +216,21 @@ func (s *Store) Create(name string, access platform.Access) (ca *CA, err error) 
 func (s *Store) Get(name string) (*CA, error) {
 	k := s.k
 	if !k.valid(name) {
-		return nil, k.errInvalidName
+		return nil, k.errs.InvalidName
 	}
 	raw, err := s.v.Get(k.prefix + name)
 	if errors.Is(err, platform.ErrNotFound) {
-		return nil, k.errNotFound
+		return nil, k.errs.NotFound
 	}
 	if err != nil {
-		return nil, fmt.Errorf("%w: %s%s: %v", k.errUnreadable, k.prefix, name, err)
+		return nil, fmt.Errorf("%w: %s%s: %v", k.errs.Unreadable, k.prefix, name, err)
 	}
 	return k.decode(name, raw)
 }
 
 func (k *Kind) decode(name string, raw []byte) (*CA, error) {
 	broken := func(why string) (*CA, error) {
-		return nil, fmt.Errorf("%w: %s%s %s", k.errBroken, k.prefix, name, why)
+		return nil, fmt.Errorf("%w: %s%s %s", k.errs.Broken, k.prefix, name, why)
 	}
 	var rec caRecord
 	if err := json.Unmarshal(raw, &rec); err != nil {
@@ -250,12 +280,12 @@ func (s *Store) List() ([]CAInfo, error) {
 		name := strings.TrimPrefix(item, k.prefix)
 		ca, err := s.Get(name)
 		switch {
-		case errors.Is(err, k.errNotFound):
+		case errors.Is(err, k.errs.NotFound):
 			continue // gone meanwhile
-		case errors.Is(err, k.errInvalidName):
+		case errors.Is(err, k.errs.InvalidName):
 			out = append(out, CAInfo{Name: name, Broken: true, Problem: "not a CA nazar made: its name is not " + k.article() + " " + k.noun + " name"})
 		case err != nil:
-			out = append(out, CAInfo{Name: name, Broken: true, Unreadable: errors.Is(err, k.errUnreadable), Problem: err.Error()})
+			out = append(out, CAInfo{Name: name, Broken: true, Unreadable: errors.Is(err, k.errs.Unreadable), Problem: err.Error()})
 		default:
 			out = append(out, ca.Info())
 		}
@@ -273,23 +303,24 @@ func (s *Store) List() ([]CAInfo, error) {
 func (s *Store) Delete(name string) error {
 	k := s.k
 	if !k.valid(name) {
-		return k.errNotFound
+		return k.errs.NotFound
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	raw, err := s.v.Get(k.prefix + name)
-	if errors.Is(err, platform.ErrNotFound) {
-		return k.errNotFound
+	ca, err := s.Get(name)
+	if errors.Is(err, k.errs.NotFound) || errors.Is(err, k.errs.Unreadable) {
+		return err
 	}
-	if err != nil {
-		return fmt.Errorf("%w: %s%s: %v", k.errUnreadable, k.prefix, name, err)
-	}
-	if ca, err := k.decode(name, raw); err == nil {
-		shared, err := s.handleShared(name, ca.Handle)
-		if err != nil {
+	if err == nil {
+		// Another record the Vault won't return counts as sharing the
+		// handle: nazar can't tell, and an orphaned enclave key is
+		// harmless where a deleted one is not.
+		shared, err := vaultrec.HandleShared(s.v, k.prefix, name, ca.Handle)
+		var unreadable *vaultrec.Unreadable
+		if err != nil && !errors.As(err, &unreadable) {
 			return err
 		}
-		if !shared {
+		if err == nil && !shared {
 			if err := s.p.DeleteKey(ca.Handle); err != nil && !errors.Is(err, platform.ErrNotFound) {
 				return err
 			}
@@ -299,35 +330,6 @@ func (s *Store) Delete(name string) error {
 		return err
 	}
 	return nil
-}
-
-// handleShared reports whether another CA record of the kind carries
-// handle. A record the Vault won't return counts as sharing it: nazar
-// can't tell, and an orphaned enclave key is harmless where a deleted one
-// is not.
-func (s *Store) handleShared(name string, handle []byte) (bool, error) {
-	k := s.k
-	names, err := s.v.List(k.prefix)
-	if err != nil {
-		return false, err
-	}
-	for _, item := range names {
-		if item == k.prefix+name {
-			continue
-		}
-		raw, err := s.v.Get(item)
-		if errors.Is(err, platform.ErrNotFound) {
-			continue
-		}
-		if err != nil {
-			return true, nil
-		}
-		var rec caRecord
-		if json.Unmarshal(raw, &rec) == nil && bytes.Equal(rec.Handle, handle) {
-			return true, nil
-		}
-	}
-	return false, nil
 }
 
 // randomSerial is a positive 128-bit serial number with its top bit clear:

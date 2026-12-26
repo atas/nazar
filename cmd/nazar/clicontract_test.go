@@ -12,6 +12,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/atas/nazar/core/control"
+	"github.com/atas/nazar/internal/testutil"
 )
 
 // The CLI's contract with scripts and agents: for every command path, with
@@ -28,7 +29,7 @@ const contractHash = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789
 
 // contractReply answers each command with a fixed reply of the kind it
 // expects, so every output is deterministic.
-func contractReply(_ context.Context, req control.Request, out control.Emitter) {
+func contractReply(ctx context.Context, req control.Request, out control.Emitter) {
 	rules := &control.SSHKeyRules{TypeMeta: control.Meta(control.KindSSHKeyRules), Name: req.Args["name"], Configured: true,
 		Rules: []control.RuleInfo{{Index: 1, Apps: []control.MatcherInfo{{Kind: "app", Ref: "app:com.googlecode.iterm2"}},
 			To: []control.MatcherInfo{}, Policy: control.PolicyInfo{Scope: "session", Gate: "login"}}},
@@ -71,7 +72,7 @@ func contractReply(_ context.Context, req control.Request, out control.Emitter) 
 		out.Emit(control.AWSCA{TypeMeta: control.Meta(control.KindAWSCA), Name: req.Args["name"], Fingerprint: "ab",
 			CertPEM: "-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----\n"})
 	case control.CmdAWSForget:
-		out.Emit(control.AWSEntry{TypeMeta: control.Meta(control.KindAWSEntry), Name: req.Args["name"], State: control.AWSStateAbsent, Rules: []string{}})
+		out.Emit(control.AWSEntry{TypeMeta: control.Meta(control.KindAWSEntry), Name: req.Args["name"], State: control.CAStateAbsent, Rules: []string{}})
 	case control.CmdAppsList:
 		out.Emit(control.AppList{TypeMeta: control.Meta(control.KindAppList), Items: []control.AppEntry{{Name: "iterm",
 			Matcher: control.MatcherInfo{Kind: "app", ID: "com.googlecode.iterm2", Ref: "iterm"}, UsedBy: []string{"github rule 1"}}}})
@@ -99,7 +100,7 @@ func contractReply(_ context.Context, req control.Request, out control.Emitter) 
 	case control.CmdTrustApp:
 		out.Emit(control.AppPin{TypeMeta: control.Meta(control.KindAppPin), BundleID: req.Args["app"], Team: "TEAM", Path: "/Applications/X.app", Changed: true})
 	default:
-		replyFor(req, out)
+		replyFor(ctx, req, out)
 	}
 }
 
@@ -327,9 +328,7 @@ func runContract(t *testing.T) string {
 func TestCLIContract(t *testing.T) {
 	got := runContract(t)
 	if *updateContract {
-		if err := os.WriteFile(contractGolden, []byte(got), 0o644); err != nil {
-			t.Fatal(err)
-		}
+		testutil.WriteFile(t, contractGolden, got, 0o644)
 		return
 	}
 	want, err := os.ReadFile(contractGolden)

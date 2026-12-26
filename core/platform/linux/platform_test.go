@@ -17,7 +17,6 @@ import (
 
 	"github.com/atas/nazar/core/platform"
 	"github.com/atas/nazar/core/platform/fake"
-	"github.com/atas/nazar/core/platform/linux/dialog"
 	"github.com/atas/nazar/core/platform/linux/procfs"
 )
 
@@ -72,7 +71,7 @@ func TestTraits(t *testing.T) {
 // signatures, and Code.Team() of a process must never match a signed: or
 // app: pin (only AppInfo and AppBundle carry the hash pin).
 func TestNoProcessIsSigned(t *testing.T) {
-	p := &Platform{procs: procfs.New()}
+	p := &Platform{Procs: procfs.New()}
 	st, err := procfs.ReadStat(os.Getpid())
 	if err != nil {
 		t.Fatal(err)
@@ -112,19 +111,13 @@ func (f *fakeScreen) Confirm(p platform.Prompt) (bool, error) {
 
 func (f *fakeScreen) ShowWarning(w platform.Warning) { f.warnings = append(f.warnings, w) }
 
-// With a Screen the dialog gate and the warning go to it and to nothing
-// else: its answer is the answer, its error stays an error, and the
-// Platform's own dialog program is not run (here it would say Allow).
+// The dialog gate and the warning go to the Screen: its answer is the
+// answer and its error stays an error.
 func TestScreenTakesTheDialogAndTheWarning(t *testing.T) {
-	// /bin/true stands in for a zenity whose Allow was pressed. No window.
-	yes := dialog.Dialog{Program: "/bin/true", Kind: dialog.Zenity, Env: func() []string { return []string{"DISPLAY=:99"} }}
 	prompt := platform.Prompt{Title: "t", Lines: []string{"l"}, Timeout: time.Second}
-	if ok, err := (&Platform{dialog: yes}).Confirm(prompt); !ok || err != nil {
-		t.Fatalf("Confirm with the stand-in dialog alone = %v, %v; want true", ok, err)
-	}
 
 	deny := &fakeScreen{}
-	p := &Platform{screen: deny, dialog: yes}
+	p := &Platform{screen: deny}
 	if ok, err := p.Confirm(prompt); ok || err != nil {
 		t.Fatalf("Confirm with a Screen that denies = %v, %v; want false", ok, err)
 	}
@@ -133,7 +126,7 @@ func TestScreenTakesTheDialogAndTheWarning(t *testing.T) {
 	}
 
 	broken := &fakeScreen{err: errors.New("no helper")}
-	p = &Platform{screen: broken, dialog: yes}
+	p = &Platform{screen: broken}
 	if ok, err := p.Confirm(prompt); ok || err == nil {
 		t.Fatalf("Confirm with a Screen that fails = %v, %v; want an error", ok, err)
 	}
@@ -149,11 +142,11 @@ func TestScreenTakesTheDialogAndTheWarning(t *testing.T) {
 	}
 }
 
-// Without a Screen the dialog gate is the Platform's own dialog, and with
-// neither it fails closed.
-func TestNoScreenIsTheDialog(t *testing.T) {
-	p := &Platform{dialog: dialog.Dialog{Env: func() []string { return nil }}}
+// Without a Screen the dialog gate fails closed and a warning is dropped.
+func TestNoScreenFailsClosed(t *testing.T) {
+	p := &Platform{}
 	if ok, err := p.Confirm(platform.Prompt{Title: "t", Timeout: time.Second}); ok || err == nil {
-		t.Fatalf("Confirm with no Screen and no dialog = %v, %v; want an error", ok, err)
+		t.Fatalf("Confirm with no Screen = %v, %v; want an error", ok, err)
 	}
+	p.ShowWarning(platform.Warning{ID: "w", Title: "blocked"})
 }

@@ -485,6 +485,17 @@ func TestKeysSurviveReopen(t *testing.T) {
 	}
 }
 
+// withLoaded loads handle's key with no check but existence and runs fn
+// with it, for the test that reads its public area and tries to duplicate
+// it; Sign and KeyAgreement go through use.
+func (k *Keys) withLoaded(handle []byte, fn func(tr transport.TPM, obj tpm2.NamedHandle) error) error {
+	b, err := k.lookup(handle)
+	if err != nil {
+		return err
+	}
+	return k.load(b, fn)
+}
+
 func TestNotExportable(t *testing.T) {
 	e := start(t)
 	for _, purpose := range []platform.Purpose{platform.PurposeSign, platform.PurposeKeyAgreement} {

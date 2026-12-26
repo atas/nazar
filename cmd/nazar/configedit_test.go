@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/atas/nazar/core/control"
+	"github.com/atas/nazar/internal/testutil"
 )
 
 // editFixture is a Linux CLI at a terminal with a stub agent that holds a
@@ -30,7 +31,7 @@ func newEditFixture(t *testing.T, file string) *editFixture {
 	t.Helper()
 	f := &editFixture{h: linuxHarness(t), file: []byte(file)}
 	f.h.a.stdinTerminal = func() bool { return true }
-	f.h.serve(t, func(_ context.Context, req control.Request, out control.Emitter) {
+	f.h.serve(t, func(ctx context.Context, req control.Request, out control.Emitter) {
 		switch req.Command {
 		case control.CmdConfigRead:
 			out.Emit(control.ConfigFile{TypeMeta: control.Meta(control.KindConfigFile), Data: f.file, Hash: hashOf(f.file)})
@@ -50,7 +51,7 @@ func newEditFixture(t *testing.T, file string) *editFixture {
 			out.Emit(control.ConfigCheck{TypeMeta: control.Meta(control.KindConfigCheck), Path: f.h.a.configPath(), Valid: true,
 				ActiveHash: "abc", Problems: []control.ConfigProblem{}})
 		default:
-			replyFor(req, out)
+			replyFor(ctx, req, out)
 		}
 	})
 	return f
@@ -110,9 +111,7 @@ func TestLinuxConfigEditWritesAChange(t *testing.T) {
 	if len(f.edited) != 1 || filepath.Dir(f.edited[0]) != runtime {
 		t.Fatalf("the editor was given %v, want one file in $XDG_RUNTIME_DIR %s", f.edited, runtime)
 	}
-	if _, err := os.Lstat(f.edited[0]); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("the copy was left behind: %v", err)
-	}
+	lstatGone(t, f.edited[0], "the copy was left behind")
 	if ents, _ := os.ReadDir(runtime); len(ents) != 0 {
 		t.Fatalf("left in the runtime folder: %v", ents)
 	}
@@ -136,9 +135,7 @@ func TestLinuxConfigEditUnchangedWritesNothing(t *testing.T) {
 	if !strings.Contains(f.h.errb.String(), "no change") {
 		t.Fatalf("stderr %q does not say nothing changed", f.h.errb)
 	}
-	if _, err := os.Lstat(f.edited[0]); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("the copy was left behind: %v", err)
-	}
+	lstatGone(t, f.edited[0], "the copy was left behind")
 }
 
 // Without a terminal there is no editor to run: nothing is asked of the
@@ -160,7 +157,7 @@ func TestLinuxConfigEditEditorFails(t *testing.T) {
 	f := newEditFixture(t, editConfig)
 	f.h.a.editor = func(path string) error {
 		f.edited = append(f.edited, path)
-		os.WriteFile(path, []byte("half an edit"), 0o600)
+		testutil.WriteFile(t, path, "half an edit", 0o600)
 		return errors.New("exit status 1")
 	}
 	if code := f.h.run("config", "edit"); code != control.ExitError || !strings.Contains(f.h.errb.String(), "exit status 1") {
@@ -169,9 +166,7 @@ func TestLinuxConfigEditEditorFails(t *testing.T) {
 	if len(f.written) != 0 {
 		t.Fatalf("written after a failed editor: %q", f.written)
 	}
-	if _, err := os.Lstat(f.edited[0]); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("the copy was left behind: %v", err)
-	}
+	lstatGone(t, f.edited[0], "the copy was left behind")
 }
 
 // When the agent refuses the write (the file changed meanwhile), the edit
@@ -246,7 +241,7 @@ func TestConfigEditIsLinuxOnly(t *testing.T) {
 	m := newHarness(t)
 	m.a.stdinTerminal = func() bool { return true }
 	m.a.editor = func(string) error { t.Error("the editor ran on macOS"); return nil }
-	m.serve(t, func(_ context.Context, req control.Request, out control.Emitter) { replyFor(req, out) })
+	m.serve(t, replyFor)
 	code := m.run("config", "edit")
 	if code != control.ExitUsage || !strings.Contains(m.errb.String(), `unknown config subcommand "edit"`) {
 		t.Fatalf("macOS config edit: exit %d, stderr %q", code, m.errb)

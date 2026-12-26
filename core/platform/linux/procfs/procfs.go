@@ -130,7 +130,7 @@ func (p *Procs) Process(ref platform.ProcessRef) (platform.ProcessInfo, error) {
 		UID:  st.EUID,
 		Path: exePath(pid),
 		Args: cmdline(pid),
-		Cwd:  readLink(procPath(pid, "cwd")),
+		Cwd:  readLink(Path(pid, "cwd")),
 		Comm: comm(pid),
 	}
 	boot, err := btime()
@@ -142,7 +142,7 @@ func (p *Procs) Process(ref platform.ProcessRef) (platform.ProcessInfo, error) {
 	// The hash of the file the process was started from; nil when it can't
 	// be read (another user's process): there is no identity to match then,
 	// and no Path either.
-	h, id, err := p.hashPath(procPath(pid, "exe"))
+	h, id, err := p.hashPath(Path(pid, "exe"))
 	if err != nil {
 		info.Path = ""
 	} else {
@@ -152,8 +152,7 @@ func (p *Procs) Process(ref platform.ProcessRef) (platform.ProcessInfo, error) {
 		}
 	}
 	info.Parent = p.parent(st)
-	again, err := ReadStat(pid)
-	if err != nil || !st.same(again) {
+	if !st.still(pid) {
 		return platform.ProcessInfo{}, platform.ErrNoProcess
 	}
 	return info, nil
@@ -188,6 +187,14 @@ func check(ref platform.ProcessRef) (Stat, error) {
 		return Stat{}, platform.ErrNoProcess
 	}
 	return st, nil
+}
+
+// Live is check for a full ref: a PID-only or zero ref names no instance.
+func Live(ref platform.ProcessRef) (Stat, error) {
+	if ref.Generation == 0 {
+		return Stat{}, platform.ErrNoProcess
+	}
+	return check(ref)
 }
 
 // parent names the parent of the process behind st: PID-only, as the
@@ -276,27 +283,12 @@ func (p *Procs) PeerOf(fd int) (platform.ProcessRef, error) {
 	if cred.Pid <= 0 {
 		return platform.ProcessRef{}, fmt.Errorf("procfs: peer pid %d: %w", cred.Pid, platform.ErrNoProcess)
 	}
-	pidfd, perr := -1, error(unix.ENOPROTOOPT)
-	if !p.noPeerPidfd {
-		pidfd, perr = unix.GetsockoptInt(fd, unix.SOL_SOCKET, unix.SO_PEERPIDFD)
+	pidfd, err := p.peerPidfd(fd)
+	if err != nil {
+		return platform.ProcessRef{}, err
 	}
-	switch {
-	case perr == nil:
+	if pidfd >= 0 {
 		defer unix.Close(pidfd)
-		p.peerPidfds.Add(1)
-	case errors.Is(perr, unix.ENOPROTOOPT), errors.Is(perr, unix.ENOSYS), errors.Is(perr, unix.EPERM):
-		// Before Linux 6.5 the kernel has no pidfd for a peer; a seccomp
-		// filter may refuse the option. SO_PEERCRED's pid is what there is,
-		// as OnProcessExit polls when pidfd_open is refused.
-	case errors.Is(perr, unix.ESRCH), errors.Is(perr, unix.EINVAL):
-		// The kernel knows the option but makes no pidfd for a peer that
-		// has exited and been reaped. A kernel that hands one out for a
-		// reaped peer too is caught below: the stat read, of nobody or of
-		// a new holder of the PID, is refused by the signal check.
-		return platform.ProcessRef{}, fmt.Errorf("procfs: peer pidfd: %v: %w", perr, platform.ErrNoProcess)
-	default:
-		// EMFILE and the like: the agent's fault, not the peer's.
-		return platform.ProcessRef{}, fmt.Errorf("procfs: peer pidfd: %w", perr)
 	}
 	st, err := ReadStat(int(cred.Pid))
 	if err != nil {
@@ -312,10 +304,40 @@ func (p *Procs) PeerOf(fd int) (platform.ProcessRef, error) {
 	// The process the pidfd names is still there after the read, so the
 	// read was of the peer, not of a later holder of its PID. EPERM would
 	// mean "exists, not yours".
-	if perr == nil && errors.Is(unix.PidfdSendSignal(pidfd, 0, nil, 0), unix.ESRCH) {
+	if pidfd >= 0 && errors.Is(unix.PidfdSendSignal(pidfd, 0, nil, 0), unix.ESRCH) {
 		return platform.ProcessRef{}, platform.ErrNoProcess
 	}
 	return platform.ProcessRef{PID: int(cred.Pid), Generation: Generation(st.StartTicks)}, nil
+}
+
+// peerPidfd is the kernel's pidfd of the peer of the socket fd
+// (SO_PEERPIDFD), the caller's to close. It is -1, with no error, when
+// the kernel or a filter has no such option. A peer that has exited is
+// ErrNoProcess.
+func (p *Procs) peerPidfd(fd int) (pidfd int, err error) {
+	if p.noPeerPidfd {
+		return -1, nil
+	}
+	pidfd, err = unix.GetsockoptInt(fd, unix.SOL_SOCKET, unix.SO_PEERPIDFD)
+	switch {
+	case err == nil:
+		p.peerPidfds.Add(1)
+		return pidfd, nil
+	case errors.Is(err, unix.ENOPROTOOPT), errors.Is(err, unix.ENOSYS), errors.Is(err, unix.EPERM):
+		// Before Linux 6.5 the kernel has no pidfd for a peer; a seccomp
+		// filter may refuse the option. SO_PEERCRED's pid is what there is,
+		// as OnProcessExit polls when pidfd_open is refused.
+		return -1, nil
+	case errors.Is(err, unix.ESRCH), errors.Is(err, unix.EINVAL):
+		// The kernel knows the option but makes no pidfd for a peer that
+		// has exited and been reaped. A kernel that hands one out for a
+		// reaped peer too is caught in PeerOf: the stat read, of nobody or
+		// of a new holder of the PID, is refused by the signal check.
+		return -1, fmt.Errorf("procfs: peer pidfd: %v: %w", err, platform.ErrNoProcess)
+	default:
+		// EMFILE and the like: the agent's fault, not the peer's.
+		return -1, fmt.Errorf("procfs: peer pidfd: %w", err)
+	}
 }
 
 // ResponsibleFor is always unknown: Linux has no responsible-process link.
@@ -327,7 +349,7 @@ func (p *Procs) ResponsibleFor(platform.ProcessRef) (platform.ProcessRef, bool) 
 // (another user's process) or the file is gone (deleted by an upgrade
 // while the process runs: the link ends in " (deleted)").
 func exePath(pid int) string {
-	path := readLink(procPath(pid, "exe"))
+	path := readLink(Path(pid, "exe"))
 	if strings.HasSuffix(path, " (deleted)") {
 		return ""
 	}
@@ -344,22 +366,27 @@ func readLink(path string) string {
 
 // cmdline is the process's arguments: NUL-separated in /proc/<pid>/cmdline.
 func cmdline(pid int) []string {
-	data, err := os.ReadFile(procPath(pid, "cmdline"))
+	data, err := os.ReadFile(Path(pid, "cmdline"))
 	if err != nil || len(data) == 0 {
 		return nil
 	}
-	data = bytes.TrimSuffix(data, []byte{0})
-	parts := bytes.Split(data, []byte{0})
-	args := make([]string, len(parts))
+	return splitNUL(data)
+}
+
+// splitNUL is the strings of a NUL-separated list, as /proc gives a
+// command line and an environment; one NUL at the end closes the last.
+func splitNUL(data []byte) []string {
+	parts := bytes.Split(bytes.TrimSuffix(data, []byte{0}), []byte{0})
+	out := make([]string, len(parts))
 	for i, part := range parts {
-		args[i] = string(part)
+		out[i] = string(part)
 	}
-	return args
+	return out
 }
 
 // comm is the kernel's short name for the process (at most 15 bytes).
 func comm(pid int) string {
-	data, err := os.ReadFile(procPath(pid, "comm"))
+	data, err := os.ReadFile(Path(pid, "comm"))
 	if err != nil {
 		return ""
 	}

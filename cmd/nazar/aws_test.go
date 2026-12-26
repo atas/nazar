@@ -5,17 +5,15 @@ import (
 	"context"
 	"encoding/json"
 	"io"
-	"os"
 	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
-	"github.com/atas/nazar/core/caller"
 	"github.com/atas/nazar/core/control"
 	"github.com/atas/nazar/core/layout"
-	"github.com/atas/nazar/core/unixsock"
+	"github.com/atas/nazar/internal/testutil"
 )
 
 // `nazar aws credential <name>` is credential_process (aws design 3): it
@@ -32,37 +30,10 @@ func awsCred(name string) control.AWSCredential {
 
 const awsWant = `{"Version":1,"AccessKeyId":"ASIAFAKEAWSTESTKEY01","SecretAccessKey":"fake/Secret+Access+Key","SessionToken":"FakeToken//Zm9v+=","Expiration":"2026-10-31T13:00:00Z","AccountId":"123456789012"}` + "\n"
 
-// awsServer runs a stub nazar-agent at <dir>/.nazar/run/control.sock answering
-// aws.credential with reply (a Problem, or a credential).
-func awsServer(t *testing.T, reply any) (dir string, reqs *[]control.Request, dials *atomic.Int32) {
-	t.Helper()
-	dir, err := os.MkdirTemp("/tmp", "nzaw")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { os.RemoveAll(dir) })
-	if err := os.MkdirAll(filepath.Join(dir, ".nazar"), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	l, err := unixsock.Listen(layout.ControlSocket(dir))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { l.Close() })
-	var got []control.Request
-	var n atomic.Int32
-	srv := &control.Server{Resolve: func(int) *caller.Chain { n.Add(1); return &caller.Chain{} }, Handler: handlerFunc(func(_ context.Context, req control.Request, out control.Emitter) {
-		got = append(got, req)
-		_ = out.Emit(reply)
-	})}
-	go func() { _ = srv.Serve(l) }()
-	return dir, &got, &n
-}
-
 func awsHarness(t *testing.T, reply any) (*harness, *[]control.Request, *atomic.Int32) {
 	t.Helper()
 	h := newHarness(t)
-	dir, reqs, dials := awsServer(t, reply)
+	dir, reqs, dials := credentialServer(t, func(control.Request) any { return reply })
 	h.a.accountHome = func() string { return dir }
 	return h, reqs, dials
 }
@@ -147,11 +118,7 @@ func TestAWSCredentialCLI(t *testing.T) {
 // AWS_* are all ignored.
 func TestAWSCredentialIgnoresTheEnvironment(t *testing.T) {
 	h, reqs, dials := awsHarness(t, awsCred("dev"))
-	decoy, err := os.MkdirTemp("/tmp", "nza")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { os.RemoveAll(decoy) })
+	decoy := testutil.ShortDir(t)
 	homeDials := decoySocket(t, layout.ControlSocket(decoy))
 	sockDials := decoySocket(t, filepath.Join(decoy, "sock"))
 	h.env["HOME"] = decoy

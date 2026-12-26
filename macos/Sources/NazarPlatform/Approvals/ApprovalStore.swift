@@ -42,29 +42,21 @@ public final class ApprovalStore: @unchecked Sendable {
 
     /// The context of a live ref, or nil.
     public func context(_ ref: UInt64) -> AuthContext? {
-        lock.lock()
-        defer { lock.unlock() }
-        return ref == 0 ? nil : live[ref]
+        lock.withLock { ref == 0 ? nil : live[ref] }
     }
 
     /// Ends ref and invalidates its context.
     public func release(_ ref: UInt64) {
-        lock.lock()
-        let ctx = live.removeValue(forKey: ref)
-        lock.unlock()
+        let ctx = lock.withLock { live.removeValue(forKey: ref) }
         ctx?.invalidate()
     }
 
     public var liveCount: Int {
-        lock.lock()
-        defer { lock.unlock() }
-        return live.count
+        lock.withLock { live.count }
     }
 
     /// Test hook: start issuing at n (to exercise exhaustion).
     func setNextForTesting(_ n: UInt64) {
-        lock.lock()
-        next = n
-        lock.unlock()
+        lock.withLock { next = n }
     }
 }

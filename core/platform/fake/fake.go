@@ -38,14 +38,8 @@ type Fake struct {
 	envHidden   map[platform.ProcessRef]bool
 	unseen      map[platform.ProcessRef][]platform.ProcessInfo // ExecUnseen, not yet delivered
 	installed   map[string]platform.AppBundle                  // by bundle path
-	// Pipes (pipes.go): whose read end each scripted fd 1 is.
-	stdout map[platform.ProcessRef]platform.ProcessRef
-	// foreign: writers whose pipe's read end another process holds too,
-	// or the reader inherited.
-	foreign map[platform.ProcessRef]bool
-	// through: the shell between a scripted writer and its reader that
-	// holds the write end on its fd 1 too (platform.StdoutThrough).
-	through map[platform.ProcessRef]platform.ProcessRef
+	// Pipes (pipes.go): what each scripted fd 1 is.
+	stdout map[platform.ProcessRef]stdoutPipe
 	// StdoutFunc, when set, answers StdoutReadBy instead (error injection).
 	StdoutFunc func(writer, reader platform.ProcessRef) (bool, error)
 	// Mounts (mounts.go): the watches on.
@@ -85,9 +79,11 @@ func New(start time.Time) *Fake {
 		codeHashes:  map[string][]byte{},
 		installed:   map[string]platform.AppBundle{},
 		peers:       map[int]platform.ProcessRef{},
-		stdout:      map[platform.ProcessRef]platform.ProcessRef{},
-		foreign:     map[platform.ProcessRef]bool{},
-		through:     map[platform.ProcessRef]platform.ProcessRef{},
+		stdout:      map[platform.ProcessRef]stdoutPipe{},
+		execWatches: map[platform.ProcessRef][]*execWatch{},
+		envs:        map[platform.ProcessRef][]string{},
+		envHidden:   map[platform.ProcessRef]bool{},
+		unseen:      map[platform.ProcessRef][]platform.ProcessInfo{},
 	}
 	f.gates.init()
 	f.enclave.init()

@@ -13,6 +13,8 @@ import (
 	"testing"
 
 	"github.com/godbus/dbus/v5"
+
+	"github.com/atas/nazar/internal/linuxtest/dbustest"
 )
 
 const (
@@ -45,10 +47,11 @@ type Server struct {
 	next  uint32
 	calls []Call
 	caps  []string
-	stall chan struct{} // while non-nil, Notify waits for it to close
-	// waiting counts the Notify calls that arrived and are held at the
-	// stall, until Release lets them through.
-	waiting int
+	// Stall makes every Notify from now on wait, unanswered, until
+	// Release: a notification daemon that hangs, or a bus that is still
+	// starting the server. Release lets the stalled calls through in the
+	// order they came, and also runs at cleanup.
+	dbustest.Staller
 }
 
 // notifier is what is exported on the bus: only the Notify and
@@ -60,15 +63,7 @@ type notifier struct{ s *Server }
 // id, a replace too (as a server does when the notification it names has
 // already gone), so a test tells the id of the last Notify from the first.
 func (n notifier) Notify(appName string, replacesID uint32, appIcon, summary, body string, actions []string, hints map[string]dbus.Variant, expireTimeout int32) (uint32, *dbus.Error) {
-	n.s.mu.Lock()
-	stall := n.s.stall
-	if stall != nil {
-		n.s.waiting++
-	}
-	n.s.mu.Unlock()
-	if stall != nil {
-		<-stall
-	}
+	n.s.Hold()
 	n.s.mu.Lock()
 	defer n.s.mu.Unlock()
 	id := n.s.next
@@ -105,17 +100,8 @@ func Serve(t testing.TB, conn *dbus.Conn) *Server {
 	if err := conn.Export(notifier{s}, path, iface); err != nil {
 		t.Fatalf("fakenotify: export: %v", err)
 	}
-	reply, err := conn.RequestName(busName, dbus.NameFlagDoNotQueue)
-	if err != nil {
-		t.Fatalf("fakenotify: RequestName %s: %v", busName, err)
-	}
-	if reply != dbus.RequestNameReplyPrimaryOwner {
-		t.Fatalf("fakenotify: RequestName %s = %v, want primary owner", busName, reply)
-	}
-	t.Cleanup(func() {
-		s.Release()
-		conn.ReleaseName(busName)
-	})
+	dbustest.OwnName(t, conn, busName)
+	t.Cleanup(s.Release) // before the name is released
 	return s
 }
 
@@ -125,37 +111,6 @@ func (s *Server) SetCapabilities(caps ...string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.caps = append([]string(nil), caps...)
-}
-
-// Stall makes every Notify from now on wait, unanswered, until Release:
-// a notification daemon that hangs, or a bus that is still starting the
-// server. Release also runs at cleanup.
-func (s *Server) Stall() {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.stall == nil {
-		s.stall = make(chan struct{})
-	}
-}
-
-// Release lets the stalled Notify calls through, in the order they came,
-// and answers later ones at once. Without a Stall it does nothing.
-func (s *Server) Release() {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.stall != nil {
-		close(s.stall)
-		s.stall = nil
-		s.waiting = 0
-	}
-}
-
-// Waiting is how many Notify calls have arrived and are held at the stall:
-// a test uses it to know a call is in flight before it queues more.
-func (s *Server) Waiting() int {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.waiting
 }
 
 // Calls returns every Notify so far, in order.

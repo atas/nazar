@@ -1,23 +1,18 @@
 package secrets
 
 import (
-	"encoding/json"
 	"errors"
 	"strings"
 	"testing"
 
 	"github.com/atas/nazar/core/platform"
+	"github.com/atas/nazar/core/platform/fake"
 )
 
-// linuxSpy is the spy platform describing itself as Linux.
-type linuxSpy struct{ *spyPlatform }
-
-func (linuxSpy) Traits() platform.Traits { return platform.LinuxTraits }
-
-func newLinuxStore(t *testing.T) (*Store, *spyPlatform, *spyVault) {
+func newLinuxStore(t *testing.T) (*Store, *fake.Spy, *fake.SpyVault) {
 	t.Helper()
 	_, p, v := newStore(t)
-	return NewStore(linuxSpy{p}, v, p.Now), p, v
+	return NewStore(fake.Linux{Platform: p}, v, p.Now), p, v
 }
 
 // On Linux a when-unlocked secret says the screen is locked, not the Mac,
@@ -49,19 +44,9 @@ func TestBrokenRecordNamesTheChip(t *testing.T) {
 			s, _, v = newLinuxStore(t)
 		}
 		mustAdd(t, s, "GH", "v")
-		b, err := v.Vault.Get(VaultPrefix + "GH")
-		if err != nil {
-			t.Fatal(err)
-		}
-		var m map[string]any
-		if err := json.Unmarshal(b, &m); err != nil {
-			t.Fatal(err)
-		}
+		m := v.Record(t, VaultPrefix+"GH")
 		delete(m, "handle")
-		b, _ = json.Marshal(m)
-		if err := v.Vault.Put(VaultPrefix+"GH", b); err != nil {
-			t.Fatal(err)
-		}
+		v.PutRecord(t, VaultPrefix+"GH", m)
 		list, err := s.List()
 		if err != nil || len(list) != 1 || !list[0].Broken || !strings.Contains(list[0].Problem, tc.want) {
 			t.Errorf("linux %v: %+v, %v; want a broken record naming %q", tc.linux, list, err, tc.want)

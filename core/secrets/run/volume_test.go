@@ -7,6 +7,8 @@ import (
 	"strings"
 	"sync"
 	"testing"
+
+	"github.com/atas/nazar/internal/testutil"
 )
 
 // A file or folder on a volume a process of the user mounted (a
@@ -16,7 +18,7 @@ import (
 // different bytes. The volumes macOS mounts itself are root's (measured on
 // macOS 27). mountedBy is the seam: no test mounts anything.
 func TestPinRefusesAVolumeYouMounted(t *testing.T) {
-	dir := realTemp(t)
+	dir := testutil.RealDir(t)
 	vol := filepath.Join(dir, "vol")
 	if err := os.MkdirAll(filepath.Join(vol, "sub"), 0o755); err != nil {
 		t.Fatal(err)
@@ -50,7 +52,7 @@ func TestPinRefusesAVolumeYouMounted(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	above, err := PinAbove(folder.Path)
+	above, err := (&Resolver{}).PinAbove(folder.Path)
 	if err != nil || len(above) == 0 {
 		t.Fatalf("PinAbove: %v %v", above, err)
 	}
@@ -68,7 +70,7 @@ func TestPinRefusesAVolumeYouMounted(t *testing.T) {
 		}
 	}
 	set(dir, false) // a folder above the loader's
-	if _, err := PinAbove(folder.Path); err == nil {
+	if _, err := (&Resolver{}).PinAbove(folder.Path); err == nil {
 		t.Fatal("PinAbove through a volume you mounted must refuse")
 	}
 	set("", true)

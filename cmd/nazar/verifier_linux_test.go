@@ -3,8 +3,6 @@
 package main
 
 import (
-	"bufio"
-	"context"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -14,6 +12,7 @@ import (
 	"github.com/atas/nazar/core/control"
 	"github.com/atas/nazar/core/layout"
 	"github.com/atas/nazar/core/peertrust"
+	"github.com/atas/nazar/internal/testutil"
 )
 
 // startControlChild runs the test binary as a stub control server on the
@@ -28,32 +27,11 @@ func startControlChild(t *testing.T, h *harness) {
 // startControlChildAt is startControlChild on the socket sock.
 func startControlChildAt(t *testing.T, sock string) {
 	t.Helper()
-	self, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
+	self := testExe(t)
 	cmd := exec.Command(self)
 	cmd.Env = append(os.Environ(), controlChildEnv+"="+sock)
-	stdin, err := cmd.StdinPipe()
-	if err != nil {
-		t.Fatal(err)
-	}
-	stdout, err := cmd.StdoutPipe()
-	if err != nil {
-		t.Fatal(err)
-	}
-	cmd.Stderr = os.Stderr
-	if err := cmd.Start(); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() {
-		stdin.Close()
-		cmd.Process.Kill()
-		cmd.Wait()
-	})
-	if line, err := bufio.NewReader(stdout).ReadString('\n'); err != nil || strings.TrimSpace(line) != "ok" {
-		t.Fatalf("control child: %q, %v", line, err)
-	}
+	_, _, stdout := testutil.StartChild(t, cmd)
+	testutil.WaitLine(t, stdout, "ok")
 }
 
 // childRequests is what the stub server in the child was sent.
@@ -76,9 +54,7 @@ func childRequestsAt(t *testing.T, sock string) string {
 func otherBinary(t *testing.T, h *harness) string {
 	t.Helper()
 	p := filepath.Join(h.home, "other")
-	if err := os.WriteFile(p, []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
-		t.Fatal(err)
-	}
+	testutil.WriteFile(t, p, "#!/bin/sh\nexit 0\n", 0o755)
 	return p
 }
 
@@ -123,10 +99,7 @@ func TestLinuxCLIRefusesUnrecordedAgent(t *testing.T) {
 	h := linuxHarness(t)
 	h.a.verifier = nil
 	startControlChild(t, h)
-	self, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
+	self := testExe(t)
 	// This CLI is the recorded one; only the listener's user is wrong.
 	recordBinariesIn(t, h.a.recordDir().Path, self, self, otherUID())
 	for _, args := range [][]string{
@@ -161,16 +134,13 @@ func TestLinuxCLIRefusesUnrecordedAgent(t *testing.T) {
 
 // A listener that runs as the CLI's own user is never the agent, though
 // the record names that uid: the agent is another user's process. This is
-// the CLI's real uid (ownUID unset), so the stub server is its own user.
+// the CLI's real uid, so the stub server is its own user.
 func TestLinuxCLIRefusesAgentOfOwnUser(t *testing.T) {
 	h := linuxHarness(t)
 	h.a.verifier = nil
-	h.a.ownUID = nil
+	h.a.uid = os.Getuid
 	startControlChild(t, h)
-	self, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
+	self := testExe(t)
 	recordBinaries(t, h, self, self)
 	if code := h.run("status"); code != control.ExitError || !strings.Contains(h.errb.String(), peertrust.ErrAgentMismatch.Error()) {
 		t.Fatalf("exit %d, stderr %q", code, h.errb)
@@ -187,14 +157,9 @@ func TestLinuxCLIRefusesRecordItCouldWrite(t *testing.T) {
 	h := linuxHarness(t)
 	h.a.verifier = nil
 	startControlChild(t, h)
-	self, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
+	self := testExe(t)
 	recordBinaries(t, h, self, self)
-	if code := h.run("status"); code != 0 {
-		t.Fatalf("the good record was refused: exit %d %q", code, h.errb)
-	}
+	h.mustRun(t, "status")
 	sent := childRequests(t, h)
 	dir := h.a.recordDir()
 	h.a.trustDir = peertrust.Dir{Path: dir.Path, Owner: os.Getuid() + 1}
@@ -234,14 +199,9 @@ func TestLinuxCLIAcceptsRecordedAgent(t *testing.T) {
 	h := linuxHarness(t)
 	h.a.verifier = nil
 	startControlChild(t, h)
-	self, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
+	self := testExe(t)
 	recordBinaries(t, h, self, self) // the test binary is this CLI, the child the nazar user's
-	if code := h.run("status"); code != 0 {
-		t.Fatalf("the recorded agent was refused: exit %d %q", code, h.errb)
-	}
+	h.mustRun(t, "status")
 	if got := childRequests(t, h); !strings.Contains(got, control.CmdStatus) {
 		t.Fatalf("child saw %q", got)
 	}
@@ -257,7 +217,7 @@ func TestLinuxCLIAcceptsRecordedAgent(t *testing.T) {
 func TestLinuxTestPeerOverride(t *testing.T) {
 	h := linuxHarness(t)
 	h.a.verifier = nil
-	h.serve(t, func(_ context.Context, req control.Request, out control.Emitter) { replyFor(req, out) })
+	h.serve(t, replyFor)
 	if code := h.run("status"); code == 0 {
 		t.Fatalf("an unrecorded peer was accepted: %q", h.out)
 	}
@@ -276,10 +236,7 @@ func TestLinuxUpgradedCLINamesInstall(t *testing.T) {
 	h := linuxHarness(t)
 	h.a.verifier = nil
 	startControlChild(t, h)
-	self, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
+	self := testExe(t)
 	recordBinaries(t, h, otherBinary(t, h), self)
 	for _, args := range [][]string{{"status"}, {"ssh-key", "list"}, {"get", "API"}} {
 		code := h.run(args...)
@@ -294,9 +251,7 @@ func TestLinuxUpgradedCLINamesInstall(t *testing.T) {
 		t.Fatalf("requests were sent: %q", got)
 	}
 	recordBinaries(t, h, self, self)
-	if code := h.run("status"); code != 0 {
-		t.Fatalf("after nazar install: exit %d %q", code, h.errb)
-	}
+	h.mustRun(t, "status")
 }
 
 // credentialCommands are the two commands whose environment a kubeconfig
@@ -328,11 +283,7 @@ func credentialHarness(t *testing.T) (h *harness, sock, forged string) {
 // tmpHome is a short folder of its own, not the harness's.
 func tmpHome(t *testing.T) string {
 	t.Helper()
-	dir, err := os.MkdirTemp("/tmp", "nzhome")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { os.RemoveAll(dir) })
+	dir := testutil.ShortDir(t)
 	return dir
 }
 
@@ -343,10 +294,7 @@ func tmpHome(t *testing.T) string {
 // choose the socket.
 func TestLinuxCredentialIgnoresForgedHomeRecord(t *testing.T) {
 	h, sock, forged := credentialHarness(t)
-	self, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
+	self := testExe(t)
 	recordBinariesIn(t, h.a.recordDir().Path, self, self, otherUID())
 	recordBinariesIn(t, layout.Root(forged), self, self, os.Getuid())
 	h.env["HOME"] = forged
@@ -364,10 +312,7 @@ func TestLinuxCredentialIgnoresForgedHomeRecord(t *testing.T) {
 // CLI the account's record does not name.
 func TestLinuxCredentialSelfCheckIgnoresForgedHomeRecord(t *testing.T) {
 	h, sock, forged := credentialHarness(t)
-	self, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
+	self := testExe(t)
 	recordBinaries(t, h, otherBinary(t, h), self)
 	recordBinariesIn(t, layout.Root(forged), self, self, os.Getuid())
 	h.env["HOME"] = forged
@@ -386,10 +331,7 @@ func TestLinuxCredentialSelfCheckIgnoresForgedHomeRecord(t *testing.T) {
 // unset.
 func TestLinuxCredentialUsesAccountRecord(t *testing.T) {
 	h, sock, forged := credentialHarness(t)
-	self, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
+	self := testExe(t)
 	recordBinaries(t, h, self, self)
 	recordBinariesIn(t, layout.Root(forged), otherBinary(t, h), otherBinary(t, h), otherUID())
 	empty := tmpHome(t)

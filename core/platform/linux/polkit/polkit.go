@@ -26,7 +26,6 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"slices"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -35,6 +34,7 @@ import (
 	"github.com/godbus/dbus/v5"
 
 	"github.com/atas/nazar/core/platform"
+	"github.com/atas/nazar/core/platform/linux/logind"
 )
 
 const (
@@ -51,9 +51,11 @@ const (
 	// user the agent runs as (design 15.4). No person owns it.
 	Owner = "unix-user:nazar"
 
-	busName      = "org.freedesktop.PolicyKit1"
-	objectPath   = dbus.ObjectPath("/org/freedesktop/PolicyKit1/Authority")
-	iface        = "org.freedesktop.PolicyKit1.Authority"
+	// BusName, ObjectPath and Iface are polkitd's Authority on the system bus.
+	BusName    = "org.freedesktop.PolicyKit1"
+	ObjectPath = dbus.ObjectPath("/org/freedesktop/PolicyKit1/Authority")
+	Iface      = "org.freedesktop.PolicyKit1.Authority"
+
 	errCancelled = "org.freedesktop.PolicyKit1.Error.Cancelled"
 	// polkitd's refusal of details from a caller that does not own the action.
 	errNotAuthorized = "org.freedesktop.PolicyKit1.Error.NotAuthorized"
@@ -75,10 +77,6 @@ const (
 	// polkit to end it; the answer is ErrDenied either way.
 	cancelGrace = 5 * time.Second
 
-	logindName    = "org.freedesktop.login1"
-	logindPath    = dbus.ObjectPath("/org/freedesktop/login1")
-	logindManager = "org.freedesktop.login1.Manager"
-	logindSession = "org.freedesktop.login1.Session"
 	// logindTimeout bounds asking logind whose session the subject is.
 	logindTimeout = 2 * time.Second
 )
@@ -151,41 +149,48 @@ func New(system *dbus.Conn, uid int, subject func() (Subject, error)) *Authority
 // end. The end of a prompt is what the approval is about (a key's scope,
 // what a config change loosens).
 func PromptText(p platform.Prompt) string {
-	p.Title = markupSafe.Replace(p.Title)
-	p.Lines = slices.Clone(p.Lines)
-	for i, l := range p.Lines {
-		p.Lines[i] = markupSafe.Replace(l)
-	}
-	if s := joinPrompt(p.Title, p.Lines); len(s) <= maxPromptBytes {
+	title, lines := markupSafe.Replace(p.Title), mapLines(p.Lines, markupSafe.Replace)
+	if s := joinPrompt(title, lines); len(s) <= maxPromptBytes {
 		return s
 	}
-	title := cutLine(p.Title)
-	lines := make([]string, len(p.Lines))
-	for i, l := range p.Lines {
-		lines[i] = cutLine(l)
-	}
+	title, lines = cutLine(title), mapLines(lines, cutLine)
 	if s := joinPrompt(title, lines); len(s) <= maxPromptBytes {
 		return s
 	}
 	// The title, the marker and the last line always fit: two lines of
 	// maxLineBytes and a short marker. Not every line can: the text is too
 	// long even without the marker this room is reserved for.
-	room := maxPromptBytes - len(title) - 1 - len(notShown(len(lines)))
+	kept := fitLines(lines, p.CommandLine, maxPromptBytes-len(title)-1-len(notShown(len(lines))))
+	return joinPrompt(title, append([]string{notShown(len(lines) - len(kept))}, kept...))
+}
+
+// mapLines is f of every line.
+func mapLines(lines []string, f func(string) string) []string {
+	out := make([]string, len(lines))
+	for i, l := range lines {
+		out[i] = f(l)
+	}
+	return out
+}
+
+// fitLines is the lines that fit in room bytes, each with its newline, in
+// their own order. They are chosen in this order: the last, the command
+// (line commandLine, counted from 1; 0 for none), the first, then the rest
+// from the end.
+func fitLines(lines []string, commandLine, room int) []string {
+	order := []int{len(lines) - 1, commandLine - 1, 0}
+	for i := len(lines) - 2; i > 0; i-- {
+		order = append(order, i)
+	}
 	keep := make([]bool, len(lines))
-	take := func(i int) {
+	for _, i := range order {
 		if i < 0 || i >= len(lines) || keep[i] {
-			return
+			continue
 		}
 		if n := len(lines[i]) + 1; n <= room {
 			keep[i] = true
 			room -= n
 		}
-	}
-	take(len(lines) - 1)
-	take(p.CommandLine - 1)
-	take(0)
-	for i := len(lines) - 2; i > 0; i-- {
-		take(i)
 	}
 	kept := make([]string, 0, len(lines))
 	for i, l := range lines {
@@ -193,7 +198,7 @@ func PromptText(p platform.Prompt) string {
 			kept = append(kept, l)
 		}
 	}
-	return joinPrompt(title, append([]string{notShown(len(lines) - len(kept))}, kept...))
+	return kept
 }
 
 func joinPrompt(title string, lines []string) string {
@@ -276,18 +281,14 @@ func (a *Authority) sessionUID(id string) (int, error) {
 	ctx, done := context.WithTimeout(context.Background(), logindTimeout)
 	defer done()
 	var path dbus.ObjectPath
-	if err := a.conn.Object(logindName, logindPath).CallWithContext(ctx, logindManager+".GetSession", 0, id).Store(&path); err != nil {
-		return 0, fmt.Errorf("session %s: %w", id, err)
-	}
-	var user dbus.Variant
-	if err := a.conn.Object(logindName, path).CallWithContext(ctx, "org.freedesktop.DBus.Properties.Get", 0, logindSession, "User").Store(&user); err != nil {
+	if err := a.conn.Object(logind.Name, logind.ManagerPath).CallWithContext(ctx, logind.ManagerIface+".GetSession", 0, id).Store(&path); err != nil {
 		return 0, fmt.Errorf("session %s: %w", id, err)
 	}
 	var owner struct {
 		UID  uint32
 		Path dbus.ObjectPath
 	}
-	if err := user.Store(&owner); err != nil {
+	if err := logind.Property(ctx, a.conn.Object(logind.Name, path), logind.SessionIface, "User", &owner); err != nil {
 		return 0, fmt.Errorf("session %s: its user: %w", id, err)
 	}
 	return int(owner.UID), nil
@@ -326,12 +327,12 @@ func (a *Authority) Check(p platform.Prompt) error {
 	// Unique per connection, which is what polkit keys cancellations by.
 	cancellationID := fmt.Sprintf("nazar-%d-%d", os.Getpid(), a.serial.Add(1))
 	details := map[string]string{PromptDetail: PromptText(p)}
-	obj := a.conn.Object(busName, objectPath)
+	obj := a.conn.Object(BusName, ObjectPath)
 	// Ended on return, so a check polkit never answers is not left pending
 	// on the connection.
 	ctx, stop := context.WithCancel(context.Background())
 	defer stop()
-	call := obj.GoWithContext(ctx, iface+".CheckAuthorization", 0, make(chan *dbus.Call, 1),
+	call := obj.GoWithContext(ctx, Iface+".CheckAuthorization", 0, make(chan *dbus.Call, 1),
 		subject, ActionID, details, allowUserInteraction, cancellationID)
 
 	timer := time.NewTimer(p.Timeout)
@@ -349,7 +350,7 @@ func (a *Authority) Check(p platform.Prompt) error {
 	// cannot hold Check past it.
 	grace, done := context.WithTimeout(context.Background(), cancelGrace)
 	defer done()
-	obj.GoWithContext(grace, iface+".CancelCheckAuthorization", 0, make(chan *dbus.Call, 1), cancellationID)
+	obj.GoWithContext(grace, Iface+".CancelCheckAuthorization", 0, make(chan *dbus.Call, 1), cancellationID)
 	select {
 	case <-call.Done:
 	case <-grace.Done():

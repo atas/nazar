@@ -36,13 +36,7 @@ func TestClassifyLateEnv(t *testing.T) {
 		{"another package", strings.Replace(lateBase, "@brave/brave-search-mcp-server", "@evil/server", 1), true, "(rule 1)"},
 	} {
 		d := Classify(old, cfg(t, base+tc.body))
-		if d.Loosens() != tc.loosens || d.Empty() {
-			t.Errorf("%s: loosens=%v empty=%v, want %v and a listed change:\n%s\n%q", tc.name, d.Loosens(), d.Empty(), tc.loosens, findingsText(d), d.Changes)
-			continue
-		}
-		if tc.loosens && (!hasTarget(d, target) || !strings.Contains(findingsText(d), tc.why)) {
-			t.Errorf("%s: want %s and %q:\n%s", tc.name, target, tc.why, findingsText(d))
-		}
+		checkDiff(t, tc.name, d, tc.loosens, target, tc.why)
 	}
 	// late-env added to a secret some request can reach loosens.
 	helperOnly := "secrets:\n  X:\n    deliver: [helper]\n    rules:\n      - apps: [claude]\n        to: [{signed: {team: apple, id: com.apple.git-remote-http}}]\n        gate: login\n"

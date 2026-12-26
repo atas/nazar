@@ -1,6 +1,11 @@
 package fake
 
-import "github.com/atas/nazar/core/platform"
+import (
+	"crypto/sha256"
+	"os"
+
+	"github.com/atas/nazar/core/platform"
+)
 
 // Well-known identities used across tests (values from spec 4.2 and spike S3).
 var (
@@ -10,7 +15,31 @@ var (
 		return platform.CodeIdentity{Signed: true, Apple: true, SigningID: id, CDHash: []byte(id)}
 	}
 	Unsigned = platform.CodeIdentity{}
+	// NazarCLICode, AWSCode and KubectlCode sign NazarCLIProc, AWSProc and
+	// KubectlProc.
+	NazarCLICode = platform.CodeIdentity{Signed: true, TeamID: "NAZARTEAM0", SigningID: "dev.nazar.cli", CDHash: []byte{0x9a}}
+	AWSCode      = platform.CodeIdentity{Signed: true, TeamID: "94KV3E626L", SigningID: "aws", CDHash: []byte{0xa5}}
+	KubectlCode  = platform.CodeIdentity{Signed: true, TeamID: "KUBETEAM01", SigningID: "kubectl", CDHash: []byte{0x0c}}
 )
+
+// FileCodeHash is a CodeHashFunc that hashes the real file at path: the
+// first 20 bytes of its SHA-256, the length of a cdhash.
+func FileCodeHash(path string) ([]byte, error) {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	sum := sha256.Sum256(b)
+	return sum[:20], nil
+}
+
+// InstallITerm installs iTerm2 with its real team, as on a typical Mac:
+// app: team pins come from the INSTALLED app when a config is approved
+// (spec 4.2), so a test that approves `app: com.googlecode.iterm2` gets a
+// working matcher.
+func (f *Fake) InstallITerm() {
+	f.InstallApp("/Applications/iTerm.app", "com.googlecode.iterm2", ITermCode)
+}
 
 // Chain is the shape spike S3 observed for a command in an iTerm2 tab:
 // iTerm2 → iTermServer → /usr/bin/login (root) → bash (login shell) → extra
@@ -32,13 +61,26 @@ func (c Chain) Peer() platform.ProcessRef {
 // then extra processes under its shell, each a child of the previous one.
 func (f *Fake) ITermTab(app platform.ProcessRef, extra ...Proc) Chain {
 	if app.IsZero() {
-		app = f.Launch(platform.ProcessRef{}, Proc{
-			Path: "/Applications/iTerm.app/Contents/MacOS/iTerm2", Code: ITermCode,
-			App: &App{BundleID: "com.googlecode.iterm2", Name: "iTerm2"},
-		})
+		app = f.Launch(platform.ProcessRef{}, iTermApp())
 	}
-	c := Chain{App: app}
-	c.Server = f.Launch(app, Proc{Path: "/Applications/iTerm.app/Contents/MacOS/iTermServer-3.6", Code: ITermCode})
+	c := f.tabUnder(f.Launch(app, Proc{Path: "/Applications/iTerm.app/Contents/MacOS/iTermServer-3.6", Code: ITermCode}), extra...)
+	c.App = app
+	return c
+}
+
+// iTermApp is iTerm2 itself, as launchd starts it.
+func iTermApp() Proc {
+	return Proc{
+		Path: "/Applications/iTerm.app/Contents/MacOS/iTerm2", Code: ITermCode,
+		App: &App{BundleID: "com.googlecode.iterm2", Name: "iTerm2"},
+	}
+}
+
+// tabUnder launches a tab's processes under its server: /usr/bin/login
+// (root), the login shell, and extra under the shell, each a child of the
+// previous one. The chain's App is the caller's to set.
+func (f *Fake) tabUnder(server platform.ProcessRef, extra ...Proc) Chain {
+	c := Chain{Server: server}
 	c.Login = f.Launch(c.Server, Proc{Path: "/usr/bin/login", Root: true, Code: AppleCode("com.apple.login")})
 	c.Shell = f.Launch(c.Login, Proc{Path: "/bin/bash", Args: []string{"-bash"}, Cwd: "/Users/u/projects/foo", Code: AppleCode("com.apple.bash")})
 	parent := c.Shell
@@ -52,6 +94,32 @@ func (f *Fake) ITermTab(app platform.ProcessRef, extra ...Proc) Chain {
 // SSHProc is Apple's /usr/bin/ssh as a peer.
 func SSHProc(args ...string) Proc {
 	return Proc{Path: "/usr/bin/ssh", Args: append([]string{"ssh"}, args...), Cwd: "/Users/u/projects/foo", Code: AppleCode("com.apple.openssh")}
+}
+
+// GitFetchProc is the `git fetch origin` of Apple's Command Line Tools.
+func GitFetchProc() Proc {
+	return Proc{Path: "/Library/Developer/CommandLineTools/usr/bin/git", Args: []string{"git", "fetch", "origin"}, Cwd: "/Users/u/projects/foo", Code: AppleCode("com.apple.git")}
+}
+
+// GitTransportProc is the HTTPS transport that git fetch starts, the
+// receiver of a credential helper's answer.
+func GitTransportProc() Proc {
+	return Proc{Path: "/Library/Developer/CommandLineTools/usr/libexec/git-core/git-remote-http", Args: []string{"git-remote-https", "origin", "https://github.com/atas/nazar.git"}, Cwd: "/Users/u/projects/foo", Code: AppleCode("com.apple.git-remote-http")}
+}
+
+// NazarCLIProc is the installed nazar CLI, signed as NazarCLICode.
+func NazarCLIProc(args ...string) Proc {
+	return Proc{Path: "/Users/u/Library/nazar/nazar-agent.app/Contents/MacOS/nazar", Args: append([]string{"nazar"}, args...), Code: NazarCLICode}
+}
+
+// AWSProc is the AWS CLI, signed as AWSCode.
+func AWSProc(args ...string) Proc {
+	return Proc{Path: "/usr/local/aws-cli/aws", Args: append([]string{"aws"}, args...), Cwd: "/Users/u/projects/foo", Code: AWSCode}
+}
+
+// KubectlProc is a team-signed kubectl, KubectlCode.
+func KubectlProc(args ...string) Proc {
+	return Proc{Path: "/usr/local/bin/kubectl", Args: append([]string{"kubectl"}, args...), Cwd: "/Users/u/projects/foo", Code: KubectlCode}
 }
 
 // ClaudeProc is Claude Code's CLI.
@@ -72,27 +140,13 @@ func GitProc(args ...string) Proc {
 // extra runs under the tab's login shell as in ITermTab. No Resolver saw the
 // server below an app, so the chain is unknown (THREAT-MODEL 5.14).
 func (f *Fake) OrphanedITermTab(extra ...Proc) Chain {
-	old := f.Launch(platform.ProcessRef{}, Proc{
-		Path: "/Applications/iTerm.app/Contents/MacOS/iTerm2", Code: ITermCode,
-		App: &App{BundleID: "com.googlecode.iterm2", Name: "iTerm2"},
-	})
-	var c Chain
-	c.Server = f.Launch(old, Proc{
+	old := f.Launch(platform.ProcessRef{}, iTermApp())
+	c := f.tabUnder(f.Launch(old, Proc{
 		Path: "/Users/u/Library/Application Support/iTerm2/iTermServer-3.7.4",
 		Code: platform.CodeIdentity{Signed: true, TeamID: "H7V7XYVQ7D", SigningID: "iTermServer", CDHash: []byte{0x5e}},
-	})
-	c.Login = f.Launch(c.Server, Proc{Path: "/usr/bin/login", Root: true, Code: AppleCode("com.apple.login")})
-	c.Shell = f.Launch(c.Login, Proc{Path: "/bin/bash", Args: []string{"-bash"}, Cwd: "/Users/u/projects/foo", Code: AppleCode("com.apple.bash")})
-	parent := c.Shell
-	for _, p := range extra {
-		parent = f.Launch(parent, p)
-		c.Procs = append(c.Procs, parent)
-	}
+	}), extra...)
 	f.Exit(old) // the update restarted iTerm2: the server is re-parented to launchd
-	c.App = f.Launch(platform.ProcessRef{}, Proc{
-		Path: "/Applications/iTerm.app/Contents/MacOS/iTerm2", Code: ITermCode,
-		App: &App{BundleID: "com.googlecode.iterm2", Name: "iTerm2"},
-	})
+	c.App = f.Launch(platform.ProcessRef{}, iTermApp())
 	return c
 }
 
@@ -102,4 +156,15 @@ func (f *Fake) OrphanedITermTab(extra ...Proc) Chain {
 func (f *Fake) OrphanedClaudeTab() Chain {
 	bash := Proc{Path: "/bin/bash", Args: []string{"bash", "-c", "git fetch"}, Cwd: "/Users/u/projects/foo", Code: AppleCode("com.apple.bash")}
 	return f.OrphanedITermTab(ClaudeProc(), bash, GitProc("fetch"), SSHProc("git@github.com"))
+}
+
+// LaunchApp launches an app as launchd starts it: the executable at path,
+// signed as code, with the bundle ID and name the platform lists it under.
+func (f *Fake) LaunchApp(path, bundleID, name string, code platform.CodeIdentity) platform.ProcessRef {
+	return f.Launch(platform.ProcessRef{}, Proc{Path: path, Code: code, App: &App{BundleID: bundleID, Name: name}})
+}
+
+// ClaudeApp launches Claude.app, which Claude Code's team signs.
+func (f *Fake) ClaudeApp() platform.ProcessRef {
+	return f.LaunchApp("/Applications/Claude.app/Contents/MacOS/Claude", "com.anthropic.claudefordesktop", "Claude", ClaudeCode)
 }

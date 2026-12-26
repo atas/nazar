@@ -14,22 +14,20 @@ import NazarPlatform
 import Security
 
 setvbuf(stdout, nil, _IOLBF, 0)
+func fail(_ msg: String, code: Int32 = 1) -> Never {
+    FileHandle.standardError.write(Data("\(msg)\n".utf8))
+    exit(code)
+}
+
 let args = CommandLine.arguments
 guard args.count >= 2, args[1] == "real" || args[1] == "seamed" else {
-    FileHandle.standardError.write(Data("usage: NazarConformanceHost real|seamed [go test flags]\n".utf8))
-    exit(2)
+    fail("usage: NazarConformanceHost real|seamed [go test flags]", code: 2)
 }
 let real = args[1] == "real"
 // Belt and braces: nothing in this host touches a keychain (the vault is in
 // memory), but an automated run must never be able to show a Keychain dialog.
-guard SecKeychainSetUserInteractionAllowed(false) == errSecSuccess else {
-    FileHandle.standardError.write(Data("could not turn Keychain dialogs off\n".utf8))
-    exit(1)
-}
-if real && !SecureEnclaveBackend.isAvailable {
-    FileHandle.standardError.write(Data("no Secure Enclave on this Mac\n".utf8))
-    exit(1)
-}
+guard SecKeychainSetUserInteractionAllowed(false) == errSecSuccess else { fail("could not turn Keychain dialogs off") }
+if real && !SecureEnclaveBackend.isAvailable { fail("no Secure Enclave on this Mac") }
 // Diagnostic only: a WhenUnlockedThisDeviceOnly Secure Enclave key cannot be
 // generated while the screen is locked (-25308, AKSError -536870174), which
 // the Go side sees as a bare NZ_ERR on every keys/* subtest.
@@ -38,36 +36,16 @@ if real, let session = CGSessionCopyCurrentDictionary() as? [String: Any],
     FileHandle.standardError.write(Data("warning: the screen is locked; Secure Enclave key generation will fail (unlock and rerun)\n".utf8))
 }
 
-/// One answer queue for both gates: conformance's Answer scripts "the next
-/// prompt", whichever gate it is. Unscripted prompts are denied.
-final class AnswerQueue: LoginEvaluator, Confirmer, @unchecked Sendable {
-    private let lock = NSLock()
-    private var queue: [Bool] = []
-    private(set) var asked = 0
-    func push(_ allow: Bool) { lock.lock(); queue.append(allow); lock.unlock() }
-    private func next() -> Bool {
-        lock.lock(); defer { lock.unlock() }
-        asked += 1
-        return queue.isEmpty ? false : queue.removeFirst()
-    }
-    func evaluate(reason: String, timeout: TimeInterval) throws -> AuthContext {
-        guard next() else { throw PlatformError.denied }
-        return ScriptedAuthContext()
-    }
-    func confirm(_ prompt: PromptSpec) throws -> Bool { next() }
-}
-
-let answers = AnswerQueue()
+// One answer queue for both gates: conformance's Answer scripts "the next
+// prompt", whichever gate it is. Unscripted prompts are denied.
+let answers = ScriptedAnswers()
 let ledger = BufferLedger()
-let approvals = ApprovalStore()
 let backend: EnclaveBackend = real ? NoUserPresenceBackend(SecureEnclaveBackend()) : SoftwareEnclaveBackend()
+// The exec watcher reads through the platform's own resolver.
 let resolver = ProcessResolver()
-let platform = SwiftPlatform(
-    enclave: EnclaveStore(backend: backend, approvals: approvals), approvals: approvals,
-    login: LoginGate(evaluator: answers, approvals: approvals), dialog: answers,
-    resolver: resolver, installed: InstalledApps(), exits: ExitWatcher(),
-    screenLocks: ScreenLockWatcher(name: "dev.nazar.test.screenIsLocked.\(UUID().uuidString)"),
-    warnings: RecordedWarnings(), execs: ExecWatcher(resolver: resolver))
+let platform = SwiftPlatform.testPlatform(backend: backend, login: ScriptedLoginEvaluator(answers: answers),
+                                          dialog: ScriptedConfirmer(answers: answers),
+                                          resolver: resolver, execs: ExecWatcher(resolver: resolver))
 let callbacks = NazarBridge.install(NazarBridge.Runtime(
     platform: platform, vault: MemoryVault(), audit: MemoryAudit(), ledger: ledger,
     exitFired: { NazarProcessExited($0) }, screenLocked: { NazarScreenLocked($0) },

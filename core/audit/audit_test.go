@@ -11,13 +11,12 @@ import (
 	"testing"
 	"time"
 	"unicode/utf8"
+
+	"github.com/atas/nazar/internal/testd"
 )
 
-// Compile-time: the shipped sinks satisfy the Milestone 3 seam.
-var (
-	_ Sink = (*MemorySink)(nil)
-	_ Sink = (*WriterSink)(nil)
-)
+// Compile-time: the shipped sink satisfies the seam.
+var _ Sink = (*MemorySink)(nil)
 
 var spec = Event{
 	Decision: Allowed, Reason: "cached approval", Target: "ssh:github", Destination: "github.com",
@@ -30,9 +29,6 @@ var spec = Event{
 // Constants and enumerations (spec 4.6, config audit.args)
 
 func TestConstants(t *testing.T) {
-	if Subsystem != "dev.nazar" || Category != "audit" {
-		t.Fatalf("subsystem/category = %q/%q, want dev.nazar/audit", Subsystem, Category)
-	}
 	want := map[Decision]string{Allowed: "allowed", Approved: "approved", Denied: "denied", Timeout: "timeout", Blocked: "blocked", Error: "error"}
 	for d, s := range want {
 		if string(d) != s {
@@ -252,7 +248,7 @@ func TestEveryCallerFieldIsInjectionSafe(t *testing.T) {
 
 // Pinned against the round-2 review: a blank-looking or look-alike rune in
 // any directly quoted caller field (app from a bundle ID the caller chose,
-// cwd from the peer, operation from agentproto.Printable, which keeps U+2800
+// cwd from the peer, operation from display.Printable, which keeps U+2800
 // and U+3164, destination from the request) is escaped, never shown, in
 // every field, so `app="com.googlecode.iterm2\u2800"` can never pass for the
 // real iTerm2 in the raw line or once `nazar log` unquotes and re-quotes it.
@@ -277,7 +273,7 @@ func TestCallerNonASCIIIsEscapedInEveryField(t *testing.T) {
 		{"com.googlecode.iterm2\u2800", `"com.googlecode.iterm2\u2800"`},   // braille blank
 		{"com.googlecode.\u0456term2", `"com.googlecode.\u0456term2"`},     // Cyrillic і
 		{"/Users/u/projects/foo\u3164", `"/Users/u/projects/foo\u3164"`},   // Hangul filler
-		{"sign data namespace=g\u0456t", `"sign data namespace=g\u0456t"`}, // from agentproto.Printable
+		{"sign data namespace=g\u0456t", `"sign data namespace=g\u0456t"`}, // from display.Printable
 		{"g\u0456thub.com", `"g\u0456thub.com"`},                           // destination
 		{"gi\uff0ehub.com", `"gi\uff0ehub.com"`},                           // fullwidth full stop
 		{"\u0455\u0455h", `"\u0455\u0455h"`},                               // Cyrillic ѕ
@@ -1484,11 +1480,6 @@ func TestLogger(t *testing.T) {
 	if got == nil {
 		t.Fatal("sink error not reported")
 	}
-	var sb strings.Builder
-	(&WriterSink{W: &sb}).WriteAudit(time.Date(2026, 10, 4, 0, 2, 3, 0, time.UTC), "decision=x")
-	if sb.String() != "2026-10-04T00:02:03Z decision=x\n" {
-		t.Fatalf("writer sink %q", sb.String())
-	}
 }
 
 func TestLoggerFailingSinkWithoutHandler(t *testing.T) {
@@ -1540,37 +1531,11 @@ func TestMemorySinkLinesIsACopy(t *testing.T) {
 	}
 }
 
-func TestWriterSinkUsesUTC(t *testing.T) {
-	var sb strings.Builder
-	at := time.Date(2026, 10, 3, 17, 2, 3, 0, time.FixedZone("MST", -7*3600))
-	if err := (&WriterSink{W: &sb}).WriteAudit(at, "decision=x"); err != nil {
-		t.Fatal(err)
-	}
-	if sb.String() != "2026-10-04T00:02:03Z decision=x\n" {
-		t.Fatalf("writer sink %q", sb.String())
-	}
-}
-
-type errWriter struct{}
-
-func (errWriter) Write([]byte) (int, error) { return 0, errors.New("disk full") }
-
-func TestWriterSinkReportsWriteError(t *testing.T) {
-	if err := (&WriterSink{W: errWriter{}}).WriteAudit(time.Now(), "decision=x"); err == nil {
-		t.Fatal("write error swallowed")
-	}
-	var got error
-	NewLogger(&WriterSink{W: errWriter{}}, Formatter{}, func(err error) { got = err }).Log(Event{Decision: Denied})
-	if got == nil {
-		t.Fatal("logger did not report the writer error")
-	}
-}
-
 // One request is one entry: a hostile event written through a WriterSink
 // must still produce exactly one physical line.
 func TestWriterSinkOneLinePerEvent(t *testing.T) {
 	var sb strings.Builder
-	l := NewLogger(&WriterSink{W: &sb}, Formatter{}, nil)
+	l := NewLogger(&testd.WriterSink{W: &sb}, Formatter{}, nil)
 	for _, v := range forgeries {
 		l.Log(Event{Decision: Blocked, Reason: v, Cwd: v, Receiver: []string{v, v}, Chain: []Proc{{Name: v, PID: 1, Identity: v}}})
 	}
@@ -1632,31 +1597,6 @@ func TestLoggerConcurrent(t *testing.T) {
 	}
 	if len(seen) != n {
 		t.Fatalf("lost or duplicated entries: %d distinct targets", len(seen))
-	}
-}
-
-func TestWriterSinkConcurrent(t *testing.T) {
-	var sb strings.Builder
-	w := &WriterSink{W: &sb}
-	const n = 64
-	var wg sync.WaitGroup
-	for i := 0; i < n; i++ {
-		wg.Add(1)
-		go func(i int) {
-			defer wg.Done()
-			_ = w.WriteAudit(time.Now(), fmt.Sprintf("decision=allowed target=ssh:k%d", i))
-		}(i)
-	}
-	wg.Wait()
-	lines := strings.Split(strings.TrimSuffix(sb.String(), "\n"), "\n")
-	if len(lines) != n {
-		t.Fatalf("got %d lines, want %d", len(lines), n)
-	}
-	for _, ln := range lines {
-		_, msg, _ := strings.Cut(ln, " ")
-		if _, err := ParseLine(msg); err != nil {
-			t.Errorf("interleaved line %q", ln)
-		}
 	}
 }
 

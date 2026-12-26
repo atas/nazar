@@ -13,7 +13,6 @@
 package broker
 
 import (
-	"cmp"
 	"errors"
 	"fmt"
 	"slices"
@@ -29,9 +28,11 @@ import (
 	"github.com/atas/nazar/core/policy"
 )
 
-// Request is one use of a key or a secret.
+// Request is one use of a key, a secret or a credential.
 type Request struct {
-	Key         string        // ssh key name
+	// Entry is what is asked for: an ssh key (the zero Entry's kind), a
+	// secret, a k8s context's credential or an aws entry's.
+	Entry       config.Entry
 	Chain       *caller.Chain // resolved caller
 	Summary     string        // "login to github.com as git"
 	Destination string        // for the audit line
@@ -42,36 +43,28 @@ type Request struct {
 	// approval.
 	Forwarded bool
 	// Op is what a remembered approval for this request would cover (spec
-	// 4.3, Milestone 7): its ID joins the approval key, its Text is shown.
+	// 4.3): its ID joins the approval key, its Text is shown.
 	// A request with no Op.ID is one-shot: nothing could tell its approval
-	// from another's, so none is remembered and none is used.
+	// from another's, so none is remembered and none is used. For anything
+	// but an ssh key the broker sets it itself (evaluate).
 	Op approval.Op
-	// Secret, when set, makes this a request for that secret (secrets
-	// design 5) rather than for an ssh key; Key is then unused. Delivery
-	// is the method it is asked for by, and Receiver the chain of the
-	// process that would receive the value (for helper and stdout the
-	// nazar CLI's parent, caller.Chain.Parent); nil when nazar could not
-	// tell, which only a rule without to: (or with to: any) matches and
-	// which is never remembered. The broker sets Op from Delivery itself (deliveryOp).
-	Secret   string
+	// For a secret (secrets design 5): Delivery is the method it is asked
+	// for by, and Receiver the chain of the process that would receive the
+	// value (for helper and stdout the nazar CLI's parent,
+	// caller.Chain.Parent); nil when nazar could not tell, which only a
+	// rule without to: (or with to: any) matches and which is never
+	// remembered.
 	Delivery config.Delivery
 	Receiver *caller.Chain
 	// EnvPassed names the envAllow variables the caller supplied to a
 	// late-env receiver, for the audit line; never values.
 	EnvPassed []string
-	// K8s, when set, makes this a request for that k8s context's
-	// credential (k8s design 2); Key and Secret are unused. Chain
-	// is the nazar CLI's chain: its parent is the client, the receiver.
-	// Cluster is the request's spec.cluster (nil: client-go sent none). The
-	// broker sets Op from the context itself (k8sOp).
-	K8s     string
+	// For a k8s context's credential (k8s design 2): Cluster is the
+	// request's spec.cluster (nil: client-go sent none). For it and for an
+	// aws entry's (aws design 6.1), Chain is the nazar CLI's chain: its
+	// parent is the client, the receiver. Nothing in an aws request but the
+	// name addresses it.
 	Cluster *cluster.Info
-	// AWS, when set, makes this a request for that aws entry's credential
-	// (aws design 6.1); Key, Secret and K8s are unused. Chain is the nazar
-	// CLI's chain: its parent is the client, the receiver. The broker sets
-	// Op from the entry itself (awsOp). There is no cluster: nothing in the
-	// request but the name addresses it.
-	AWS string
 	// Do performs the enclave operation once the request is allowed. ref is
 	// the approval to sign with (0 for dialog/none gates).
 	Do func(ref platform.ApprovalRef) error
@@ -87,48 +80,52 @@ type DeniedError struct{ Reason string }
 
 func (e *DeniedError) Error() string { return e.Reason }
 
-// target is the policy target of r: "secret:<name>" or "ssh:<key>".
-func (r Request) target() string {
-	if r.AWS != "" {
-		return "aws:" + r.AWS
-	}
-	if r.K8s != "" {
-		return "k8s:" + r.K8s
-	}
-	if r.Secret != "" {
-		return "secret:" + r.Secret
-	}
-	return "ssh:" + r.Key
-}
-
 // noun is how a dialog or warning names what r asks for.
 func (r Request) noun() string {
-	if r.AWS != "" {
-		return fmt.Sprintf("AWS credential %q", r.AWS)
+	switch e := r.Entry; {
+	case e.IsAWS():
+		return fmt.Sprintf("AWS credential %q", e.Name)
+	case e.IsK8s():
+		return fmt.Sprintf("Kubernetes credential %q", e.Name)
+	case e.IsSecret():
+		return fmt.Sprintf("secret %q", e.Name)
 	}
-	if r.K8s != "" {
-		return fmt.Sprintf("Kubernetes credential %q", r.K8s)
-	}
-	if r.Secret != "" {
-		return fmt.Sprintf("secret %q", r.Secret)
-	}
-	return fmt.Sprintf("key %q", r.Key)
+	return fmt.Sprintf("key %q", r.Entry.Name)
 }
 
 // receiverChain is the chain whose peer receives the result: the caller's
 // own (the socket peer) for an ssh key, Receiver for a secret (nil when
-// nazar could not tell).
+// nazar could not tell), the program that ran the nazar CLI for a
+// credential.
 func (r Request) receiverChain() *caller.Chain {
-	if r.K8s != "" || r.AWS != "" {
+	switch e := r.Entry; {
+	case e.IsK8s() || e.IsAWS():
 		if r.Chain == nil {
 			return nil
 		}
 		return r.Chain.Parent()
-	}
-	if r.Secret != "" {
+	case e.IsSecret():
 		return r.Receiver
 	}
 	return r.Chain
+}
+
+// evaluate is the policy's outcome for req. It also sets what a remembered
+// approval would cover for anything but an ssh key: that is the broker's
+// call, never the module's.
+func evaluate(eng *policy.Engine, req *Request) policy.Outcome {
+	switch e := req.Entry; {
+	case e.IsAWS():
+		req.Op = awsOp(e.Name)
+		return eng.EvaluateAWS(e.Name, req.Chain)
+	case e.IsK8s():
+		req.Op = k8sOp(e.Name)
+		return eng.EvaluateK8s(e.Name, req.Chain, req.Cluster)
+	case e.IsSecret():
+		req.Op = deliveryOp(req.Delivery)
+		return eng.EvaluateSecret(e.Name, req.Delivery, req.Chain, req.Receiver)
+	}
+	return eng.EvaluateSSH(req.Entry.Name, req.Chain)
 }
 
 // deliveryOp is what a remembered approval for a secret covers: one
@@ -171,9 +168,10 @@ type Options struct {
 	Home     string // shown as ~ in prompts
 	// Timeout overrides defaults.timeout (tests).
 	Timeout func() time.Duration
-	// WarnWindow is how long repeated blocks update one warning (10 min).
-	WarnWindow time.Duration
 }
+
+// warnWindow is how long repeated blocks update one warning.
+const warnWindow = 10 * time.Minute
 
 // Broker is safe for concurrent use.
 type Broker struct {
@@ -202,9 +200,6 @@ type gateResult struct {
 
 // New returns a Broker over o.
 func New(o Options) *Broker {
-	if o.WarnWindow <= 0 {
-		o.WarnWindow = 10 * time.Minute
-	}
 	if o.Now == nil {
 		o.Now = time.Now
 	}
@@ -229,23 +224,43 @@ func (b *Broker) timeout(eng *policy.Engine) time.Duration {
 // spec 4.6, and a panic on the way (a platform bug, say) is refused as
 // decision=error rather than taking the agent down or passing silently.
 func (b *Broker) Handle(req Request) (res Result) {
-	if req.Chain == nil {
-		req.Chain = &caller.Chain{Unknown: true}
-	}
+	req.Chain = caller.OrUnknown(req.Chain)
 	eng := b.o.Engine()
-	var out policy.Outcome
-	if req.AWS != "" {
-		out = eng.EvaluateAWS(req.AWS, req.Chain)
-		req.Op = awsOp(req.AWS) // the broker's call, never the module's
-	} else if req.K8s != "" {
-		out = eng.EvaluateK8s(req.K8s, req.Chain, req.Cluster)
-		req.Op = k8sOp(req.K8s) // the broker's call, never the module's
-	} else if req.Secret != "" {
-		out = eng.EvaluateSecret(req.Secret, req.Delivery, req.Chain, req.Receiver)
-		req.Op = deliveryOp(req.Delivery) // the broker's call, never the module's
-	} else {
-		out = eng.EvaluateSSH(req.Key, req.Chain)
+	out := narrow(req, evaluate(eng, &req))
+	h := &handling{b: b, req: req, out: out, ev: b.event(req, out)}
+	defer func() {
+		if p := recover(); p != nil {
+			if !h.logged {
+				res = h.finish(audit.Error, fmt.Sprintf("internal error: %v", p))
+				return
+			}
+			// A panic after the line was written (in a deferred release)
+			// keeps the decision already made and returned.
+			res = h.res
+		}
+	}()
+
+	switch out.Policy.Gate {
+	case config.GateBlock:
+		b.warn(req, out)
+		return h.finish(audit.Blocked, out.Reason)
+	case config.GateNone:
+		return h.do(0, audit.Allowed, "gate none")
+	case config.GateLogin, config.GateDialog:
+	default:
+		return h.finish(audit.Error, fmt.Sprintf("unknown gate %q", string(out.Policy.Gate)))
 	}
+
+	prompt := b.prompt(req, out, b.timeout(eng))
+	if out.OneShot {
+		return h.oneShot(prompt)
+	}
+	return h.gated(prompt)
+}
+
+// narrow is out as req may use it: what the request itself takes away from
+// the policy's answer.
+func narrow(req Request, out policy.Outcome) policy.Outcome {
 	if req.Forwarded {
 		// Spec 5: a forwarded connection never uses a remembered approval,
 		// and under gate none it gets a one-time dialog instead of being
@@ -262,125 +277,145 @@ func (b *Broker) Handle(req Request) (res Result) {
 		// and none is used (spec 4.3): a module that forgets fails closed.
 		out.OneShot, out.ScopeID = true, ""
 	}
-	ev := b.event(req, out)
-	logged := false
-	finish := func(d audit.Decision, reason string) Result {
-		if d == "" {
-			d, reason = audit.Error, "no decision was reached: "+reason
-		}
-		ev.Decision, ev.Reason, ev.Time = d, reason, b.o.Now()
-		logged = true
-		b.o.Audit.Log(ev)
-		return Result{Decision: d, Reason: reason, Outcome: out}
-	}
-	defer func() {
-		if p := recover(); p != nil && !logged {
-			res = finish(audit.Error, fmt.Sprintf("internal error: %v", p))
-		}
-		// A panic after the line was written (in a deferred release) keeps
-		// the decision already made and returned.
-	}()
-	run := func(ref platform.ApprovalRef) error {
-		if req.Do == nil {
-			return nil
-		}
-		return req.Do(ref)
-	}
-	fail := func(err error) Result {
-		var denied *DeniedError
-		if errors.As(err, &denied) {
-			// The receiver the approval was for is not what ran: the
-			// approval goes, so a caller racing a file swap gets no silent
-			// retries in the scope.
-			key := approvalKey(req, out)
-			b.o.Cache.RevokeWhere("refused after approval", func(e approval.Entry) bool { return e.Key == key })
-			reason := "denied after approval"
-			if denied != nil && denied.Reason != "" {
-				reason = denied.Reason
-			}
-			return finish(audit.Denied, reason)
-		}
-		if errors.Is(err, platform.ErrAuthRequired) {
-			return finish(audit.Error, "key requires the login gate (it was created with "+platform.TraitsOf(b.o.Platform).Presence()+"): "+err.Error())
-		}
-		return finish(audit.Error, err.Error())
-	}
-	do := func(ref platform.ApprovalRef, d audit.Decision, reason string) Result {
-		if err := run(ref); err != nil {
-			return fail(err)
-		}
-		return finish(d, reason)
-	}
+	return out
+}
 
-	switch out.Policy.Gate {
-	case config.GateBlock:
-		b.warn(req, out)
-		return finish(audit.Blocked, out.Reason)
-	case config.GateNone:
-		return do(0, audit.Allowed, "gate none")
-	case config.GateLogin, config.GateDialog:
-	default:
-		return finish(audit.Error, fmt.Sprintf("unknown gate %q", string(out.Policy.Gate)))
-	}
+// handling is one request on its way through Handle: the request, the
+// policy's answer for it, and its audit line, which finish writes once.
+type handling struct {
+	b      *Broker
+	req    Request
+	out    policy.Outcome
+	ev     audit.Event
+	logged bool   // finish got as far as writing the line
+	res    Result // what finish returned
+}
 
-	prompt := b.prompt(req, out, b.timeout(eng))
-	if out.OneShot {
-		// Never shared, never remembered: the approval covers this request
-		// and is released as soon as the operation is done.
-		g := b.runGate(out.Policy.Gate, prompt)
-		if !g.ok {
-			return finish(g.decision, g.reason)
-		}
-		defer b.release(g.ref)
-		return do(g.ref, audit.Approved, "approved for this request")
+// finish writes the request's audit line and returns its result.
+func (h *handling) finish(d audit.Decision, reason string) Result {
+	if d == "" {
+		d, reason = audit.Error, "no decision was reached: "+reason
 	}
+	h.ev.Decision, h.ev.Reason, h.ev.Time = d, reason, h.b.o.Now()
+	h.logged = true
+	h.b.o.Audit.Log(h.ev)
+	h.res = Result{Decision: d, Reason: reason, Outcome: h.out}
+	return h.res
+}
 
-	key := approvalKey(req, out)
-	// use runs the operation with a remembered login approval. When the
-	// platform no longer honours it (ErrAuthRequired; on macOS
-	// LocalAuthentication stops accepting a reused LAContext after a few
-	// minutes), the entry is dropped so that no later request in the scope
-	// fails on it, and dropped reports that. The entry goes only while it
-	// still holds the rejected ref: a request that fails late, after another
-	// request replaced the entry with a fresh approval, must not drop that
-	// one. Removing the entry releases the ref, once, whoever gets there
-	// first. A dialog carries no approval (ref 0) and a second dialog could
-	// not produce one, so only the login gate's approvals are dropped.
-	use := func(ref platform.ApprovalRef) (dropped bool, err error) {
-		err = run(ref)
-		if err != nil && errors.Is(err, platform.ErrAuthRequired) && out.Policy.Gate == config.GateLogin {
-			dropped = b.o.Cache.RevokeWhere(reasonStale, func(e approval.Entry) bool {
-				return e.Key == key && e.Ref == ref
-			}) > 0
-		}
-		return dropped, err
+// key is the request's approval cache key.
+func (h *handling) key() approval.Key { return approvalKey(h.req, h.out) }
+
+// run runs the operation, when the request has one.
+func (h *handling) run(ref platform.ApprovalRef) error {
+	if h.req.Do == nil {
+		return nil
 	}
-	if e, ok := b.o.Cache.Lookup(key); ok {
-		dropped, err := use(e.Ref)
-		if err == nil {
-			return finish(audit.Allowed, "cached approval")
+	return h.req.Do(ref)
+}
+
+// fail finishes a request whose operation failed with err.
+func (h *handling) fail(err error) Result {
+	var denied *DeniedError
+	if errors.As(err, &denied) {
+		// The receiver the approval was for is not what ran: the
+		// approval goes, so a caller racing a file swap gets no silent
+		// retries in the scope.
+		key := h.key()
+		h.b.o.Cache.RevokeWhere("refused after approval", func(e approval.Entry) bool { return e.Key == key })
+		reason := "denied after approval"
+		if denied != nil && denied.Reason != "" {
+			reason = denied.Reason
 		}
-		if !errors.Is(err, platform.ErrAuthRequired) || out.Policy.Gate != config.GateLogin {
-			return fail(err)
-		}
-		// A remembered approval went stale. Audit the drop (one line per
-		// dropped entry, by the request that dropped it) and ask again,
-		// once, below. An approval out of that prompt is at most one
-		// timeout old, so one the platform rejects is not stale but broken:
-		// it fails the request rather than prompting again.
-		if dropped {
-			sev := ev
-			sev.Decision, sev.Reason, sev.Time = audit.Error, reasonStale, b.o.Now()
-			b.o.Audit.Log(sev)
-		}
+		return h.finish(audit.Denied, reason)
 	}
+	if errors.Is(err, platform.ErrAuthRequired) {
+		return h.finish(audit.Error, "key requires the login gate (it was created with "+platform.TraitsOf(h.b.o.Platform).Presence()+"): "+err.Error())
+	}
+	return h.finish(audit.Error, err.Error())
+}
+
+// do runs the operation and finishes the request: as d for reason when it
+// ran, else as fail says.
+func (h *handling) do(ref platform.ApprovalRef, d audit.Decision, reason string) Result {
+	if err := h.run(ref); err != nil {
+		return h.fail(err)
+	}
+	return h.finish(d, reason)
+}
+
+// use runs the operation with a remembered login approval. When the
+// platform no longer honours it (ErrAuthRequired; on macOS
+// LocalAuthentication stops accepting a reused LAContext after a few
+// minutes), the entry is dropped so that no later request in the scope
+// fails on it, and dropped reports that. The entry goes only while it
+// still holds the rejected ref: a request that fails late, after another
+// request replaced the entry with a fresh approval, must not drop that
+// one. Removing the entry releases the ref, once, whoever gets there
+// first. A dialog carries no approval (ref 0) and a second dialog could
+// not produce one, so only the login gate's approvals are dropped.
+func (h *handling) use(ref platform.ApprovalRef) (dropped bool, err error) {
+	err = h.run(ref)
+	if err != nil && errors.Is(err, platform.ErrAuthRequired) && h.out.Policy.Gate == config.GateLogin {
+		key := h.key()
+		dropped = h.b.o.Cache.RevokeWhere(reasonStale, func(e approval.Entry) bool {
+			return e.Key == key && e.Ref == ref
+		}) > 0
+	}
+	return dropped, err
+}
+
+// oneShot asks for a request whose approval is never shared and never
+// remembered: it covers this request and is released as soon as the
+// operation is done.
+func (h *handling) oneShot(prompt platform.Prompt) Result {
+	g := h.b.runGate(h.out.Policy.Gate, prompt)
+	if !g.ok {
+		return h.finish(g.decision, g.reason)
+	}
+	defer h.b.release(g.ref)
+	return h.do(g.ref, audit.Approved, "approved for this request")
+}
+
+// cached answers the request from a remembered approval. done is false
+// when there is none, or when it went stale: then the gate asks.
+func (h *handling) cached() (res Result, done bool) {
+	e, ok := h.b.o.Cache.Lookup(h.key())
+	if !ok {
+		return Result{}, false
+	}
+	dropped, err := h.use(e.Ref)
+	if err == nil {
+		return h.finish(audit.Allowed, "cached approval"), true
+	}
+	if !errors.Is(err, platform.ErrAuthRequired) || h.out.Policy.Gate != config.GateLogin {
+		return h.fail(err), true
+	}
+	// A remembered approval went stale. Audit the drop (one line per
+	// dropped entry, by the request that dropped it) and ask again,
+	// once. An approval out of that prompt is at most one timeout old,
+	// so one the platform rejects is not stale but broken: it fails
+	// the request rather than prompting again.
+	if dropped {
+		h.b.log(h.ev, audit.Error, reasonStale)
+	}
+	return Result{}, false
+}
+
+// gated answers a request whose approval is remembered: from the cache,
+// else from one prompt that every request for the same approval shares.
+func (h *handling) gated(prompt platform.Prompt) Result {
+	if res, done := h.cached(); done {
+		return res
+	}
+	b, key := h.b, h.key()
 	g, shared := b.flight.Do(key, func() gateResult {
 		if e, ok := b.o.Cache.Lookup(key); ok { // approved while we waited in line
 			return gateResult{ok: true, ref: e.Ref, cached: true}
 		}
-		g := b.runGate(out.Policy.Gate, prompt)
+		g := b.runGate(h.out.Policy.Gate, prompt)
 		if g.ok {
-			if err := b.remember(key, out, req.Chain, req.Op.Text, g.ref); err != nil {
+			if err := b.remember(key, h.out, h.req.Chain, h.req.Op.Text, g.ref); err != nil {
 				// An approval that cannot be made to end with its scope is
 				// neither used nor kept.
 				b.release(g.ref)
@@ -396,17 +431,23 @@ func (b *Broker) Handle(req Request) (res Result) {
 	}
 	switch {
 	case !g.ok && shared:
-		return finish(g.decision, "shared prompt: "+g.reason)
+		return h.finish(g.decision, "shared prompt: "+g.reason)
 	case !g.ok:
-		return finish(g.decision, g.reason)
+		return h.finish(g.decision, g.reason)
 	}
-	if _, err := use(g.ref); err != nil {
-		return fail(err)
+	if _, err := h.use(g.ref); err != nil {
+		return h.fail(err)
 	}
 	if shared || g.cached {
-		return finish(audit.Allowed, "shared approval")
+		return h.finish(audit.Allowed, "shared approval")
 	}
-	return finish(audit.Approved, "approved")
+	return h.finish(audit.Approved, "approved")
+}
+
+// log writes ev to the audit log as decided now: d, for reason.
+func (b *Broker) log(ev audit.Event, d audit.Decision, reason string) {
+	ev.Decision, ev.Reason, ev.Time = d, reason, b.o.Now()
+	b.o.Audit.Log(ev)
 }
 
 // approvalKey is the approval cache key of req under out (spec 4.3): the
@@ -428,21 +469,17 @@ const reasonStale = "remembered approval no longer accepted"
 // is logged and the block warning is not shown), no approval cache, no
 // prompt, and req.Do never runs.
 func (b *Broker) Refuse(req Request, reason string) Result {
-	if req.Chain == nil {
-		req.Chain = &caller.Chain{Unknown: true}
-	}
-	target := req.target()
-	ev := b.callerEvent(req, target)
-	ev.Decision, ev.Reason, ev.Time = audit.Blocked, reason, b.o.Now()
-	b.o.Audit.Log(ev)
-	return Result{Decision: audit.Blocked, Reason: reason, Outcome: policy.Outcome{Target: target, Key: cmp.Or(req.AWS, req.K8s, req.Secret, req.Key)}}
+	req.Chain = caller.OrUnknown(req.Chain)
+	target := req.Entry.Target()
+	b.log(b.callerEvent(req, target), audit.Blocked, reason)
+	return Result{Decision: audit.Blocked, Reason: reason, Outcome: policy.Outcome{Target: target, Key: req.Entry.Name}}
 }
 
 // opListKeys is the audit operation of a key withheld from a listing.
 const opListKeys = "list keys"
 
 // Offer decides which of keys, those nazar holds, REQUEST_IDENTITIES may
-// list for the caller chain (spec 5, Milestone 7): the keys of the active
+// list for the caller chain (spec 5): the keys of the active
 // config whose policy for the chain is not block. ssh and ssh-keygen never
 // ask to sign with a key the agent did not list, so this is where a caller
 // outside a key's rules now stops. A caller offered nothing is reported as
@@ -461,9 +498,7 @@ func (b *Broker) Offer(chain *caller.Chain, keys []string) []bool {
 	if eng == nil || eng.Config() == nil {
 		return offered
 	}
-	if chain == nil {
-		chain = &caller.Chain{Unknown: true}
-	}
+	chain = caller.OrUnknown(chain)
 	outs := make([]policy.Outcome, len(keys))
 	var withheld []int
 	for i, k := range keys {
@@ -481,11 +516,9 @@ func (b *Broker) Offer(chain *caller.Chain, keys []string) []bool {
 		return offered
 	}
 	for _, i := range withheld {
-		req := Request{Key: keys[i], Chain: chain, Summary: "asked which keys it may use", Operation: opListKeys}
+		req := Request{Entry: config.KeyEntry(keys[i]), Chain: chain, Summary: "asked which keys it may use", Operation: opListKeys}
 		b.warn(req, outs[i])
-		ev := b.event(req, outs[i])
-		ev.Decision, ev.Reason, ev.Time = audit.Blocked, outs[i].Reason, b.o.Now()
-		b.o.Audit.Log(ev)
+		b.log(b.event(req, outs[i]), audit.Blocked, outs[i].Reason)
 	}
 	return offered
 }
@@ -548,7 +581,7 @@ func classify(ok bool, ref platform.ApprovalRef, err error) gateResult {
 }
 
 // classifyDialog is classify for the dialog gate, keeping how a denied
-// dialog ended (since Milestone 5): "user denied (Deny button)", "user
+// dialog ended: "user denied (Deny button)", "user
 // denied (Esc)", "the dialog closed without an answer", or "user denied"
 // when the platform did not say; the dialog's own countdown is a timeout,
 // like the broker's.
@@ -663,11 +696,7 @@ func (b *Broker) Login(prompt platform.Prompt) (audit.Decision, string) {
 	}
 	prompt.Title = clean(prompt.Title, maxLine)
 	prompt.Reason = clean(prompt.Reason, maxLine)
-	lines := make([]string, len(prompt.Lines))
-	for i, l := range prompt.Lines {
-		lines[i] = clean(l, maxLine)
-	}
-	prompt.Lines = lines
+	prompt.Lines = cleanLines(prompt.Lines)
 	g := b.runGate(config.GateLogin, prompt)
 	b.release(g.ref)
 	if g.ok {

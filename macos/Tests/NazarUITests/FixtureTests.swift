@@ -12,7 +12,7 @@ import Testing
     }
 
     @Test func keyList() throws {
-        let l = try #require(try objects("ssh-key-list").first(Kind.sshKeyList, as: SSHKeyList.self))
+        let l = try Fixture.first("ssh-key-list", kind: Kind.sshKeyList, as: SSHKeyList.self)
         #expect(l.items.map(\.name) == ["github", "old", "prod"])
         let gh = l.items[0], old = l.items[1], prod = l.items[2]
         // `ssh-key create prod --always-ask` from the iTerm2 tab: the chip
@@ -31,15 +31,15 @@ import Testing
     }
 
     @Test func keyRulesAndCreate() throws {
-        let r = try #require(try objects("ssh-key-rules").first(Kind.sshKeyRules, as: SSHKeyRules.self))
+        let r = try Fixture.first("ssh-key-rules", kind: Kind.sshKeyRules, as: SSHKeyRules.self)
         #expect(r.name == "github" && r.configured && !r.staged && r.rules.map(\.index) == [1, 2])
         #expect(r.rules[0].policy == PolicyInfo(scope: "session", gate: "dialog", expire: nil))
-        let k = try #require(try objects("ssh-key-create").first(Kind.sshKey, as: SSHKey.self))
+        let k = try Fixture.first("ssh-key-create", kind: Kind.sshKey, as: SSHKey.self)
         // Created from a terminal tab, the key has the tab's login rule and is blocked otherwise.
         #expect(k.name == "github" && k.usable && !k.userPresence && k.whileLocked && k.policy?.rules.count == 1
             && k.policy?.rules.first?.apps.first?.kind == "app" && k.policy?.rules.first?.policy == PolicyInfo(scope: "session", gate: "login", expire: "8h")
             && k.policy?.own?.gate == "block" && k.policy?.fallbackSource == "key-gate")
-        let pub = try #require(try objects("ssh-key-pubkey").first(Kind.sshKey, as: SSHKey.self))
+        let pub = try Fixture.first("ssh-key-pubkey", kind: Kind.sshKey, as: SSHKey.self)
         #expect(pub.publicKey?.hasPrefix("ecdsa-sha2-nistp256 ") == true)
     }
 
@@ -61,21 +61,21 @@ import Testing
         guard case .staged = staged else { Issue.record("exit 4 is staged: \(staged)"); return }
         #expect(staged.first(Kind.configEdit, as: ConfigEdit.self)?.staged?.loosens == true)
         #expect(staged.objects.last?.decode(Problem.self)?.code == "staged")
-        let applied = try #require(try objects("config-edit-applied").first(Kind.configEdit, as: ConfigEdit.self))
+        let applied = try Fixture.first("config-edit-applied", kind: Kind.configEdit, as: ConfigEdit.self)
         #expect(applied.applied && applied.staged == nil && applied.op == "rule.remove")
-        let d = try #require(try objects("config-apply").first(Kind.configDiff, as: ConfigDiff.self))
+        let d = try Fixture.first("config-apply", kind: Kind.configDiff, as: ConfigDiff.self)
         #expect(d.applied && !d.changes.isEmpty)
         let applyDenied = try objects("config-apply-denied", exit: 3)
         #expect(applyDenied == .refused(Problem(code: "refused", message: "the config change was not approved; it stays staged")))
-        let check = try #require(try objects("config-check").first(Kind.configCheck, as: ConfigCheck.self))
+        let check = try Fixture.first("config-check", kind: Kind.configCheck, as: ConfigCheck.self)
         #expect(check.valid && check.staged == nil)
     }
 
     @Test func statusAndStream() throws {
-        let s = try #require(try objects("status").first(Kind.status, as: Status.self))
+        let s = try Fixture.first("status", kind: Kind.status, as: Status.self)
         #expect(s.approvals.count == 1 && s.approvals[0].scopeId.hasPrefix("session:") && s.agentSocket.hasSuffix("agent.sock"))
         #expect(s.approvals[0].op == "sign:git" && s.approvals[0].covers == "git commits and tags")
-        let lines = try Fixture.stdout("status-follow").split(separator: 0x0A).map { Data($0) }
+        let lines = try Fixture.lines("status-follow")
         let objs = lines.compactMap(CLIObject.parse)
         #expect(objs.map(\.kind) == [Kind.status, Kind.approval, Kind.approval])
         let added = try #require(objs[1].decode(Approval.self)), removed = try #require(objs[2].decode(Approval.self))
@@ -86,22 +86,22 @@ import Testing
     /// config, git signing) decode as config problems; a status with none
     /// has no field.
     @Test func statusSetupFindings() throws {
-        let s = try #require(try objects("status-setup").first(Kind.status, as: Status.self))
+        let s = try Fixture.first("status-setup", kind: Kind.status, as: Status.self)
         let setup = try #require(s.setup)
         #expect(setup.count == 2)
         #expect(setup.allSatisfy { !$0.message.isEmpty && ($0.severity == "error" || $0.severity == "warning") })
         #expect(setup.contains { $0.path == "~/.ssh/config" } && setup.contains { $0.path == "git config --global" })
-        let plain = try #require(try objects("status").first(Kind.status, as: Status.self))
+        let plain = try Fixture.first("status", kind: Kind.status, as: Status.self)
         #expect(plain.setup == nil)
     }
 
     @Test func appsRevokeLog() throws {
-        let apps = try #require(try objects("apps-list").first(Kind.appList, as: AppList.self))
+        let apps = try Fixture.first("apps-list", kind: Kind.appList, as: AppList.self)
         #expect(apps.items.map(\.name) == ["iterm", "kubectl", ""])
         // The inline matcher of prod's rule (`ssh-key create prod --always-ask` in the iTerm2 tab).
         #expect(apps.items[2].matcher.ref == "app:com.googlecode.iterm2")
         #expect(apps.items[1].matcher.kind == "signed" && apps.items[1].problem == nil && apps.items[1].fix == nil)
-        let r = try #require(try objects("revoke").first(Kind.revokeResult, as: RevokeResult.self))
+        let r = try Fixture.first("revoke", kind: Kind.revokeResult, as: RevokeResult.self)
         #expect(r.revoked == 1)
         let log = try objects("log").objects.compactMap { $0.decode(AuditEvent.self) }
         #expect(log.count == 2 && log[0].fields["decision"] == "approved" && log[1].fields["rule"] == "fallback")
@@ -110,7 +110,7 @@ import Testing
 
     /// What the Secrets tab decodes, from the real core.
     @Test func secrets() throws {
-        let l = try #require(try objects("secret-list").first(Kind.secretList, as: SecretList.self))
+        let l = try Fixture.first("secret-list", kind: Kind.secretList, as: SecretList.self)
         #expect(l.items.map(\.name) == ["GH_TOKEN", "NOTES"])
         let gh = l.items[0], notes = l.items[1]
         #expect(gh.stored && !gh.broken && gh.configured && gh.created != nil && gh.deliver == ["helper", "stdout"])
@@ -118,18 +118,18 @@ import Testing
             && gh.policy?.configHash == "HASH" && gh.warnings.count == 1 && gh.warnings[0].contains("no to:"))
         // Added from the window: blocked, no rule.
         #expect(notes.stored && notes.policy?.rules.isEmpty == true && notes.policy?.own?.gate == "block" && notes.warnings.isEmpty)
-        let added = try #require(try objects("secret-add-window").first(Kind.secret, as: Secret.self))
+        let added = try Fixture.first("secret-add-window", kind: Kind.secret, as: Secret.self)
         #expect(added.name == "NOTES" && added.policy?.rules.isEmpty == true)
         // NOTES was added with the sheet's "only while unlocked" checkbox.
         #expect(gh.whileLocked && !notes.whileLocked && !added.whileLocked)
-        let rm = try #require(try objects("secret-rm").first(Kind.secret, as: Secret.self))
+        let rm = try Fixture.first("secret-rm", kind: Kind.secret, as: Secret.self)
         #expect(rm.name == "NOTES" && !rm.stored)
         #expect(try objects("secret-rm-denied", exit: 3) == .refused(Problem(code: "refused", message: "not deleted: user denied")))
         #expect(try objects("secret-add-denied", exit: 3) == .refused(Problem(code: "refused", message: "not added: user denied")))
         let staged = try objects("secret-add-staged", exit: 4)
         #expect(staged.first(Kind.problem, as: Problem.self)?.message == "config.yaml has changes that aren't approved yet; run `nazar config check`")
         #expect(staged.first(Kind.configEdit, as: ConfigEdit.self) == nil)
-        let e = try #require(try objects("secret-rule-approved").first(Kind.configEdit, as: ConfigEdit.self))
+        let e = try Fixture.first("secret-rule-approved", kind: Kind.configEdit, as: ConfigEdit.self)
         #expect(e.secret == "GH_TOKEN" && e.key == "" && e.staged?.loosens == true)
         #expect(try objects("secret-rule-approved").first(Kind.configDiff, as: ConfigDiff.self)?.applied == true)
         let log = try objects("secret-log").objects.compactMap { $0.decode(AuditEvent.self) }
@@ -138,7 +138,7 @@ import Testing
 
     /// What the Kubernetes tab decodes, from the real core.
     @Test func k8s() throws {
-        let l = try #require(try objects("k8s-list").first(Kind.k8sContextList, as: K8sContextList.self))
+        let l = try Fixture.first("k8s-list", kind: Kind.k8sContextList, as: K8sContextList.self)
         #expect(l.items.map(\.name) == ["hydra", "hydra.eks", "loose"])
         try #require(l.items.count == 3)
         let hydra = l.items[0], eks = l.items[1], loose = l.items[2]
@@ -154,15 +154,15 @@ import Testing
             && eks.warnings.count == 1 && eks.warnings[0].contains("managed clusters") && eks.policy?.rules.isEmpty == true)
         #expect(loose.state == "no-entry" && !loose.configured && loose.policy == nil && loose.ca != nil && loose.cluster == nil
             && loose.warnings.isEmpty && loose.remedy == "nazar k8s forget loose, then nazar k8s ca create loose")
-        let staged = try #require(try objects("k8s-rule-approved").first(Kind.configEdit, as: ConfigEdit.self))
+        let staged = try Fixture.first("k8s-rule-approved", kind: Kind.configEdit, as: ConfigEdit.self)
         #expect(staged.context == "hydra" && staged.key == "" && staged.staged?.loosens == true)
         #expect(try objects("k8s-rule-approved").first(Kind.configDiff, as: ConfigDiff.self)?.applied == true)
-        let applied = try #require(try objects("k8s-rule-applied").first(Kind.configEdit, as: ConfigEdit.self))
+        let applied = try Fixture.first("k8s-rule-applied", kind: Kind.configEdit, as: ConfigEdit.self)
         #expect(applied.context == "hydra" && applied.applied && applied.op == "rule.remove")
         #expect(try objects("k8s-forget-denied", exit: 3) == .refused(Problem(code: "refused", message: "not forgotten: user denied")))
         let held = try objects("k8s-forget-staged", exit: 4)
         #expect(held.first(Kind.problem, as: Problem.self)?.code == "staged" && held.first(Kind.configEdit, as: ConfigEdit.self) == nil)
-        let gone = try #require(try objects("k8s-forget").first(Kind.k8sContext, as: K8sContext.self))
+        let gone = try Fixture.first("k8s-forget", kind: Kind.k8sContext, as: K8sContext.self)
         #expect(gone.name == "hydra" && gone.state == "absent" && gone.ca == nil && !gone.configured && gone.policy == nil)
         let log = try objects("k8s-log").objects.compactMap { $0.decode(AuditEvent.self) }
         #expect(log.count == 2 && log.allSatisfy { $0.fields["target"] == "k8s:hydra" })
@@ -194,10 +194,6 @@ import Testing
 
     // MARK: Edge and attack cases (test author)
 
-    static func problemLine(_ code: String, _ message: String) -> Data {
-        Data("{\"apiVersion\":\"nazar/v1\",\"kind\":\"Problem\",\"code\":\"\(code)\",\"message\":\"\(message)\"}\n".utf8)
-    }
-
     func caseName(_ o: CLIOutcome) -> String {
         switch o {
         case .ok: return "ok"
@@ -214,7 +210,7 @@ import Testing
     /// code the CLI never uses, is a failure.
     @Test func exitCodesClassify() {
         #expect(CLIClient.outcome(CLIResult(exitCode: 0)) == .ok([]))
-        let stale = CLIClient.outcome(CLIResult(exitCode: 1, stdout: Self.problemLine("error", "config.yaml changed since it was read")))
+        let stale = CLIClient.outcome(Fixture.problem(exit: 1, message: "config.yaml changed since it was read"))
         #expect(stale == .failed(Problem(code: "error", message: "config.yaml changed since it was read")))
         let usage = CLIClient.outcome(CLIResult(exitCode: 2, stderr: "nazar: unknown flag --bogus\n"))
         #expect(caseName(usage) == "failed" && usage.problem?.message.contains("--bogus") == true)

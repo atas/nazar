@@ -25,15 +25,11 @@ public final class ScreenLockWatcher: @unchecked Sendable {
     /// Registers fn for every later lock (no replay); returns at once, also
     /// from inside a handler.
     public func register(_ fn: @escaping @Sendable () -> Void) {
-        lock.lock()
-        handlers.append(fn)
-        lock.unlock()
+        lock.withLock { handlers.append(fn) }
     }
 
     private func locked() {
-        lock.lock()
-        let hs = handlers
-        lock.unlock()
+        let hs = lock.withLock { handlers }
         for h in hs { DispatchQueue.global().async(execute: h) }
     }
 }

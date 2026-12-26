@@ -34,7 +34,7 @@ func TestInstalledAppNotInstalled(t *testing.T) {
 
 func TestInstalledAppResolvesTheBundle(t *testing.T) {
 	f := New(t0)
-	f.InstallApp("/Applications/iTerm.app", "com.googlecode.iterm2", ITermCode)
+	f.InstallITerm()
 	b, err := f.InstalledApp("com.googlecode.iterm2")
 	if err != nil {
 		t.Fatal(err)
@@ -57,7 +57,7 @@ func TestInstalledAppResolvesTheBundle(t *testing.T) {
 func TestInstalledAppSameTeamTwiceIsNotAmbiguous(t *testing.T) {
 	f := New(t0)
 	f.InstallApp("/Users/u/Applications/iTerm.app", "com.googlecode.iterm2", ITermCode)
-	f.InstallApp("/Applications/iTerm.app", "com.googlecode.iterm2", ITermCode)
+	f.InstallITerm()
 	b, err := f.InstalledApp("com.googlecode.iterm2")
 	if err != nil || b.Code.Team() != "H7V7XYVQ7D" {
 		t.Fatalf("got %+v, %v", b, err)
@@ -74,7 +74,7 @@ func TestInstalledAppSameTeamTwiceIsNotAmbiguous(t *testing.T) {
 // can write), makes the bundle ID ambiguous: nothing is resolved.
 func TestInstalledAppDifferentTeamsAreAmbiguous(t *testing.T) {
 	f := New(t0)
-	f.InstallApp("/Applications/iTerm.app", "com.googlecode.iterm2", ITermCode)
+	f.InstallITerm()
 	f.InstallApp("/Users/u/Applications/iTerm.app", "com.googlecode.iterm2", evilCode)
 	if b, err := f.InstalledApp("com.googlecode.iterm2"); !errors.Is(err, platform.ErrAmbiguous) {
 		t.Fatalf("got %+v, %v; want ErrAmbiguous", b, err)
@@ -89,7 +89,7 @@ func TestInstalledAppDifferentTeamsAreAmbiguous(t *testing.T) {
 // changed its signing team).
 func TestInstallAppReplacesAndUninstallRemoves(t *testing.T) {
 	f := New(t0)
-	f.InstallApp("/Applications/iTerm.app", "com.googlecode.iterm2", ITermCode)
+	f.InstallITerm()
 	newTeam := ITermCode
 	newTeam.TeamID = "NEWTEAM000"
 	f.InstallApp("/Applications/iTerm.app", "com.googlecode.iterm2", newTeam)
@@ -105,7 +105,7 @@ func TestInstallAppReplacesAndUninstallRemoves(t *testing.T) {
 
 func TestInstalledAppFuncOverrides(t *testing.T) {
 	f := New(t0)
-	f.InstallApp("/Applications/iTerm.app", "com.googlecode.iterm2", ITermCode)
+	f.InstallITerm()
 	boom := errors.New("launchservices unavailable")
 	f.InstalledAppFunc = func(string) (platform.AppBundle, error) { return platform.AppBundle{}, boom }
 	if _, err := f.InstalledApp("com.googlecode.iterm2"); !errors.Is(err, boom) {
@@ -120,7 +120,7 @@ func TestInstalledAppConcurrentUse(t *testing.T) {
 		wg.Add(2)
 		go func() {
 			defer wg.Done()
-			f.InstallApp("/Applications/iTerm.app", "com.googlecode.iterm2", ITermCode)
+			f.InstallITerm()
 		}()
 		go func() {
 			defer wg.Done()

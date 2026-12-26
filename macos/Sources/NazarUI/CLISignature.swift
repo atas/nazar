@@ -111,16 +111,6 @@ public enum CodeSignature {
         return .success(d)
     }
 
-    /// The cdhash (lowercase hex) of the code at url, or nil when it has no
-    /// valid signature. What `make ui` pins, computed the same way.
-    public static func cdhash(of url: URL) -> String? {
-        var sc: SecStaticCode?
-        guard SecStaticCodeCreateWithPath(url as CFURL, [], &sc) == errSecSuccess, let sc,
-              SecStaticCodeCheckValidity(sc, [], nil) == errSecSuccess,
-              case .success(let i) = info(sc), let h = i[kSecCodeInfoUnique as String] as? Data else { return nil }
-        return h.map { String(format: "%02x", $0) }.joined()
-    }
-
     /// Why the file at url does not satisfy requirement (nil: it does).
     /// The check the locator makes before it offers a CLI; the runner checks
     /// the running process again (checkRunning).

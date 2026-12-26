@@ -98,13 +98,9 @@ import Testing
         let back = try Wire.decode(ProcessRecord.self, try Wire.encode(r))
         #expect(back == r)
         #expect(back.ref == ProcessRef(pid: Int32.max, generation: UInt64.max))
-        #expect(!back.ref.isPIDOnly)
     }
 
     @Test func pidOnlyRefs() {
-        #expect(ProcessRef(pid: 5, generation: 0).isPIDOnly)
-        #expect(!ProcessRef(pid: 5, generation: 1).isPIDOnly)
-        #expect(!ProcessRef(pid: 0, generation: 0).isPIDOnly) // the zero ref is not a PID-only ref
         #expect(ProcessRef(pid: 5, generation: 1) != ProcessRef(pid: 5, generation: 2)) // a recycled PID is another process
     }
 
@@ -389,13 +385,8 @@ import Testing
         #expect(l.allocations == 2_000 && l.frees == 2_000 && l.badFrees == 0 && l.liveCount == 0)
 
         // Concurrent double frees: exactly one free per buffer wins.
-        let held = LedgerBox((0..<300).map { _ in l.allocate(Data([7])).0 })
+        let held = Box((0..<300).map { _ in l.allocate(Data([7])).0 })
         DispatchQueue.concurrentPerform(iterations: 600) { i in l.free(held.value[i % 300]) }
         #expect(l.allocations == 2_300 && l.frees == 2_300 && l.badFrees == 300 && l.liveCount == 0)
     }
-}
-
-private final class LedgerBox<T>: @unchecked Sendable {
-    let value: T
-    init(_ v: T) { value = v }
 }

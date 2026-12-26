@@ -2,7 +2,6 @@ package match
 
 import (
 	"strings"
-	"sync"
 	"testing"
 
 	"github.com/atas/nazar/core/caller"
@@ -29,26 +28,6 @@ type readOnlyTrust struct{ pins map[string]string }
 func (r readOnlyTrust) PinnedTeam(id string) (string, bool) { t, ok := r.pins[id]; return t, ok }
 
 var _ Trust = readOnlyTrust{}
-
-// countingVault counts writes, so a test can prove matching wrote nothing.
-type countingVault struct {
-	*fake.Vault
-	mu   sync.Mutex
-	puts int
-}
-
-func (v *countingVault) Put(name string, value []byte) error {
-	v.mu.Lock()
-	v.puts++
-	v.mu.Unlock()
-	return v.Vault.Put(name, value)
-}
-
-func (v *countingVault) Puts() int {
-	v.mu.Lock()
-	defer v.mu.Unlock()
-	return v.puts
-}
 
 var evilITerm = fake.Proc{
 	Path: "/tmp/Evil.app/Contents/MacOS/Evil",
@@ -151,13 +130,13 @@ func TestTeamChangeAfterUpdateNeverRepins(t *testing.T) {
 // pinned or not.
 func TestMatchingNeverWritesTheVault(t *testing.T) {
 	f := fake.New(t0)
-	v := &countingVault{Vault: fake.NewVault()}
+	v := fake.NewSpyVault()
 	st, err := trust.Open(v)
 	if err != nil {
 		t.Fatal(err)
 	}
 	st.Pin("com.apple.Terminal", "apple")
-	base := v.Puts()
+	base := v.Trace.Count("Put ")
 	var notes []string
 	e := &Evaluator{Trust: st, Note: func(m string) { notes = append(notes, m) }}
 	r := &caller.Resolver{P: f}
@@ -178,8 +157,8 @@ func TestMatchingNeverWritesTheVault(t *testing.T) {
 			e.Receiver([]config.Matcher{m}, c)
 		}
 	}
-	if v.Puts() != base {
-		t.Fatalf("BYPASS: matching wrote the vault %d times", v.Puts()-base)
+	if v.Trace.Count("Put ") != base {
+		t.Fatalf("BYPASS: matching wrote the vault %d times", v.Trace.Count("Put ")-base)
 	}
 	if pins := st.Pins(); len(pins) != 1 || pins["com.apple.Terminal"] != "apple" {
 		t.Fatalf("pins changed by matching: %v", pins)

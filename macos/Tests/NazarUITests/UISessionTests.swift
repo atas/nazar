@@ -97,9 +97,7 @@ import Testing
     // would leave an open window whose streams are stopped for good. No
     // test can open a window, so the source is pinned.
     @Test func appearanceHooksBelongToOneStableView() throws {
-        let url = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
-            .appendingPathComponent("../../Sources/NazarUI/Views/RootView.swift").standardizedFileURL
-        let src = try String(contentsOf: url, encoding: .utf8)
+        let src = try UISources.text(UISources.views.appendingPathComponent("RootView.swift"))
         let rootView = try #require(src.components(separatedBy: "public struct RootView: View {").last?
             .components(separatedBy: "\n}\n").first)
         let body = try #require(rootView.components(separatedBy: "var body: some View {").last)
@@ -220,26 +218,17 @@ import Testing
     // runs. With the unchecked runner (ProcessCLIRunner(cli:), tests only)
     // wired instead, touch runs and this fails.
     @Test func verifiedRunnerRunsOnlyTheRequiredCLI() async throws {
-        let dir = try tempDir()
-        defer { try? FileManager.default.removeItem(at: dir) }
-        let genuine = try signedCopy(of: "/bin/echo", to: dir.appendingPathComponent("genuine/nazar"), identifier: "dev.nazar.cli")
-        let req = try pinned(genuine)
-        let other = try signedCopy(of: "/usr/bin/touch", to: dir.appendingPathComponent("other/nazar"), identifier: "dev.nazar.cli")
-        let marker = dir.appendingPathComponent("ran")
-        let runner = UISession.verifiedRunner(other, req)
-        #expect((runner as? ProcessCLIRunner)?.requirement == req, "the app's runner carries the requirement")
-        let r = await runner.run([marker.path])
-        #expect(r.exitCode == ProcessCLIRunner.refusedSignature && r.stderr.contains("not the nazar CLI this app trusts"), "\(r)")
-        #expect(!FileManager.default.fileExists(atPath: marker.path), "the unverified program ran")
-        let got = LinesBox()
-        await withCheckedContinuation { (k: CheckedContinuation<Void, Never>) in
-            _ = runner.stream([marker.path], onLine: { got.add(String(decoding: $0, as: UTF8.self)) },
-                              onExit: { code in got.exit = code; k.resume() })
+        try await withTempDir { dir in
+            let genuine = try signedCopy(of: "/bin/echo", to: dir.appendingPathComponent("genuine/nazar"))
+            let req = try pinned(genuine)
+            let other = try signedCopy(of: "/usr/bin/touch", to: dir.appendingPathComponent("other/nazar"))
+            let marker = dir.appendingPathComponent("ran")
+            let runner = UISession.verifiedRunner(other, req)
+            #expect((runner as? ProcessCLIRunner)?.requirement == req, "the app's runner carries the requirement")
+            await expectRefusedUnrun(runner, [marker.path], marker: marker)
+            let ok = await UISession.verifiedRunner(genuine, req).run(["--json", "status"])
+            #expect(ok.exitCode == 0 && String(decoding: ok.stdout, as: UTF8.self) == "--json status\n", "\(ok)")
         }
-        #expect(got.lines.isEmpty && got.exit == ProcessCLIRunner.refusedSignature)
-        #expect(!FileManager.default.fileExists(atPath: marker.path), "the unverified stream ran")
-        let ok = await UISession.verifiedRunner(genuine, req).run(["--json", "status"])
-        #expect(ok.exitCode == 0 && String(decoding: ok.stdout, as: UTF8.self) == "--json status\n", "\(ok)")
     }
 
     // The window and the setup view name one way to get nazar.

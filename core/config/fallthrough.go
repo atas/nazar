@@ -8,89 +8,50 @@ package config
 // config is the user's choice); config check warns on
 // rule j, naming rule i.
 
-// gateStrength orders the gates by what they prove (spec 4.2): block
-// refuses, login proves it's you, dialog proves someone is there, none
-// proves nothing. A rule is weaker than another when its gate proves less.
-func gateStrength(g Gate) int {
-	switch g {
-	case GateBlock:
-		return 3
-	case GateLogin:
-		return 2
-	case GateDialog:
-		return 1
-	}
-	return 0
-}
-
 // ftRule is a rule reduced to what the fall-through check needs, with the
 // matchers interned so that a file at MaxFileSize costs integer compares.
 type ftRule struct {
+	ruleSets // toOpen: no to:, or to: any: every receiver
 	strength int
 	// apps: classes. A chain matcher (signed, app, path) can co-occur with
 	// any other chain matcher in one caller chain (Claude Code inside iTerm);
 	// an unknown chain is matched by unknown and any, and by a process
 	// matcher (signed, path) for a process in it, never by app: (spec 4.2).
-	any, unknown, named, proc bool
-	toOpen                    bool // no to:, or to: any: every receiver
-	apps, to                  []int32
+	unknown, named, proc bool
 }
 
 // overlaps reports whether one request could match both rules' apps:.
 func (a ftRule) overlaps(b ftRule) bool {
-	return a.any || b.any || (a.named && b.named) || (a.unknown && (b.unknown || b.proc)) || (b.unknown && a.proc)
+	return a.appsAny || b.appsAny || (a.named && b.named) || (a.unknown && (b.unknown || b.proc)) || (b.unknown && a.proc)
 }
 
 // reachableFrom reports whether a receiver outside i's to: can match j's
 // to: (or j accepts every receiver).
 func (j ftRule) reachableFrom(i ftRule) bool {
-	if j.toOpen {
-		return true
-	}
-	for _, t := range j.to {
-		if !has(i.to, t) {
-			return true
-		}
-	}
-	return false
+	return j.toOpen || !containsAll(i.to, j.to)
 }
 
 // catches reports whether k takes every request that falls through i:
 // every caller i matches, with any receiver.
 func (k ftRule) catches(i ftRule) bool {
-	return k.toOpen && (k.any || (len(i.apps) > 0 && subset(i.apps, k.apps)))
+	return k.toOpen && (k.appsAny || (len(i.apps) > 0 && containsAll(k.apps, i.apps)))
 }
 
 // fallThroughs returns, per rule position, the position in rules of the
 // earliest to:-restricted earlier rule whose fall-through reaches this rule
 // with a weaker gate, or -1. It is a position, not a Rule.Index: key() drops
 // rules that fail to parse, so the two differ as soon as an earlier rule is
-// invalid, and a caller must index rules by position. shadowed is
-// shadowedBy(rules): a rule that can never match neither falls through nor
+// invalid, and a caller must index rules by position. sets is
+// internRules(rules) and shadowed is shadowedBy of the two: a rule that can never match neither falls through nor
 // catches anything. One warning per later rule keeps the output (and the
 // work) bounded by the number of rules.
-func fallThroughs(rules []Rule, shadowed []int) []int {
-	ids := map[string]int32{}
-	intern := func(ms []Matcher) []int32 {
-		out := make([]int32, 0, len(ms))
-		for _, m := range ms {
-			c := m.Canonical()
-			id, ok := ids[c]
-			if !ok {
-				id = int32(len(ids))
-				ids[c] = id
-			}
-			out = append(out, id)
-		}
-		return out
-	}
+func fallThroughs(rules []Rule, sets []ruleSets, shadowed []int) []int {
 	x := make([]ftRule, len(rules))
 	for k, r := range rules {
-		f := ftRule{strength: gateStrength(r.Policy.Gate), toOpen: len(r.To) == 0 || hasKind(r.To, MatchAny), apps: intern(r.Apps), to: intern(r.To)}
+		f := ftRule{ruleSets: sets[k], strength: r.Policy.Gate.Strength()}
 		for _, m := range r.Apps {
 			switch m.Kind {
-			case MatchAny:
-				f.any = true
+			case MatchAny: // appsAny, from sets
 			case MatchUnknown:
 				f.unknown = true
 			case MatchSigned, MatchPath:
@@ -146,7 +107,7 @@ func aboveUnknown(rules []Rule, shadowed []int) []int {
 			continue
 		}
 		r := rules[j]
-		s := gateStrength(r.Policy.Gate)
+		s := r.Policy.Gate.Strength()
 		if hasKind(r.Apps, MatchSigned) || hasKind(r.Apps, MatchPath) {
 			for t := s + 1; t < len(next); t++ {
 				if next[t] >= 0 && (out[j] < 0 || next[t] < out[j]) {
@@ -154,7 +115,7 @@ func aboveUnknown(rules []Rule, shadowed []int) []int {
 				}
 			}
 		}
-		if hasKind(r.Apps, MatchUnknown) {
+		if s >= 0 && hasKind(r.Apps, MatchUnknown) {
 			next[s] = j
 		}
 	}

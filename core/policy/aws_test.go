@@ -7,6 +7,7 @@ import (
 	"github.com/atas/nazar/core/config"
 	"github.com/atas/nazar/core/platform"
 	"github.com/atas/nazar/core/platform/fake"
+	"github.com/atas/nazar/internal/testkit"
 )
 
 // aws design 6.1: a request for an entry's credential is decided by check 1
@@ -15,13 +16,7 @@ import (
 // there is no check 2, and no client list: any program in a chain the rules
 // allow receives it.
 
-var awsCode = platform.CodeIdentity{Signed: true, TeamID: "94KV3E626L", SigningID: "aws", CDHash: []byte{0xa5}}
-
-func awsProc(args ...string) fake.Proc {
-	return fake.Proc{Path: "/usr/local/aws-cli/aws", Args: append([]string{"aws"}, args...), Cwd: "/Users/u/projects/foo", Code: awsCode}
-}
-
-func awsCredProc(name string) fake.Proc { return cliProc("nazar", "aws", "credential", name) }
+func awsCredProc(name string) fake.Proc { return fake.NazarCLIProc("aws", "credential", name) }
 
 const (
 	awsAnchor  = "arn:aws:rolesanywhere:us-east-1:123456789012:trust-anchor/4579702c-9abb-47c2-88b2-c734e0b29539"
@@ -67,7 +62,7 @@ func terraformProc() fake.Proc {
 
 func TestEvaluateAWSAllowsThroughTheRules(t *testing.T) {
 	en := newAWSEnv(t)
-	tab := en.f.ITermTab(platform.ProcessRef{}, awsProc("s3", "ls"), awsCredProc("dev"))
+	tab := en.f.ITermTab(platform.ProcessRef{}, fake.AWSProc("s3", "ls"), awsCredProc("dev"))
 	out := en.e.EvaluateAWS("dev", en.r.Resolve(tab.Peer()))
 	if out.Target != "aws:dev" || out.Key != "dev" || out.RuleIndex != 2 || out.Policy.Gate != config.GateLogin || out.Reason != "rule 2 matched" {
 		t.Fatalf("iTerm2 → bash → aws → nazar must get the iterm rule: %+v", out)
@@ -79,7 +74,7 @@ func TestEvaluateAWSAllowsThroughTheRules(t *testing.T) {
 		t.Fatal("the outcome's rule id must be live")
 	}
 	// Claude Code in the tab runs aws: Claude's rule.
-	tab = en.f.ITermTab(platform.ProcessRef{}, fake.ClaudeProc(), awsProc("s3", "rm"), awsCredProc("dev"))
+	tab = en.f.ITermTab(platform.ProcessRef{}, fake.ClaudeProc(), fake.AWSProc("s3", "rm"), awsCredProc("dev"))
 	if out := en.e.EvaluateAWS("dev", en.r.Resolve(tab.Peer())); out.RuleIndex != 1 || out.Policy.Gate != config.GateDialog {
 		t.Fatalf("claude ▸ aws ▸ nazar: %+v", out)
 	}
@@ -91,9 +86,9 @@ func TestEvaluateAWSAllowsThroughTheRules(t *testing.T) {
 // trust`. Approvals stay per program (the receiver).
 func TestEvaluateAWSAnyProgramInAnAllowedChain(t *testing.T) {
 	en := newAWSEnv(t)
-	changed := awsProc()
+	changed := fake.AWSProc()
 	changed.Code = platform.CodeIdentity{Signed: true, AdHoc: true, CDHash: []byte{0xba, 0xd0}} // after an upgrade
-	moved := awsProc()
+	moved := fake.AWSProc()
 	moved.Path = "/opt/homebrew/bin/aws"
 	tool := fake.Proc{Path: "/Users/u/go/bin/mytool", Args: []string{"mytool"}, Code: platform.CodeIdentity{Signed: true, AdHoc: true, CDHash: []byte{0x70, 0x01}}}
 	// Homebrew's awscli and boto3 run as the Python interpreter.
@@ -101,7 +96,7 @@ func TestEvaluateAWSAnyProgramInAnAllowedChain(t *testing.T) {
 	applePy := fake.Proc{Path: "/usr/bin/python3", Args: []string{"python3", "deploy.py"}, Code: fake.AppleCode("com.apple.python3")}
 	seen := map[string]string{}
 	for name, p := range map[string]fake.Proc{
-		"aws": awsProc("s3", "ls"), "aws after an upgrade": changed, "terraform": terraformProc(),
+		"aws": fake.AWSProc("s3", "ls"), "aws after an upgrade": changed, "terraform": terraformProc(),
 		"a binary of the user's": tool, "Homebrew's python": py, "Apple's python3": applePy,
 	} {
 		tab := en.f.ITermTab(platform.ProcessRef{}, p, awsCredProc("dev"))
@@ -136,7 +131,7 @@ func TestEvaluateAWSAnyProgramInAnAllowedChain(t *testing.T) {
 		t.Errorf("unverified parent: %+v", out)
 	}
 	// Ad hoc with no cdhash: no identity either.
-	spoofed := awsProc()
+	spoofed := fake.AWSProc()
 	spoofed.Code = platform.CodeIdentity{Signed: true, AdHoc: true, SigningID: "aws"}
 	tab = en.f.ITermTab(platform.ProcessRef{}, spoofed, awsCredProc("dev"))
 	if out := en.e.EvaluateAWS("dev", en.r.Resolve(tab.Peer())); out.Reason != ReasonAWSCaller || out.Receiver != "" {
@@ -154,7 +149,7 @@ func TestEvaluateAWSChecks(t *testing.T) {
 	}
 	// The parent exited, nil and a short chain: check 1 (no "unknown" path
 	// for the program that receives the credential).
-	tab := en.f.ITermTab(platform.ProcessRef{}, awsProc(), awsCredProc("dev"))
+	tab := en.f.ITermTab(platform.ProcessRef{}, fake.AWSProc(), awsCredProc("dev"))
 	c := en.r.Resolve(tab.Peer())
 	alone := *c
 	alone.Procs = c.Procs[:1]
@@ -164,19 +159,19 @@ func TestEvaluateAWSChecks(t *testing.T) {
 	pidOnly.Procs = append(pidOnly.Procs[:0:0], c.Procs...)
 	pidOnly.Procs[1].Ref.Generation = 0
 	block("PID-only parent", en.e.EvaluateAWS("dev", &pidOnly), ReasonAWSCaller)
-	exited := en.f.ITermTab(platform.ProcessRef{}, awsProc(), awsCredProc("dev"))
+	exited := en.f.ITermTab(platform.ProcessRef{}, fake.AWSProc(), awsCredProc("dev"))
 	en.f.Exit(exited.Procs[0])
 	block("parent exited", en.e.EvaluateAWS("dev", en.r.Resolve(exited.Peer())), ReasonAWSCaller)
 	// An unknown entry, and one not connected yet, whatever else.
 	block("unknown entry", en.e.EvaluateAWS("nope", c), ReasonAWSEntry)
-	tab = en.f.ITermTab(platform.ProcessRef{}, awsProc(), awsCredProc("later"))
+	tab = en.f.ITermTab(platform.ProcessRef{}, fake.AWSProc(), awsCredProc("later"))
 	block("not connected", en.e.EvaluateAWS("later", en.r.Resolve(tab.Peer())), ReasonAWSNotConnected)
 	// Rules are judged on chain[2:], never on the CLI or the program that
 	// runs it: without a client list this is what keeps a program outside
 	// every allowed chain out, whatever it runs. Malware outside any app
 	// runs aws, terraform or the CLI itself: no rule, the entry's block.
 	mal := en.f.Launch(platform.ProcessRef{}, fake.Proc{Path: "/tmp/mal", Code: platform.CodeIdentity{Signed: true, AdHoc: true, CDHash: []byte{0x66}}})
-	for name, p := range map[string]fake.Proc{"aws": awsProc("sts", "get-caller-identity"), "terraform": terraformProc()} {
+	for name, p := range map[string]fake.Proc{"aws": fake.AWSProc("sts", "get-caller-identity"), "terraform": terraformProc()} {
 		cli := en.f.Launch(en.f.Launch(mal, p), awsCredProc("dev"))
 		if out := en.e.EvaluateAWS("dev", en.r.Resolve(cli)); out.Policy.Gate != config.GateBlock || !out.KeyGate || out.Receiver == "" {
 			t.Fatalf("malware ▸ %s ▸ nazar must get the entry's block: %+v", name, out)
@@ -193,9 +188,9 @@ func TestEvaluateAWSChecks(t *testing.T) {
 // approval key.)
 func TestAWSRuleIDsTrackTheEntry(t *testing.T) {
 	en := newAWSEnv(t)
-	tab := en.f.ITermTab(platform.ProcessRef{}, awsProc(), awsCredProc("dev"))
+	tab := en.f.ITermTab(platform.ProcessRef{}, fake.AWSProc(), awsCredProc("dev"))
 	before := en.e.EvaluateAWS("dev", en.r.Resolve(tab.Peer()))
-	fallback := "aws:dev|" + awsRuleID(FallbackRuleID("aws:dev", en.e.Config().AWSFallback("dev")), en.e.Config().AWS["dev"])
+	fallback := "aws:dev|" + awsRuleID(FallbackRuleID("aws:dev", en.e.Config().EntryPolicy(config.AWSRef("dev")).Fallback), en.e.Config().AWS["dev"])
 	if !LiveRuleIDs(en.e.Config())[fallback] {
 		t.Fatal("the fallback's id must be live")
 	}
@@ -206,13 +201,13 @@ func TestAWSRuleIDsTrackTheEntry(t *testing.T) {
 		"identity":     strings.Replace(awsSrc, "    identity: {user: you-nazar}\n    trustAnchorArn", "    identity: {user: me-nazar}\n    trustAnchorArn", 1),
 		"duration":     strings.Replace(awsSrc, "duration: 30m", "duration: 1h", 1),
 	} {
-		live := LiveRuleIDs(parse(t, edited))
+		live := LiveRuleIDs(testkit.ParseConfig(t, edited))
 		if live["aws:dev|"+before.RuleID] || live[fallback] {
 			t.Errorf("%s changed: the old approvals must not stay live", name)
 		}
 	}
 	other := strings.Replace(awsSrc, "  later:\n    identity: {user: you-nazar}\n", "  later:\n    identity: {user: other-nazar}\n", 1)
-	if !LiveRuleIDs(parse(t, other))["aws:dev|"+before.RuleID] {
+	if !LiveRuleIDs(testkit.ParseConfig(t, other))["aws:dev|"+before.RuleID] {
 		t.Fatal("another entry's change must not drop dev's approvals")
 	}
 }

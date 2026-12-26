@@ -10,8 +10,8 @@ import (
 
 	"golang.org/x/sys/unix"
 
-	"github.com/atas/nazar/core/config"
 	"github.com/atas/nazar/core/control"
+	"github.com/atas/nazar/core/layout"
 	"github.com/atas/nazar/core/secrets/envpolicy"
 )
 
@@ -39,8 +39,8 @@ func (a *app) runSecret(args []string) int {
 	if !name.set || name.value == "" {
 		return a.usageError("run: --secret NAME is required")
 	}
-	if !config.ValidSecretName(name.value) {
-		return a.usageError("run: invalid secret name %q", name.value)
+	if err := secretTarget.checkName("run", name.value); err != nil {
+		return a.fail(err)
 	}
 	argv := args[sep+1:]
 	if len(argv) == 0 {
@@ -49,7 +49,7 @@ func (a *app) runSecret(args []string) int {
 	if a.resetForExec == nil {
 		// Before the agent is asked: a prompt for a run that can't happen
 		// would be one for nothing.
-		return a.fail(control.NewProblem(control.CodeError, "run: not available in this build yet"))
+		return a.errorf("run: not available in this build yet")
 	}
 	plan, err := a.requestRun(name.value, argv)
 	if err != nil {
@@ -75,11 +75,8 @@ func (a *app) requestRun(name string, argv []string) (control.RunPlan, error) {
 	var plan control.RunPlan
 	err = a.client().Do(context.Background(), control.NewRequest(control.CmdSecretRun, map[string]string{"name": name, "argv": string(av), "callerEnv": string(env)}),
 		func(kind string, raw json.RawMessage) error {
-			if kind != control.KindRunPlan {
-				return control.NewProblem(control.CodeError, "control: expected a %s reply, got %s", control.KindRunPlan, kind)
-			}
-			if err := json.Unmarshal(raw, &plan); err != nil {
-				return control.NewProblem(control.CodeError, "control: bad %s reply: %v", control.KindRunPlan, err)
+			if err := control.DecodeReply(control.KindRunPlan, kind, raw, &plan); err != nil {
+				return err
 			}
 			return errGotPlan
 		})
@@ -109,18 +106,15 @@ func callerEnv(env []string) []string {
 // errPlan is a plan the CLI can't use as sent.
 var errPlan = control.NewProblem(control.CodeError, "run: the plan nazar-agent sent can't be used; nothing was run")
 
-// cleanAbs reports whether p is a clean absolute path.
-func cleanAbs(p string) bool { return filepath.IsAbs(p) && filepath.Clean(p) == p }
-
 // checkPlan checks the plan's shape: what runs, by an absolute path the
 // agent pinned, in /, with named variables only.
 func checkPlan(p control.RunPlan) error {
-	if !cleanAbs(p.ExecPath) || len(p.ExecArgv) == 0 || p.Cwd != "/" {
+	if !layout.CleanAbs(p.ExecPath) || len(p.ExecArgv) == 0 || p.Cwd != "/" {
 		return errPlan
 	}
 	pinned := false
 	for _, f := range p.Files {
-		if !cleanAbs(f.Path) {
+		if !layout.CleanAbs(f.Path) {
 			return errPlan
 		}
 		pinned = pinned || f.Path == p.ExecPath

@@ -32,10 +32,7 @@ func TestFollowEndsWithItsParent(t *testing.T) {
 	case "child":
 		followChild(t)
 	}
-	exe, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
+	exe := testExe(t)
 	for _, cmd := range []string{"status", "log"} {
 		t.Run(cmd, func(t *testing.T) {
 			outR, outW, err := os.Pipe()

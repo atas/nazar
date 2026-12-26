@@ -94,12 +94,6 @@ func Lookup(path string, key ssh.PublicKey, candidates []string) (Result, error)
 	defer f.Close()
 	want := key.Marshal()
 	seen := map[string]bool{}
-	add := func(n string) {
-		if n != "" && !seen[n] {
-			seen[n] = true
-			res.Names = append(res.Names, n)
-		}
-	}
 	// The buffer may grow to the whole (capped) file, so one overlong line
 	// never stops the scan and hides the entries after it.
 	sc := bufio.NewScanner(io.LimitReader(f, MaxFileSize))
@@ -113,30 +107,49 @@ func Lookup(path string, key ssh.PublicKey, candidates []string) (Result, error)
 		if err != nil || k == nil || !bytes.Equal(k.Marshal(), want) {
 			continue
 		}
-		for _, h := range hosts {
-			switch {
-			case strings.HasPrefix(h, "|"):
-				// Hashed: only "|1|salt|hash" is understood, and only a
-				// candidate it confirms becomes a name.
-				for _, c := range candidates {
-					if c != "" && hashedMatch(h, c) {
-						add(c)
-					}
-				}
-			case strings.HasPrefix(h, "!") || strings.ContainsAny(h, "*?"):
-				// Negations and patterns don't name a host.
-			default:
-				add(h)
+		for _, n := range namesOf(hosts, candidates) {
+			if n != "" && !seen[n] {
+				seen[n] = true
+				res.Names = append(res.Names, n)
 			}
 		}
 	}
-	for _, c := range candidates {
-		if i := slices.Index(res.Names, c); i >= 0 {
-			res.Names = slices.Insert(slices.Delete(res.Names, i, i+1), 0, c)
-			break
+	res.Names = preferFirst(res.Names, candidates)
+	return res, sc.Err()
+}
+
+// namesOf is the names the host fields of one known_hosts line give, in
+// order, with candidates to try against the hashed ones.
+func namesOf(hosts, candidates []string) []string {
+	var names []string
+	for _, h := range hosts {
+		switch {
+		case strings.HasPrefix(h, "|"):
+			// Hashed: only "|1|salt|hash" is understood, and only a
+			// candidate it confirms becomes a name.
+			for _, c := range candidates {
+				if c != "" && hashedMatch(h, c) {
+					names = append(names, c)
+				}
+			}
+		case strings.HasPrefix(h, "!") || strings.ContainsAny(h, "*?"):
+			// Negations and patterns don't name a host.
+		default:
+			names = append(names, h)
 		}
 	}
-	return res, sc.Err()
+	return names
+}
+
+// preferFirst is names with the first candidate that is among them moved
+// to the front.
+func preferFirst(names, candidates []string) []string {
+	for _, c := range candidates {
+		if i := slices.Index(names, c); i >= 0 {
+			return slices.Insert(slices.Delete(names, i, i+1), 0, c)
+		}
+	}
+	return names
 }
 
 // hashedMatch tests "|1|base64(salt)|base64(hmac-sha1(salt, name))".
@@ -150,17 +163,20 @@ func hashedMatch(entry, name string) bool {
 	if err1 != nil || err2 != nil || len(sum) != sha1.Size {
 		return false
 	}
+	return hmac.Equal(hashOf(salt, name), sum)
+}
+
+// hashOf is the HMAC-SHA1 of name under salt: the hash of a hashed entry.
+func hashOf(salt []byte, name string) []byte {
 	m := hmac.New(sha1.New, salt)
 	m.Write([]byte(name))
-	return hmac.Equal(m.Sum(nil), sum)
+	return m.Sum(nil)
 }
 
 // HashName returns a hashed known_hosts host field for name, as
 // ssh-keygen -H writes it (for tests and for users comparing entries).
 func HashName(name string, salt []byte) string {
-	m := hmac.New(sha1.New, salt)
-	m.Write([]byte(name))
-	return "|1|" + base64.StdEncoding.EncodeToString(salt) + "|" + base64.StdEncoding.EncodeToString(m.Sum(nil))
+	return "|1|" + base64.StdEncoding.EncodeToString(salt) + "|" + base64.StdEncoding.EncodeToString(hashOf(salt, name))
 }
 
 // optionsWithValue are the ssh(1) options that take a separate argument.
@@ -172,7 +188,20 @@ const optionsWithValue = "BbcDEeFIiJLlmOoPpQRSWw"
 // a non-default port is given (the name ssh looks up), the destination's
 // host, then WellKnown. The returned slice never aliases WellKnown.
 func CandidatesFromArgs(args []string) []string {
-	dest, port := "", ""
+	host, port := splitHost(destination(args))
+	out := make([]string, 0, 2+len(WellKnown))
+	if safeName(host) {
+		if port != "" && port != "22" && safeName(port) {
+			out = append(out, "["+host+"]:"+port)
+		}
+		out = append(out, host)
+	}
+	return append(out, WellKnown...)
+}
+
+// destination is the destination argument of an ssh command line and the
+// port its -p gives, each "" when it has none.
+func destination(args []string) (dest, port string) {
 	for i := 1; i < len(args) && dest == ""; i++ {
 		a := args[i]
 		switch {
@@ -196,26 +225,26 @@ func CandidatesFromArgs(args []string) []string {
 			dest = a
 		}
 	}
-	host := dest
+	return dest, port
+}
+
+// splitHost is the host of dest, an ssh destination ("user@host" or an
+// ssh:// URL), and its port: the URL's own when it has one, else port.
+func splitHost(dest, port string) (host, p string) {
 	if strings.HasPrefix(dest, "ssh://") {
-		host = ""
-		if u, err := url.Parse(dest); err == nil {
-			host = u.Hostname()
-			if u.Port() != "" {
-				port = u.Port()
-			}
+		u, err := url.Parse(dest)
+		if err != nil {
+			return "", port
 		}
-	} else if at := strings.LastIndexByte(host, '@'); at >= 0 {
-		host = host[at+1:]
-	}
-	out := make([]string, 0, 2+len(WellKnown))
-	if safeName(host) {
-		if port != "" && port != "22" && safeName(port) {
-			out = append(out, "["+host+"]:"+port)
+		if u.Port() != "" {
+			port = u.Port()
 		}
-		out = append(out, host)
+		return u.Hostname(), port
 	}
-	return append(out, WellKnown...)
+	if at := strings.LastIndexByte(dest, '@'); at >= 0 {
+		return dest[at+1:], port
+	}
+	return dest, port
 }
 
 // safeName accepts a host name or port that can appear as a known_hosts

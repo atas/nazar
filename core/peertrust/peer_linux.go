@@ -11,8 +11,6 @@ import (
 	"os"
 	"path/filepath"
 
-	"golang.org/x/sys/unix"
-
 	"github.com/atas/nazar/core/platform"
 	"github.com/atas/nazar/core/platform/linux/procfs"
 	"github.com/atas/nazar/core/unixsock"
@@ -111,7 +109,7 @@ func CheckAgent(fd int, d Dir, self int) error {
 	if fd < 0 {
 		return errors.New("peertrust: bad socket")
 	}
-	cred, err := unix.GetsockoptUcred(fd, unix.SOL_SOCKET, unix.SO_PEERCRED)
+	uid, err := unixsock.PeerUIDOf(fd)
 	if err != nil {
 		return fmt.Errorf("peertrust: peer credentials: %w", err)
 	}
@@ -119,7 +117,6 @@ func CheckAgent(fd int, d Dir, self int) error {
 	if err != nil {
 		return &installError{err, selfCLI()}
 	}
-	uid := int(cred.Uid)
 	if rec.AgentUID <= 0 || uid != rec.AgentUID || uid == 0 || uid == self {
 		return &installError{ErrAgentMismatch, selfCLI()}
 	}
@@ -156,12 +153,12 @@ func verify(fd int, d Dir, procs *procfs.Procs, uid int, want func(Record) strin
 	if fd < 0 {
 		return platform.ProcessRef{}, errors.New("peertrust: bad socket")
 	}
-	cred, err := unix.GetsockoptUcred(fd, unix.SOL_SOCKET, unix.SO_PEERCRED)
+	peer, err := unixsock.PeerUIDOf(fd)
 	if err != nil {
 		return platform.ProcessRef{}, fmt.Errorf("peertrust: peer credentials: %w", err)
 	}
-	if int(cred.Uid) != uid {
-		return platform.ProcessRef{}, fmt.Errorf("peertrust: peer uid %d is not %d", cred.Uid, uid)
+	if peer != uid {
+		return platform.ProcessRef{}, fmt.Errorf("peertrust: peer uid %d is not %d", peer, uid)
 	}
 	ref, err := procs.PeerOf(fd)
 	if err != nil {

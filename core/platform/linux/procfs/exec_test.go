@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/atas/nazar/core/platform"
+	"github.com/atas/nazar/internal/testutil"
 )
 
 // The exec watch (exec.go) on real processes. The platform contract's exec
@@ -24,7 +25,7 @@ import (
 // exactly the startup environment env (plus the mode variable).
 type execChild struct {
 	cmd *exec.Cmd
-	in  io.WriteCloser
+	in  io.Writer
 	ref platform.ProcessRef
 	env []string
 }
@@ -38,21 +39,9 @@ func startExecChild(t *testing.T) *execChild {
 	c := &execChild{env: []string{childEnv + "=execs", "A=one", "B=two words", "C=ü=x"}}
 	c.cmd = exec.Command(exe)
 	c.cmd.Env, c.cmd.Dir = c.env, "/"
-	if c.in, err = c.cmd.StdinPipe(); err != nil {
-		t.Fatal(err)
-	}
-	out, err := c.cmd.StdoutPipe()
-	if err != nil {
-		t.Fatal(err)
-	}
-	c.cmd.Stderr = os.Stderr
-	if err := c.cmd.Start(); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { c.in.Close(); c.cmd.Process.Kill(); c.cmd.Wait() })
-	if _, err := io.ReadFull(out, make([]byte, 3)); err != nil {
-		t.Fatalf("the child did not start: %v", err)
-	}
+	_, in, out := testutil.StartChild(t, c.cmd)
+	c.in = in
+	testutil.WaitLine(t, out, "ok")
 	c.ref = fullRef(t, c.cmd.Process.Pid)
 	return c
 }
@@ -130,7 +119,7 @@ func TestExecWatchSeesAnExecOfTheSameFile(t *testing.T) {
 // that runs, with its own argv. Once that event is in, Environment
 // answers for that image.
 func TestExecWatchNeverMissesAQuickSecondExec(t *testing.T) {
-	sleep, err := filepath.EvalSymlinks(sleepPath())
+	sleep, err := filepath.EvalSymlinks(testutil.SleepPath())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -171,10 +160,8 @@ func TestEnvironmentLooksAtTheLatchItself(t *testing.T) {
 	if _, err := c.in.Write([]byte{'e'}); err != nil {
 		t.Fatal(err)
 	}
-	for deadline := time.Now().Add(10 * time.Second); alive(w.latch); time.Sleep(time.Millisecond) {
-		if time.Now().After(deadline) {
-			t.Fatal("the child did not exec")
-		}
+	if !testutil.Poll(10*time.Second, time.Millisecond, func() bool { return !alive(w.latch) }) {
+		t.Fatal("the child did not exec")
 	}
 	w.mu.Unlock()
 	env, err := p.Environment(c.ref)
@@ -215,24 +202,9 @@ func TestExecWatchExitIsNotAnExec(t *testing.T) {
 // its exec is reported as an exec of nothing, which matches no plan.
 func TestExecInAnotherMountNamespaceIsAnExecOfNothing(t *testing.T) {
 	unshare := userNamespaces(t)
-	sleep := sleepPath()
-	cmd := exec.Command(unshare, "-rm", "sh", "-c", "echo ok; read x; exec "+sleep+" 600")
-	in, err := cmd.StdinPipe()
-	if err != nil {
-		t.Fatal(err)
-	}
-	out, err := cmd.StdoutPipe()
-	if err != nil {
-		t.Fatal(err)
-	}
-	cmd.Stderr = os.Stderr
-	if err := cmd.Start(); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { in.Close(); cmd.Process.Kill(); cmd.Wait() })
-	if _, err := io.ReadFull(out, make([]byte, 3)); err != nil {
-		t.Fatal(err)
-	}
+	sleep := testutil.SleepPath()
+	cmd, in, out := testutil.StartChild(t, exec.Command(unshare, "-rm", "sh", "-c", "echo ok; read x; exec "+sleep+" 600"))
+	testutil.WaitLine(t, out, "ok")
 	p := New()
 	ref := fullRef(t, cmd.Process.Pid)
 	ch := watch(t, p, ref)
@@ -245,17 +217,9 @@ func TestExecInAnotherMountNamespaceIsAnExecOfNothing(t *testing.T) {
 // The same exec in this mount namespace is reported in full: the test
 // above fails for the namespace and nothing else.
 func TestExecInThisMountNamespaceIsReported(t *testing.T) {
-	sleep := sleepPath()
-	cmd := exec.Command("sh", "-c", "echo ok; read x; exec "+sleep+" 600")
-	in, _ := cmd.StdinPipe()
-	out, _ := cmd.StdoutPipe()
-	if err := cmd.Start(); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { in.Close(); cmd.Process.Kill(); cmd.Wait() })
-	if _, err := io.ReadFull(out, make([]byte, 3)); err != nil {
-		t.Fatal(err)
-	}
+	sleep := testutil.SleepPath()
+	cmd, in, out := testutil.StartChild(t, exec.Command("sh", "-c", "echo ok; read x; exec "+sleep+" 600"))
+	testutil.WaitLine(t, out, "ok")
 	p := New()
 	ref := fullRef(t, cmd.Process.Pid)
 	ch := watch(t, p, ref)

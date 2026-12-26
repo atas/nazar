@@ -2,7 +2,7 @@ import Foundation
 import Security
 
 /// A keychain file in a temporary folder, for tests and the smoke host
-/// (never Nazar.app). It is never added to the user's search list and is
+/// (never nazar-agent). It is never added to the user's search list and is
 /// deleted (with its folder) by destroy() or deinit. SecKeychainSetSettings
 /// is never called: changing keychain settings can block on a password
 /// dialog (seen while building the vault). The keychain is never locked

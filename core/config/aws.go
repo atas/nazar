@@ -2,12 +2,15 @@ package config
 
 import (
 	"fmt"
+	"maps"
 	"regexp"
-	"sort"
+	"slices"
 	"strings"
 	"time"
 
 	yaml "go.yaml.in/yaml/v3"
+
+	"github.com/atas/nazar/core/yamlnode"
 )
 
 // The aws section (aws design 7): an entry per IAM Roles Anywhere role,
@@ -85,33 +88,9 @@ var (
 	regionRE       = regexp.MustCompile(`^[a-z]{2}-[a-z]+-[0-9]$`)
 )
 
-// ParseTrustAnchorArn returns the region and account of a trust anchor ARN
-// config accepts.
-func ParseTrustAnchorArn(arn string) (region, account string, ok bool) {
-	m := trustAnchorRE.FindStringSubmatch(arn)
-	if m == nil || !regionRE.MatchString(m[1]) {
-		return "", "", false
-	}
-	return m[1], m[2], true
-}
-
 // AWSNames returns the configured entry names, sorted.
 func (c *Config) AWSNames() []string {
-	names := make([]string, 0, len(c.AWS))
-	for n := range c.AWS {
-		names = append(names, n)
-	}
-	sort.Strings(names)
-	return names
-}
-
-// AWSFallback is the policy for callers no rule of entry name matches: its
-// own policy if set, otherwise defaults.fallback.
-func (c *Config) AWSFallback(name string) Policy {
-	if e, ok := c.AWS[name]; ok && e.Own != nil {
-		return *e.Own
-	}
-	return c.Defaults.Fallback
+	return slices.Sorted(maps.Keys(c.AWS))
 }
 
 // AWSNoClients is the error on a clients: line in an aws entry: there is
@@ -121,33 +100,19 @@ const AWSNoClients = "aws entries have no clients: list; any program your rules 
 
 // aws parses the aws section: entry names to entries.
 func (p *parser) aws(n *yaml.Node, c *Config) {
-	if n.Kind != yaml.MappingNode {
-		p.errorf(n, "aws", "must be a mapping")
-		return
-	}
-	seenFold := map[string]string{}
-	for _, kv := range p.pairs(n, "aws") {
-		k, v := kv[0], kv[1]
-		path := "aws." + k.Value
-		if !ValidAWSName(k.Value) {
-			p.errorf(k, path, "aws entry names are letters, digits, . _ and -, at most 64 bytes")
-			continue
-		}
-		fold := strings.ToLower(k.Value)
-		if prev, dup := seenFold[fold]; dup {
-			p.errorf(k, path, "aws entry names must differ in more than letter case (aws-ca-<name>.crt lives on a case-insensitive file system; %q already defined)", prev)
-			continue
-		}
-		seenFold[fold] = k.Value
-		if e := p.awsEntry(k.Value, v, path, c); e != nil {
-			c.AWS[k.Value] = e
-		}
-	}
+	p.entries(n, "aws", ValidAWSName,
+		"aws entry names are letters, digits, . _ and -, at most 64 bytes",
+		"aws entry names must differ in more than letter case (aws-ca-<name>.crt lives on a case-insensitive file system; %q already defined)",
+		func(name string, v *yaml.Node, path string) {
+			if e := p.awsEntry(name, v, path, c); e != nil {
+				c.AWS[name] = e
+			}
+		})
 }
 
 // awsEntry parses one entry.
 func (p *parser) awsEntry(name string, n *yaml.Node, path string, c *Config) *AWSEntry {
-	if n.Kind == yaml.ScalarNode && n.Tag == "!!null" {
+	if yamlnode.IsNull(n) {
 		p.errorf(n, join(path, "identity"), "identity is required; nazar aws ca create %s writes it", name)
 		return nil
 	}
@@ -156,24 +121,12 @@ func (p *parser) awsEntry(name string, n *yaml.Node, path string, c *Config) *AW
 		return nil
 	}
 	before := len(p.probs)
-	e := &AWSEntry{Name: name, Duration: DefaultAWSDuration}
-	if in := f["identity"]; in == nil {
-		p.errorf(n, join(path, "identity"), "identity is required; nazar aws ca create %s writes it", name)
-	} else {
+	e := &AWSEntry{Name: name}
+	if in := p.required(f, n, path, "identity", "identity is required; nazar aws ca create %s writes it", name); in != nil {
 		e.Identity = p.awsIdentity(in, join(path, "identity"))
 	}
 	p.awsARNs(f, n, path, e)
-	if dn := f["duration"]; dn != nil {
-		at := len(p.probs)
-		d := p.duration(dn, join(path, "duration"))
-		switch {
-		case p.errorsSince(at):
-		case d < MinAWSDuration || d > MaxAWSDuration:
-			p.errorf(dn, join(path, "duration"), "duration must be between 15m and 1h, not %s", d)
-		default:
-			e.Duration = d
-		}
-	}
+	e.Duration = p.durationIn(f["duration"], path, "duration", MinAWSDuration, MaxAWSDuration, DefaultAWSDuration)
 	if cn := f["clients"]; cn != nil {
 		p.errorf(cn, join(path, "clients"), "%s", AWSNoClients)
 	}
@@ -206,9 +159,11 @@ func (p *parser) awsIdentity(n *yaml.Node, path string) AWSIdentity {
 	if f["groups"] != nil {
 		p.errorf(f["groups"], join(path, "groups"), "the identity.groups: field is not in this version")
 	}
-	if un := f["user"]; un == nil {
-		p.errorf(n, join(path, "user"), "identity.user is required (the certificate's CN)")
-	} else if u := p.str(un, join(path, "user")); !p.errorsSince(before) {
+	un := p.required(f, n, path, "user", "identity.user is required (the certificate's CN)")
+	if un == nil {
+		return id
+	}
+	if u := p.str(un, join(path, "user")); !p.errorsSince(before) {
 		if !awsUserRE.MatchString(u) {
 			p.errorf(un, join(path, "user"), "identity.user must be 1 to 61 characters: letters, digits and . _ @ : + = / - (AWS keeps 61 as the source identity)")
 		}
@@ -220,36 +175,38 @@ func (p *parser) awsIdentity(n *yaml.Node, path string) AWSIdentity {
 // awsARNs reads the three ARNs: all or none, of the aws partition, the
 // profile in the trust anchor's region.
 func (p *parser) awsARNs(f map[string]*yaml.Node, n *yaml.Node, path string, e *AWSEntry) {
-	read := func(field string) (string, *yaml.Node) {
+	if arns, nodes, ok := p.arnsGiven(f, n, path); ok {
+		p.checkARNs(arns, nodes, path, e)
+	}
+}
+
+// arnsGiven reads trustAnchorArn, profileArn and roleArn, in that order,
+// with their nodes: ok when all three are there, as strings. None is no
+// error, and one or two are.
+func (p *parser) arnsGiven(f map[string]*yaml.Node, n *yaml.Node, path string) (arns [3]string, nodes [3]*yaml.Node, ok bool) {
+	set, read := 0, 0
+	for i, field := range [...]string{"trustAnchorArn", "profileArn", "roleArn"} {
 		fn := f[field]
 		if fn == nil {
-			return "", nil
+			continue
 		}
-		at := len(p.probs)
-		s := p.str(fn, join(path, field))
-		if p.errorsSince(at) {
-			return "", nil
-		}
-		return s, fn
-	}
-	anchor, an := read("trustAnchorArn")
-	profile, pn := read("profileArn")
-	role, rn := read("roleArn")
-	set := 0
-	for _, fn := range []*yaml.Node{f["trustAnchorArn"], f["profileArn"], f["roleArn"]} {
-		if fn != nil {
-			set++
+		set++
+		if s, ok := p.text(fn, join(path, field)); ok {
+			arns[i], nodes[i] = s, fn
+			read++
 		}
 	}
-	switch {
-	case set == 0:
-		return
-	case set != 3:
+	if set != 0 && set != 3 {
 		p.errorf(n, path, "trustAnchorArn, profileArn and roleArn go together: give all three (or none, before AWS is set up)")
-		return
-	case an == nil || pn == nil || rn == nil:
-		return // not strings: reported
 	}
+	return arns, nodes, read == 3
+}
+
+// checkARNs checks the three ARNs arnsGiven read and records them in e
+// with their region and account.
+func (p *parser) checkARNs(arns [3]string, nodes [3]*yaml.Node, path string, e *AWSEntry) {
+	anchor, profile, role := arns[0], arns[1], arns[2]
+	an, pn, rn := nodes[0], nodes[1], nodes[2]
 	before := len(p.probs)
 	for _, a := range []struct {
 		arn  string

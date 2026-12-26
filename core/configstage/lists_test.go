@@ -2,8 +2,6 @@ package configstage
 
 import (
 	"bytes"
-	"crypto/sha256"
-	"encoding/hex"
 	"errors"
 	"testing"
 
@@ -26,11 +24,6 @@ var legacyApproved = src(`ssh_agent:
       gate: block
 `)
 
-func hexHash(b []byte) string {
-	s := sha256.Sum256(b)
-	return hex.EncodeToString(s[:])
-}
-
 func migrated(t *testing.T, b []byte) []byte {
 	t.Helper()
 	out, ok := config.Migrate(b, env)
@@ -51,7 +44,7 @@ func TestApprovedLegacyConfigStaysApproved(t *testing.T) {
 	want := migrated(t, legacyApproved)
 	v := fake.NewVault()
 	v.Put(ApprovedVaultItem, legacyApproved)
-	v.Put(PathsApprovedVaultItem, []byte(hexHash(legacyApproved)))
+	v.Put(PathsApprovedVaultItem, []byte(config.ContentHash(legacyApproved)))
 	s, err := Open(env, v, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -62,7 +55,7 @@ func TestApprovedLegacyConfigStaysApproved(t *testing.T) {
 	if item, _ := v.Get(ApprovedVaultItem); !bytes.Equal(item, want) {
 		t.Fatalf("the vault item is not the rewrite:\n%s", item)
 	}
-	if mark, _ := v.Get(PathsApprovedVaultItem); string(mark) != hexHash(want) {
+	if mark, _ := v.Get(PathsApprovedVaultItem); string(mark) != config.ContentHash(want) {
 		t.Fatalf("approved-paths names %q, want the rewrite's hash", mark)
 	}
 	if r := s.Observe(want); r.Staged || r.Applied || r.Invalid {
@@ -83,7 +76,7 @@ func TestApprovedLegacyConfigStaysApproved(t *testing.T) {
 // no record, or a record naming something else, they stay held and the
 // record is not written.
 func TestLegacyMigrationKeepsPathMatchersHeld(t *testing.T) {
-	for name, mark := range map[string][]byte{"no record": nil, "another config": []byte(hexHash([]byte("other")))} {
+	for name, mark := range map[string][]byte{"no record": nil, "another config": []byte(config.ContentHash([]byte("other")))} {
 		t.Run(name, func(t *testing.T) {
 			v := fake.NewVault()
 			v.Put(ApprovedVaultItem, legacyApproved)
@@ -117,7 +110,7 @@ func TestLegacyMigrationInterrupted(t *testing.T) {
 	want := migrated(t, legacyApproved)
 	v := fake.NewVault()
 	v.Put(ApprovedVaultItem, legacyApproved)
-	v.Put(PathsApprovedVaultItem, []byte(hexHash(want)))
+	v.Put(PathsApprovedVaultItem, []byte(config.ContentHash(want)))
 	s, err := Open(env, v, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -136,7 +129,7 @@ func TestLegacyMigrationVaultReadOnly(t *testing.T) {
 	want := migrated(t, legacyApproved)
 	v := fake.NewVault()
 	v.Put(ApprovedVaultItem, legacyApproved)
-	v.Put(PathsApprovedVaultItem, []byte(hexHash(legacyApproved)))
+	v.Put(PathsApprovedVaultItem, []byte(config.ContentHash(legacyApproved)))
 	v.SetFailPut(errors.New("locked"))
 	s, err := Open(env, v, nil)
 	if err != nil {

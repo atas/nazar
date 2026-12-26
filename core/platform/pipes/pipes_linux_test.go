@@ -26,6 +26,7 @@ import (
 	"github.com/atas/nazar/core/platform/conformance"
 	"github.com/atas/nazar/core/platform/linux/procfs"
 	"github.com/atas/nazar/internal/linuxtest/stdoutcase"
+	"github.com/atas/nazar/internal/testutil"
 	"golang.org/x/sys/unix"
 )
 
@@ -190,12 +191,12 @@ func startChild(t *testing.T, cmd *exec.Cmd) *exec.Cmd {
 // waitState waits until pid's stat shows state.
 func waitState(t *testing.T, pid int, state byte) {
 	t.Helper()
-	for deadline := time.Now().Add(10 * time.Second); time.Now().Before(deadline); time.Sleep(time.Millisecond) {
-		if st, err := procfs.ReadStat(pid); err == nil && st.State == state {
-			return
-		}
+	if !testutil.Poll(10*time.Second, time.Millisecond, func() bool {
+		st, err := procfs.ReadStat(pid)
+		return err == nil && st.State == state
+	}) {
+		t.Fatalf("process %d did not reach state %c", pid, state)
 	}
-	t.Fatalf("process %d did not reach state %c", pid, state)
 }
 
 // pipeWithWriter makes a pipe this process reads, whose write end only a new
@@ -211,12 +212,7 @@ func pipeWithWriter(t *testing.T) (r *os.File, writer, reader platform.ProcessRe
 	cmd.Stdout = w
 	startChild(t, cmd)
 	w.Close()
-	return r, fullRef(t, cmd.Process.Pid), fullRef(t, os.Getpid())
-}
-
-func fullRef(t *testing.T, pid int) platform.ProcessRef {
-	t.Helper()
-	return platform.ProcessRef{PID: pid, Generation: procfs.Generation(startTicks(t, pid))}
+	return r, stdoutcase.Ref(t, cmd.Process.Pid), stdoutcase.Ref(t, os.Getpid())
 }
 
 // startHiddenHolder starts a process that holds a copy of f on fd 3 and whose
@@ -229,7 +225,7 @@ func startHiddenHolder(t *testing.T, f *os.File) int {
 	startChild(t, cmd)
 	pid := cmd.Process.Pid
 	waitState(t, pid, 'Z')
-	if tids, err := tasks(pid); err != nil || len(tids) < 2 {
+	if tids, err := procfs.Tasks(pid); err != nil || len(tids) < 2 {
 		t.Fatalf("threads of the hidden holder: %v, %v; want the zombie main thread and others", tids, err)
 	}
 	return pid
@@ -422,7 +418,7 @@ func TestHiddenCoWriterZombieLeader(t *testing.T) {
 	cmd.Stdout = pw
 	startChild(t, cmd)
 	pw.Close()
-	if ok, err := New().StdoutReadBy(fullRef(t, cmd.Process.Pid), fullRef(t, os.Getpid())); ok || err != nil {
+	if ok, err := New().StdoutReadBy(stdoutcase.Ref(t, cmd.Process.Pid), stdoutcase.Ref(t, os.Getpid())); ok || err != nil {
 		t.Fatalf("StdoutReadBy with a co-writer behind a zombie main thread = %v, %v; want false and no error", ok, err)
 	}
 }
@@ -468,7 +464,7 @@ func TestReferenceInAThreadTableCounts(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	tids, err := tasks(r.PID)
+	tids, err := procfs.Tasks(r.PID)
 	if err != nil || len(tids) < 2 {
 		t.Fatalf("threads of this process: %v, %v; want several", tids, err)
 	}

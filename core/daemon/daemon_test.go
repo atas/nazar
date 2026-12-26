@@ -1,10 +1,7 @@
 package daemon
 
 import (
-	"bytes"
 	"context"
-	"crypto/sha256"
-	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -24,6 +21,7 @@ import (
 	"github.com/atas/nazar/core/layout"
 	"github.com/atas/nazar/core/platform"
 	"github.com/atas/nazar/core/platform/fake"
+	"github.com/atas/nazar/internal/testutil"
 )
 
 type env struct {
@@ -65,7 +63,7 @@ func (e *env) launch(t *testing.T) {
 	})
 }
 
-// relaunch is what a same-user process gets by killing Nazar.app (SIGKILL,
+// relaunch is what a same-user process gets by killing nazar-agent (SIGKILL,
 // same uid) and letting launchd or `open -a Nazar` start it again: a new
 // daemon on the same home, vault, platform and audit log, with nothing of
 // the old process's memory. The old daemon is not waited for, as a killed
@@ -105,17 +103,8 @@ func startWith(t *testing.T, mod func(f *fake.Fake, o *Options)) *env {
 		t.Fatal(err)
 	}
 	f := fake.New(time.Now())
-	f.CodeHashFunc = func(p string) ([]byte, error) {
-		b, err := os.ReadFile(p)
-		if err != nil {
-			return nil, err
-		}
-		s := sha256.Sum256(b)
-		return s[:20], nil
-	}
-	// app: team pins come from the INSTALLED app when a config change is
-	// approved (spec 4.2), so iTerm2 is installed, as on a typical Mac.
-	f.InstallApp("/Applications/iTerm.app", "com.googlecode.iterm2", fake.ITermCode)
+	f.CodeHashFunc = fake.FileCodeHash
+	f.InstallITerm()
 	tab := f.ITermTab(platform.ProcessRef{}, fake.SSHProc("git@github.com"))
 	f.SetDefaultPeer(tab.Peer())
 	sink := &audit.MemorySink{}
@@ -142,18 +131,35 @@ func startWith(t *testing.T, mod func(f *fake.Fake, o *Options)) *env {
 
 func waitFor(t *testing.T, cond func() bool) {
 	t.Helper()
-	deadline := time.Now().Add(3 * time.Second)
-	for !cond() {
-		if time.Now().After(deadline) {
-			t.Fatal("condition not met in time")
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
+	testutil.WaitFor(t, 10*time.Second, "the condition", cond)
 }
 
 func (e *env) call(t *testing.T, cmd string, args map[string]string, kind string, out any) error {
 	t.Helper()
 	return e.c.Call(context.Background(), control.NewRequest(cmd, args), kind, out)
+}
+
+// sshKeyCreate sends ssh-key create for name; args are argument names and
+// their values, in pairs ("alwaysAsk", "true").
+func (e *env) sshKeyCreate(t *testing.T, name string, args ...string) (control.SSHKey, *control.Problem) {
+	t.Helper()
+	m := map[string]string{"name": name}
+	for i := 0; i+1 < len(args); i += 2 {
+		m[args[i]] = args[i+1]
+	}
+	var k control.SSHKey
+	err := e.call(t, control.CmdSSHKeyCreate, m, control.KindSSHKey, &k)
+	return k, control.AsProblem(err)
+}
+
+// mustCreateKey is sshKeyCreate for a key that must be created.
+func (e *env) mustCreateKey(t *testing.T, name string, args ...string) control.SSHKey {
+	t.Helper()
+	k, p := e.sshKeyCreate(t, name, args...)
+	if p != nil {
+		t.Fatal(p)
+	}
+	return k
 }
 
 func (e *env) writeConfig(t *testing.T, body string) {
@@ -182,10 +188,7 @@ func TestCreateKeyWritesTheTerminalRule(t *testing.T) {
 	e.f.SetDefaults(fake.Answer{Allow: true}, fake.Answer{})
 	tab := e.f.ITermTab(platform.ProcessRef{}, fake.ClaudeProc(), fake.Proc{Path: "/Users/u/.local/bin/nazar", Code: fake.Unsigned})
 	e.f.SetDefaultPeer(tab.Peer())
-	var k control.SSHKey
-	if err := e.call(t, control.CmdSSHKeyCreate, map[string]string{"name": "github"}, control.KindSSHKey, &k); err != nil {
-		t.Fatal(err)
-	}
+	k := e.mustCreateKey(t, "github")
 	if k.Name != "github" || !k.Configured || k.UserPresence || k.APIVersion != "nazar/v1" {
 		t.Fatalf("%+v", k)
 	}
@@ -270,8 +273,8 @@ func TestCreateKeyWithoutATerminalWritesNoRule(t *testing.T) {
 	for i, tc := range cases {
 		e.f.SetDefaultPeer(tc.peer())
 		name := fmt.Sprintf("k%d", i)
-		var k control.SSHKey
-		if err := e.call(t, control.CmdSSHKeyCreate, map[string]string{"name": name}, control.KindSSHKey, &k); err != nil {
+		k, err := e.sshKeyCreate(t, name)
+		if err != nil {
 			t.Fatalf("%s: %v", tc.name, err)
 		}
 		if k.UserPresence || !k.Configured || len(k.Rules) != 1 || k.Rules[0] != "fallback: gate=block" {
@@ -300,10 +303,7 @@ func TestCreateKeyWithoutATerminalWritesNoRule(t *testing.T) {
 func TestCreateKeyRuleWithoutAPinStaysInactive(t *testing.T) {
 	e := startWith(t, func(f *fake.Fake, _ *Options) { f.UninstallApp("/Applications/iTerm.app") })
 	e.f.SetDefaults(fake.Answer{Allow: true}, fake.Answer{})
-	var k control.SSHKey
-	if err := e.call(t, control.CmdSSHKeyCreate, map[string]string{"name": "github"}, control.KindSSHKey, &k); err != nil {
-		t.Fatal(err)
-	}
+	k := e.mustCreateKey(t, "github")
 	if len(k.Rules) != 2 {
 		t.Fatalf("the rule is written whether or not it can be pinned: %+v", k.Rules)
 	}
@@ -365,9 +365,10 @@ ssh_agent:
 	}{
 		{"hydra", true}, {"sess", false}, {"blk", false}, {"mix", true}, {"dlg", false},
 	} {
-		var created, shown control.SSHKey
-		if err := e.call(t, control.CmdSSHKeyCreate, map[string]string{"name": tc.name}, control.KindSSHKey, &created); err != nil {
-			t.Fatalf("%s: %v", tc.name, err)
+		var shown control.SSHKey
+		created, p := e.sshKeyCreate(t, tc.name)
+		if p != nil {
+			t.Fatalf("%s: %v", tc.name, p)
 		}
 		if created.UserPresence != tc.userPresence {
 			t.Errorf("%s: create reply UserPresence=%v, want %v", tc.name, created.UserPresence, tc.userPresence)
@@ -411,9 +412,8 @@ ssh_agent:
 func TestCreateRefusesScopeAndGateArgs(t *testing.T) {
 	e := start(t)
 	e.f.SetDefaults(fake.Answer{Allow: true}, fake.Answer{})
-	for _, args := range []map[string]string{{"name": "k", "gate": "dialog"}, {"name": "k", "scope": "session"}} {
-		err := e.call(t, control.CmdSSHKeyCreate, args, control.KindSSHKey, &control.SSHKey{})
-		if p := control.AsProblem(err); p.ExitCode() != control.ExitUsage || !strings.Contains(p.Message, "no --scope or --gate") {
+	for _, args := range [][]string{{"gate", "dialog"}, {"scope", "session"}} {
+		if _, p := e.sshKeyCreate(t, "k", args...); p.ExitCode() != control.ExitUsage || !strings.Contains(p.Message, "no --scope or --gate") {
 			t.Fatalf("%v: %+v", args, p)
 		}
 	}
@@ -424,8 +424,7 @@ func TestCreateRefusesScopeAndGateArgs(t *testing.T) {
 
 func TestCreateDeniedIsRefused(t *testing.T) {
 	e := start(t)
-	err := e.call(t, control.CmdSSHKeyCreate, map[string]string{"name": "k"}, control.KindSSHKey, &control.SSHKey{})
-	if p := control.AsProblem(err); p.ExitCode() != control.ExitRefused {
+	if _, p := e.sshKeyCreate(t, "k"); p.ExitCode() != control.ExitRefused {
 		t.Fatalf("%+v", p)
 	}
 	var list control.SSHKeyList
@@ -532,19 +531,10 @@ func TestInvalidConfigKeepsLastApproved(t *testing.T) {
 	}
 }
 
-func sshsig() []byte {
-	b := []byte("SSHSIG")
-	for _, s := range [][]byte{[]byte("git"), nil, []byte("sha512"), bytes.Repeat([]byte{1}, 64)} {
-		b = binary.BigEndian.AppendUint32(b, uint32(len(s)))
-		b = append(b, s...)
-	}
-	return b
-}
-
 func TestAgentSignsThroughDaemonAndRevoke(t *testing.T) {
 	e := start(t)
 	e.f.SetDefaults(fake.Answer{Allow: true}, fake.Answer{Allow: true})
-	e.call(t, control.CmdSSHKeyCreate, map[string]string{"name": "github"}, control.KindSSHKey, &control.SSHKey{})
+	e.sshKeyCreate(t, "github")
 	// `ssh-key create` wrote gate block plus the tab's login rule; this test
 	// signs through a dialog rule instead.
 	e.writeConfig(t, "apiVersion: nazar/v1\nkind: Config\nssh_agent:\n  keys:\n    github:\n      gate: dialog\n      rules:\n        - apps: [{app: com.googlecode.iterm2}]\n          scope: session\n          gate: dialog\n")
@@ -562,11 +552,11 @@ func TestAgentSignsThroughDaemonAndRevoke(t *testing.T) {
 		t.Fatalf("%v %v", ks, err)
 	}
 	pub, _ := ssh.ParsePublicKey(ks[0].Blob)
-	sig, err := ag.Sign(pub, sshsig())
+	sig, err := ag.Sign(pub, testutil.SSHSIG("git"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := pub.Verify(sshsig(), sig); err != nil {
+	if err := pub.Verify(testutil.SSHSIG("git"), sig); err != nil {
 		t.Fatal(err)
 	}
 	var st control.Status
@@ -620,15 +610,13 @@ func TestCreateRefusedWhileStaged(t *testing.T) {
 	// The poller's own background prompt for the staged file (denied: the
 	// default answer) is the one prompt there may be.
 	waitFor(t, func() bool { return e.f.CountShown(fake.KindAuthenticate) == 1 })
-	err := e.call(t, control.CmdSSHKeyCreate, map[string]string{"name": "k"}, control.KindSSHKey, &control.SSHKey{})
-	if p := control.AsProblem(err); p.ExitCode() != control.ExitStaged || !strings.Contains(p.Message, "nazar config check") {
+	if _, p := e.sshKeyCreate(t, "k"); p.ExitCode() != control.ExitStaged || !strings.Contains(p.Message, "nazar config check") {
 		t.Fatalf("%+v", p)
 	}
 	// A staged entry for the very key: the message names the two commands
 	// that get there (config apply, then create again), and nothing is
 	// asked (the create prompt never approves a staged config).
-	err = e.call(t, control.CmdSSHKeyCreate, map[string]string{"name": "github"}, control.KindSSHKey, &control.SSHKey{})
-	if p := control.AsProblem(err); p.ExitCode() != control.ExitStaged || !strings.Contains(p.Message, "nazar config apply") || !strings.Contains(p.Message, "nazar ssh-key create github") {
+	if _, p := e.sshKeyCreate(t, "github"); p.ExitCode() != control.ExitStaged || !strings.Contains(p.Message, "nazar config apply") || !strings.Contains(p.Message, "nazar ssh-key create github") {
 		t.Fatalf("%+v", p)
 	}
 	if e.f.CountShown(fake.KindAuthenticate) != 1 {
@@ -639,7 +627,7 @@ func TestCreateRefusedWhileStaged(t *testing.T) {
 func TestDeleteNeedsLogin(t *testing.T) {
 	e := startWith(t, withClock)
 	e.f.SetDefaults(fake.Answer{Allow: true}, fake.Answer{})
-	e.call(t, control.CmdSSHKeyCreate, map[string]string{"name": "k"}, control.KindSSHKey, &control.SSHKey{})
+	e.sshKeyCreate(t, "k")
 	e.f.ScriptAuth(fake.Answer{Allow: false})
 	if p := control.AsProblem(e.call(t, control.CmdSSHKeyDelete, map[string]string{"name": "k"}, control.KindSSHKey, &control.SSHKey{})); p.ExitCode() != control.ExitRefused {
 		t.Fatalf("%+v", p)
@@ -666,6 +654,52 @@ func TestAgentSocketMovesAfterApproval(t *testing.T) {
 	}
 }
 
+// The control socket listens before Run binds the agent socket, so a
+// config can be applied in between (`nazar config apply` right after the
+// agent starts), and apply binds the agent socket of a running daemon
+// itself. Run then bound the same path again, found it in use and exited,
+// closing every control connection with no reply
+// (TestRunConfigChangedDuringThePrompt failed with "no plan and no
+// problem" under load). Here that apply has happened when Run starts.
+func TestRunKeepsTheAgentSocketAnApplyBound(t *testing.T) {
+	e := start(t)
+	e.halt()
+	d, err := New(e.o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	d.mu.Lock()
+	d.running = true // where Run is when the apply comes
+	d.mu.Unlock()
+	d.apply(d.stager.Active())
+	sock := d.AgentSocket()
+	if sock == "" {
+		t.Fatal("the apply did not bind the agent socket")
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- d.Run(ctx) }()
+	e.d = d
+	e.halt = func() {
+		cancel()
+		<-done
+	}
+	// Only Run's poll loop moves the socket for a new config.yaml: Run is
+	// past its own bind once it has.
+	e.f.SetDefaults(fake.Answer{Allow: true}, fake.Answer{})
+	newSock := filepath.Join(e.home, ".nazar2", "a.sock")
+	e.writeConfig(t, "apiVersion: nazar/v1\nkind: Config\nssh_agent:\n  socket: "+newSock+"\n")
+	waitFor(t, func() bool {
+		select {
+		case err := <-done:
+			done <- err
+			t.Fatalf("Run ended: %v", err)
+		default:
+		}
+		return d.AgentSocket() == newSock
+	})
+}
+
 func TestCreateKeepsSymlinkedConfig(t *testing.T) {
 	e := start(t)
 	e.f.SetDefaults(fake.Answer{Allow: true}, fake.Answer{})
@@ -677,9 +711,7 @@ func TestCreateKeepsSymlinkedConfig(t *testing.T) {
 	os.MkdirAll(filepath.Dir(link), 0o700)
 	os.Symlink(real, link)
 	waitFor(t, func() bool { return e.d.stager.Active().Raw != nil })
-	if err := e.call(t, control.CmdSSHKeyCreate, map[string]string{"name": "k"}, control.KindSSHKey, &control.SSHKey{}); err != nil {
-		t.Fatal(err)
-	}
+	e.mustCreateKey(t, "k")
 	if fi, err := os.Lstat(link); err != nil || fi.Mode()&os.ModeSymlink == 0 {
 		t.Fatal("config.yaml symlink was replaced by a regular file")
 	}

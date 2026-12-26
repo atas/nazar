@@ -14,9 +14,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
-	"runtime"
 	"slices"
 	"strings"
 	"syscall"
@@ -25,35 +23,22 @@ import (
 
 	"github.com/atas/nazar/core/platform"
 	"github.com/atas/nazar/internal/linuxtest/answers"
+	"github.com/atas/nazar/internal/testutil"
 )
 
 // fakePath is the fakedialog binary, built once in TestMain.
 var fakePath string
 
 func TestMain(m *testing.M) {
-	dir, err := os.MkdirTemp("", "nzdlg")
+	path, remove, err := answers.BuildFakeDialog()
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
-	fakePath = filepath.Join(dir, "fakedialog")
-	build := exec.Command(goTool(), "build", "-o", fakePath, "github.com/atas/nazar/internal/linuxtest/fakedialog")
-	build.Stderr = os.Stderr
-	if err := build.Run(); err != nil {
-		fmt.Fprintln(os.Stderr, "build fakedialog:", err)
-		os.RemoveAll(dir)
-		os.Exit(1)
-	}
+	fakePath = path
 	code := m.Run()
-	os.RemoveAll(dir)
+	remove()
 	os.Exit(code)
-}
-
-func goTool() string {
-	if p, err := exec.LookPath("go"); err == nil {
-		return p
-	}
-	return filepath.Join(runtime.GOROOT(), "bin", "go")
 }
 
 // entry is one line of the fake's log: what it was run with.
@@ -366,12 +351,8 @@ func TestTimedOutKillsTheWholeGroup(t *testing.T) {
 	if _, err := fmt.Sscan(string(raw), &pid); err != nil || pid <= 0 {
 		t.Fatalf("pid file %q: %v", raw, err)
 	}
-	deadline := time.Now().Add(time.Second)
-	for alive(pid) {
-		if time.Now().After(deadline) {
-			t.Fatalf("the window process %d is still running after Confirm returned", pid)
-		}
-		time.Sleep(20 * time.Millisecond)
+	if !testutil.Poll(time.Second, 20*time.Millisecond, func() bool { return !alive(pid) }) {
+		t.Fatalf("the window process %d is still running after Confirm returned", pid)
 	}
 }
 

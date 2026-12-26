@@ -4,8 +4,6 @@
 package policy
 
 import (
-	"crypto/sha256"
-	"encoding/hex"
 	"slices"
 	"strconv"
 	"strings"
@@ -89,13 +87,9 @@ const ReasonName = "invalid secret name"
 // a to: miss falls through to later rules. Without a match the key's own
 // policy or defaults.fallback applies.
 func (e *Engine) EvaluateSSH(key string, c *caller.Chain) Outcome {
-	out := Outcome{Target: "ssh:" + key, Key: key, Unknown: c.Unknown}
-	k := e.cfg.SSHAgent.Keys[key]
-	var rules []config.Rule
-	if k != nil {
-		rules = k.Rules
-	}
-	if r := e.first(&out, rules, e.cfg.Fallback(key), k != nil && k.Own != nil, c, c); r != nil && len(r.To) > 0 {
+	en := config.KeyEntry(key)
+	c, out := start(en, c)
+	if r := e.first(&out, e.cfg.EntryPolicy(en), c, c); r != nil && len(r.To) > 0 {
 		if peer, ok := c.Peer(); ok {
 			out.Receiver = match.Identity(peer)
 		}
@@ -115,35 +109,19 @@ func (e *Engine) EvaluateSSH(key string, c *caller.Chain) Outcome {
 // nazar can't identify (nil, or no peer) makes the request one-shot. nil ask
 // is an unknown chain.
 func (e *Engine) EvaluateSecret(name string, d config.Delivery, ask, recv *caller.Chain) Outcome {
-	if ask == nil {
-		ask = &caller.Chain{Unknown: true}
-	}
-	if recv == nil {
-		recv = &caller.Chain{Unknown: true}
-	}
-	out := Outcome{Target: "secret:" + name, Key: name, Unknown: ask.Unknown}
-	block := func(reason string) Outcome {
-		out.Policy = config.Policy{Scope: config.ScopeUse, Gate: config.GateBlock}
-		out.RuleID = FallbackRuleID(out.Target, out.Policy)
-		out.Reason = reason
-		e.scope(&out, ask)
-		return out
-	}
+	en := config.SecretEntry(name)
+	ask, out := start(en, ask)
+	recv = caller.OrUnknown(recv)
 	if !config.ValidSecretName(name) || e.caseVariant(name) {
-		return block(ReasonName)
+		return e.block(out, ReasonName, ask)
 	}
 	if !d.Built() || !slices.Contains(e.cfg.Deliver(name), d) {
-		return block(ReasonDelivery)
-	}
-	s := e.cfg.Secrets[name]
-	var rules []config.Rule
-	if s != nil {
-		rules = s.Rules
+		return e.block(out, ReasonDelivery, ask)
 	}
 	// The asking chain's peer is the nazar CLI, whoever runs it, so apps:
 	// is judged on the chain above it: a rule naming the CLI's own
 	// identity would otherwise match every program (in effect apps: any).
-	e.first(&out, rules, e.cfg.SecretFallback(name), s != nil && s.Own != nil, ask.Parent(), recv)
+	e.first(&out, e.cfg.EntryPolicy(en), ask.Parent(), recv)
 	askPeer, _ := ask.Peer()
 	if peer, ok := recv.Peer(); ok && recv.Synthetic {
 		out.Receiver = match.RunIdentity(peer)
@@ -157,6 +135,13 @@ func (e *Engine) EvaluateSecret(name string, d config.Delivery, ask, recv *calle
 		out.OneShot, out.ScopeID, out.Root = true, "", platform.ProcessRef{}
 	}
 	return out
+}
+
+// start opens the decision of a request for entry en: c as a chain (nil is
+// an unknown one) and the outcome so far.
+func start(en config.Entry, c *caller.Chain) (*caller.Chain, Outcome) {
+	c = caller.OrUnknown(c)
+	return c, Outcome{Target: en.Target(), Key: en.Name, Unknown: c.Unknown}
 }
 
 // caseVariant reports whether name has no secrets entry of its own but one
@@ -173,15 +158,15 @@ func (e *Engine) caseVariant(name string) bool {
 	return false
 }
 
-// first walks rules top to bottom (spec 4.2): a rule applies only if apps:
-// matches ask and to:, when it has one, matches recv; a to: miss falls
+// first walks p's rules top to bottom (spec 4.2): a rule applies only if
+// apps: matches ask and to:, when it has one, matches recv; a to: miss falls
 // through. It fills out from the rule that applies and returns it, or, with
-// none, from the fallback (keyGate: the entry's own policy) with "no rule
-// matched" or "to: mismatch", and returns nil.
-func (e *Engine) first(out *Outcome, rules []config.Rule, fallback config.Policy, keyGate bool, ask, recv *caller.Chain) *config.Rule {
+// none, from p's fallback (KeyGate when it is the entry's own policy) with
+// "no rule matched" or "to: mismatch", and returns nil.
+func (e *Engine) first(out *Outcome, p config.EntryPolicy, ask, recv *caller.Chain) *config.Rule {
 	toMismatch := false
-	for i := range rules {
-		r := &rules[i]
+	for i := range p.Rules {
+		r := &p.Rules[i]
 		matched, ok := e.m.Matched(r.Apps, ask)
 		if !ok {
 			continue
@@ -194,8 +179,8 @@ func (e *Engine) first(out *Outcome, rules []config.Rule, fallback config.Policy
 		out.Reason = "rule " + strconv.Itoa(r.Index) + " matched"
 		return r
 	}
-	out.Policy, out.KeyGate = fallback, keyGate
-	out.RuleID = FallbackRuleID(out.Target, fallback)
+	out.Policy, out.KeyGate = p.Fallback, p.Own != nil
+	out.RuleID = FallbackRuleID(out.Target, p.Fallback)
 	out.Reason = "no rule matched"
 	if toMismatch {
 		out.Reason = "to: mismatch"
@@ -207,8 +192,7 @@ func (e *Engine) first(out *Outcome, rules []config.Rule, fallback config.Policy
 // whenever the fallback policy changes, so an edited fallback never inherits
 // approvals.
 func FallbackRuleID(target string, p config.Policy) string {
-	sum := sha256.Sum256([]byte(target + "\x00" + p.String()))
-	return "fallback:" + hex.EncodeToString(sum[:4])
+	return "fallback:" + config.ShortHash(target+"\x00"+p.String())
 }
 
 // LiveRuleIDs returns "target|ruleID" for every rule and the fallback of
@@ -217,37 +201,26 @@ func FallbackRuleID(target string, p config.Policy) string {
 // secrets have no live ids, so their approvals are dropped too.
 func LiveRuleIDs(c *config.Config) map[string]bool {
 	live := map[string]bool{}
-	for _, name := range c.KeyNames() {
-		target := "ssh:" + name
-		if k := c.SSHAgent.Keys[name]; k != nil {
-			for _, r := range k.Rules {
-				live[target+"|"+r.ID()] = true
-			}
+	for _, en := range c.Entries() {
+		target, p, bind := en.Target(), c.EntryPolicy(en), binding(c, en)
+		for _, r := range p.Rules {
+			live[target+"|"+bind(r.ID())] = true
 		}
-		live[target+"|"+FallbackRuleID(target, c.Fallback(name))] = true
-	}
-	for _, name := range c.SecretNames() {
-		target := "secret:" + name
-		for _, r := range c.Secrets[name].Rules {
-			live[target+"|"+r.ID()] = true
-		}
-		live[target+"|"+FallbackRuleID(target, c.SecretFallback(name))] = true
-	}
-	for _, name := range c.K8sNames() {
-		target, k := "k8s:"+name, c.K8s[name]
-		for _, r := range k.Rules {
-			live[target+"|"+k8sRuleID(r.ID(), k)] = true
-		}
-		live[target+"|"+k8sRuleID(FallbackRuleID(target, c.K8sFallback(name)), k)] = true
-	}
-	for _, name := range c.AWSNames() {
-		target, e := "aws:"+name, c.AWS[name]
-		for _, r := range e.Rules {
-			live[target+"|"+awsRuleID(r.ID(), e)] = true
-		}
-		live[target+"|"+awsRuleID(FallbackRuleID(target, c.AWSFallback(name)), e)] = true
+		live[target+"|"+bind(FallbackRuleID(target, p.Fallback))] = true
 	}
 	return live
+}
+
+// binding returns what ties a rule id of entry en to what the entry mints
+// (k8sRuleID, awsRuleID); a key's and a secret's ids stay as they are.
+func binding(c *config.Config, en config.Entry) func(id string) string {
+	switch {
+	case en.IsK8s():
+		return func(id string) string { return k8sRuleID(id, c.K8s[en.Name]) }
+	case en.IsAWS():
+		return func(id string) string { return awsRuleID(id, c.AWS[en.Name]) }
+	}
+	return func(id string) string { return id }
 }
 
 // scope fills Session, and ScopeID, Root and OneShot. The session is the

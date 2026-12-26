@@ -22,59 +22,28 @@ struct SecretsTab: View {
     }
 
     var body: some View {
-        HSplitView {
-            // Left: every secret, and the actions that are about the list.
-            VStack(alignment: .leading, spacing: 8) {
-                Text("Secrets").font(.headline)
-                List(selection: $selection) {
-                    ForEach(model.secrets) { s in
-                        VStack(alignment: .leading) {
-                            plain(s.name).bold()
-                            let state = Presentation.secretState(s)
-                            if !state.isEmpty { plain(state).font(.caption) }
-                            let lock = Presentation.lockBadge(s)
-                            if !lock.isEmpty { plain(lock).font(.caption).foregroundStyle(.secondary) }
-                        }
-                        .tag(s.name)
-                    }
-                }
-                HStack {
-                    Button("Add secret…") { adding = true }.disabled(changes.busy)
-                    Button("Refresh") { Task { await model.refresh() } }
-                }
-                if let e = model.error { plain(e).font(.caption).foregroundStyle(.red) }
+        ListDetailTab(heading: "Secrets", items: model.secrets, selection: $selection, error: model.error,
+                      title: { "Secret: " + $0.name }) { s in
+            plain(s.name).bold()
+            Caption(Presentation.secretState(s))
+            Caption(Presentation.lockBadge(s), secondary: true)
+        } actions: {
+            HStack {
+                Button("Add secret…") { adding = true }.disabled(changes.busy)
+                Button("Refresh") { Task { await model.refresh() } }
             }
-            .padding(.trailing, 8)
-            .frame(minWidth: 180, idealWidth: 220, maxWidth: 280)
-            // Right: the selected secret's page.
-            VStack(alignment: .leading, spacing: 8) {
-                if let s = model.secrets.first(where: { $0.name == selection }) {
-                    GroupBox {
-                        SecretDetail(secret: s, model: model, editing: $editing, confirmDelete: $confirmDelete)
-                            .padding(6)
-                            .frame(maxWidth: .infinity, alignment: .topLeading)
-                    } label: {
-                        plain("Secret: " + s.name).font(.headline)
-                    }
-                } else {
-                    Text("Select a secret on the left").foregroundStyle(.secondary)
-                }
-                Spacer()
-            }
-            .padding(.leading)
-            .frame(minWidth: 480, maxWidth: .infinity, alignment: .topLeading)
+        } detail: { s in
+            SecretDetail(secret: s, model: model, editing: $editing, confirmDelete: $confirmDelete)
+        } empty: {
+            Text("Select a secret on the left").foregroundStyle(.secondary)
         }
         .task { await model.refresh() }
         .task(id: selection) { if let n = selection { await model.loadActivity(n) } }
         .sheet(isPresented: $adding) { AddSecretSheet(model: model) { added($0) } }
-        .sheet(item: $editing) { e in RuleSheet(edit: e, namedApps: namedApps) }
-        .alert("Delete this secret?", isPresented: Binding(get: { confirmDelete != nil }, set: { if !$0 { confirmDelete = nil } })) {
-            Button("Delete", role: .destructive) {
-                if let s = confirmDelete { Task { await model.delete(s) } }
-            }
-            Button("Cancel", role: .cancel) {}
-        } message: {
-            Text("The value is erased for good; nazar asks for Touch ID / Watch / password first. config.yaml keeps its entry. This can't be undone.")
+        .ruleSheet($editing, namedApps)
+        .confirmDestructive("Delete this secret?", item: $confirmDelete, button: Text("Delete"),
+                            message: Text("The value is erased for good; nazar asks for Touch ID / Watch / password first. config.yaml keeps its entry. This can't be undone.")) { s in
+            Task { await model.delete(s) }
         }
     }
 
@@ -83,9 +52,7 @@ struct SecretsTab: View {
     /// it changes nothing; saving a rule is a loosening with its own prompt.
     func added(_ name: String) {
         selection = name
-        if let s = model.ruleless(name) {
-            editing = RuleEdit(kind: .add, draft: RuleDraft(apps: [])) { _ = await model.addRule(to: s, $0) }
-        }
+        if let s = model.ruleless(name) { editing = model.addEdit(to: s) }
     }
 }
 
@@ -102,7 +69,7 @@ struct SecretDetail: View {
         VStack(alignment: .leading, spacing: 6) {
             if secret.broken {
                 plain(secret.unusableReason ?? "").foregroundStyle(.red)
-                plain("fix: " + (secret.remedy ?? "")).font(.caption).textSelection(.enabled)
+                FixLine(secret.remedy ?? "")
             } else if !secret.stored {
                 Text("No value is stored under this name; config.yaml keeps its entry. Add the secret again to store one.")
                     .foregroundStyle(.orange)
@@ -111,15 +78,13 @@ struct SecretDetail: View {
             let lock = Presentation.lockBadge(secret)
             if !lock.isEmpty { plain(lock + ": the chip refuses it while the Mac is locked").font(.caption) }
             plain(Presentation.delivery(secret.deliver)).font(.caption)
-            ForEach(Array(secret.warnings.enumerated()), id: \.offset) { _, w in plain(w).font(.caption).foregroundStyle(.orange) }
+            WarningLines(secret.warnings)
             if let p = secret.policy {
-                if Presentation.blocksEveryApp(p) { Text("Blocked for every app until you add a rule.").foregroundStyle(.orange) }
-                RuleRows(policy: p, setCommand: "nazar secret rule set", editing: $editing,
-                         edit: { r in RuleEdit(kind: .change(r.index), draft: RuleDraft(r)) { _ = await model.updateRule(of: secret, index: r.index, $0) } },
-                         remove: { i in Task { await model.removeRule(of: secret, index: i) } })
+                BlockedNote(p)
+                RuleRows(holder: secret, model: model, editing: $editing)
             }
             HStack {
-                Button("Add rule…") { editing = RuleEdit(kind: .add, draft: RuleDraft(apps: [])) { _ = await model.addRule(to: secret, $0) } }
+                Button("Add rule…") { editing = model.addEdit(to: secret) }
                 Button("Delete…", role: .destructive) { confirmDelete = secret }.disabled(!secret.stored)
             }
             RecentActivity(log: model.activityLog, target: SecretsModel.target(secret.name))
@@ -141,9 +106,8 @@ struct AddSecretSheet: View {
     @State private var onlyWhenUnlocked = false
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            Text("New secret").font(.headline)
-            Grid(alignment: .leadingFirstTextBaseline, horizontalSpacing: 12, verticalSpacing: 10) {
+        SheetForm(title: "New secret", width: 480) {
+            FieldGrid {
                 GridRow {
                     Text("Name").gridColumnAlignment(.trailing)
                     TextField("", text: $name, prompt: Text("GH_TOKEN"))
@@ -153,23 +117,13 @@ struct AddSecretSheet: View {
                     SecureField("", text: $value)
                 }
             }
-            VStack(alignment: .leading, spacing: 2) {
-                Toggle(isOn: $onlyWhenUnlocked) { plain(Presentation.onlyWhenUnlockedLabel) }
-                plain(Presentation.onlyWhenUnlockedHelp).font(.caption).foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
+            HelpToggle(isOn: $onlyWhenUnlocked, label: Presentation.onlyWhenUnlockedLabel, help: Presentation.onlyWhenUnlockedHelp)
             Text("nazar asks for Touch ID / Watch / password once. The secret starts blocked for every app; you add who may use it next. The value is never shown again.")
-                .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-            HStack {
-                Spacer()
-                Button("Cancel") { value = ""; dismiss() }.keyboardShortcut(.cancelAction)
-                Button("Add") { add() }
-                    .keyboardShortcut(.defaultAction)
-                    .disabled(name.isEmpty || value.isEmpty)
-            }
+                .sheetHelp()
+        } footer: {
+            Button("Cancel") { value = ""; dismiss() }.keyboardShortcut(.cancelAction)
+            ConfirmButton("Add", disabled: name.isEmpty || value.isEmpty) { add() }
         }
-        .padding(20)
-        .frame(width: 480)
         .onDisappear { value = "" }
     }
 

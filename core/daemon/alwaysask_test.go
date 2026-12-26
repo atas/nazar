@@ -55,10 +55,7 @@ func TestCreateAlwaysAskWritesALoginUseRule(t *testing.T) {
 	e.f.SetDefaults(fake.Answer{Allow: true}, fake.Answer{})
 	tab := e.f.ITermTab(platform.ProcessRef{}, fake.ClaudeProc(), fake.Proc{Path: "/Users/u/.local/bin/nazar", Code: fake.Unsigned})
 	e.f.SetDefaultPeer(tab.Peer())
-	var k control.SSHKey
-	if err := e.call(t, control.CmdSSHKeyCreate, map[string]string{"name": "prod", "alwaysAsk": "true"}, control.KindSSHKey, &k); err != nil {
-		t.Fatal(err)
-	}
+	k := e.mustCreateKey(t, "prod", "alwaysAsk", "true")
 	if !k.UserPresence || !k.Configured {
 		t.Fatalf("%+v", k)
 	}
@@ -100,10 +97,7 @@ func TestCreateAlwaysAskWritesALoginUseRule(t *testing.T) {
 func TestCreateWithoutAlwaysAskIsUnchanged(t *testing.T) {
 	e := start(t)
 	e.f.SetDefaults(fake.Answer{Allow: true}, fake.Answer{})
-	var k control.SSHKey
-	if err := e.call(t, control.CmdSSHKeyCreate, map[string]string{"name": "github"}, control.KindSSHKey, &k); err != nil {
-		t.Fatal(err)
-	}
+	k := e.mustCreateKey(t, "github")
 	if k.UserPresence || len(k.Rules) != 2 || !strings.Contains(k.Rules[0], "scope=session expire=8h0m0s") {
 		t.Fatalf("%+v", k)
 	}
@@ -145,8 +139,8 @@ func TestCreateAlwaysAskWithoutATerminal(t *testing.T) {
 	for i, tc := range cases {
 		e.f.SetDefaultPeer(tc.peer())
 		name := fmt.Sprintf("k%d", i)
-		var k control.SSHKey
-		if err := e.call(t, control.CmdSSHKeyCreate, map[string]string{"name": name, "alwaysAsk": "true"}, control.KindSSHKey, &k); err != nil {
+		k, err := e.sshKeyCreate(t, name, "alwaysAsk", "true")
+		if err != nil {
 			t.Fatalf("%s: %v", tc.name, err)
 		}
 		if !k.UserPresence || len(k.Rules) != 1 || k.Rules[0] != "fallback: gate=block" {
@@ -209,8 +203,7 @@ ssh_agent:
 	e.activate(t, body)
 	asked := e.f.CountShown(fake.KindAuthenticate) // the approval of body
 	for _, name := range []string{"sess", "dlg"} {
-		err := e.call(t, control.CmdSSHKeyCreate, map[string]string{"name": name, "alwaysAsk": "true"}, control.KindSSHKey, &control.SSHKey{})
-		p := control.AsProblem(err)
+		_, p := e.sshKeyCreate(t, name, "alwaysAsk", "true")
 		if p.ExitCode() != control.ExitUsage || !strings.Contains(p.Message, "already has an entry for") || !strings.Contains(p.Message, name) {
 			t.Errorf("%s: %+v", name, p)
 		}
@@ -222,8 +215,8 @@ ssh_agent:
 		t.Fatalf("a refused create asked %d times", n)
 	}
 	for _, name := range []string{"hydra", "blk"} {
-		var k control.SSHKey
-		if err := e.call(t, control.CmdSSHKeyCreate, map[string]string{"name": name, "alwaysAsk": "true"}, control.KindSSHKey, &k); err != nil {
+		k, err := e.sshKeyCreate(t, name, "alwaysAsk", "true")
+		if err != nil {
 			t.Fatalf("%s: %v", name, err)
 		}
 		if !k.UserPresence {
@@ -237,8 +230,8 @@ ssh_agent:
 		t.Fatal(err)
 	}
 	e.f.Advance(10 * time.Second)
-	var plain control.SSHKey
-	if err := e.call(t, control.CmdSSHKeyCreate, map[string]string{"name": "blk"}, control.KindSSHKey, &plain); err != nil || plain.UserPresence {
+	plain, err := e.sshKeyCreate(t, "blk")
+	if err != nil || plain.UserPresence {
 		t.Fatalf("blk without the flag: %+v %v", plain, err)
 	}
 	if cfg := e.readConfig(t); cfg != body {
@@ -252,8 +245,7 @@ func TestCreateAlwaysAskTakesOnlyTrue(t *testing.T) {
 	e := start(t)
 	e.f.SetDefaults(fake.Answer{Allow: true}, fake.Answer{})
 	for _, v := range []string{"false", "1", "yes", "TRUE", " true"} {
-		err := e.call(t, control.CmdSSHKeyCreate, map[string]string{"name": "k", "alwaysAsk": v}, control.KindSSHKey, &control.SSHKey{})
-		if p := control.AsProblem(err); p.ExitCode() != control.ExitUsage {
+		if _, p := e.sshKeyCreate(t, "k", "alwaysAsk", v); p.ExitCode() != control.ExitUsage {
 			t.Errorf("%q: %+v", v, p)
 		}
 	}
@@ -270,9 +262,7 @@ func TestCreateAlwaysAskTakesOnlyTrue(t *testing.T) {
 func TestAlwaysAskKeyRefusesLooserEdits(t *testing.T) {
 	e := startWith(t, withClock)
 	e.f.SetDefaults(fake.Answer{Allow: true}, fake.Answer{Allow: true})
-	if err := e.call(t, control.CmdSSHKeyCreate, map[string]string{"name": "prod", "alwaysAsk": "true"}, control.KindSSHKey, &control.SSHKey{}); err != nil {
-		t.Fatal(err)
-	}
+	e.mustCreateKey(t, "prod", "alwaysAsk", "true")
 	e.f.Advance(2 * time.Minute)
 	before := e.readConfig(t)
 	for _, args := range []map[string]string{
@@ -319,9 +309,7 @@ func TestAlwaysAskKeyRefusesLooserEdits(t *testing.T) {
 func TestAlwaysAskKeyRefusesAHiddenLooserRule(t *testing.T) {
 	e := startWith(t, withClock)
 	e.f.SetDefaults(fake.Answer{Allow: true}, fake.Answer{Allow: true})
-	if err := e.call(t, control.CmdSSHKeyCreate, map[string]string{"name": "prod", "alwaysAsk": "true"}, control.KindSSHKey, &control.SSHKey{}); err != nil {
-		t.Fatal(err)
-	}
+	e.mustCreateKey(t, "prod", "alwaysAsk", "true")
 	e.f.Advance(2 * time.Minute)
 	// A block rule for every app ahead of the rest: a tightening, in force at once.
 	if r, p := e.edit(t, map[string]string{"op": control.EditRuleAdd, "key": "prod", "apps": refs("any"), "gate": "block", "at": "1"}); p != nil || !r.Applied {

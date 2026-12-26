@@ -18,7 +18,7 @@ type Key struct {
 	Rule     string // policy.Outcome.RuleID
 	ScopeID  string // "session:<id>" or "app:<team:bundle>"
 	Receiver string // identity matched by to:, "" for a rule without to: (a secret always has one)
-	// Op is what the approval covers (spec 4.3, Milestone 7): Op.ID as the
+	// Op is what the approval covers (spec 4.3): Op.ID as the
 	// module that asked chose it. For ssh, a login to one server by the
 	// host key its session-bind proved ("login:SHA256:…"), a login nothing
 	// proved ("login:unbound"), or one kind of signature ("sign:git",

@@ -61,7 +61,7 @@ func Migrate(data []byte, env Env) (out []byte, ok bool) {
 }
 
 // ParseApproved reads the approved config nazar-agent keeps in the vault
-// (configstage.Open): as Parse, except that the old forms are read as the
+// (configstage.OpenWithTrust): as Parse, except that the old forms are read as the
 // builds that approved them read them, each with a warning. Only that item
 // is read this way; config.yaml is read by Parse, which refuses them, so a
 // file another process writes gains nothing from it.

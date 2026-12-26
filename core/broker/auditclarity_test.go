@@ -11,6 +11,7 @@ import (
 	"github.com/atas/nazar/core/platform"
 	"github.com/atas/nazar/core/platform/fake"
 	"github.com/atas/nazar/core/policy"
+	"github.com/atas/nazar/internal/testkit"
 )
 
 // Milestone 5: rule=key-gate when the key's own gate applied,
@@ -26,7 +27,7 @@ func TestRuleFieldTellsKeyGateFromFallback(t *testing.T) {
 	}
 	for _, c := range cases {
 		e.b.Handle(e.req(c.key, tab.Peer()))
-		if got := e.lastLine(t)["rule"]; got != c.rule {
+		if got := testkit.LastAudit(t, e.sink)["rule"]; got != c.rule {
 			t.Errorf("%s: rule=%q, want %q", c.key, got, c.rule)
 		}
 	}
@@ -34,7 +35,7 @@ func TestRuleFieldTellsKeyGateFromFallback(t *testing.T) {
 	// falls to defaults.fallback.
 	other := e.f.Launch(platform.ProcessRef{}, fake.SSHProc("h"))
 	e.b.Handle(e.req("appkey", other))
-	if f := e.lastLine(t); f["rule"] != RuleFallback || f["decision"] != string(audit.Blocked) {
+	if f := testkit.LastAudit(t, e.sink); f["rule"] != RuleFallback || f["decision"] != string(audit.Blocked) {
 		t.Fatalf("appkey from an unknown caller: %v", f)
 	}
 }
@@ -61,7 +62,7 @@ func TestDeniedDialogSaysHow(t *testing.T) {
 		if r.Allowed() || r.Decision != c.decision || r.Reason != c.reason {
 			t.Errorf("%v: %s %q, want %s %q", c.how, r.Decision, r.Reason, c.decision, c.reason)
 		}
-		if f := e.lastLine(t); f["decision"] != string(c.decision) || f["reason"] != c.reason {
+		if f := testkit.LastAudit(t, e.sink); f["decision"] != string(c.decision) || f["reason"] != c.reason {
 			t.Errorf("%v: audit %v", c.how, f)
 		}
 		if e.calls.Load() != 0 {
@@ -119,7 +120,7 @@ func TestKeyGateIsTheKeysOwnPolicyOnly(t *testing.T) {
 	}
 	for _, c := range cases {
 		r := e.b.Handle(e.req(c.key, c.peer))
-		f := e.lastLine(t)
+		f := testkit.LastAudit(t, e.sink)
 		if f["rule"] != c.rule || r.Outcome.KeyGate != c.keyGate {
 			t.Errorf("%s: rule=%q KeyGate=%v, want %q %v (audit %v)", c.key, f["rule"], r.Outcome.KeyGate, c.rule, c.keyGate, f)
 		}
@@ -133,7 +134,7 @@ func TestKeyGateIsTheKeysOwnPolicyOnly(t *testing.T) {
 			t.Errorf("%s: gate=%q, want dialog (the fallback/own gate applied)", c.key, f["gate"])
 		}
 	}
-	if f := e.lastLine(t); f["rule"] == RuleKeyGate {
+	if f := testkit.LastAudit(t, e.sink); f["rule"] == RuleKeyGate {
 		t.Fatalf("an unconfigured key must never be labelled key-gate: %v", f)
 	}
 }
@@ -196,7 +197,7 @@ func TestDialogCountdownReadsLikeTheBrokersTimeout(t *testing.T) {
 	if n := len(e.sink.Lines()); n != 1 {
 		t.Errorf("%d audit lines, want 1", n)
 	}
-	if f := e.lastLine(t); f["decision"] != string(audit.Timeout) || e.calls.Load() != 0 {
+	if f := testkit.LastAudit(t, e.sink); f["decision"] != string(audit.Timeout) || e.calls.Load() != 0 {
 		t.Errorf("audit %v, signed %d", f, e.calls.Load())
 	}
 }

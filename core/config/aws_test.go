@@ -65,10 +65,10 @@ func TestAWSEntryParses(t *testing.T) {
 		e.Rules[1].Policy.Gate != GateDialog {
 		t.Fatalf("rules %+v", e.Rules)
 	}
-	if e.Own == nil || e.Own.Gate != GateBlock || c.AWSFallback("dev") != *e.Own {
+	if e.Own == nil || e.Own.Gate != GateBlock || c.EntryPolicy(AWSRef("dev")).Fallback != *e.Own {
 		t.Fatalf("own %+v", e.Own)
 	}
-	if c.AWSFallback("nope") != c.Defaults.Fallback {
+	if c.EntryPolicy(AWSRef("nope")).Fallback != c.Defaults.Fallback {
 		t.Fatal("an unknown entry falls back to defaults.fallback")
 	}
 	if got := strings.Join(c.AWSNames(), ","); got != "dev" {
@@ -82,7 +82,7 @@ func TestAWSEntryDefaults(t *testing.T) {
 	if e.Duration != DefaultAWSDuration || DefaultAWSDuration != time.Hour {
 		t.Fatalf("duration defaults to 1h: %v", e.Duration)
 	}
-	if e.Own != nil || len(e.Rules) != 0 || c.AWSFallback("dev") != c.Defaults.Fallback {
+	if e.Own != nil || len(e.Rules) != 0 || c.EntryPolicy(AWSRef("dev")).Fallback != c.Defaults.Fallback {
 		t.Fatalf("no own policy: %+v", e.Own)
 	}
 	// The range's ends are accepted.
@@ -218,11 +218,13 @@ func TestAWSRuleOrderWarnings(t *testing.T) {
 }
 
 func TestAWSARNParts(t *testing.T) {
-	region, account, ok := ParseTrustAnchorArn(awsAnchor)
-	if !ok || region != "us-east-1" || account != "123456789012" {
-		t.Fatal(region, account, ok)
+	c, _ := mustParse(t, awsDev(""))
+	if e := c.AWS["dev"]; e.Region != "us-east-1" || e.Account != "123456789012" {
+		t.Fatal(e.Region, e.Account)
 	}
-	if _, _, ok := ParseTrustAnchorArn(awsProfile); ok {
-		t.Fatal("a profile is no trust anchor")
+	// A profile is no trust anchor.
+	profileAsAnchor := strings.Replace(awsDev(""), "trustAnchorArn: "+awsAnchor, "trustAnchorArn: "+awsProfile, 1)
+	if _, probs := Parse([]byte(profileAsAnchor), Env{Home: "/Users/u"}); !strings.Contains(probs.Error(), "trustAnchorArn must be arn:aws:rolesanywhere:<region>:<account>:trust-anchor/<id>") {
+		t.Fatalf("a profile is no trust anchor: %v", probs)
 	}
 }

@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/atas/nazar/core/audit"
+	"github.com/atas/nazar/core/config"
 	"github.com/atas/nazar/core/control"
 	"github.com/atas/nazar/core/platform"
 	"github.com/atas/nazar/core/platform/fake"
@@ -55,10 +56,21 @@ ssh_agent:
 // otherwise.
 func startEdit(t *testing.T) *env {
 	t.Helper()
-	e := startWith(t, func(f *fake.Fake, o *Options) { o.Now = f.Now })
+	return startEditOn(t, editBase, func(c *config.Config) bool { return c.SSHAgent.Keys["github"] != nil })
+}
+
+// startEditOn runs a daemon with every prompt allowed and body written as
+// config.yaml, and waits until the config in force is ready and the
+// background prompt that approved it has ended: the config is in force a
+// moment before the prompt's claim is ended, and an edit in between is
+// refused with "an approval prompt is open".
+func startEditOn(t *testing.T, body string, ready func(*config.Config) bool) *env {
+	t.Helper()
+	e := startWith(t, withClock)
 	e.f.SetDefaults(fake.Answer{Allow: true}, fake.Answer{Allow: true})
-	e.writeConfig(t, editBase)
-	waitFor(t, func() bool { return e.d.stager.Active().SSHAgent.Keys["github"] != nil })
+	e.writeConfig(t, body)
+	waitFor(t, func() bool { return ready(e.d.stager.Active()) })
+	waitFor(t, func() bool { return !e.isOpen() })
 	return e
 }
 
@@ -464,9 +476,7 @@ func TestKeyListCarriesPolicyAndLastUse(t *testing.T) {
 	// ssh-key create takes no gate; the entry is written first (approved by
 	// the allowed login gate) and the key is created under it.
 	e.activate(t, "apiVersion: nazar/v1\nkind: Config\nssh_agent:\n  keys:\n    github:\n      scope: session\n      gate: dialog\n")
-	if err := e.call(t, control.CmdSSHKeyCreate, map[string]string{"name": "github"}, control.KindSSHKey, &control.SSHKey{}); err != nil {
-		t.Fatal(err)
-	}
+	e.mustCreateKey(t, "github")
 	var l control.SSHKeyList
 	e.call(t, control.CmdSSHKeyList, nil, control.KindSSHKeyList, &l)
 	k := l.Items[0]
@@ -511,9 +521,7 @@ ssh_agent:
 `)
 	waitFor(t, func() bool { return e.d.stager.Active().SSHAgent.Keys["hydra"] != nil })
 	for _, name := range []string{"github", "git", "hydra"} { // the entries exist: re-created, with the gates the entries give them
-		if err := e.call(t, control.CmdSSHKeyCreate, map[string]string{"name": name}, control.KindSSHKey, &control.SSHKey{}); err != nil {
-			t.Fatal(err)
-		}
+		e.mustCreateKey(t, name)
 	}
 	list := func() map[string]control.SSHKey {
 		var l control.SSHKeyList
@@ -878,8 +886,8 @@ ssh_agent:
 		t.Fatalf("apply the dialog rule: %+v %v", d, err)
 	}
 	e.f.Advance(2 * time.Minute)
-	var k control.SSHKey
-	if err := e.call(t, control.CmdSSHKeyCreate, map[string]string{"name": "hydra"}, control.KindSSHKey, &k); err != nil {
+	k, err := e.sshKeyCreate(t, "hydra")
+	if err != nil {
 		t.Fatalf("create hydra under the new entry: %v", err)
 	}
 	if k.UserPresence {

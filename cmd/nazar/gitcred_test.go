@@ -1,20 +1,17 @@
 package main
 
 import (
-	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/json"
-	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
-	"github.com/atas/nazar/core/caller"
 	"github.com/atas/nazar/core/control"
-	"github.com/atas/nazar/core/unixsock"
+	"github.com/atas/nazar/internal/testutil"
 )
 
 // Secrets design 6.1, 6.5: git-credential-nazar speaks git's
@@ -178,21 +175,13 @@ func TestGitRunsTheHelperThroughGitConfig(t *testing.T) {
 	if err != nil {
 		t.Skip("no git on this machine")
 	}
-	dir, err := os.MkdirTemp("/tmp", "nzgc")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { os.RemoveAll(dir) })
+	dir := testutil.ShortDir(t)
 	bin := buildNazar(t, dir)
-	if err := os.Symlink(bin, filepath.Join(dir, "git-credential-nazar")); err != nil {
-		t.Fatal(err)
-	}
+	testutil.Symlink(t, bin, filepath.Join(dir, "git-credential-nazar"))
 	// The README's two lines, run against this file only: the empty helper
 	// clears any helper set before (the system's osxkeychain), then nazar.
 	gitconfig := filepath.Join(dir, "gitconfig")
-	if err := os.WriteFile(gitconfig, []byte("[credential]\n\thelper = \"!echo password=from-the-old-helper\"\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.WriteFile(t, gitconfig, "[credential]\n\thelper = \"!echo password=from-the-old-helper\"\n", 0o600)
 	for _, args := range [][]string{
 		{"config", "--global", "--replace-all", "credential.https://github.com.helper", ""},
 		{"config", "--global", "--add", "credential.https://github.com.helper", "nazar"},
@@ -204,43 +193,25 @@ func TestGitRunsTheHelperThroughGitConfig(t *testing.T) {
 		}
 	}
 	sock := filepath.Join(dir, "c.sock")
-	l, err := unixsock.Listen(sock)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { l.Close() })
 	reqs := make(chan control.Request, 8)
-	srv := &control.Server{Resolve: func(int) *caller.Chain { return &caller.Chain{} }, Handler: handlerFunc(func(ctx context.Context, req control.Request, out control.Emitter) {
+	serveControl(t, sock, func(ctx context.Context, req control.Request, out control.Emitter) {
 		reqs <- req
 		out.Emit(control.SecretValue{TypeMeta: control.Meta(control.KindSecretValue), Name: "GH_TOKEN", Username: "atas",
 			ValueBase64: base64.StdEncoding.EncodeToString([]byte(helperValue))})
-	})}
-	go srv.Serve(l)
+	})
 
-	fill := func(in string) (string, error) {
+	fill := func(in string) (string, int) {
 		cmd := exec.Command(gitBin, "credential", "fill")
 		cmd.Env = []string{"HOME=" + dir, "PATH=" + dir + ":/usr/bin:/bin", "GIT_CONFIG_GLOBAL=" + gitconfig, "GIT_CONFIG_NOSYSTEM=1",
 			"GIT_TERMINAL_PROMPT=0", "GIT_ASKPASS=/bin/false", "SSH_ASKPASS=/bin/false",
 			"NAZAR_CONTROL_SOCKET=" + sock, "NAZAR_TEST_PEER=same-user"}
 		cmd.Stdin = strings.NewReader(in)
-		var out, errb bytes.Buffer
-		cmd.Stdout, cmd.Stderr = &out, &errb
-		done := make(chan error, 1)
-		if err := cmd.Start(); err != nil {
-			return "", err
-		}
-		go func() { done <- cmd.Wait() }()
-		select {
-		case err := <-done:
-			return out.String(), err
-		case <-time.After(20 * time.Second):
-			cmd.Process.Kill()
-			return out.String(), <-done
-		}
+		out, _, code := testutil.RunCmd(t, cmd, 20*time.Second)
+		return out, code
 	}
-	out, err := fill("protocol=https\nhost=github.com\n\n")
-	if err != nil || strings.Contains(out, "from-the-old-helper") || !strings.Contains(out, "username=atas\n") || !strings.Contains(out, "password="+helperValue+"\n") {
-		t.Fatalf("git credential fill: %v, %d bytes", err, len(out))
+	out, code := fill("protocol=https\nhost=github.com\n\n")
+	if code != 0 || strings.Contains(out, "from-the-old-helper") || !strings.Contains(out, "username=atas\n") || !strings.Contains(out, "password="+helperValue+"\n") {
+		t.Fatalf("git credential fill: exit %d, %d bytes", code, len(out))
 	}
 	select {
 	case r := <-reqs:

@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -12,16 +13,13 @@ import (
 	"github.com/atas/nazar/core/layout"
 	"github.com/atas/nazar/core/platform"
 	"github.com/atas/nazar/core/platform/fake"
+	"github.com/atas/nazar/internal/testutil"
 )
 
 // The daemon on a platform that describes itself as Linux: the same fake,
 // with Linux's traits. Portable: these run on every OS.
 
-type linuxFake struct{ *fake.Fake }
-
-func (linuxFake) Traits() platform.Traits { return platform.LinuxTraits }
-
-func onLinux(f *fake.Fake, o *Options) { o.Platform = linuxFake{f} }
+func onLinux(f *fake.Fake, o *Options) { o.Platform = fake.Linux{Platform: f} }
 
 func onLinuxWithClock(f *fake.Fake, o *Options) { onLinux(f, o); withClock(f, o) }
 
@@ -30,9 +28,7 @@ func onLinuxWithClock(f *fake.Fake, o *Options) { onLinux(f, o); withClock(f, o)
 func TestLinuxAlwaysAskRefusalSaysNazar(t *testing.T) {
 	e := startWith(t, onLinuxWithClock)
 	e.f.SetDefaults(fake.Answer{Allow: true}, fake.Answer{Allow: true})
-	if err := e.call(t, control.CmdSSHKeyCreate, map[string]string{"name": "github", "alwaysAsk": "true"}, control.KindSSHKey, &control.SSHKey{}); err != nil {
-		t.Fatal(err)
-	}
+	e.mustCreateKey(t, "github", "alwaysAsk", "true")
 	lines := e.f.Shown()[0].Prompt.Lines
 	if last, want := lines[len(lines)-1], "your password on every use, enforced by nazar: this key can never get a session, dialog or no-prompt rule"; last != want {
 		t.Errorf("the create prompt's last line is %q, want %q", last, want)
@@ -141,7 +137,7 @@ func TestLinuxTrustAppSaysWhy(t *testing.T) {
 // iTerm2 whose identity changed, and returns the match: lines it logged.
 func pinMismatch(t *testing.T, mod func(f *fake.Fake, o *Options)) []string {
 	t.Helper()
-	logs := &logBuf{}
+	logs := &testutil.SyncBuf{}
 	e := startWith(t, func(f *fake.Fake, o *Options) {
 		o.Logf = logs.Printf
 		if mod != nil {
@@ -178,23 +174,14 @@ func pinMismatch(t *testing.T, mod func(f *fake.Fake, o *Options)) []string {
 func TestLinuxPinMismatchNote(t *testing.T) {
 	linux := pinMismatch(t, onLinux)
 	want := "app com.googlecode.iterm2 has executable hash NEWTEAM000 but H7V7XYVQ7D is pinned; not matching; run nazar trust --app com.googlecode.iterm2 once you know why it changed"
-	if !containsLine(linux, want) {
+	if !slices.Contains(linux, want) {
 		t.Errorf("Linux notes %q, want %q", linux, want)
 	}
 	mac := pinMismatch(t, nil)
 	want = "app com.googlecode.iterm2 has team NEWTEAM000 but H7V7XYVQ7D is pinned; not matching"
-	if !containsLine(mac, want) {
+	if !slices.Contains(mac, want) {
 		t.Errorf("macOS notes %q, want exactly %q", mac, want)
 	}
-}
-
-func containsLine(lines []string, want string) bool {
-	for _, l := range lines {
-		if l == want {
-			return true
-		}
-	}
-	return false
 }
 
 type stubPipes struct {
@@ -230,11 +217,11 @@ func TestLinuxStdoutCheckUnknownSaysTryAgain(t *testing.T) {
 		{"macOS, yes", platform.MacTraits, true, nil, "", ""},
 	} {
 		d := &Daemon{o: Options{Pipes: stubPipes{tc.ok, tc.err}, Logf: func(string, ...any) {}}, traits: tc.traits}
-		if got := d.k8sStdout(chain); got != tc.k8s {
-			t.Errorf("%s: k8sStdout = %q, want %q", tc.name, got, tc.k8s)
+		if got := d.stdoutRefusal(k8sKind, chain); got != tc.k8s {
+			t.Errorf("%s: stdoutRefusal(k8sKind) = %q, want %q", tc.name, got, tc.k8s)
 		}
-		if got := d.awsStdout(chain); got != tc.aws {
-			t.Errorf("%s: awsStdout = %q, want %q", tc.name, got, tc.aws)
+		if got := d.stdoutRefusal(awsKind, chain); got != tc.aws {
+			t.Errorf("%s: stdoutRefusal(awsKind) = %q, want %q", tc.name, got, tc.aws)
 		}
 	}
 }

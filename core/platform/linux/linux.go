@@ -2,10 +2,9 @@
 
 // Package linux is platform.Platform on a Linux desktop, put together from
 // its parts: keys in the TPM (tpm), the file vault the caller opens
-// (vault), the login gate through polkit (polkit), the dialog gate through
-// zenity or kdialog (dialog), the lock state and warnings through logind
-// and the notification server (session), or both of those through the
-// session helper when the agent is not in the user's session
+// (vault), the login gate through polkit (polkit), the lock state through
+// logind (session), the dialog gate and the block warning through the
+// session helper, since the agent is not in the user's session
 // (Options.Screen), processes and their execs from /proc (procfs) and
 // desktop apps from their .desktop entries (desktop). It adds only what
 // the parts share: the approval refs the login gate issues and the
@@ -13,7 +12,7 @@
 // core's messages for Linux.
 //
 // New takes every outside thing explicitly: the TPM transport, the vault,
-// the bus connections, the dialog program. Nothing here names
+// the bus connections, the screen. Nothing here names
 // /dev/tpmrm0 or opens a bus; only cmd/nazar-agent does, so a test is
 // never on the host's TPM or desktop.
 package linux
@@ -27,7 +26,6 @@ import (
 
 	"github.com/atas/nazar/core/platform"
 	"github.com/atas/nazar/core/platform/linux/desktop"
-	"github.com/atas/nazar/core/platform/linux/dialog"
 	"github.com/atas/nazar/core/platform/linux/polkit"
 	"github.com/atas/nazar/core/platform/linux/procfs"
 	"github.com/atas/nazar/core/platform/linux/session"
@@ -43,8 +41,7 @@ import (
 // that is there but cannot reach logind is fine: the state is unknown, and
 // package session runs the callbacks for it. The rest may be left out, and
 // then that part fails closed: no Polkit means the login gate errors, no
-// Notify means warnings are dropped, a zero Dialog means the dialog gate
-// errors. With a Screen, Dialog and Notify are not used.
+// Screen means the dialog gate errors and warnings are dropped.
 type Options struct {
 	// TPM is the open TPM transport (/dev/tpmrm0 in production, a swtpm
 	// socket in tests). Required: there is no default device. The
@@ -57,18 +54,13 @@ type Options struct {
 	// Logind is the connection logind is reached on: the system bus in
 	// production, a private bus with a fake in tests. Required.
 	Logind *dbus.Conn
-	// Notify is the connection the notification server is reached on:
-	// the session bus. nil: no warnings.
-	Notify *dbus.Conn
 	// Subject names who asks polkit, resolved on every Authenticate. nil:
 	// polkit.SessionSubject of the user's display session (Session.DisplaySession).
 	Subject func() (polkit.Subject, error)
-	// Dialog is the dialog program (dialog.Find in production).
-	Dialog dialog.Dialog
 	// Screen shows the dialog gate and the block warning in the user's
 	// session for an agent that is not in it: the link to the session
-	// helper (sessionlink.Server). When set, Confirm and ShowWarning go to
-	// it and Dialog and Notify are ignored. nil: Dialog and Notify.
+	// helper (sessionlink.Server). nil: Confirm is an error and warnings
+	// are dropped.
 	Screen Screen
 	// DataDirs are the data dirs whose applications folders hold the
 	// desktop entries. nil: desktop.DefaultDataDirs(), the system's only,
@@ -95,13 +87,15 @@ type Screen interface {
 // Platform is platform.Platform on Linux. Every method may be called from
 // any goroutine.
 type Platform struct {
-	keys      *tpm.Keys
+	// The keys in the TPM, the processes and their execs from /proc and
+	// the desktop apps: their methods are the Platform's own.
+	*tpm.Keys
+	*procfs.Procs
+	*desktop.Index
+
 	auth      *polkit.Authority // nil: no connection to polkit
-	dialog    dialog.Dialog
-	screen    Screen // nil: dialog and the session's notifier
+	screen    Screen            // nil: no dialog gate, no warnings
 	session   *session.Session
-	procs     *procfs.Procs
-	apps      *desktop.Index
 	approvals approvals
 }
 
@@ -126,22 +120,17 @@ func New(o Options) (*Platform, error) {
 		return nil, errors.New("linux: New needs a connection to logind: without one no screen lock can be seen")
 	}
 	p := &Platform{
-		dialog: o.Dialog,
-		screen: o.Screen,
-		procs:  procfs.NewFor(o.UID),
+		screen:  o.Screen,
+		Procs:   procfs.NewFor(o.UID),
+		session: session.New(o.Logind, o.UID),
 	}
-	notify := o.Notify
-	if o.Screen != nil {
-		notify = nil
-	}
-	p.session = session.New(o.Logind, notify, o.UID)
 	dataDirs := o.DataDirs
 	if dataDirs == nil {
 		dataDirs = desktop.DefaultDataDirs()
 	}
-	p.apps = desktop.NewIndex(dataDirs, p.procs, o.UID)
+	p.Index = desktop.NewIndex(dataDirs, p.Procs, o.UID)
 	if o.DataDirs != nil {
-		p.apps.AnyOwner()
+		p.AnyOwner()
 	}
 	if o.Polkit != nil {
 		subject := o.Subject
@@ -155,7 +144,7 @@ func New(o Options) (*Platform, error) {
 		p.session.Close()
 		return nil, fmt.Errorf("linux: %w", err)
 	}
-	p.keys = keys
+	p.Keys = keys
 	return p, nil
 }
 
@@ -174,76 +163,22 @@ func (p *Platform) displaySubject() (polkit.Subject, error) {
 // session's goroutines. The bus connections stay the caller's to close.
 func (p *Platform) Close() error {
 	p.session.Close()
-	return p.keys.Close()
+	return p.Keys.Close()
 }
 
 // Traits says this is Linux: no code signatures, and messages that name
 // nazar, the password, the screen and the TPM.
 func (p *Platform) Traits() platform.Traits { return platform.LinuxTraits }
 
-// Keys (tpm.Keys).
-
-func (p *Platform) CreateKey(purpose platform.Purpose, auth platform.AuthPolicy, access platform.Access) (handle, publicKey []byte, err error) {
-	return p.keys.CreateKey(purpose, auth, access)
-}
-
-func (p *Platform) Sign(handle, digestInput []byte, approval platform.ApprovalRef) ([]byte, error) {
-	return p.keys.Sign(handle, digestInput, approval)
-}
-
-func (p *Platform) KeyAgreement(handle, peerPublicKey []byte, approval platform.ApprovalRef) ([]byte, error) {
-	return p.keys.KeyAgreement(handle, peerPublicKey, approval)
-}
-
-func (p *Platform) DeleteKey(handle []byte) error { return p.keys.DeleteKey(handle) }
-
-// Callers (procfs.Procs and desktop.Index).
-
-func (p *Platform) PeerOf(socketFD int) (platform.ProcessRef, error) { return p.procs.PeerOf(socketFD) }
-
-func (p *Platform) Process(ref platform.ProcessRef) (platform.ProcessInfo, error) {
-	return p.procs.Process(ref)
-}
-
-func (p *Platform) AppFor(chain []platform.ProcessInfo) (platform.AppInfo, bool) {
-	return p.apps.AppFor(chain)
-}
-
-func (p *Platform) Apps() []platform.AppInfo { return p.apps.Apps() }
-
-func (p *Platform) CodeHash(path string) ([]byte, error) { return p.procs.CodeHash(path) }
-
-func (p *Platform) ResponsibleFor(ref platform.ProcessRef) (platform.ProcessRef, bool) {
-	return p.procs.ResponsibleFor(ref)
-}
-
-func (p *Platform) InstalledApp(bundleID string) (platform.AppBundle, error) {
-	return p.apps.InstalledApp(bundleID)
-}
-
-// Events (procfs.Procs and session.Session).
-
-func (p *Platform) OnProcessExit(ref platform.ProcessRef, fn func()) { p.procs.OnProcessExit(ref, fn) }
-
+// OnScreenLock is session.Session's. Every other method of
+// platform.Platform, platform.Describer and platform.Exec that is not
+// written out in this package is the embedded part's.
 func (p *Platform) OnScreenLock(fn func()) { p.session.OnScreenLock(fn) }
 
-// Exec, for nazar run (procfs.Procs: a latch on the process's memory
-// image, no root).
-
-func (p *Platform) OnProcessExec(ref platform.ProcessRef, fn func(platform.ProcessInfo)) (func(), error) {
-	return p.procs.OnProcessExec(ref, fn)
-}
-
-func (p *Platform) Environment(ref platform.ProcessRef) ([]string, error) {
-	return p.procs.Environment(ref)
-}
-
-// ShowWarning shows the block warning: through the Screen when there is
-// one, else as a notification on the session bus.
+// ShowWarning shows the block warning through the Screen. With none it is
+// dropped.
 func (p *Platform) ShowWarning(w platform.Warning) {
 	if p.screen != nil {
 		p.screen.ShowWarning(w)
-		return
 	}
-	p.session.ShowWarning(w)
 }

@@ -2,31 +2,6 @@ import Foundation
 import Testing
 @testable import NazarPlatform
 
-/// Starts /bin/sleep and kills it at the end of the test.
-final class Sleeper {
-    let process = Process()
-    init(_ seconds: Int = 60) throws {
-        process.executableURL = URL(fileURLWithPath: "/bin/sleep")
-        process.arguments = [String(seconds)]
-        try process.run()
-    }
-    var pid: Int32 { process.processIdentifier }
-    func kill() {
-        if process.isRunning { process.terminate() }
-        process.waitUntilExit()
-    }
-    deinit { kill() }
-}
-
-func procargs(argc: Int32, _ parts: [String], trailingNUL: Bool = true) -> [UInt8] {
-    var b = withUnsafeBytes(of: argc.littleEndian) { Array($0) }
-    for (i, p) in parts.enumerated() {
-        b += Array(p.utf8)
-        if trailingNUL || i < parts.count - 1 { b.append(0) }
-    }
-    return b
-}
-
 @Suite struct ProcArgsTests {
     @Test func wellFormed() throws {
         var buf = procargs(argc: 3, ["/usr/bin/git"])
@@ -110,15 +85,7 @@ func procargs(argc: Int32, _ parts: [String], trailingNUL: Bool = true) -> [UInt
         let s = try Sleeper()
         defer { s.kill() }
         let h = try CodeSigning.cdhash(path: "/bin/sleep")
-        let p = Process()
-        p.executableURL = URL(fileURLWithPath: "/usr/bin/codesign")
-        p.arguments = ["-d", "-vvv", String(s.pid)]
-        let pipe = Pipe()
-        p.standardError = pipe
-        p.standardOutput = FileHandle.nullDevice
-        try p.run()
-        p.waitUntilExit()
-        let out = String(decoding: pipe.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+        let out = try tool("/usr/bin/codesign", ["-d", "-vvv", String(s.pid)])
         let line = try #require(out.split(separator: "\n").first { $0.hasPrefix("CDHash=") })
         #expect(h.map { String(format: "%02x", $0) }.joined() == line.dropFirst("CDHash=".count).lowercased())
         let running = try #require(CodeSigning.guest(pid: s.pid))
@@ -127,21 +94,13 @@ func procargs(argc: Int32, _ parts: [String], trailingNUL: Bool = true) -> [UInt
 
     @Test func missingUnsignedAndAdHoc() throws {
         #expect(throws: PlatformError.notFound) { try CodeSigning.cdhash(path: "/nonexistent/nazar-\(UUID())") }
-        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("nzcs-\(UUID())")
-        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let dir = try tempDir("nzcs")
         defer { try? FileManager.default.removeItem(at: dir) }
         let text = dir.appendingPathComponent("notes.txt")
         try Data("hello".utf8).write(to: text)
         #expect(throws: PlatformError.self) { try CodeSigning.cdhash(path: text.path) }
         // An ad-hoc signed copy of an Apple tool: signed, but no team and not Apple.
-        let tool = dir.appendingPathComponent("true")
-        try FileManager.default.copyItem(atPath: "/usr/bin/true", toPath: tool.path)
-        let cs = Process()
-        cs.executableURL = URL(fileURLWithPath: "/usr/bin/codesign")
-        cs.arguments = ["--force", "--sign", "-", "--identifier", "dev.nazar.test.true", tool.path]
-        cs.standardError = FileHandle.nullDevice
-        try cs.run()
-        cs.waitUntilExit()
+        let tool = try adHocTool(dir, "true", identifier: "dev.nazar.test.true")
         let id = try #require(CodeSigning.staticIdentity(path: tool.path))
         #expect(id.signed && id.adHoc && !id.apple && id.teamId.isEmpty && id.signingId == "dev.nazar.test.true")
         #expect(try CodeSigning.cdhash(path: tool.path) == id.cdhash)
@@ -150,37 +109,10 @@ func procargs(argc: Int32, _ parts: [String], trailingNUL: Bool = true) -> [UInt
 
 // MARK: - Additional edge and attack cases
 
-/// Runs /usr/bin/codesign ad hoc (never a real identity) and requires success.
-func adHocSign(_ path: String, identifier: String) throws {
-    let cs = Process()
-    cs.executableURL = URL(fileURLWithPath: "/usr/bin/codesign")
-    cs.arguments = ["--force", "--sign", "-", "--identifier", identifier, path]
-    cs.standardError = FileHandle.nullDevice
-    cs.standardOutput = FileHandle.nullDevice
-    try cs.run()
-    cs.waitUntilExit()
-    #expect(cs.terminationStatus == 0)
-}
-
-/// A fresh temporary folder, removed by the caller.
-func tempDir(_ prefix: String) throws -> URL {
-    let dir = FileManager.default.temporaryDirectory.appendingPathComponent("\(prefix)-\(UUID())")
-    try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-    return dir
-}
-
-/// `codesign -dvv path`: the values after `Key=` in its (stderr) report,
-/// the independent reading the signature tests compare with.
+/// `codesign -dvv path`: the values after `Key=` in its report, the
+/// independent reading the signature tests compare with.
 func codesignReport(_ path: String) throws -> [String: String] {
-    let cs = Process()
-    cs.executableURL = URL(fileURLWithPath: "/usr/bin/codesign")
-    cs.arguments = ["-dvv", path]
-    let err = Pipe()
-    cs.standardError = err
-    cs.standardOutput = FileHandle.nullDevice
-    try cs.run()
-    let text = String(decoding: err.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
-    cs.waitUntilExit()
+    let text = try tool("/usr/bin/codesign", ["-dvv", path])
     var out: [String: String] = [:]
     for line in text.split(separator: "\n") {
         guard let eq = line.firstIndex(of: "=") else { continue }
@@ -197,18 +129,7 @@ func codesignReport(_ path: String) throws -> [String: String] {
 func goToolchainGofmt() throws -> String {
     var root = ProcessInfo.processInfo.environment["GOROOT"] ?? ""
     if root.isEmpty {
-        let p = Process()
-        p.executableURL = URL(fileURLWithPath: "/usr/bin/env")
-        p.arguments = ["go", "env", "GOROOT"]
-        let out = Pipe()
-        p.standardOutput = out
-        p.standardError = FileHandle.nullDevice
-        do {
-            try p.run()
-            root = String(decoding: out.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
-                .trimmingCharacters(in: .whitespacesAndNewlines)
-            p.waitUntilExit()
-        } catch {}
+        root = ((try? tool("/usr/bin/env", ["go", "env", "GOROOT"])) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
     }
     let gofmt = root + "/bin/gofmt"
     try #require(!root.isEmpty && FileManager.default.isExecutableFile(atPath: gofmt),
@@ -306,11 +227,11 @@ func ownAuditToken() -> audit_token_t? {
 
     @Test func megabyteUnterminatedBuffer() throws {
         // A process can fill its whole argument area without one NUL.
-        let buf = withUnsafeBytes(of: Int32(1).littleEndian) { Array($0) } + [UInt8](repeating: 0x41, count: 4 << 20)
+        let buf = argcHeader(1) + [UInt8](repeating: 0x41, count: 4 << 20)
         let r = try #require(ProcArgs.parse(buf))
         #expect(r.execPath.utf8.count == ProcArgs.maxArgBytes && r.args.isEmpty)
         // and a megabyte of tiny arguments under a huge argc stays bounded
-        var many = withUnsafeBytes(of: Int32.max.littleEndian) { Array($0) } + Array("/bin/x\0".utf8)
+        var many = argcHeader(.max) + Array("/bin/x\0".utf8)
         many += ([0x62, 0] as [UInt8]).repeated(1 << 19)
         let m = try #require(ProcArgs.parse(many))
         #expect(m.args.count == ProcArgs.maxArgs && m.args.allSatisfy { $0 == "b" })
@@ -389,19 +310,17 @@ extension Array {
 
     @Test func unreapedChildIsAZombie() throws {
         // posix_spawn directly, so nothing reaps the child until this test does.
-        var pid: pid_t = 0
-        let argv: [UnsafeMutablePointer<CChar>?] = [strdup("/usr/bin/true"), nil]
-        defer { for a in argv { free(a) } }
-        #expect(posix_spawn(&pid, "/usr/bin/true", nil, nil, argv, nil) == 0)
+        let child = try RawChild()
+        let pid = child.pid
         try #require(pid > 0)
         let before = KernelProc.info(pid)
+        child.killKeepingZombie()
         var zombie: KProc?
-        for _ in 0..<500 {
-            if let r = KernelProc.info(pid), r.zombie { zombie = r; break }
-            usleep(10_000)
+        waitUntil(interval: 0.01) {
+            zombie = KernelProc.info(pid).flatMap { $0.zombie ? $0 : nil }
+            return zombie != nil
         }
-        var status: Int32 = 0
-        let reaped = waitpid(pid, &status, 0)
+        let reaped = child.reap()
         #expect(reaped == pid)
         let z = try #require(zombie)
         #expect(z.pid == pid && z.ppid == getpid())
@@ -480,18 +399,10 @@ extension Array {
     @Test func runningAdHocCodeIsNotApple() throws {
         let dir = try tempDir("nzcs")
         defer { try? FileManager.default.removeItem(at: dir) }
-        let tool = dir.appendingPathComponent("sleep")
-        try FileManager.default.copyItem(atPath: "/bin/sleep", toPath: tool.path)
-        try adHocSign(tool.path, identifier: "dev.nazar.test.sleep")
-        let p = Process()
-        p.executableURL = tool
-        p.arguments = ["60"]
-        try p.run()
-        defer {
-            if p.isRunning { p.terminate() }
-            p.waitUntilExit()
-        }
-        let code = try #require(CodeSigning.guest(pid: p.processIdentifier))
+        let tool = try adHocTool(dir, "sleep", of: "/bin/sleep", identifier: "dev.nazar.test.sleep")
+        let p = try Sleeper(tool)
+        defer { p.kill() }
+        let code = try #require(CodeSigning.guest(pid: p.pid))
         let id = CodeSigning.identity(of: code)
         #expect(id.signed && id.adHoc && !id.apple && id.teamId.isEmpty && id.signingId == "dev.nazar.test.sleep")
         // `nazar run` pins a receiver's cdhash(path:) and compares it with the
@@ -509,9 +420,7 @@ extension Array {
         // A pinned binary replaced or patched in place must not look signed.
         let dir = try tempDir("nzcs")
         defer { try? FileManager.default.removeItem(at: dir) }
-        let tool = dir.appendingPathComponent("true")
-        try FileManager.default.copyItem(atPath: "/usr/bin/true", toPath: tool.path)
-        try adHocSign(tool.path, identifier: "dev.nazar.test.true")
+        let tool = try adHocTool(dir, "true", identifier: "dev.nazar.test.true")
         let good = try #require(CodeSigning.staticIdentity(path: tool.path))
         #expect(good.signed)
         var bytes = try [UInt8](Data(contentsOf: tool))
@@ -536,25 +445,15 @@ extension Array {
         // must not carry that on-disk cdhash: not signed, no cdhash at all.
         let dir = try tempDir("nzcs")
         defer { try? FileManager.default.removeItem(at: dir) }
-        let tool = dir.appendingPathComponent("tool")
-        let trusted = dir.appendingPathComponent("trusted")
-        try FileManager.default.copyItem(atPath: "/bin/sleep", toPath: tool.path)
-        try FileManager.default.copyItem(atPath: "/bin/sleep", toPath: trusted.path)
-        try adHocSign(tool.path, identifier: "dev.nazar.test.evil")
-        try adHocSign(trusted.path, identifier: "dev.nazar.test.trusted")
+        let tool = try adHocTool(dir, "tool", of: "/bin/sleep", identifier: "dev.nazar.test.evil")
+        let trusted = try adHocTool(dir, "trusted", of: "/bin/sleep", identifier: "dev.nazar.test.trusted")
         let evilHash = try CodeSigning.cdhash(path: tool.path)
         let trustedHash = try CodeSigning.cdhash(path: trusted.path)
         try #require(evilHash != trustedHash && !trustedHash.isEmpty)
 
-        let p = Process()
-        p.executableURL = tool
-        p.arguments = ["60"]
-        try p.run()
-        defer {
-            if p.isRunning { p.terminate() }
-            p.waitUntilExit()
-        }
-        let pid = p.processIdentifier
+        let p = try Sleeper(tool)
+        defer { p.kill() }
+        let pid = p.pid
         let before = CodeSigning.identity(of: try #require(CodeSigning.guest(pid: pid)))
         #expect(before.signed && before.cdhash == evilHash && before.signingId == "dev.nazar.test.evil")
 
@@ -637,23 +536,15 @@ extension Array {
         defer { try? FileManager.default.removeItem(at: dir) }
         // An ad-hoc signed copy (a copy of an Apple platform binary that
         // keeps Apple's signature is killed by the system when run).
-        let exe = dir.appendingPathComponent("2.1.299")
-        try FileManager.default.copyItem(atPath: "/bin/sleep", toPath: exe.path)
-        try adHocSign(exe.path, identifier: "dev.nazar.test.sleep")
-        let p = Process()
-        p.executableURL = exe
-        p.arguments = ["60"]
-        try p.run()
-        defer {
-            if p.isRunning { p.terminate() }
-            p.waitUntilExit()
-        }
+        let exe = try adHocTool(dir, "2.1.299", of: "/bin/sleep", identifier: "dev.nazar.test.sleep")
+        let p = try Sleeper(exe)
+        defer { p.kill() }
         let r = ProcessResolver()
-        let before = try r.process(ProcessRef(pid: p.processIdentifier, generation: 0))
+        let before = try r.process(ProcessRef(pid: p.pid, generation: 0))
         // (proc_pidpath reports /private/var/…; URL's resolvingSymlinksInPath strips /private.)
         #expect(before.path.hasSuffix(dir.lastPathComponent + "/2.1.299") && before.comm == "2.1.299")
         try FileManager.default.removeItem(at: exe)
-        let after = try r.process(ProcessRef(pid: p.processIdentifier, generation: 0))
+        let after = try r.process(ProcessRef(pid: p.pid, generation: 0))
         #expect(after.path == "" && after.comm == "2.1.299" && after.ref == before.ref)
     }
 
@@ -662,21 +553,13 @@ extension Array {
     @Test func commIsCutToSixteenBytes() throws {
         let dir = try tempDir("nzcomm")
         defer { try? FileManager.default.removeItem(at: dir) }
-        let exe = dir.appendingPathComponent("claude-code-2.1.299-arm64")
-        try FileManager.default.copyItem(atPath: "/bin/sleep", toPath: exe.path)
-        try adHocSign(exe.path, identifier: "dev.nazar.test.sleep")
-        let p = Process()
-        p.executableURL = exe
-        p.arguments = ["60"]
-        try p.run()
-        defer {
-            if p.isRunning { p.terminate() }
-            p.waitUntilExit()
-        }
-        let k = try #require(KernelProc.info(p.processIdentifier))
+        let exe = try adHocTool(dir, "claude-code-2.1.299-arm64", of: "/bin/sleep", identifier: "dev.nazar.test.sleep")
+        let p = try Sleeper(exe)
+        defer { p.kill() }
+        let k = try #require(KernelProc.info(p.pid))
         #expect(k.comm == "claude-code-2.1.")
         #expect(k.comm.utf8.count == 16)
-        let rec = try ProcessResolver().process(ProcessRef(pid: p.processIdentifier, generation: 0))
+        let rec = try ProcessResolver().process(ProcessRef(pid: p.pid, generation: 0))
         #expect(rec.comm == k.comm && rec.path.hasSuffix("/claude-code-2.1.299-arm64"))
     }
 

@@ -4,9 +4,10 @@ import (
 	"sort"
 	"testing"
 
-	"github.com/atas/nazar/core/audit"
 	"github.com/atas/nazar/core/platform"
 	"github.com/atas/nazar/core/platform/fake"
+	"github.com/atas/nazar/internal/testkit"
+	"github.com/atas/nazar/internal/testutil"
 )
 
 // ---------------------------------------------------------------------------
@@ -31,7 +32,7 @@ ssh_agent:
 func TestLocalGateNoneIsSilent(t *testing.T) {
 	e := newEnvWith(t, noneCfg)
 	c, _ := e.client(t, e.peer)
-	for _, data := range [][]byte{sshsig("git"), userauth([]byte("sid"), e.pub.Marshal(), nil)} {
+	for _, data := range [][]byte{testutil.SSHSIG("git"), userauth([]byte("sid"), e.pub.Marshal(), nil)} {
 		sig, err := c.Sign(e.pub, data)
 		if err != nil {
 			t.Fatal(err)
@@ -55,7 +56,7 @@ func TestForwardedGateNoneAsksEveryTime(t *testing.T) {
 	reqs := [][]byte{
 		userauth(sid, e.pub.Marshal(), e.signer.PublicKey()),
 		userauth(sid, e.pub.Marshal(), e.signer.PublicKey()),
-		sshsig("git"),
+		testutil.SSHSIG("git"),
 	}
 	for i, data := range reqs {
 		sig, err := c.Sign(e.pub, data)
@@ -68,7 +69,7 @@ func TestForwardedGateNoneAsksEveryTime(t *testing.T) {
 		if n := e.f.CountShown(fake.KindConfirm); n != i+1 {
 			t.Fatalf("request %d: %d dialogs, want %d: a forwarded gate-none request must never be silent", i, n, i+1)
 		}
-		f := lastAudit(t, e)
+		f := testkit.LastAudit(t, e.sink)
 		if f["decision"] != "approved" || f["gate"] != "dialog" {
 			t.Fatalf("request %d: audit %v, want decision=approved gate=dialog", i, f)
 		}
@@ -87,7 +88,7 @@ func TestForwardedGateNoneDeniedSignsNothing(t *testing.T) {
 	if _, err := c.Sign(e.pub, userauth(sid, e.pub.Marshal(), e.signer.PublicKey())); err == nil {
 		t.Fatal("a denied forwarded request must fail")
 	}
-	if _, err := c.Sign(e.pub, sshsig("git")); err == nil {
+	if _, err := c.Sign(e.pub, testutil.SSHSIG("git")); err == nil {
 		t.Fatal("a denied forwarded git signature must fail")
 	}
 	if e.f.SignCalls() != 0 {
@@ -96,30 +97,17 @@ func TestForwardedGateNoneDeniedSignsNothing(t *testing.T) {
 	if n := e.f.CountShown(fake.KindConfirm); n != 2 {
 		t.Fatalf("dialogs %d, want 2", n)
 	}
-	if f := lastAudit(t, e); f["decision"] != "denied" {
+	if f := testkit.LastAudit(t, e.sink); f["decision"] != "denied" {
 		t.Fatalf("audit %v", f)
 	}
 	// A plain local connection from the same caller is still silent.
 	local, _ := e.client(t, e.peer)
-	if _, err := local.Sign(e.pub, sshsig("git")); err != nil {
+	if _, err := local.Sign(e.pub, testutil.SSHSIG("git")); err != nil {
 		t.Fatal(err)
 	}
 	if n := e.f.CountShown(fake.KindConfirm); n != 2 {
 		t.Fatalf("local gate none prompted (dialogs %d)", n)
 	}
-}
-
-func lastAudit(t *testing.T, e *env) map[string]string {
-	t.Helper()
-	lines := e.sink.Lines()
-	if len(lines) == 0 {
-		t.Fatal("no audit line")
-	}
-	f, err := audit.ParseLine(lines[len(lines)-1])
-	if err != nil {
-		t.Fatal(err)
-	}
-	return f
 }
 
 // ---------------------------------------------------------------------------

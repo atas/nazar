@@ -38,20 +38,17 @@ set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 repo=$(dirname "$here")
 fail() { echo "release: $*" >&2; exit 1; }
+# shellcheck source=scripts/releaselib.sh
+. "$here/releaselib.sh"
 agent_name=nazar-agent.app
 ui_name="Nazar UI.app"
-
-check_version() { # check_version <VERSION>
-    [[ "$1" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || fail "version $1 is not MAJOR.MINOR.PATCH"
-}
-plist_version() { /usr/bin/plutil -extract CFBundleShortVersionString raw -o - "$1/Contents/Info.plist" 2>/dev/null || true; }
 
 prepare() {
     local version=$1 agent=$2 ui=$3 out=$4
     check_version "$version"
     [ -d "$agent" ] && [ -d "$ui" ] || fail "usage: release.sh prepare VERSION AGENT UI OUTDIR"
-    [ "$(plist_version "$agent")" = "$version" ] || fail "$agent says version $(plist_version "$agent"), not $version"
-    [ "$(plist_version "$ui")" = "$version" ] || fail "$ui says version $(plist_version "$ui"), not $version"
+    says_version "$agent" "$version"
+    says_version "$ui" "$version"
     local v
     v=$("$agent/Contents/MacOS/nazar" version 2>/dev/null || true)
     [ "$v" = "nazar $version" ] || fail "$agent/Contents/MacOS/nazar says \"$v\", not \"nazar $version\""
@@ -85,21 +82,13 @@ zip_bundle() {
     local b=$1 out=$2
     [ -d "$b" ] || fail "no bundle $b"
     /usr/bin/codesign --verify --strict --deep "$b" || fail "$b: codesign --verify failed"
-    rm -f "$out"
-    /usr/bin/ditto -c -k --sequesterRsrc --keepParent "$b" "$out"
+    ditto_zip "$b" "$out"
     /usr/bin/shasum -a 256 "$out"
 }
-
-sha() { /usr/bin/shasum -a 256 "$1" | cut -d' ' -f1; }
 
 # shalit <zip|->: the sha256 stanza's value for a zip, or :no_check.
 shalit() {
     if [ "$1" = - ]; then echo ':no_check'; else echo "\"$(sha "$1")\""; fi
-}
-
-render() { # render <template> <out> <VERSION> <agent sha256 value> <ui sha256 value>
-    sed -e "s/@VERSION@/$3/g" -e "s/\"@AGENT_SHA256@\"/$4/g" -e "s/\"@UI_SHA256@\"/$5/g" "$1" >"$2"
-    if grep -q '@[A-Z0-9_]*@' "$2"; then fail "$2 still has a placeholder"; fi
 }
 
 casks() {
@@ -108,11 +97,12 @@ casks() {
     [ "$agentzip" = - ] || [ -f "$agentzip" ] || fail "no $agentzip"
     [ "$uizip" = - ] || [ -f "$uizip" ] || fail "no $uizip"
     mkdir -p "$out/Casks"
-    local a u
+    local a u cask
     a=$(shalit "$agentzip")
     u=$(shalit "$uizip")
-    render "$repo/packaging/homebrew/nazar.rb.in" "$out/Casks/nazar.rb" "$version" "$a" "$u"
-    render "$repo/packaging/homebrew/nazar-ui.rb.in" "$out/Casks/nazar-ui.rb" "$version" "$a" "$u"
+    for cask in nazar nazar-ui; do
+        render "$repo/packaging/homebrew/$cask.rb.in" "$out/Casks/$cask.rb" "@VERSION@=$version" "\"@AGENT_SHA256@\"=$a" "\"@UI_SHA256@\"=$u"
+    done
     echo "release: $out/Casks/nazar.rb (sha256 $a) and $out/Casks/nazar-ui.rb (sha256 $u)"
 }
 
@@ -122,9 +112,7 @@ zips() {
     check_signed "$dir/$agent_name" dev.nazar.agent
     check_signed "$dir/$agent_name/Contents/MacOS/nazar" dev.nazar.cli
     check_signed "$dir/$ui_name" dev.nazar.ui
-    if /usr/bin/plutil -extract NazarDevCLICDHash raw -o - "$dir/$ui_name/Contents/Info.plist" >/dev/null 2>&1; then
-        fail "$dir/$ui_name still pins a development CLI build (run release.sh prepare)"
-    fi
+    no_dev_pin "$dir/$ui_name"
     zip_bundle "$dir/$agent_name" "$dir/nazar-$version.zip"
     zip_bundle "$dir/$ui_name" "$dir/nazar-ui-$version.zip"
     casks "$version" "$dir/nazar-$version.zip" "$dir/nazar-ui-$version.zip" "$dir"

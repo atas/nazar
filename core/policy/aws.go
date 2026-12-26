@@ -1,8 +1,6 @@
 package policy
 
 import (
-	"crypto/sha256"
-	"encoding/hex"
 	"fmt"
 	"path/filepath"
 
@@ -31,48 +29,33 @@ const (
 // 2: nothing in the request but the name addresses it. nil c is an unknown
 // chain with no parent.
 func (e *Engine) EvaluateAWS(name string, c *caller.Chain) Outcome {
-	if c == nil {
-		c = &caller.Chain{Unknown: true}
-	}
-	out := Outcome{Target: "aws:" + name, Key: name, Unknown: c.Unknown}
-	block := func(reason string) Outcome {
-		out.Policy = config.Policy{Scope: config.ScopeUse, Gate: config.GateBlock}
-		out.RuleID = FallbackRuleID(out.Target, out.Policy)
-		out.Reason = reason
-		e.scope(&out, c)
-		return out
-	}
+	en := config.AWSRef(name)
+	c, out := start(en, c)
 	entry := e.cfg.AWS[name]
 	if entry == nil {
-		return block(ReasonAWSEntry)
+		return e.block(out, ReasonAWSEntry, c)
 	}
 	if !entry.Connected() {
-		return block(ReasonAWSNotConnected)
+		return e.block(out, ReasonAWSNotConnected, c)
 	}
-	// Check 1: chain[1] is a live, full record with an identity an
-	// approval can be remembered under (as EvaluateK8s).
-	if len(c.Procs) < 2 || !e.identified(c.Procs[1]) {
-		return block(ReasonAWSCaller)
+	client, ok := e.client(c)
+	if !ok {
+		return e.block(out, ReasonAWSCaller, c)
 	}
-	client := c.Procs[1]
 	// Check 3: the rules, on whoever called that program (the program
 	// itself when launchd started it: caller.Chain.Callers); the scope is
 	// the full chain's (as EvaluateK8s). The CLI is never matched, so a
 	// program outside every allowed chain gets nothing, whatever it runs.
-	view := c.Callers()
-	e.first(&out, entry.Rules, e.cfg.AWSFallback(name), entry.Own != nil, view, nil)
-	out.RuleID = awsRuleID(out.RuleID, entry)
-	out.Receiver = match.Identity(client)
+	receiver := match.Identity(client)
 	if len(c.Procs) >= 3 && shellC(client.Path, client.Args) {
 		// The Go SDK and Terraform run credential_process through
 		// `/bin/sh -c`, which on Debian and Ubuntu stays as the CLI's
 		// parent. The shell is the same file for every program, so the
 		// program that ran it is part of who receives: an approval given
 		// to one program's shell is not another program's.
-		out.Receiver += " for " + match.Identity(c.Procs[2])
+		receiver += " for " + match.Identity(c.Procs[2])
 	}
-	e.scope(&out, c)
-	return out
+	return e.credential(out, en, c, receiver)
 }
 
 // shellC reports whether a process is the system's shell (sh, dash or bash
@@ -90,7 +73,5 @@ func shellC(path string, args []string) bool {
 // rule a new id, so approvals remembered for the old credential end on
 // reload.
 func awsRuleID(id string, e *config.AWSEntry) string {
-	h := sha256.New()
-	fmt.Fprintf(h, "%q %q %q %q %d", e.TrustAnchorArn, e.ProfileArn, e.RoleArn, e.Identity.User, e.Duration)
-	return id + "@" + hex.EncodeToString(h.Sum(nil)[:4])
+	return id + "@" + config.ShortHash(fmt.Sprintf("%q %q %q %q %d", e.TrustAnchorArn, e.ProfileArn, e.RoleArn, e.Identity.User, e.Duration))
 }

@@ -27,7 +27,7 @@ public enum Presentation {
         }
     }
 
-    /// The menu bar's line about approvals.
+    /// The Approvals tab's headline: how many approvals are current.
     public static func approvalsLine(_ count: Int) -> String {
         switch count {
         case 0: return "No current approvals"
@@ -56,7 +56,7 @@ public enum Presentation {
     /// The vault banner's headline.
     public static let vaultTitle = "Nazar can't read some of what it saved in the Keychain."
 
-    /// One vault item Nazar.app runs without, in plain words. The item name
+    /// One vault item nazar-agent runs without, in plain words. The item name
     /// comes from the Keychain (another program can plant one): it is shown
     /// through plain(), never interpreted.
     public static func vaultLine(_ v: VaultProblem) -> String {
@@ -116,21 +116,11 @@ public enum Presentation {
     public static let alwaysAskLabel = "Ask for Touch ID on every use (enforced by the chip)"
     public static let alwaysAskHelp = "Strongest protection, for keys like production root logins. Can't be loosened later."
 
-    /// When a key was last used, relative to since.
-    public static func lastUsed(_ k: SSHKey, since: Date?, now: Date = Date()) -> String {
-        guard let u = k.lastUsed else {
-            guard let since else { return "not used" }
-            return "not used since Nazar started " + relative(since, now: now)
-        }
-        var s = "\(u.decision) " + relative(u.time, now: now)
-        if let app = u.app, !app.isEmpty { s += " by " + app }
-        return s
-    }
-
-    static func relative(_ t: Date, now: Date) -> String {
-        let f = RelativeDateTimeFormatter()
-        f.unitsStyle = .full
-        return f.localizedString(for: t, relativeTo: now)
+    /// The last line of the New key sheet: what happens on Create. A key
+    /// that always asks takes only login rules with scope use.
+    public static func newKeyHelp(alwaysAsk: Bool) -> String {
+        "nazar asks for Touch ID / Watch / password once. The key starts blocked for every app; add rules on its page next"
+            + (alwaysAsk ? ", each with gate login and scope use." : ".")
     }
 
     /// A rule as one line: "claude, iterm → signed:apple · session · dialog · 8h".
@@ -143,8 +133,14 @@ public enum Presentation {
     public static func policy(_ p: PolicyInfo) -> String {
         var parts = [p.gate]
         if p.gate == "login" || p.gate == "dialog" { parts.insert(p.scope, at: 0) }
-        if let e = p.expire, !e.isEmpty { parts.append("expires after " + e) }
-        return parts.joined(separator: " · ")
+        return parts.joined(separator: " · ") + part(" · expires after ", p.expire)
+    }
+
+    /// prefix and value, or nothing when there is no value: an optional
+    /// piece of a line.
+    private static func part(_ prefix: String, _ value: String?) -> String {
+        guard let value, !value.isEmpty else { return "" }
+        return prefix + value
     }
 
     /// A matcher as `--apps` writes it; a path: entry by its path.
@@ -168,21 +164,7 @@ public enum Presentation {
     /// Matcher references typed into a field, split at commas, as on the
     /// command line.
     public static func refs(_ field: String) -> [String] {
-        var out: [String] = []
-        var rest = Substring(field)
-        while !rest.isEmpty {
-            let trimmed = rest.drop { $0 == " " }
-            if let comma = trimmed.firstIndex(of: ",") {
-                let r = trimmed[..<comma].trimmingCharacters(in: .whitespaces)
-                if !r.isEmpty { out.append(r) }
-                rest = trimmed[trimmed.index(after: comma)...]
-            } else {
-                let r = trimmed.trimmingCharacters(in: .whitespaces)
-                if !r.isEmpty { out.append(r) }
-                break
-            }
-        }
-        return out
+        field.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
     }
 
     /// Whether the rule sheet can edit r without changing a matcher the user
@@ -251,11 +233,8 @@ public enum Presentation {
     public static func targetEvent(_ e: AuditEvent) -> String {
         let f = e.fields
         let who = [f["app"], f["chain"]].compactMap { $0 }.first { !$0.isEmpty } ?? "unknown caller"
-        var s = (f["decision"] ?? "?") + " · " + who
-        if let r = f["receiver"], !r.isEmpty { s += " → " + r }
-        if let d = f["delivery"], !d.isEmpty { s += " · " + d }
-        if let r = f["reason"], !r.isEmpty, r != f["decision"] { s += " · " + r }
-        return s
+        return (f["decision"] ?? "?") + " · " + who + part(" → ", f["receiver"]) + part(" · ", f["delivery"])
+            + (f["reason"] != f["decision"] ? part(" · ", f["reason"]) : "")
     }
 
     // MARK: Kubernetes
@@ -285,10 +264,7 @@ public enum Presentation {
 
     /// The recorded cluster: the server, and what else pins it when set.
     public static func k8sCluster(_ c: K8sCluster) -> String {
-        var s = "Cluster " + c.server
-        if let n = c.tlsServerName, !n.isEmpty { s += " · TLS server name " + n }
-        if let p = c.proxyURL, !p.isEmpty { s += " · via " + p }
-        return s
+        "Cluster " + c.server + part(" · TLS server name ", c.tlsServerName) + part(" · via ", c.proxyURL)
     }
 
     public static func k8sCA(_ ca: K8sCA) -> String {
@@ -300,8 +276,7 @@ public enum Presentation {
     public static func k8sIdentity(_ i: K8sIdentity, ttl: String?) -> String {
         var s = "Certificates for " + i.user
         if !i.groups.isEmpty { s += " (groups " + i.groups.joined(separator: ", ") + ")" }
-        if let t = ttl, !t.isEmpty { s += ", each valid " + duration(t) }
-        return s
+        return s + part(", each valid ", ttl.map(duration))
     }
 
     /// A Go duration as people write it: 15m0s → 15m, 1h0m0s → 1h.
@@ -327,11 +302,8 @@ public enum Presentation {
     /// An audit event as one line: decision, target, who.
     public static func event(_ e: AuditEvent) -> String {
         let f = e.fields
-        var s = (f["decision"] ?? "?") + " " + (f["target"] ?? "")
-        if let app = f["app"], !app.isEmpty { s += " · " + app }
-        if let chain = f["chain"], !chain.isEmpty { s += " · " + chain }
-        if let r = f["reason"], !r.isEmpty { s += " · " + r }
-        return s
+        return (f["decision"] ?? "?") + " " + (f["target"] ?? "")
+            + part(" · ", f["app"]) + part(" · ", f["chain"]) + part(" · ", f["reason"])
     }
 
     /// An Activity line: the event, its count after the decision when it

@@ -10,6 +10,7 @@ import (
 	"github.com/atas/nazar/core/audit"
 	"github.com/atas/nazar/core/control"
 	"github.com/atas/nazar/core/platform/fake"
+	"github.com/atas/nazar/internal/testutil"
 )
 
 // End to end: after the background config prompt is denied, rewriting
@@ -53,29 +54,18 @@ func applyRefusals(t *testing.T, sink *audit.MemorySink) int {
 	return n
 }
 
-func waitUntil(t *testing.T, what string, cond func() bool) {
-	t.Helper()
-	deadline := time.Now().Add(3 * time.Second)
-	for !cond() {
-		if time.Now().After(deadline) {
-			t.Fatalf("timed out waiting for %s", what)
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
-}
-
 func TestConfigApplyCooldownAgainstDaemon(t *testing.T) {
 	h := newHarness(t)
 	f, sink := startDaemon(t, h)
 
 	writeConfig(t, h, loosening) // the fake's default login answer denies
-	waitUntil(t, "the background prompt", func() bool { return f.CountShown(fake.KindAuthenticate) == 1 })
-	waitUntil(t, "its denial in the audit log", func() bool { return configLines(sink, audit.Denied) == 1 })
+	testutil.WaitFor(t, 10*time.Second, "the background prompt", func() bool { return f.CountShown(fake.KindAuthenticate) == 1 })
+	testutil.WaitFor(t, 10*time.Second, "its denial in the audit log", func() bool { return configLines(sink, audit.Denied) == 1 })
 
 	// Rewrites with a changed comment: no new prompt.
 	for i := 1; i <= 4; i++ {
 		writeConfig(t, h, loosening+fmt.Sprintf("# %d\n", i))
-		waitUntil(t, "the rewrite to be observed", func() bool {
+		testutil.WaitFor(t, 10*time.Second, "the rewrite to be observed", func() bool {
 			return configLines(sink, audit.Blocked) == i || f.CountShown(fake.KindAuthenticate) > 1
 		})
 		if got := f.CountShown(fake.KindAuthenticate); got != 1 {

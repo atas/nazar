@@ -20,6 +20,7 @@ import (
 	"github.com/atas/nazar/internal/linuxtest/dbustest"
 	"github.com/atas/nazar/internal/linuxtest/fakelogind"
 	"github.com/atas/nazar/internal/linuxtest/fakenotify"
+	"github.com/atas/nazar/internal/testutil"
 )
 
 func TestMain(m *testing.M) { os.Exit(container.Require(m)) }
@@ -32,26 +33,37 @@ const eventWait = 5 * time.Second
 // quiet is how long a test waits to be sure an event does not arrive.
 const quiet = 300 * time.Millisecond
 
-// connect opens one connection to the private bus at address, closed at cleanup.
-func connect(t *testing.T, address string) *dbus.Conn {
-	t.Helper()
-	conn, err := dbus.Connect(address)
-	if err != nil {
-		t.Fatalf("connect %s: %v", address, err)
-	}
-	t.Cleanup(func() { conn.Close() })
-	return conn
-}
-
 // withLogind starts a private bus with fakelogind on it and a Session whose
 // logind connection is a second connection to that bus.
 func withLogind(t *testing.T) (*fakelogind.Logind, *session.Session) {
 	t.Helper()
 	address := dbustest.Start(t)
-	l := fakelogind.Serve(t, connect(t, address), uid)
-	s := session.New(connect(t, address), nil, uid)
+	l := fakelogind.Serve(t, dbustest.Connect(t, address), uid)
+	s := session.New(dbustest.Connect(t, address), uid)
 	t.Cleanup(s.Close)
 	return l, s
+}
+
+// withNotifier starts a private bus with a fake notification server on it
+// and a Notifier on a second connection to that bus.
+func withNotifier(t *testing.T) (*fakenotify.Server, *session.Notifier) {
+	t.Helper()
+	address := dbustest.Start(t)
+	srv := fakenotify.Serve(t, dbustest.Connect(t, address))
+	n := session.NewNotifier(dbustest.Connect(t, address))
+	t.Cleanup(n.Close)
+	return srv, n
+}
+
+// promptly runs fn and fails the test when it took over 100ms: what must
+// not wait for the bus.
+func promptly(t *testing.T, what string, fn func()) {
+	t.Helper()
+	start := time.Now()
+	fn()
+	if d := time.Since(start); d > 100*time.Millisecond {
+		t.Fatalf("%s took %v, want under 100ms", what, d)
+	}
 }
 
 func TestDisplaySession(t *testing.T) {
@@ -122,7 +134,7 @@ func TestLocked(t *testing.T) {
 func TestLockedUnknownFailsClosed(t *testing.T) {
 	t.Run("no logind on the bus", func(t *testing.T) {
 		address := dbustest.Start(t)
-		s := session.New(connect(t, address), nil, uid)
+		s := session.New(dbustest.Connect(t, address), uid)
 		defer s.Close()
 		if _, err := s.DisplaySession(); err == nil {
 			t.Fatal("DisplaySession with nobody owning org.freedesktop.login1: nil error")
@@ -132,7 +144,7 @@ func TestLockedUnknownFailsClosed(t *testing.T) {
 		}
 	})
 	t.Run("nil connection", func(t *testing.T) {
-		s := session.New(nil, nil, uid)
+		s := session.New(nil, uid)
 		defer s.Close()
 		if _, err := s.DisplaySession(); err == nil {
 			t.Fatal("DisplaySession with a nil connection: nil error")
@@ -271,8 +283,8 @@ func withLockWatch(t *testing.T) (*fakelogind.Logind, *session.Session, func(wan
 func lockWatchOn(t *testing.T) (address string, l *fakelogind.Logind, s *session.Session, found func(id string), expect func(want int)) {
 	t.Helper()
 	address = dbustest.Start(t)
-	l = fakelogind.Serve(t, connect(t, address), uid)
-	s = session.New(connect(t, address), nil, uid)
+	l = fakelogind.Serve(t, dbustest.Connect(t, address), uid)
+	s = session.New(dbustest.Connect(t, address), uid)
 	t.Cleanup(s.Close)
 	found = resolveHook(t, s)
 	expect = lockCounter(t, s)
@@ -401,9 +413,9 @@ func TestOnScreenLockIgnoresForgedSignals(t *testing.T) {
 	} {
 		t.Run(forged.name, func(t *testing.T) {
 			address := dbustest.Start(t)
-			l := fakelogind.Serve(t, connect(t, address), uid)
-			conn := connect(t, address)
-			s := session.New(conn, nil, uid)
+			l := fakelogind.Serve(t, dbustest.Connect(t, address), uid)
+			conn := dbustest.Connect(t, address)
+			s := session.New(conn, uid)
 			t.Cleanup(s.Close)
 			found := resolveHook(t, s)
 			expect := lockCounter(t, s)
@@ -422,7 +434,7 @@ func TestOnScreenLockIgnoresForgedSignals(t *testing.T) {
 			if len(forged.body) > 0 {
 				msg.Headers[dbus.FieldSignature] = dbus.MakeVariant(dbus.SignatureOf(forged.body...))
 			}
-			if call := connect(t, address).Send(msg, nil); call.Err != nil {
+			if call := dbustest.Connect(t, address).Send(msg, nil); call.Err != nil {
 				t.Fatalf("forge %s: %v", forged.name, call.Err)
 			}
 			expect(0)
@@ -441,13 +453,13 @@ func TestOnScreenLockIgnoresForgedSignals(t *testing.T) {
 // graphical session; the first lock after that still counts.
 func TestOnScreenLockLogindArrivesLate(t *testing.T) {
 	address := dbustest.Start(t)
-	s := session.New(connect(t, address), nil, uid)
+	s := session.New(dbustest.Connect(t, address), uid)
 	t.Cleanup(s.Close)
 	found := resolveHook(t, s)
 	expect := lockCounter(t, s)
 	found("")
 
-	l := fakelogind.Serve(t, connect(t, address), uid)
+	l := fakelogind.Serve(t, dbustest.Connect(t, address), uid)
 	found(fakelogind.GraphicalSession)
 	l.SetLocked(true)
 	expect(1)
@@ -462,10 +474,10 @@ func TestOnScreenLockLogindArrivesLate(t *testing.T) {
 // periodic retry.
 func TestOnScreenLockDisplayElectedLater(t *testing.T) {
 	address := dbustest.Start(t)
-	l := fakelogind.Serve(t, connect(t, address), uid)
+	l := fakelogind.Serve(t, dbustest.Connect(t, address), uid)
 	l.SetNoDisplay()
 	l.SetNoGraphicalSession()
-	s := session.New(connect(t, address), nil, uid)
+	s := session.New(dbustest.Connect(t, address), uid)
 	t.Cleanup(s.Close)
 	found := resolveHook(t, s)
 	expect := lockCounter(t, s)
@@ -485,8 +497,8 @@ func TestOnScreenLockDisplayElectedLater(t *testing.T) {
 // new session is the one whose locks count.
 func TestOnScreenLockFollowsDisplay(t *testing.T) {
 	address := dbustest.Start(t)
-	l := fakelogind.Serve(t, connect(t, address), uid)
-	s := session.New(connect(t, address), nil, uid)
+	l := fakelogind.Serve(t, dbustest.Connect(t, address), uid)
+	s := session.New(dbustest.Connect(t, address), uid)
 	t.Cleanup(s.Close)
 	found := resolveHook(t, s)
 	expect := lockCounter(t, s)
@@ -566,10 +578,10 @@ func TestOnScreenLockLookupFails(t *testing.T) {
 // is found at once, not at the next periodic retry.
 func TestOnScreenLockSessionSignals(t *testing.T) {
 	address := dbustest.Start(t)
-	l := fakelogind.Serve(t, connect(t, address), uid)
+	l := fakelogind.Serve(t, dbustest.Connect(t, address), uid)
 	l.SetNoDisplay()
 	l.SetNoGraphicalSession()
-	s := session.New(connect(t, address), nil, uid)
+	s := session.New(dbustest.Connect(t, address), uid)
 	t.Cleanup(s.Close)
 	found := resolveHook(t, s)
 	expect := lockCounter(t, s)
@@ -621,7 +633,7 @@ func TestOnScreenLockLogindRestarts(t *testing.T) {
 		found("")
 		expect(1)
 
-		l2 := fakelogind.Serve(t, connect(t, address), uid)
+		l2 := fakelogind.Serve(t, dbustest.Connect(t, address), uid)
 		found(fakelogind.GraphicalSession)
 		expect(1)
 		l2.SetLocked(true)
@@ -641,7 +653,7 @@ func TestOnScreenLockLogindRestarts(t *testing.T) {
 			t.Fatal("Locked with logind gone from the bus: nil error")
 		}
 
-		l2 := fakelogind.Serve(t, connect(t, address), uid)
+		l2 := fakelogind.Serve(t, dbustest.Connect(t, address), uid)
 		found(fakelogind.GraphicalSession)
 		expect(1)
 		// The restarted logind forgot the lock: that reads as unlocked.
@@ -653,15 +665,12 @@ func TestOnScreenLockLogindRestarts(t *testing.T) {
 	})
 }
 
-// waitStalled waits until n GetUser calls are held at the fake's stall.
-func waitStalled(t *testing.T, l *fakelogind.Logind, n int) {
+// waitStalled waits until n calls are held at the stall of a fake logind or
+// notification server.
+func waitStalled(t *testing.T, fake interface{ Waiting() int }, n int) {
 	t.Helper()
-	deadline := time.Now().Add(eventWait)
-	for l.Waiting() < n {
-		if time.Now().After(deadline) {
-			t.Fatalf("%d GetUser calls in flight after %v, want %d", l.Waiting(), eventWait, n)
-		}
-		time.Sleep(10 * time.Millisecond)
+	if !testutil.Poll(eventWait, 10*time.Millisecond, func() bool { return fake.Waiting() >= n }) {
+		t.Fatalf("%d calls held at the stall after %v, want %d", fake.Waiting(), eventWait, n)
 	}
 }
 
@@ -701,9 +710,9 @@ func TestOnScreenLockLooksUpOnSessionChangesOnly(t *testing.T) {
 // from then on and unknown counts as locked, and Locked fails closed.
 func TestOnScreenLockConnectionLost(t *testing.T) {
 	address := dbustest.Start(t)
-	fakelogind.Serve(t, connect(t, address), uid)
-	conn := connect(t, address)
-	s := session.New(conn, nil, uid)
+	fakelogind.Serve(t, dbustest.Connect(t, address), uid)
+	conn := dbustest.Connect(t, address)
+	s := session.New(conn, uid)
 	t.Cleanup(s.Close)
 	found := resolveHook(t, s)
 	expect := lockCounter(t, s)
@@ -722,9 +731,9 @@ func TestOnScreenLockConnectionLost(t *testing.T) {
 // still reported once, and Locked fails closed.
 func TestOnScreenLockConnectionClosedBeforeWatch(t *testing.T) {
 	address := dbustest.Start(t)
-	fakelogind.Serve(t, connect(t, address), uid)
-	conn := connect(t, address)
-	s := session.New(conn, nil, uid)
+	fakelogind.Serve(t, dbustest.Connect(t, address), uid)
+	conn := dbustest.Connect(t, address)
+	s := session.New(conn, uid)
 	t.Cleanup(s.Close)
 	conn.Close()
 
@@ -739,17 +748,14 @@ func TestOnScreenLockConnectionClosedBeforeWatch(t *testing.T) {
 // the event goroutine.
 func TestOnScreenLockReturnsAtOnce(t *testing.T) {
 	address := dbustest.Start(t)
-	l := fakelogind.Serve(t, connect(t, address), uid)
+	l := fakelogind.Serve(t, dbustest.Connect(t, address), uid)
 	l.Stall()
-	s := session.New(connect(t, address), nil, uid)
+	s := session.New(dbustest.Connect(t, address), uid)
 	t.Cleanup(s.Close)
 	found := resolveHook(t, s)
 
-	start := time.Now()
-	expect := lockCounter(t, s)
-	if d := time.Since(start); d > 100*time.Millisecond {
-		t.Fatalf("OnScreenLock with a logind that does not answer took %v, want under 100ms", d)
-	}
+	var expect func(want int)
+	promptly(t, "OnScreenLock with a logind that does not answer", func() { expect = lockCounter(t, s) })
 	l.Release()
 	found(fakelogind.GraphicalSession)
 	l.SetLocked(true)
@@ -807,27 +813,21 @@ func TestCloseFromCallbackStopsTheRest(t *testing.T) {
 // waitCalls waits until the fake notification server saw n Notify calls.
 func waitCalls(t *testing.T, srv *fakenotify.Server, n int) []fakenotify.Call {
 	t.Helper()
-	deadline := time.Now().Add(eventWait)
-	for {
-		calls := srv.Calls()
-		if len(calls) >= n {
-			if len(calls) > n {
-				t.Fatalf("Notify called %d times, want %d", len(calls), n)
-			}
-			return calls
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("Notify called %d times after %v, want %d", len(calls), eventWait, n)
-		}
-		time.Sleep(10 * time.Millisecond)
+	var calls []fakenotify.Call
+	if !testutil.Poll(eventWait, 10*time.Millisecond, func() bool {
+		calls = srv.Calls()
+		return len(calls) >= n
+	}) {
+		t.Fatalf("Notify called %d times after %v, want %d", len(calls), eventWait, n)
 	}
+	if len(calls) > n {
+		t.Fatalf("Notify called %d times, want %d", len(calls), n)
+	}
+	return calls
 }
 
 func TestShowWarningNotifies(t *testing.T) {
-	address := dbustest.Start(t)
-	srv := fakenotify.Serve(t, connect(t, address))
-	s := session.New(nil, connect(t, address), uid)
-	defer s.Close()
+	srv, s := withNotifier(t)
 
 	w := platform.Warning{
 		ID:          "iterm2:github",
@@ -911,11 +911,8 @@ func TestShowWarningNotifies(t *testing.T) {
 // A server without the body-markup capability shows the body as plain
 // text, so escaping would show "&amp;" to the user.
 func TestShowWarningPlainBodyWithoutMarkup(t *testing.T) {
-	address := dbustest.Start(t)
-	srv := fakenotify.Serve(t, connect(t, address))
+	srv, s := withNotifier(t)
 	srv.SetCapabilities("body")
-	s := session.New(nil, connect(t, address), uid)
-	defer s.Close()
 
 	s.ShowWarning(platform.Warning{ID: "w", Title: "Blocked", Lines: []string{"a && b <c>"}, Count: 1})
 	calls := waitCalls(t, srv, 1)
@@ -930,11 +927,8 @@ func TestShowWarningPlainBodyWithoutMarkup(t *testing.T) {
 // decided against the server that gets it, every time, not against the
 // first one asked.
 func TestShowWarningAsksCapabilitiesEveryTime(t *testing.T) {
-	address := dbustest.Start(t)
-	srv := fakenotify.Serve(t, connect(t, address))
+	srv, s := withNotifier(t)
 	srv.SetCapabilities("body")
-	s := session.New(nil, connect(t, address), uid)
-	defer s.Close()
 
 	s.ShowWarning(platform.Warning{ID: "w", Title: "Blocked", Lines: []string{"a <b>& c"}, Count: 1})
 	calls := waitCalls(t, srv, 1)
@@ -953,116 +947,92 @@ func TestShowWarningAsksCapabilitiesEveryTime(t *testing.T) {
 func TestShowWarningNoBusDoesNotBlock(t *testing.T) {
 	w := platform.Warning{ID: "w", Title: "Blocked", Lines: []string{"line"}, Count: 1}
 	t.Run("nil connection", func(t *testing.T) {
-		s := session.New(nil, nil, uid)
+		s := session.NewNotifier(nil)
 		defer s.Close()
-		start := time.Now()
-		for i := 0; i < 3; i++ {
-			s.ShowWarning(w)
-		}
-		if d := time.Since(start); d > 100*time.Millisecond {
-			t.Fatalf("ShowWarning with no connection took %v, want under 100ms", d)
-		}
+		promptly(t, "ShowWarning with no connection", func() {
+			for i := 0; i < 3; i++ {
+				s.ShowWarning(w)
+			}
+		})
 	})
 	t.Run("no server on the bus", func(t *testing.T) {
 		address := dbustest.Start(t)
-		s := session.New(nil, connect(t, address), uid)
+		s := session.NewNotifier(dbustest.Connect(t, address))
 		defer s.Close()
-		start := time.Now()
-		for i := 0; i < 3; i++ {
-			s.ShowWarning(w)
-		}
-		if d := time.Since(start); d > 100*time.Millisecond {
-			t.Fatalf("ShowWarning with no notification server took %v, want under 100ms", d)
-		}
+		promptly(t, "ShowWarning with no notification server", func() {
+			for i := 0; i < 3; i++ {
+				s.ShowWarning(w)
+			}
+		})
 		// The dropped calls leave the session usable: a server that comes up
 		// later gets the next warning, as a fresh notification. The queue
 		// drains on its own goroutine, so give the three failures time to
 		// happen before the server exists.
 		time.Sleep(quiet)
-		srv := fakenotify.Serve(t, connect(t, address))
+		srv := fakenotify.Serve(t, dbustest.Connect(t, address))
 		s.ShowWarning(w)
 		calls := waitCalls(t, srv, 1)
 		if calls[0].ReplacesID != 0 || calls[0].Summary != "Blocked" {
 			t.Fatalf("after the server came up: replaces_id %d, summary %q; want 0 and Blocked", calls[0].ReplacesID, calls[0].Summary)
 		}
 	})
-	// A server that owns the name but does not answer (a hung daemon, or
-	// one the bus is still starting) must not hold the caller either. The
-	// warnings queued behind the stuck call with the same ID collapse into
-	// the latest one: once the server answers it gets the first call, then
-	// the newest warning, which replaces it.
-	t.Run("server does not answer", func(t *testing.T) {
-		address := dbustest.Start(t)
-		srv := fakenotify.Serve(t, connect(t, address))
-		srv.Stall()
-		s := session.New(nil, connect(t, address), uid)
-		defer s.Close()
-		start := time.Now()
+}
+
+// A server that owns the name but does not answer (a hung daemon, or one
+// the bus is still starting) must not hold the caller either. The warnings
+// queued behind the stuck call with the same ID collapse into the latest
+// one: once the server answers it gets the first call, then the newest
+// warning, which replaces it.
+func TestShowWarningServerDoesNotAnswer(t *testing.T) {
+	srv, s := withNotifier(t)
+	srv.Stall()
+	promptly(t, "ShowWarning with a notification server that does not answer", func() {
 		s.ShowWarning(platform.Warning{ID: "w", Title: "Blocked", Lines: []string{"1"}, Count: 1})
-		if d := time.Since(start); d > 100*time.Millisecond {
-			t.Fatalf("ShowWarning with a notification server that does not answer took %v, want under 100ms", d)
-		}
-		waitInFlight(t, srv, 1)
-		start = time.Now()
+	})
+	waitStalled(t, srv, 1)
+	promptly(t, "ShowWarning behind a stuck call", func() {
 		for i := 2; i <= 4; i++ {
 			s.ShowWarning(platform.Warning{ID: "w", Title: "Blocked", Lines: []string{fmt.Sprint(i)}, Count: i})
 		}
-		if d := time.Since(start); d > 100*time.Millisecond {
-			t.Fatalf("ShowWarning behind a stuck call took %v, want under 100ms", d)
-		}
-		if n := len(srv.Calls()); n != 0 {
-			t.Fatalf("the stalled server answered %d calls", n)
-		}
-		srv.Release()
-		calls := waitCalls(t, srv, 2)
-		if calls[0].Body != "1" || calls[1].Body != "4" {
-			t.Errorf("bodies = %q, %q; want the stuck call \"1\" and then only the latest, \"4\"", calls[0].Body, calls[1].Body)
-		}
-		if calls[1].Summary != "Blocked (×4)" {
-			t.Errorf("second summary = %q, want %q", calls[1].Summary, "Blocked (×4)")
-		}
-		if calls[1].ReplacesID != calls[0].ID {
-			t.Errorf("second replaces_id = %d, want the first call's id %d", calls[1].ReplacesID, calls[0].ID)
-		}
 	})
-	// Distinct warnings behind a stuck call queue up to a bound; past it
-	// the oldest are dropped, so a flood of blocked requests against a
-	// hung server cannot grow memory or deliver stale warnings for ever.
-	t.Run("queue is capped", func(t *testing.T) {
-		address := dbustest.Start(t)
-		srv := fakenotify.Serve(t, connect(t, address))
-		srv.Stall()
-		s := session.New(nil, connect(t, address), uid)
-		defer s.Close()
-		s.ShowWarning(platform.Warning{ID: "stuck", Title: "Blocked", Lines: []string{"stuck"}, Count: 1})
-		waitInFlight(t, srv, 1)
-		n := session.MaxPending + 3
-		for i := 1; i <= n; i++ {
-			s.ShowWarning(platform.Warning{ID: fmt.Sprintf("w%d", i), Title: "Blocked", Lines: []string{fmt.Sprint(i)}, Count: 1})
-		}
-		srv.Release()
-		calls := waitCalls(t, srv, 1+session.MaxPending)
-		if calls[0].Body != "stuck" {
-			t.Errorf("first body = %q, want the stuck call", calls[0].Body)
-		}
-		for i, c := range calls[1:] {
-			// The three oldest queued warnings were dropped.
-			if want := fmt.Sprint(i + 4); c.Body != want {
-				t.Errorf("call %d body = %q, want %q (the newest %d, in order)", i+1, c.Body, want, session.MaxPending)
-			}
-		}
-	})
+	if n := len(srv.Calls()); n != 0 {
+		t.Fatalf("the stalled server answered %d calls", n)
+	}
+	srv.Release()
+	calls := waitCalls(t, srv, 2)
+	if calls[0].Body != "1" || calls[1].Body != "4" {
+		t.Errorf("bodies = %q, %q; want the stuck call \"1\" and then only the latest, \"4\"", calls[0].Body, calls[1].Body)
+	}
+	if calls[1].Summary != "Blocked (×4)" {
+		t.Errorf("second summary = %q, want %q", calls[1].Summary, "Blocked (×4)")
+	}
+	if calls[1].ReplacesID != calls[0].ID {
+		t.Errorf("second replaces_id = %d, want the first call's id %d", calls[1].ReplacesID, calls[0].ID)
+	}
 }
 
-// waitInFlight waits until n Notify calls are held at the fake server's stall.
-func waitInFlight(t *testing.T, srv *fakenotify.Server, n int) {
-	t.Helper()
-	deadline := time.Now().Add(eventWait)
-	for srv.Waiting() < n {
-		if time.Now().After(deadline) {
-			t.Fatalf("%d Notify calls in flight after %v, want %d", srv.Waiting(), eventWait, n)
+// Distinct warnings behind a stuck call queue up to a bound; past it the
+// oldest are dropped, so a flood of blocked requests against a hung server
+// cannot grow memory or deliver stale warnings for ever.
+func TestShowWarningQueueIsCapped(t *testing.T) {
+	srv, s := withNotifier(t)
+	srv.Stall()
+	s.ShowWarning(platform.Warning{ID: "stuck", Title: "Blocked", Lines: []string{"stuck"}, Count: 1})
+	waitStalled(t, srv, 1)
+	n := session.MaxPending + 3
+	for i := 1; i <= n; i++ {
+		s.ShowWarning(platform.Warning{ID: fmt.Sprintf("w%d", i), Title: "Blocked", Lines: []string{fmt.Sprint(i)}, Count: 1})
+	}
+	srv.Release()
+	calls := waitCalls(t, srv, 1+session.MaxPending)
+	if calls[0].Body != "stuck" {
+		t.Errorf("first body = %q, want the stuck call", calls[0].Body)
+	}
+	for i, c := range calls[1:] {
+		// The three oldest queued warnings were dropped.
+		if want := fmt.Sprint(i + 4); c.Body != want {
+			t.Errorf("call %d body = %q, want %q (the newest %d, in order)", i+1, c.Body, want, session.MaxPending)
 		}
-		time.Sleep(10 * time.Millisecond)
 	}
 }
 
@@ -1083,16 +1053,12 @@ func TestCloseStopsEvents(t *testing.T) {
 	if _, err := s.Locked(); err == nil {
 		t.Fatal("Locked after Close: nil error")
 	}
-	s.ShowWarning(platform.Warning{ID: "w", Title: "t", Count: 1})
 }
 
 // A Notifier on its own, as the session helper uses it: no logind, the
 // same notification, and the same replace of an earlier warning by ID.
 func TestNotifierWithoutLogind(t *testing.T) {
-	address := dbustest.Start(t)
-	srv := fakenotify.Serve(t, connect(t, address))
-	n := session.NewNotifier(connect(t, address))
-	defer n.Close()
+	srv, n := withNotifier(t)
 
 	w := platform.Warning{ID: "term:github", Title: "Terminal blocked", Lines: []string{`key "github"`}, Count: 1}
 	n.ShowWarning(w)
@@ -1116,9 +1082,7 @@ func TestNotifierDropsWithoutAServer(t *testing.T) {
 	none.ShowWarning(platform.Warning{ID: "a", Title: "t"})
 	none.Close()
 
-	address := dbustest.Start(t)
-	srv := fakenotify.Serve(t, connect(t, address))
-	n := session.NewNotifier(connect(t, address))
+	srv, n := withNotifier(t)
 	n.Close()
 	n.Close()
 	n.ShowWarning(platform.Warning{ID: "a", Title: "t"})

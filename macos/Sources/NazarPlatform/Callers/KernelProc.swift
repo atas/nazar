@@ -18,6 +18,14 @@ public struct KProc: Equatable, Sendable {
     public var generation: UInt64 { UInt64(max(startMicros, 0)) }
 }
 
+extension UInt8 {
+    /// An ASCII letter or digit, for names checked byte by byte.
+    var isASCIIAlnum: Bool {
+        (UInt8(ascii: "A")...UInt8(ascii: "Z")).contains(self) || (UInt8(ascii: "a")...UInt8(ascii: "z")).contains(self)
+            || (UInt8(ascii: "0")...UInt8(ascii: "9")).contains(self)
+    }
+}
+
 public enum KernelProc {
     /// The live record of pid, or nil when no process has that PID
     /// (pid <= 0 is never a process here: 0 is the kernel).
@@ -37,6 +45,15 @@ public enum KernelProc {
         }
         return KProc(pid: pid, ppid: kp.kp_eproc.e_ppid, uid: kp.kp_eproc.e_ucred.cr_uid,
                      startMicros: micros, zombie: Int32(kp.kp_proc.p_stat) == SZOMB, comm: comm)
+    }
+
+    /// The record of the one instance ref names while it is still the
+    /// PID's live occupant; nil when it is gone, a zombie (which counts as
+    /// gone) or another process has the PID. A PID-only ref (generation 0)
+    /// names no instance: no record has generation 0.
+    public static func live(_ ref: ProcessRef) -> KProc? {
+        guard let k = info(ref.pid), !k.zombie, k.generation == ref.generation else { return nil }
+        return k
     }
 
     /// The executable path (proc_pidpath), or "" when unreadable.
@@ -70,11 +87,5 @@ public enum KernelProc {
         var buf = [UInt8](repeating: 0, count: size)
         guard sysctl(&mib, 3, &buf, &size, nil, 0) == 0 else { return nil }
         return Array(buf.prefix(size))
-    }
-
-    /// The arguments (KERN_PROCARGS2 through ProcArgs), or [] when
-    /// unreadable (another user's process) or absent.
-    public static func args(_ pid: Int32) -> [String] {
-        procArgs(pid).flatMap { ProcArgs.parse($0)?.args } ?? []
     }
 }

@@ -3,9 +3,8 @@ package daemon
 import (
 	"bytes"
 	"io/fs"
-	"os"
-	"path/filepath"
 
+	"github.com/atas/nazar/core/atomicfile"
 	"github.com/atas/nazar/core/audit"
 	"github.com/atas/nazar/core/config"
 )
@@ -19,7 +18,7 @@ import (
 //
 // Nothing is approved here. The file then goes through Reload like any
 // other: the approved config in the vault was rewritten the same way when
-// the stager opened (configstage.Open), and the rewrite of the same bytes
+// the stager opened (configstage.OpenWithTrust), and the rewrite of the same bytes
 // is the same bytes, so the approved file stays in force with no prompt,
 // while any other file (an edit left staged, a file another process wrote)
 // is judged against the approved config and waits for the login gate as
@@ -62,26 +61,5 @@ func writeBackup(path string, data []byte, fixed fs.FileMode) error {
 	if fixed != 0 {
 		mode = fixed.Perm()
 	}
-	tmp, err := os.CreateTemp(filepath.Dir(path), ".config-bak-*")
-	if err != nil {
-		return err
-	}
-	name := tmp.Name()
-	_, err = tmp.Write(data)
-	if err == nil {
-		err = tmp.Chmod(mode)
-	}
-	if err == nil {
-		err = tmp.Sync()
-	}
-	if cerr := tmp.Close(); err == nil {
-		err = cerr
-	}
-	if err == nil {
-		err = os.Rename(name, path)
-	}
-	if err != nil {
-		_ = os.Remove(name)
-	}
-	return err
+	return atomicfile.Write(path, data, mode)
 }

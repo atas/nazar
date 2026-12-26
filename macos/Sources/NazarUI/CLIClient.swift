@@ -7,6 +7,9 @@ public struct CLIObject: Equatable, Sendable {
 
     public func decode<T: Decodable>(_ t: T.Type) -> T? { try? CLIJSON.decoder().decode(t, from: data) }
 
+    /// The audit event this object is; nil for any other kind.
+    var auditEvent: AuditEvent? { kind == Kind.auditEvent ? decode(AuditEvent.self) : nil }
+
     /// Parses one stdout line: a JSON object with apiVersion nazar/v1 and a
     /// kind, or nil.
     public static func parse(_ line: Data) -> CLIObject? {
@@ -18,7 +21,7 @@ public struct CLIObject: Equatable, Sendable {
 
 /// How a command ended, by the CLI's stable exit codes (spec 6): 0 ok,
 /// 1 error, 2 usage, 3 refused (the gate wasn't passed), 4 staged (waiting
-/// for approval), 5 Nazar.app isn't running.
+/// for approval), 5 nazar-agent isn't running.
 public enum CLIOutcome: Equatable, Sendable {
     case ok([CLIObject])
     case staged([CLIObject])
@@ -63,6 +66,22 @@ public final class CLIClient: Sendable {
                 : "this command reads nothing on stdin"))
         }
         return Self.outcome(await runner.run(action.argv, input: input))
+    }
+
+    /// Runs a read and decodes its first object of kind; without one, why:
+    /// the CLI's problem, or else orElse.
+    public func read<T: Decodable>(_ action: UIAction, _ kind: String, as t: T.Type, orElse: String) async -> (T?, String?) {
+        let out = await call(action)
+        if let v = out.first(kind, as: t) { return (v, nil) }
+        return (nil, out.problem?.message ?? orElse)
+    }
+
+    /// The audit events of `nazar log --since since` (of target only, when
+    /// given), newest first; or why they could not be read.
+    public func readLog(since: String, target: String = "") async -> (events: [AuditEvent]?, error: String?) {
+        let out = await call(.log(since: since, target: target))
+        guard case .ok(let objs) = out else { return (nil, out.problem?.message ?? "could not read the log") }
+        return (objs.compactMap(\.auditEvent).reversed(), nil)
     }
 
     /// Starts a --follow action; onObject runs on a background queue.

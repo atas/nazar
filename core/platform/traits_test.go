@@ -16,12 +16,8 @@ func TestTraitsOfDefaultsToMac(t *testing.T) {
 	}
 }
 
-type linuxFake struct{ *fake.Fake }
-
-func (linuxFake) Traits() platform.Traits { return platform.LinuxTraits }
-
 func TestTraitsOfDescriber(t *testing.T) {
-	if got := platform.TraitsOf(linuxFake{fake.New(time.Now())}); got != platform.LinuxTraits {
+	if got := platform.TraitsOf(fake.Linux{Platform: fake.New(time.Now())}); got != platform.LinuxTraits {
 		t.Fatalf("TraitsOf(describer) = %+v, want LinuxTraits", got)
 	}
 }
@@ -39,6 +35,9 @@ func TestTraitsValues(t *testing.T) {
 	}
 	if platform.TraitsOf(nil) != platform.MacTraits {
 		t.Error("TraitsOf(nil) must be MacTraits")
+	}
+	if !platform.MacTraits.Mac() || platform.LinuxTraits.Mac() {
+		t.Error("Mac() must be true for MacTraits only")
 	}
 }
 

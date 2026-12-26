@@ -8,7 +8,6 @@ import (
 	"io"
 	"strings"
 
-	"github.com/atas/nazar/core/config"
 	"github.com/atas/nazar/core/control"
 )
 
@@ -46,22 +45,18 @@ func (a *app) gitCredential(args []string) int {
 	if u := req["username"]; u != "" {
 		callArgs["username"] = u
 	}
-	var v control.SecretValue
-	if err := a.call(control.CmdSecretHelper, callArgs, control.KindSecretValue, &v); err != nil {
-		return a.fail(err)
-	}
-	value, err := base64.StdEncoding.DecodeString(v.ValueBase64)
+	username, value, err := a.secretValue(gitCredentialName, control.CmdSecretHelper, callArgs)
 	defer clear(value)
 	if err != nil {
-		return a.fail(control.NewProblem(control.CodeError, "%s: a malformed value came back", gitCredentialName))
+		return a.fail(err)
 	}
 	// A newline or NUL would add lines to git's protocol.
-	if bytes.ContainsAny(value, "\n\r\x00") || strings.ContainsAny(v.Username, "\n\r\x00") {
-		return a.fail(control.NewProblem(control.CodeError, "%s: the secret holds a newline or NUL, which git's credential protocol can't carry", gitCredentialName))
+	if bytes.ContainsAny(value, "\n\r\x00") || strings.ContainsAny(username, "\n\r\x00") {
+		return a.errorf("%s: the secret holds a newline or NUL, which git's credential protocol can't carry", gitCredentialName)
 	}
 	var out bytes.Buffer
-	if v.Username != "" {
-		out.WriteString("username=" + v.Username + "\n")
+	if username != "" {
+		out.WriteString("username=" + username + "\n")
 	}
 	out.WriteString("password=")
 	out.Write(value)
@@ -117,24 +112,33 @@ func (a *app) readCredential() (map[string]string, error) {
 // on stdout, nothing else, ever. --json changes only the failure path (a
 // Problem): no JSON kind carries a value.
 func (a *app) get(args []string) int {
-	pos, err := a.parse(a.flags("get"), args, 1)
+	name, err := a.nameArg(secretTarget, "get", args)
 	if err != nil {
 		return a.fail(err)
 	}
-	if !config.ValidSecretName(pos[0]) {
-		return a.usageError("get: invalid secret name %q", pos[0])
-	}
-	var v control.SecretValue
-	if err := a.call(control.CmdSecretGet, map[string]string{"name": pos[0]}, control.KindSecretValue, &v); err != nil {
-		return a.fail(err)
-	}
-	value, err := base64.StdEncoding.DecodeString(v.ValueBase64)
+	_, value, err := a.secretValue("get", control.CmdSecretGet, map[string]string{"name": name})
 	defer clear(value)
 	if err != nil {
-		return a.fail(control.NewProblem(control.CodeError, "get: a malformed value came back"))
+		return a.fail(err)
 	}
 	if _, err := fmt.Fprintf(a.stdout, "%s\n", value); err != nil {
 		return control.ExitError
 	}
 	return control.ExitOK
+}
+
+// secretValue asks the agent for a secret's value with cmd and decodes it.
+// The caller clears value. A value that does not decode is cleared here
+// and is label's error.
+func (a *app) secretValue(label, cmd string, args map[string]string) (username string, value []byte, err error) {
+	var v control.SecretValue
+	if err := a.call(cmd, args, control.KindSecretValue, &v); err != nil {
+		return "", nil, err
+	}
+	value, err = base64.StdEncoding.DecodeString(v.ValueBase64)
+	if err != nil {
+		clear(value)
+		return "", nil, control.NewProblem(control.CodeError, "%s: a malformed value came back", label)
+	}
+	return v.Username, value, nil
 }

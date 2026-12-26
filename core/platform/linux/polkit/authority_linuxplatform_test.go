@@ -19,20 +19,13 @@ import (
 	"github.com/atas/nazar/core/platform"
 	"github.com/atas/nazar/core/platform/linux/polkit"
 	"github.com/atas/nazar/internal/linuxtest/dbustest"
+	"github.com/atas/nazar/internal/linuxtest/fakepolkitd"
 )
 
-const (
-	authorityPath  = dbus.ObjectPath("/org/freedesktop/PolicyKit1/Authority")
-	authorityIface = "org.freedesktop.PolicyKit1.Authority"
-	sessionPath    = dbus.ObjectPath("/org/freedesktop/login1/session/c2")
-)
+const sessionPath = dbus.ObjectPath("/org/freedesktop/login1/session/c2")
 
 // reply is CheckAuthorization's return value, (bba{ss}).
-type reply struct {
-	IsAuthorized bool
-	IsChallenge  bool
-	Details      map[string]string
-}
+type reply = fakepolkitd.Reply
 
 // handler is a method table for ExportMethodTable.
 type handler = map[string]any
@@ -42,32 +35,7 @@ type handler = map[string]any
 func privateBus(t *testing.T) (server, client *dbus.Conn) {
 	t.Helper()
 	address := dbustest.Start(t)
-	connect := func() *dbus.Conn {
-		conn, err := dbus.Connect(address)
-		if err != nil {
-			t.Fatalf("connect: %v", err)
-		}
-		t.Cleanup(func() { conn.Close() })
-		return conn
-	}
-	return connect(), connect()
-}
-
-func own(t *testing.T, conn *dbus.Conn, name string) {
-	t.Helper()
-	r, err := conn.RequestName(name, dbus.NameFlagDoNotQueue)
-	if err != nil || r != dbus.RequestNameReplyPrimaryOwner {
-		t.Fatalf("own %s: %v, %v", name, r, err)
-	}
-}
-
-// serveAuthority answers on server as polkitd, with the method table given.
-func serveAuthority(t *testing.T, server *dbus.Conn, methods handler) {
-	t.Helper()
-	if err := server.ExportMethodTable(methods, authorityPath, authorityIface); err != nil {
-		t.Fatal(err)
-	}
-	own(t, server, "org.freedesktop.PolicyKit1")
+	return dbustest.Connect(t, address), dbustest.Connect(t, address)
 }
 
 // authorityReturning is an authority whose CheckAuthorization returns fn's
@@ -92,7 +60,7 @@ func serveLogindManager(t *testing.T, server *dbus.Conn) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	own(t, server, "org.freedesktop.login1")
+	dbustest.OwnName(t, server, "org.freedesktop.login1")
 }
 
 // serveSessionUser answers the session's User property with value.
@@ -156,7 +124,7 @@ func TestAuthorityReplies(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			server, client := privateBus(t)
 			var calls atomic.Int32
-			serveAuthority(t, server, authorityReturning(&calls, func() reply { return tc.reply }))
+			fakepolkitd.Serve(t, server, authorityReturning(&calls, func() reply { return tc.reply }))
 			if err := checkWith(client, ownProcessSubject()); !tc.check(err) {
 				t.Fatalf("Check = %v", err)
 			}
@@ -192,7 +160,7 @@ func TestAuthorityErrors(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			server, client := privateBus(t)
-			serveAuthority(t, server, handler{"CheckAuthorization": func(polkit.Subject, string, map[string]string, uint32, string) (reply, *dbus.Error) {
+			fakepolkitd.Serve(t, server, handler{"CheckAuthorization": func(polkit.Subject, string, map[string]string, uint32, string) (reply, *dbus.Error) {
 				return reply{}, dbus.NewError(tc.errName, []any{tc.text})
 			}})
 			wantFailsClosed(t, checkWith(client, ownProcessSubject()), tc.text)
@@ -204,7 +172,7 @@ func TestAuthorityErrors(t *testing.T) {
 // fixes it; the check still fails closed.
 func TestNotOwnerNamesInstall(t *testing.T) {
 	server, client := privateBus(t)
-	serveAuthority(t, server, handler{"CheckAuthorization": func(polkit.Subject, string, map[string]string, uint32, string) (reply, *dbus.Error) {
+	fakepolkitd.Serve(t, server, handler{"CheckAuthorization": func(polkit.Subject, string, map[string]string, uint32, string) (reply, *dbus.Error) {
 		return reply{}, dbus.NewError("org.freedesktop.PolicyKit1.Error.NotAuthorized", []any{"Only trusted callers (e.g. uid 0 or an action owner) can use CheckAuthorization() and pass details"})
 	}})
 	wantFailsClosed(t, checkWith(client, ownProcessSubject()), `sudo "$(command -v nazar)" install --system`)
@@ -213,7 +181,7 @@ func TestNotOwnerNamesInstall(t *testing.T) {
 // Another NotAuthorized is not about ownership and names no fix.
 func TestOtherNotAuthorizedNamesNoFix(t *testing.T) {
 	server, client := privateBus(t)
-	serveAuthority(t, server, handler{"CheckAuthorization": func(polkit.Subject, string, map[string]string, uint32, string) (reply, *dbus.Error) {
+	fakepolkitd.Serve(t, server, handler{"CheckAuthorization": func(polkit.Subject, string, map[string]string, uint32, string) (reply, *dbus.Error) {
 		return reply{}, dbus.NewError("org.freedesktop.PolicyKit1.Error.NotAuthorized", []any{"Not authorized"})
 	}})
 	err := checkWith(client, ownProcessSubject())
@@ -225,7 +193,7 @@ func TestOtherNotAuthorizedNamesNoFix(t *testing.T) {
 
 func TestCancelledByPolkitIsDenied(t *testing.T) {
 	server, client := privateBus(t)
-	serveAuthority(t, server, handler{"CheckAuthorization": func(polkit.Subject, string, map[string]string, uint32, string) (reply, *dbus.Error) {
+	fakepolkitd.Serve(t, server, handler{"CheckAuthorization": func(polkit.Subject, string, map[string]string, uint32, string) (reply, *dbus.Error) {
 		return reply{}, dbus.NewError("org.freedesktop.PolicyKit1.Error.Cancelled", []any{"Authentication dialog was dismissed by the user"})
 	}})
 	if err := checkWith(client, ownProcessSubject()); !errors.Is(err, platform.ErrDenied) {
@@ -265,7 +233,7 @@ func TestMalformedRepliesAreErrors(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			calls.Store(0)
 			server, client := privateBus(t)
-			serveAuthority(t, server, m)
+			fakepolkitd.Serve(t, server, m)
 			wantFailsClosed(t, checkWith(client, ownProcessSubject()), "polkit: CheckAuthorization reply")
 			if calls.Load() != 1 {
 				t.Fatalf("the authority was asked %d times, want 1", calls.Load())
@@ -283,7 +251,7 @@ func TestWedgedPolkitDoesNotHang(t *testing.T) {
 	t.Cleanup(func() { close(release) })
 	checkID := make(chan string, 1)
 	cancelID := make(chan string, 1)
-	serveAuthority(t, server, handler{
+	fakepolkitd.Serve(t, server, handler{
 		"CheckAuthorization": func(_ polkit.Subject, _ string, _ map[string]string, _ uint32, id string) (reply, *dbus.Error) {
 			checkID <- id
 			<-release
@@ -339,7 +307,7 @@ func TestSessionSubject(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			server, client := privateBus(t)
 			var calls atomic.Int32
-			serveAuthority(t, server, authorityReturning(&calls, func() reply { return reply{IsAuthorized: true} }))
+			fakepolkitd.Serve(t, server, authorityReturning(&calls, func() reply { return reply{IsAuthorized: true} }))
 			serveLogindManager(t, server)
 			serveSessionUser(t, server, sessionUser(tc.uid))
 			err := checkWith(client, polkit.SessionSubject(tc.session))
@@ -378,7 +346,7 @@ func TestServedUserIsNotTheAgents(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			server, client := privateBus(t)
 			var calls atomic.Int32
-			serveAuthority(t, server, authorityReturning(&calls, func() reply { return reply{IsAuthorized: true} }))
+			fakepolkitd.Serve(t, server, authorityReturning(&calls, func() reply { return reply{IsAuthorized: true} }))
 			serveLogindManager(t, server)
 			serveSessionUser(t, server, sessionUser(uint32(tc.session)))
 			auth := polkit.New(client, served, func() (polkit.Subject, error) { return tc.subject, nil })
@@ -400,7 +368,7 @@ func TestServedUserIsNotTheAgents(t *testing.T) {
 func TestSessionSubjectNoLogind(t *testing.T) {
 	server, client := privateBus(t)
 	var calls atomic.Int32
-	serveAuthority(t, server, authorityReturning(&calls, func() reply { return reply{IsAuthorized: true} }))
+	fakepolkitd.Serve(t, server, authorityReturning(&calls, func() reply { return reply{IsAuthorized: true} }))
 	start := time.Now()
 	wantFailsClosed(t, checkWith(client, polkit.SessionSubject("c2")), "polkit: subject: session c2")
 	if took := time.Since(start); took > 3*time.Second {
@@ -423,7 +391,7 @@ func TestSessionSubjectWedgedLogind(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	own(t, server, "org.freedesktop.login1")
+	dbustest.OwnName(t, server, "org.freedesktop.login1")
 	done := make(chan error, 1)
 	go func() { done <- checkWith(client, polkit.SessionSubject("c2")) }()
 	select {

@@ -17,6 +17,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/atas/nazar/core/atomicfile"
 	"github.com/atas/nazar/core/control"
 	"github.com/atas/nazar/core/layout"
 	"github.com/atas/nazar/core/unixsock"
@@ -25,16 +26,20 @@ import (
 // labelRE: a LaunchAgent label is written into XML and file names.
 var labelRE = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9.-]{0,127}$`)
 
-// runLaunchctl runs /bin/launchctl (absolute path, never $PATH).
-func runLaunchctl(args ...string) error {
-	out, err := exec.Command("/bin/launchctl", args...).CombinedOutput()
+// runProgram runs argv0 (an absolute path, never $PATH) and waits for it.
+// An error names the program as label, with its arguments and its output.
+func runProgram(label, argv0 string, args ...string) error {
+	out, err := exec.Command(argv0, args...).CombinedOutput()
 	if err != nil {
-		return fmt.Errorf("launchctl %s: %v: %s", strings.Join(args, " "), err, strings.TrimSpace(string(out)))
+		return fmt.Errorf("%s %s: %v: %s", label, strings.Join(args, " "), err, strings.TrimSpace(string(out)))
 	}
 	return nil
 }
 
-// launchAgentPlist is the user LaunchAgent that starts Nazar.app at login
+// runLaunchctl runs /bin/launchctl.
+func runLaunchctl(args ...string) error { return runProgram("launchctl", "/bin/launchctl", args...) }
+
+// launchAgentPlist is the user LaunchAgent that starts nazar-agent at login
 // (spec 4, 12) and restarts it if it crashes.
 func launchAgentPlist(label, program string) []byte {
 	esc := func(s string) string {
@@ -116,38 +121,57 @@ type Migration struct {
 	SignGit string `json:"-"`
 }
 
-// installFlags parses install's and uninstall's arguments and checks the
-// label and the seams, before anything is written or run. noLinks is
+// installFlags are install's and uninstall's arguments. noLinks is
 // install's --no-links (a package manager links the CLI itself: Homebrew's
-// `binary` stanza).
-func (a *app) installFlags(name string, args []string) (binDir string, noLinks bool, err error) {
+// `binary` stanza); system is --system, which only Linux has.
+type installFlags struct {
+	binDir          string
+	noLinks, system bool
+}
+
+// parseInstall parses install's and uninstall's arguments, before anything
+// is written or run.
+func (a *app) parseInstall(name string, args []string) (installFlags, error) {
+	var out installFlags
 	fs := a.flags(name)
 	bin := fs.String("bin-dir", a.defaultBinDir(), "")
-	var nl *bool
+	var sys, nl *bool
+	if a.linux {
+		sys = fs.Bool("system", false, "")
+	}
 	if name == "install" {
 		nl = fs.Bool("no-links", false, "")
 	}
 	if _, err := a.parse(fs, args, 0); err != nil {
-		return "", false, err
+		return out, err
 	}
-	if nl != nil && *nl {
-		noLinks = true
-		set := false
-		fs.Visit(func(f *flag.Flag) { set = set || f.Name == "bin-dir" })
-		if set {
-			return "", false, control.NewProblem(control.CodeUsage, "%s: --no-links and --bin-dir don't go together", name)
-		}
+	binSet := false
+	fs.Visit(func(f *flag.Flag) { binSet = binSet || f.Name == "bin-dir" })
+	out.binDir = *bin
+	out.system = sys != nil && *sys
+	out.noLinks = nl != nil && *nl
+	if out.system && (binSet || out.noLinks) {
+		return out, usagef(name, "--system takes no other flag")
 	}
-	if !filepath.IsAbs(*bin) {
-		return "", false, control.NewProblem(control.CodeUsage, "%s: --bin-dir must be an absolute path", name)
+	if out.noLinks && binSet {
+		return out, usagef(name, "--no-links and --bin-dir don't go together")
 	}
+	if !out.system && !filepath.IsAbs(out.binDir) {
+		return out, usagef(name, "--bin-dir must be an absolute path")
+	}
+	return out, nil
+}
+
+// checkLaunchSeams checks the LaunchAgent label and the seams macOS's
+// install and uninstall need, before anything is written or run.
+func (a *app) checkLaunchSeams(name string) error {
 	if !labelRE.MatchString(a.launchLabel()) {
-		return "", false, control.NewProblem(control.CodeUsage, "%s: invalid LaunchAgent label %q", name, a.launchLabel())
+		return usagef(name, "invalid LaunchAgent label %q", a.launchLabel())
 	}
 	if a.launchctl == nil || a.uid == nil {
-		return "", false, control.NewProblem(control.CodeError, "%s: not available in this build", name)
+		return control.NewProblem(control.CodeError, "%s: not available in this build", name)
 	}
-	return *bin, noLinks, nil
+	return nil
 }
 
 // linkNames are the links install makes in the bin folder; signGitName is
@@ -168,90 +192,122 @@ func (a *app) install(args []string) int {
 	if a.linux {
 		return a.installLinux(args)
 	}
-	binDir, noLinks, err := a.installFlags("install", args)
+	opts, err := a.parseInstall("install", args)
+	if err == nil {
+		err = a.checkLaunchSeams("install")
+	}
 	if err != nil {
 		return a.fail(err)
 	}
-	var loc appLocation
-	if a.executable != nil {
-		if exe, err := a.executable(); err == nil {
-			if l, ok := bundleOf(exe); ok && isFile(l.MainExe) && filepath.Base(exe) == cliExeName {
-				loc = l
-			}
-		}
+	p, err := a.planInstall(opts)
+	if err != nil {
+		return a.fail(err)
 	}
-	if loc.Bundle == "" {
-		return a.fail(control.NewProblem(control.CodeError, "run install from the CLI inside nazar-agent.app: /path/to/nazar-agent.app/Contents/MacOS/nazar install"))
+	out, err := p.apply()
+	if err != nil {
+		return a.fail(err)
+	}
+	return a.emit(out, func() { a.printInstallation(out) })
+}
+
+// installPlan is a macOS install whose checks have passed: the bundle to
+// start, and the links to make in the bin folder.
+type installPlan struct {
+	a     *app
+	opts  installFlags
+	loc   appLocation
+	links []string
+}
+
+// planInstall checks everything install needs and writes nothing: the
+// bundle this CLI runs from, its path in a plist, the link slots and the
+// old LaunchAgent's plist.
+func (a *app) planInstall(opts installFlags) (installPlan, error) {
+	p := installPlan{a: a, opts: opts, links: []string{}}
+	loc, ok, err := a.ownBundle()
+	if err != nil || !ok {
+		return p, control.NewProblem(control.CodeError, "run install from the CLI inside nazar-agent.app: /path/to/nazar-agent.app/Contents/MacOS/nazar install")
 	}
 	if !plistSafe(loc.MainExe) {
-		return a.fail(control.NewProblem(control.CodeError, "the path %q cannot be written into a LaunchAgent plist; move nazar-agent.app to a plain path", loc.MainExe))
+		return p, control.NewProblem(control.CodeError, "the path %q cannot be written into a LaunchAgent plist; move nazar-agent.app to a plain path", loc.MainExe)
 	}
-	var links []string
-	if !noLinks {
-		for _, n := range linkNames {
-			l := filepath.Join(binDir, n)
-			if err := checkLinkSlot(l, loc.CLI); err != nil {
-				return a.fail(err)
-			}
-			links = append(links, l)
+	p.loc = loc
+	if !opts.noLinks {
+		ours := func(t string) bool { return t == loc.CLI || isNazarCLI(t) }
+		if p.links, err = claimLinks(opts.binDir, ours, "move it away or use --bin-dir"); err != nil {
+			return p, err
 		}
 	}
-	legacy := a.plistFor(a.legacyLabel())
-	if err := checkRemovable(legacy); err != nil {
-		return a.fail(err)
-	}
+	return p, checkRemovable(a.plistFor(a.legacyLabel()))
+}
+
+// apply is the install itself: the private ~/.nazar, the old install's
+// removal, the LaunchAgent, the links, and the agent started.
+func (p installPlan) apply() (Installation, error) {
+	a, loc, binDir, noLinks := p.a, p.loc, p.opts.binDir, p.opts.noLinks
 	if err := a.ensurePrivateRoot(); err != nil {
-		return a.fail(err)
+		return Installation{}, err
 	}
 	domain := "gui/" + strconv.Itoa(a.uid())
 	mig, err := a.migrate(domain, loc.CLI, binDir, noLinks)
 	if err != nil {
-		return a.fail(err)
+		return Installation{}, err
 	}
 	plist := a.launchAgentPlist()
-	if err := os.MkdirAll(filepath.Dir(plist), 0o755); err != nil {
-		return a.fail(err)
+	if err := a.writeLaunchAgent(plist, loc); err != nil {
+		return Installation{}, err
 	}
-	if err := writeFileAtomic(plist, launchAgentPlist(a.launchLabel(), loc.MainExe), 0o644); err != nil {
-		return a.fail(err)
-	}
-	if len(links) > 0 {
-		if err := os.MkdirAll(binDir, 0o755); err != nil {
-			return a.fail(err)
-		}
-	}
-	for _, l := range links {
+	for _, l := range p.links {
 		if t, err := os.Readlink(l); err == nil && t != loc.CLI && mig != nil {
 			mig.Links = append(mig.Links, l) // an old install's link, replaced
 		}
-		os.Remove(l) // checkLinkSlot allowed only a missing path or a nazar link
-		if err := os.Symlink(loc.CLI, l); err != nil {
-			return a.fail(err)
-		}
+	}
+	if err := relink(binDir, p.links, loc.CLI); err != nil {
+		return Installation{}, err
 	}
 	if err := a.restartAgent(domain, plist); err != nil {
-		return a.fail(control.NewProblem(control.CodeError, "LaunchAgent written to %s but not started: %v", plist, err))
+		return Installation{}, control.NewProblem(control.CodeError, "LaunchAgent written to %s but not started: %v", plist, err)
 	}
 	if mig != nil && mig.Label == "" && len(mig.Links) == 0 {
 		mig = nil
 	}
-	out := Installation{TypeMeta: control.Meta("Installation"), Label: a.launchLabel(), Plist: plist, App: loc.Bundle, Links: links, Migrated: mig}
-	if out.Links == nil {
-		out.Links = []string{}
+	return Installation{TypeMeta: control.Meta("Installation"), Label: a.launchLabel(), Plist: plist, App: loc.Bundle, Links: p.links, Migrated: mig,
+		PathHint: a.pathHint(binDir, noLinks)}, nil
+}
+
+// ownBundle is the agent bundle this CLI ships in. ok is false when the CLI
+// does not run as nazar inside a bundle that has the agent; err is why its
+// own path can't be told.
+func (a *app) ownBundle() (loc appLocation, ok bool, err error) {
+	if a.executable == nil {
+		return appLocation{}, false, nil
 	}
-	if !noLinks && !onPath(a.getenv("PATH"), binDir) {
-		out.PathHint = fmt.Sprintf("add %s to PATH", binDir)
+	exe, err := a.executable()
+	if err != nil {
+		return appLocation{}, false, err
 	}
-	return a.emit(out, func() {
-		fmt.Fprintf(a.stdout, "installed %s\n  LaunchAgent %s (%s)\n", term(loc.Bundle), term(plist), term(a.launchLabel()))
-		if len(links) > 0 {
-			fmt.Fprintf(a.stdout, "  links %s\n", term(strings.Join(links, ", ")))
-		}
-		if out.PathHint != "" {
-			fmt.Fprintf(a.stdout, "  %s\n", term(out.PathHint))
-		}
-		a.printMigration(mig)
-	})
+	loc, ok = bundleOf(exe)
+	return loc, ok && isFile(loc.MainExe) && filepath.Base(exe) == cliExeName, nil
+}
+
+// writeLaunchAgent writes the LaunchAgent plist that starts loc's agent.
+func (a *app) writeLaunchAgent(plist string, loc appLocation) error {
+	if err := os.MkdirAll(filepath.Dir(plist), 0o755); err != nil {
+		return err
+	}
+	return atomicfile.Write(plist, launchAgentPlist(a.launchLabel(), loc.MainExe), 0o644)
+}
+
+// printInstallation is the human view of `nazar install`.
+func (a *app) printInstallation(out Installation) {
+	fmt.Fprintf(a.stdout, "installed %s\n  LaunchAgent %s (%s)\n", term(out.App), term(out.Plist), term(out.Label))
+	if len(out.Links) > 0 {
+		fmt.Fprintf(a.stdout, "  links %s\n", term(strings.Join(out.Links, ", ")))
+	}
+	if out.PathHint != "" {
+		fmt.Fprintf(a.stdout, "  %s\n", term(out.PathHint))
+	}
+	a.printMigration(out.Migrated)
 }
 
 // ensurePrivateRoot makes ~/.nazar when it is missing and says how to fix it
@@ -277,7 +333,7 @@ func (a *app) printMigration(m *Migration) {
 		return
 	}
 	if m.Label != "" {
-		fmt.Fprintf(a.stdout, "  removed the old LaunchAgent %s (%s)\n", term(m.Label), term(m.Plist))
+		a.printLegacyRemoved(m)
 	}
 	if len(m.Links) > 0 {
 		fmt.Fprintf(a.stdout, "  removed old links %s\n", term(strings.Join(m.Links, ", ")))
@@ -291,6 +347,11 @@ func (a *app) printMigration(m *Migration) {
 	if m.Label != "" {
 		fmt.Fprintln(a.stdout, "  keys, config and Keychain items were not touched; `nazar status` lists any the new agent can't read, and how to replace them")
 	}
+}
+
+// printLegacyRemoved says that the old Nazar.app's LaunchAgent went.
+func (a *app) printLegacyRemoved(m *Migration) {
+	fmt.Fprintf(a.stdout, "  removed the old LaunchAgent %s (%s)\n", term(m.Label), term(m.Plist))
 }
 
 // migrate removes an old Nazar.app install (Milestones 1-5): when the
@@ -307,28 +368,24 @@ func (a *app) printMigration(m *Migration) {
 // (nil: nothing).
 func (a *app) migrate(domain, cli, binDir string, noLinks bool) (*Migration, error) {
 	m := &Migration{}
-	label := a.legacyLabel()
-	service := domain + "/" + label
-	plist := a.plistFor(label)
-	if _, err := os.Lstat(plist); err == nil {
-		if a.plistProgram != nil {
-			if prog, err := a.plistProgram(plist); err == nil {
-				if l, ok := bundleOf(prog); ok {
-					m.App = l.Bundle
-				}
+	plist, app := a.plistFor(a.legacyLabel()), ""
+	if _, err := os.Lstat(plist); err == nil && a.plistProgram != nil {
+		if prog, err := a.plistProgram(plist); err == nil {
+			if l, ok := bundleOf(prog); ok {
+				app = l.Bundle
 			}
 		}
-		_ = a.launchctl("bootout", service) // not loaded is fine
-		if !a.waitGone(service) {
-			return nil, control.NewProblem(control.CodeError, "the old LaunchAgent %s did not stop; run `launchctl bootout %s` and install again", label, service)
-		}
-		if err := os.Remove(plist); err != nil && !errors.Is(err, fs.ErrNotExist) {
-			return nil, err
-		}
-		m.Label, m.Plist = label, plist
+	}
+	if old, err := a.removeLegacyAgent(domain, true); err != nil {
+		return nil, err
+	} else if old != nil {
+		m = old
+		m.App = app
 	}
 	if def := a.defaultBinDir(); noLinks || filepath.Clean(def) != filepath.Clean(binDir) {
-		m.Links = removeOldLinks(def, cli)
+		// Links into another bundle's CLI; the user's own files, foreign
+		// links and links to cli are left alone.
+		m.Links = removeLinks(def, func(t string) bool { return t != cli && isNazarCLI(t) })
 		if slices.Contains(m.Links, filepath.Join(def, signGitName)) {
 			m.SignGit = filepath.Join(binDir, signGitName)
 			if noLinks {
@@ -339,19 +396,25 @@ func (a *app) migrate(domain, cli, binDir string, noLinks bool) (*Migration, err
 	return m, nil
 }
 
-// removeOldLinks removes the nazar / nazar-sign-git links in dir whose
-// target is the CLI of a nazar bundle other than cli's, and returns them.
-// Anything else (the user's own files, foreign links, links to cli) is
-// left alone.
-func removeOldLinks(dir, cli string) []string {
-	var removed []string
-	for _, n := range linkNames {
-		l := filepath.Join(dir, n)
-		if t, err := os.Readlink(l); err == nil && t != cli && isNazarCLI(t) && os.Remove(l) == nil {
-			removed = append(removed, l)
-		}
+// removeLegacyAgent boots the old Nazar.app's LaunchAgent (legacyLabel)
+// out of domain and removes its plist. With wait it first waits for that
+// agent to be gone, and removes nothing when it does not go. It returns
+// what it removed, nil when the plist is not there.
+func (a *app) removeLegacyAgent(domain string, wait bool) (*Migration, error) {
+	label := a.legacyLabel()
+	service := domain + "/" + label
+	plist := a.plistFor(label)
+	if _, err := os.Lstat(plist); err != nil {
+		return nil, nil
 	}
-	return removed
+	_ = a.launchctl("bootout", service) // not loaded is fine
+	if wait && !a.waitGone(service) {
+		return nil, control.NewProblem(control.CodeError, "the old LaunchAgent %s did not stop; run `launchctl bootout %s` and install again", label, service)
+	}
+	if err := removeIfPresent(plist); err != nil {
+		return nil, err
+	}
+	return &Migration{Label: label, Plist: plist}, nil
 }
 
 // checkRemovable: the legacy plist path is missing, a file or a link
@@ -400,14 +463,20 @@ func (a *app) restartAgent(domain, plist string) error {
 // is not loaded any more) or bootoutWait has passed, and reports whether
 // it is gone.
 func (a *app) waitGone(service string) bool {
-	for waited := time.Duration(0); ; waited += bootoutPoll {
-		if a.launchctl("print", service) != nil {
+	return a.pollFor(bootoutWait, bootoutPoll, func() bool { return a.launchctl("print", service) != nil })
+}
+
+// pollFor tries done, pausing every between tries, until it says true or
+// limit has been waited, and reports whether it did.
+func (a *app) pollFor(limit, every time.Duration, done func() bool) bool {
+	for waited := time.Duration(0); ; waited += every {
+		if done() {
 			return true
 		}
-		if waited >= bootoutWait {
+		if waited >= limit {
 			return false
 		}
-		a.pause(bootoutPoll)
+		a.pause(every)
 	}
 }
 
@@ -434,10 +503,14 @@ func (a *app) uninstall(args []string) int {
 	if a.linux {
 		return a.uninstallLinux(args)
 	}
-	binDir, _, err := a.installFlags("uninstall", args)
+	opts, err := a.parseInstall("uninstall", args)
+	if err == nil {
+		err = a.checkLaunchSeams("uninstall")
+	}
 	if err != nil {
 		return a.fail(err)
 	}
+	binDir := opts.binDir
 	legacy := a.plistFor(a.legacyLabel())
 	if err := checkRemovable(legacy); err != nil {
 		return a.fail(err)
@@ -445,32 +518,20 @@ func (a *app) uninstall(args []string) int {
 	domain := "gui/" + strconv.Itoa(a.uid())
 	plist := a.launchAgentPlist()
 	_ = a.launchctl("bootout", domain+"/"+a.launchLabel()) // not loaded is fine
-	if err := os.Remove(plist); err != nil && !errors.Is(err, fs.ErrNotExist) {
+	if err := removeIfPresent(plist); err != nil {
 		return a.fail(err)
 	}
-	var mig *Migration
-	if _, err := os.Lstat(legacy); err == nil {
-		_ = a.launchctl("bootout", domain+"/"+a.legacyLabel())
-		if err := os.Remove(legacy); err != nil && !errors.Is(err, fs.ErrNotExist) {
-			return a.fail(err)
-		}
-		mig = &Migration{Label: a.legacyLabel(), Plist: legacy}
+	mig, err := a.removeLegacyAgent(domain, false) // it does not wait, as migrate does
+	if err != nil {
+		return a.fail(err)
 	}
-	removed := []string{}
-	for _, n := range linkNames {
-		l := filepath.Join(binDir, n)
-		if t, err := os.Readlink(l); err == nil && isNazarCLI(t) {
-			if os.Remove(l) == nil {
-				removed = append(removed, l)
-			}
-		}
-	}
+	removed := removeLinks(binDir, isNazarCLI)
 	kept := []string{layout.Root(a.home()), "Keychain items of service dev.nazar"}
 	out := Installation{TypeMeta: control.Meta("Installation"), Label: a.launchLabel(), Plist: plist, Links: removed, Kept: kept, Migrated: mig, Uninstalled: true}
 	return a.emit(out, func() {
 		fmt.Fprintf(a.stdout, "uninstalled %s\n", term(a.launchLabel()))
 		if mig != nil {
-			fmt.Fprintf(a.stdout, "  removed the old LaunchAgent %s (%s)\n", term(mig.Label), term(mig.Plist))
+			a.printLegacyRemoved(mig)
 		}
 		fmt.Fprintf(a.stdout, "  kept %s\n", term(strings.Join(kept, ", ")))
 	})
@@ -483,23 +544,13 @@ func isNazarCLI(target string) bool {
 	return ok && filepath.Base(target) == cliExeName && l.CLI == target
 }
 
-// checkLinkSlot: path may be created or replaced only when nothing is
-// there, it already points at cli, or it is a link to another Nazar.app's
-// CLI (an older install). Anything else is the user's and is never touched.
-func checkLinkSlot(path, cli string) error {
-	fi, err := os.Lstat(path)
-	if errors.Is(err, fs.ErrNotExist) {
-		return nil
+// pathHint is install's hint when the folder it linked into is not on
+// $PATH; "" when it is, or when install made no links.
+func (a *app) pathHint(binDir string, noLinks bool) string {
+	if noLinks || onPath(a.getenv("PATH"), binDir) {
+		return ""
 	}
-	if err != nil {
-		return err
-	}
-	if fi.Mode()&fs.ModeSymlink != 0 {
-		if t, err := os.Readlink(path); err == nil && (t == cli || isNazarCLI(t)) {
-			return nil
-		}
-	}
-	return control.NewProblem(control.CodeError, "%s exists and is not a nazar link; move it away or use --bin-dir", path)
+	return fmt.Sprintf("add %s to PATH", binDir)
 }
 
 func onPath(path, dir string) bool {
@@ -509,27 +560,4 @@ func onPath(path, dir string) bool {
 		}
 	}
 	return false
-}
-
-// writeFileAtomic writes via a temp file in the same folder and a rename,
-// so a reader never sees a partial file and a symlink at path is replaced
-// rather than written through.
-func writeFileAtomic(path string, data []byte, mode os.FileMode) error {
-	f, err := os.CreateTemp(filepath.Dir(path), ".nazar-*")
-	if err != nil {
-		return err
-	}
-	defer os.Remove(f.Name())
-	if _, err := f.Write(data); err != nil {
-		f.Close()
-		return err
-	}
-	if err := f.Chmod(mode); err != nil {
-		f.Close()
-		return err
-	}
-	if err := f.Close(); err != nil {
-		return err
-	}
-	return os.Rename(f.Name(), path)
 }

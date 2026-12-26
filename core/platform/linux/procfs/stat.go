@@ -38,7 +38,7 @@ func ReadStat(pid int) (Stat, error) {
 	if pid <= 0 {
 		return Stat{}, platform.ErrNoProcess
 	}
-	data, err := os.ReadFile(procPath(pid, "stat"))
+	data, err := os.ReadFile(Path(pid, "stat"))
 	if err != nil {
 		return Stat{}, noProcess(err)
 	}
@@ -46,7 +46,7 @@ func ReadStat(pid int) (Stat, error) {
 	if err != nil {
 		return Stat{}, err
 	}
-	status, err := os.ReadFile(procPath(pid, "status"))
+	status, err := os.ReadFile(Path(pid, "status"))
 	if err != nil {
 		return Stat{}, noProcess(err)
 	}
@@ -87,8 +87,38 @@ func (st Stat) same(st2 Stat) bool {
 	return st.StartTicks == st2.StartTicks && st.PPID == st2.PPID && st.EUID == st2.EUID && st.live() && st2.live()
 }
 
-func procPath(pid int, file string) string {
+// still reads pid's stat again and reports whether it is the same live
+// instance st was read from (same): what a read between the two was of.
+func (st Stat) still(pid int) bool {
+	again, err := ReadStat(pid)
+	return err == nil && st.same(again)
+}
+
+// Path is /proc/<pid>/<file>.
+func Path(pid int, file string) string {
 	return "/proc/" + strconv.Itoa(pid) + "/" + file
+}
+
+// PIDs lists the processes of /proc. The error is os.ReadDir's.
+func PIDs() ([]int, error) { return numericEntries("/proc") }
+
+// Tasks lists the thread ids of pid from /proc/<pid>/task. The error is
+// os.ReadDir's.
+func Tasks(pid int) ([]int, error) { return numericEntries(Path(pid, "task")) }
+
+// numericEntries is every entry of dir whose name is a positive number.
+func numericEntries(dir string) ([]int, error) {
+	ents, err := os.ReadDir(dir)
+	if err != nil {
+		return nil, err
+	}
+	ns := make([]int, 0, len(ents))
+	for _, e := range ents {
+		if n, err := strconv.Atoi(e.Name()); err == nil && n > 0 {
+			ns = append(ns, n)
+		}
+	}
+	return ns, nil
 }
 
 // noProcess maps a /proc read error to ErrNoProcess when the process is
@@ -100,17 +130,24 @@ func noProcess(err error) error {
 	return fmt.Errorf("procfs: %w", err)
 }
 
-// parseStat parses /proc/<pid>/stat. The comm (field 2) is in parentheses
-// and may hold spaces and parentheses itself, so the fields are counted
-// from the last ')'.
-func parseStat(data []byte) (Stat, error) {
+// StatFields are the fields of a stat record (/proc/<pid>/stat, or a
+// thread's) after the comm: state(3) ppid(4) pgrp(5) session(6) tty_nr(7)
+// tpgid(8) flags(9) ... starttime(22) ..., so field n is at index n-3. The
+// comm (field 2) is in parentheses and may hold spaces and parentheses
+// itself, so they are counted from the last ')'. How many there must be is
+// the caller's to check.
+func StatFields(data []byte) ([][]byte, error) {
 	end := bytes.LastIndexByte(data, ')')
 	if end < 0 {
-		return Stat{}, errors.New("procfs: malformed stat")
+		return nil, errors.New("procfs: malformed stat")
 	}
-	// After the comm: state(3) ppid(4) ... starttime(22).
-	fields := bytes.Fields(data[end+1:])
-	if len(fields) < 20 || len(fields[0]) != 1 {
+	return bytes.Fields(data[end+1:]), nil
+}
+
+// parseStat parses /proc/<pid>/stat.
+func parseStat(data []byte) (Stat, error) {
+	fields, err := StatFields(data)
+	if err != nil || len(fields) < 20 || len(fields[0]) != 1 {
 		return Stat{}, errors.New("procfs: malformed stat")
 	}
 	ppid, err := strconv.Atoi(string(fields[1]))
@@ -129,25 +166,20 @@ func parseStat(data []byte) (Stat, error) {
 // gives zeros to a reader that may not read the process. False when the
 // record can't be read or names no range.
 func envRange(pid int) (start, end uint64, ok bool) {
-	data, err := os.ReadFile(procPath(pid, "stat"))
+	data, err := os.ReadFile(Path(pid, "stat"))
 	if err != nil {
 		return 0, 0, false
 	}
 	return parseEnvRange(data)
 }
 
-// parseEnvRange takes env_start and env_end from a stat record. The fields
-// are counted from the last ')', as in parseStat: state is field 3.
+// parseEnvRange takes env_start and env_end from a stat record.
 func parseEnvRange(data []byte) (start, end uint64, ok bool) {
-	i := bytes.LastIndexByte(data, ')')
-	if i < 0 {
+	fields, err := StatFields(data)
+	if err != nil || len(fields) < 49 {
 		return 0, 0, false
 	}
-	fields := bytes.Fields(data[i+1:])
-	if len(fields) < 49 {
-		return 0, 0, false
-	}
-	start, err := strconv.ParseUint(string(fields[47]), 10, 64)
+	start, err = strconv.ParseUint(string(fields[47]), 10, 64)
 	if err != nil {
 		return 0, 0, false
 	}

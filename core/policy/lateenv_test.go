@@ -51,7 +51,7 @@ func recvFor(digest byte, argv ...string) *caller.Chain {
 
 func TestLateEnvRunIsJudgedOnTheSyntheticReceiver(t *testing.T) {
 	en := runEnv(t)
-	tab := en.f.ITermTab(platform.ProcessRef{}, fake.ClaudeProc(), cliProc("nazar", "run", "--secret", "BRAVE_API_KEY", "--", "npx", "-y", "@brave/brave-search-mcp-server"))
+	tab := en.f.ITermTab(platform.ProcessRef{}, fake.ClaudeProc(), fake.NazarCLIProc("run", "--secret", "BRAVE_API_KEY", "--", "npx", "-y", "@brave/brave-search-mcp-server"))
 	ask := en.r.Resolve(tab.Peer())
 	out := en.e.EvaluateSecret("BRAVE_API_KEY", config.DeliverLateEnv, ask, recvFor(1, "npx", "-y", "@brave/brave-search-mcp-server"))
 	if out.RuleIndex != 1 || out.Policy.Gate != config.GateDialog || out.OneShot || out.Receiver == "" {

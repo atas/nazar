@@ -1,12 +1,9 @@
 package main
 
 import (
-	"context"
 	"errors"
 	"strings"
 	"testing"
-
-	"github.com/atas/nazar/core/control"
 )
 
 // Milestone 6 (spec 4): the CLI names the agent it trusts by signature.
@@ -79,7 +76,7 @@ func TestAgentRequirementRefuses(t *testing.T) {
 				t.Fatalf("agentRequirement = %q, want an error", req)
 			}
 			h.a.verifier = nil
-			h.serve(t, func(_ context.Context, req control.Request, out control.Emitter) { replyFor(req, out) })
+			h.serve(t, replyFor)
 			if code := h.run("status"); code == 0 {
 				t.Fatalf("status passed: %q", h.out)
 			}
@@ -97,7 +94,7 @@ func TestTeamCLIRefusesAnAdHocPeer(t *testing.T) {
 	h.a.verifier = nil
 	h.a.selfTeam = func() (string, error) { return "ABCDE12345", nil }
 	h.a.designated = designatedRequirement
-	h.serve(t, func(_ context.Context, req control.Request, out control.Emitter) { replyFor(req, out) })
+	h.serve(t, replyFor)
 	if code := h.run("status"); code == 0 {
 		t.Fatalf("a team CLI accepted an ad-hoc peer: %q", h.out)
 	}

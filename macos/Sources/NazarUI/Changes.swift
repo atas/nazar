@@ -9,7 +9,7 @@ public enum ChangeResult: Equatable, Sendable {
     /// Staged, and the prompt could not be shown yet (another prompt is
     /// open, or the cooldown after a denied one runs): `config apply` asks.
     case stillStaged(String)
-    /// Nazar.app isn't running, or the command failed.
+    /// nazar-agent isn't running, or the command failed.
     case failed(String)
 
     public var text: String {
@@ -22,7 +22,7 @@ public enum ChangeResult: Equatable, Sendable {
 /// Runs the window's changes the way a person would in the terminal: one
 /// command, one Touch ID. A rule edit carries --allow-loosen-access
 /// (UIAction), so a loosening is written and the CLI at once asks for the
-/// login gate (Touch ID / Watch / password) on Nazar.app's own screen for
+/// login gate (Touch ID / Watch / password) on nazar-agent's own screen for
 /// exactly that change, bound inside the CLI to the change it staged: exit
 /// 0 once it is in force, 3 when denied (the change stays staged), 4 when
 /// the prompt could not be shown. A change left staged, or one made by
@@ -33,9 +33,9 @@ public enum ChangeResult: Equatable, Sendable {
 @MainActor
 public final class ChangeRunner: ObservableObject {
     public let client: CLIClient
+    /// One change at a time on screen. While busy, the window says a change
+    /// may be waiting for the gate: any change that runs may be.
     @Published public private(set) var busy = false
-    /// What the window says while a change may be waiting for the gate.
-    @Published public private(set) var waitingForApproval = false
     @Published public private(set) var last: ChangeResult?
 
     public init(client: CLIClient) { self.client = client }
@@ -46,34 +46,18 @@ public final class ChangeRunner: ObservableObject {
     @discardableResult
     public func perform(_ action: UIAction, input: CLIInput? = nil, done: String) async -> ChangeResult {
         busy = true
-        waitingForApproval = true
-        defer {
-            busy = false
-            waitingForApproval = false
-        }
-        let r = await outcome(action, input: input, done: done)
-        last = r
-        return r
-    }
-
-    private func outcome(_ action: UIAction, input: CLIInput?, done: String) async -> ChangeResult {
+        defer { busy = false }
         let out = await client.call(action, input: input)
         input?.wipe() // the run has ended: nothing writes it any more
-        return Self.result(of: out, done: done)
+        let r = Self.result(of: out, done: done)
+        last = r
+        return r
     }
 
     /// `nazar config apply` for the change staged in config.yaml (the one
     /// the banner shows): the CLI shows and binds exactly that change.
     public func approve(done: String = "Approved and applied") async -> ChangeResult {
-        busy = true
-        waitingForApproval = true
-        defer {
-            busy = false
-            waitingForApproval = false
-        }
-        let r = Self.result(of: await client.call(.configApply), done: done)
-        last = r
-        return r
+        await perform(.configApply, done: done)
     }
 
     /// How a run ended, by its exit code: 0 in force; 3 denied at the gate

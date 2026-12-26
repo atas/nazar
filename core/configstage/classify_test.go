@@ -31,6 +31,11 @@ apps:
   ssh: {signed: {team: apple, id: com.apple.openssh}}
 `
 
+// Open is OpenWithTrust without a trust store: no config change pins.
+func Open(env config.Env, v platform.Vault, onApply func(*config.Config)) (*Stager, error) {
+	return OpenWithTrust(env, v, nil, nil, onApply)
+}
+
 func cfg(t *testing.T, body string) *config.Config {
 	t.Helper()
 	return cfgFull(t, head+body)
@@ -64,6 +69,26 @@ func findingsText(d Diff) string {
 		all = append(all, f.Target+": "+f.Why)
 	}
 	return strings.Join(all, "\n")
+}
+
+// checkDiff is the check of one row of a Classify table: d lists a change
+// and loosens as the row says, and when it loosens, its findings name
+// target (unless that is empty) and say why.
+func checkDiff(t *testing.T, name string, d Diff, loosens bool, target, why string) {
+	t.Helper()
+	if d.Loosens() != loosens || d.Empty() {
+		t.Errorf("%s: loosens=%v empty=%v, want loosens=%v and a listed change:\n%s\n%q", name, d.Loosens(), d.Empty(), loosens, findingsText(d), d.Changes)
+		return
+	}
+	if !loosens {
+		return
+	}
+	if target != "" && !hasTarget(d, target) {
+		t.Errorf("%s: the findings must name %s:\n%s", name, target, findingsText(d))
+	}
+	if !strings.Contains(findingsText(d), why) {
+		t.Errorf("%s: the findings must say %q:\n%s", name, why, findingsText(d))
+	}
 }
 
 func hasTarget(d Diff, target string) bool {
@@ -197,7 +222,7 @@ ssh_agent:
 			strings.Replace(base, "        - apps: [claude]\n", "        - apps: [claude]\n          to: [{signed: {team: EVILTEAM00}}]\n", 1), true, "ssh:github"},
 
 		// An `apps: any` rule shields the fallback only when it has no to:
-		// (config.CoversAll). With `to: ssh` a request from another
+		// (config.MatcherSets.Covers). With `to: ssh` a request from another
 		// receiver still reaches the fallback, so weakening the fallback
 		// behind such a rule loosens, in both directions: the rule in the
 		// old config must not hide the old fallback, and a new one must not
@@ -1060,22 +1085,15 @@ func TestOpenWithUnusableApprovedConfigFallsBackToDefault(t *testing.T) {
 	}
 }
 
-type getFailVault struct {
-	*fake.Vault
-	err error
-}
-
-func (v getFailVault) Get(string) ([]byte, error) { return nil, v.err }
-
 // A vault that can't be read (locked Keychain) is an error, not "first run":
 // silently starting from the default would forget what was approved.
 func TestOpenVaultReadError(t *testing.T) {
 	locked := errors.New("keychain locked")
-	s, err := Open(env, getFailVault{fake.NewVault(), locked}, nil)
+	s, err := Open(env, &fake.SpyVault{Vault: fake.NewVault(), FailGet: locked}, nil)
 	if err == nil || s != nil {
 		t.Fatalf("want an error, got %v %v", s, err)
 	}
-	if _, err := Open(env, getFailVault{fake.NewVault(), platform.ErrNotFound}, nil); err != nil {
+	if _, err := Open(env, &fake.SpyVault{Vault: fake.NewVault(), FailGet: platform.ErrNotFound}, nil); err != nil {
 		t.Fatalf("ErrNotFound is first run: %v", err)
 	}
 }

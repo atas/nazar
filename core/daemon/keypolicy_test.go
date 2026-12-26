@@ -485,14 +485,14 @@ ssh_agent:
         - apps: [iterm]
           gate: login
 `)
-	if msg := presenceAdvice(c, "fresh", platform.AuthNone); msg != "" {
+	if msg := presenceAdvice(platform.MacTraits, c, "fresh", platform.AuthNone); msg != "" {
 		t.Fatalf("fresh (block only, no presence): %q", msg)
 	}
-	if msg := presenceAdvice(c, "used", platform.AuthNone); !strings.Contains(msg, "re-created with user presence") {
+	if msg := presenceAdvice(platform.MacTraits, c, "used", platform.AuthNone); !strings.Contains(msg, "re-created with user presence") {
 		t.Fatalf("used (login + use, no presence): %q", msg)
 	}
 	// Presence on a block-only key is still fine: no gate can fail.
-	if msg := presenceAdvice(c, "fresh", platform.AuthUserPresence); msg != "" {
+	if msg := presenceAdvice(platform.MacTraits, c, "fresh", platform.AuthUserPresence); msg != "" {
 		t.Fatalf("fresh with presence: %q", msg)
 	}
 }

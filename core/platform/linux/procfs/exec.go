@@ -3,7 +3,6 @@
 package procfs
 
 import (
-	"bytes"
 	"errors"
 	"os"
 	"sync"
@@ -87,33 +86,17 @@ func alive(f *os.File) bool {
 
 // OnProcessExec watches the live process ref names (platform.Exec).
 func (p *Procs) OnProcessExec(ref platform.ProcessRef, fn func(platform.ProcessInfo)) (func(), error) {
-	if ref.PID <= 0 || ref.Generation == 0 {
+	if !ref.IsFull() {
 		return nil, platform.ErrNoProcess
 	}
 	p.execMu.Lock()
 	defer p.execMu.Unlock()
 	w := p.execs[ref]
 	if w == nil {
-		// Armed first, checked second: the latch is on whatever holds the
-		// PID now, and the check finds that to be the instance ref names.
-		latch, err := os.Open(procPath(ref.PID, "maps"))
-		if err != nil {
-			return nil, noProcess(err)
-		}
-		if _, err := check(ref); err != nil {
-			latch.Close()
+		var err error
+		if w, err = p.arm(ref); err != nil {
 			return nil, err
 		}
-		if !alive(latch) {
-			latch.Close()
-			return nil, platform.ErrNoProcess // exiting, or no user process
-		}
-		w = &execWatch{p: p, ref: ref, latch: latch, fns: map[int]func(platform.ProcessInfo){}, stop: make(chan struct{})}
-		if p.execs == nil {
-			p.execs = map[platform.ProcessRef]*execWatch{}
-		}
-		p.execs[ref] = w
-		go w.poll()
 	}
 	w.mu.Lock()
 	if w.gone {
@@ -126,32 +109,58 @@ func (p *Procs) OnProcessExec(ref platform.ProcessRef, fn func(platform.ProcessI
 	w.fns[id] = fn
 	w.mu.Unlock()
 	var once sync.Once
-	return func() {
-		once.Do(func() {
-			p.execMu.Lock()
-			defer p.execMu.Unlock()
-			w.mu.Lock()
-			defer w.mu.Unlock()
-			delete(w.fns, id)
-			if len(w.fns) > 0 {
-				return
-			}
-			w.stopped = true
-			close(w.stop)
-			if w.latch != nil {
-				w.latch.Close()
-				w.latch = nil
-			}
-			delete(p.execs, ref)
-		})
-	}, nil
+	return func() { once.Do(func() { w.cancel(id) }) }, nil
+}
+
+// arm starts the watch of ref and its poll. execMu is held.
+func (p *Procs) arm(ref platform.ProcessRef) (*execWatch, error) {
+	// Armed first, checked second: the latch is on whatever holds the
+	// PID now, and the check finds that to be the instance ref names.
+	latch, err := os.Open(Path(ref.PID, "maps"))
+	if err != nil {
+		return nil, noProcess(err)
+	}
+	if _, err := check(ref); err != nil {
+		latch.Close()
+		return nil, err
+	}
+	if !alive(latch) {
+		latch.Close()
+		return nil, platform.ErrNoProcess // exiting, or no user process
+	}
+	w := &execWatch{p: p, ref: ref, latch: latch, fns: map[int]func(platform.ProcessInfo){}, stop: make(chan struct{})}
+	if p.execs == nil {
+		p.execs = map[platform.ProcessRef]*execWatch{}
+	}
+	p.execs[ref] = w
+	go w.poll()
+	return w, nil
+}
+
+// cancel takes the fn id away, and ends the watch with its last fn.
+func (w *execWatch) cancel(id int) {
+	w.p.execMu.Lock()
+	defer w.p.execMu.Unlock()
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	delete(w.fns, id)
+	if len(w.fns) > 0 {
+		return
+	}
+	w.stopped = true
+	close(w.stop)
+	if w.latch != nil {
+		w.latch.Close()
+		w.latch = nil
+	}
+	delete(w.p.execs, w.ref)
 }
 
 // Environment is the startup environment read at the last exec a watch of
 // ref saw (platform.Exec). It looks at the latch first, so an exec that
 // happened before the call has reached every fn before it answers.
 func (p *Procs) Environment(ref platform.ProcessRef) ([]string, error) {
-	if ref.PID <= 0 || ref.Generation == 0 {
+	if !ref.IsFull() {
 		return nil, platform.ErrNoProcess
 	}
 	p.execMu.Lock()
@@ -211,29 +220,9 @@ func (w *execWatch) step() {
 		// The image the latch was opened on is gone: an exec, or the exit.
 		w.latch.Close()
 		w.latch = nil
-		var next *os.File
-		var err error
-		for end := time.Now().Add(execSettle); ; time.Sleep(50 * time.Microsecond) {
-			next, err = os.Open(procPath(w.ref.PID, "maps"))
-			if _, cerr := check(w.ref); cerr != nil {
-				if err == nil {
-					next.Close()
-				}
-				w.gone = true
-				return
-			}
-			if err != nil || alive(next) {
-				break
-			}
-			// No image behind this open: the process is exiting, which check
-			// says within moments, or it exec'd again between the open and
-			// the look (env, which execs at once). Open again: an exec is
-			// never taken for the exit.
-			next.Close()
-			if time.Now().After(end) {
-				w.gone = true
-				return
-			}
+		next, err := w.reopen()
+		if w.gone {
+			return
 		}
 		if err != nil {
 			// The same process, but an image this user may not read (a
@@ -255,6 +244,37 @@ func (w *execWatch) step() {
 		}
 		w.latch = next
 		w.report(info, env)
+	}
+}
+
+// reopen opens a latch on the image the process holds now. It sets w.gone,
+// and returns no latch, when the process ended; an error is an image that
+// can't be read. mu is held.
+func (w *execWatch) reopen() (*os.File, error) {
+	for end := time.Now().Add(execSettle); ; time.Sleep(50 * time.Microsecond) {
+		next, err := os.Open(Path(w.ref.PID, "maps"))
+		if _, cerr := check(w.ref); cerr != nil {
+			if err == nil {
+				next.Close()
+			}
+			w.gone = true
+			return nil, nil
+		}
+		if err != nil {
+			return nil, err
+		}
+		if alive(next) {
+			return next, nil
+		}
+		// No image behind this open: the process is exiting, which check
+		// says within moments, or it exec'd again between the open and
+		// the look (env, which execs at once). Open again: an exec is
+		// never taken for the exit.
+		next.Close()
+		if time.Now().After(end) {
+			w.gone = true
+			return nil, nil
+		}
 	}
 }
 
@@ -342,13 +362,7 @@ func readEnviron(pid int, start, end uint64) []string {
 		}
 		n += got
 	}
-	data = bytes.TrimSuffix(data, []byte{0})
-	parts := bytes.Split(data, []byte{0})
-	env := make([]string, len(parts))
-	for i, part := range parts {
-		env[i] = string(part)
-	}
-	return env
+	return splitNUL(data)
 }
 
 // sameView reports whether pid sees the files this process sees: the same
@@ -361,7 +375,7 @@ func sameView(pid int) bool {
 // view names the mount namespace and root folder of pid; "" when either
 // can't be read.
 func view(pid int) string {
-	ns, root := readLink(procPath(pid, "ns/mnt")), readLink(procPath(pid, "root"))
+	ns, root := readLink(Path(pid, "ns/mnt")), readLink(Path(pid, "root"))
 	if ns == "" || root == "" {
 		return ""
 	}

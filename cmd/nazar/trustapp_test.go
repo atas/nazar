@@ -13,6 +13,7 @@ import (
 	"github.com/atas/nazar/core/daemon"
 	"github.com/atas/nazar/core/platform"
 	"github.com/atas/nazar/core/platform/fake"
+	"github.com/atas/nazar/internal/testutil"
 )
 
 // `nazar trust --app <bundle id>` (spec 4.2, 4.8, 6): the fix every
@@ -23,19 +24,9 @@ const appID = "com.example.tool"
 
 var appCode = platform.CodeIdentity{Signed: true, TeamID: "TOOLTEAM01", SigningID: appID, CDHash: []byte{0x70}}
 
-func appPinReply(req control.Request, out control.Emitter) {
-	switch req.Command {
-	case control.CmdTrustApp:
-		out.Emit(control.AppPin{TypeMeta: control.Meta(control.KindAppPin), BundleID: req.Args["app"], Team: "TOOLTEAM01",
-			Path: "/Applications/Tool.app", Changed: true})
-	default:
-		replyFor(req, out)
-	}
-}
-
 func TestTrustAppMapsToControlRequest(t *testing.T) {
 	h := newHarness(t)
-	h.serve(t, func(_ context.Context, req control.Request, out control.Emitter) { appPinReply(req, out) })
+	h.serve(t, replyFor)
 	for i, args := range [][]string{
 		{"--json", "trust", "--app", appID},
 		{"--json", "trust", "--app=" + appID},
@@ -72,10 +63,8 @@ func TestTrustAppMapsToControlRequest(t *testing.T) {
 
 func TestTrustAppHumanOutput(t *testing.T) {
 	h := newHarness(t)
-	h.serve(t, func(_ context.Context, req control.Request, out control.Emitter) { appPinReply(req, out) })
-	if code := h.run("trust", "--app", appID); code != 0 {
-		t.Fatalf("exit %d %q", code, h.errb)
-	}
+	h.serve(t, replyFor)
+	h.mustRun(t, "trust", "--app", appID)
 	for _, want := range []string{appID, "TOOLTEAM01"} {
 		if !strings.Contains(h.out.String(), want) {
 			t.Errorf("human output lacks %q: %q", want, h.out)
@@ -86,7 +75,7 @@ func TestTrustAppHumanOutput(t *testing.T) {
 // Usage errors are decided locally and send nothing.
 func TestTrustAppUsageErrors(t *testing.T) {
 	h := newHarness(t)
-	h.serve(t, func(_ context.Context, req control.Request, out control.Emitter) { appPinReply(req, out) })
+	h.serve(t, replyFor)
 	for _, args := range [][]string{
 		{"trust", "--app"},
 		{"trust", "--app", ""},
@@ -166,11 +155,23 @@ func startDaemon(t *testing.T, h *harness) (*fake.Fake, *audit.MemorySink) {
 	tab := f.ITermTab(platform.ProcessRef{})
 	f.SetDefaultPeer(tab.Peer())
 	sink := &audit.MemorySink{}
-	// The daemon runs on the fake's clock, so a test can cross the cooldown
-	// that follows a denied prompt without sleeping.
-	d, err := daemon.New(daemon.Options{Platform: f, Vault: fake.NewVault(), AuditSink: sink, Home: h.home,
-		ControlSocket: h.env["NAZAR_CONTROL_SOCKET"], PollInterval: 20 * time.Millisecond, Now: f.Now,
-		GateTimeout: func() time.Duration { return 2 * time.Second }})
+	runDaemon(t, h, daemon.Options{Platform: f, Vault: fake.NewVault(), AuditSink: sink, PollInterval: 20 * time.Millisecond})
+	return f, sink
+}
+
+// runDaemon starts the real daemon behind the harness's control socket and
+// waits until it listens; it ends with the test. opts names the fake
+// platform, the vault, the audit sink and the poll interval; the home, the
+// socket and a two-second gate come from here, and the clock is the fake's,
+// so a test can cross the cooldown that follows a denied prompt without
+// sleeping.
+func runDaemon(t *testing.T, h *harness, opts daemon.Options) *daemon.Daemon {
+	t.Helper()
+	opts.Home = h.home
+	opts.ControlSocket = h.env["NAZAR_CONTROL_SOCKET"]
+	opts.Now = opts.Platform.(*fake.Fake).Now
+	opts.GateTimeout = func() time.Duration { return 2 * time.Second }
+	d, err := daemon.New(opts)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -178,17 +179,11 @@ func startDaemon(t *testing.T, h *harness) (*fake.Fake, *audit.MemorySink) {
 	done := make(chan error, 1)
 	go func() { done <- d.Run(ctx) }()
 	t.Cleanup(func() { cancel(); <-done })
-	deadline := time.Now().Add(3 * time.Second)
-	for {
-		if _, err := os.Stat(h.env["NAZAR_CONTROL_SOCKET"]); err == nil {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatal("daemon did not listen")
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
-	return f, sink
+	testutil.WaitFor(t, 10*time.Second, "the daemon to listen", func() bool {
+		_, err := os.Stat(opts.ControlSocket)
+		return err == nil
+	})
+	return d
 }
 
 // End to end: the CLI against the real daemon with the fake platform.
@@ -242,9 +237,7 @@ func TestTrustAppAgainstDaemon(t *testing.T) {
 		t.Fatalf("%q", h.out)
 	}
 	// status shows the pin.
-	if code := h.run("--json", "status"); code != 0 {
-		t.Fatal(code)
-	}
+	h.mustRun(t, "--json", "status")
 	if objs := jsonLines(t, h.out.String()); len(objs) != 1 || !strings.Contains(h.out.String(), `"`+appID+`":"TOOLTEAM01"`) {
 		t.Fatalf("status lacks the pin: %q", h.out)
 	}

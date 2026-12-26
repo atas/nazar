@@ -33,14 +33,6 @@ secrets:
         gate: dialog
 `
 
-func gitFetch() fake.Proc {
-	return fake.Proc{Path: "/Library/Developer/CommandLineTools/usr/bin/git", Args: []string{"git", "fetch", "origin"}, Cwd: "/Users/u/projects/foo", Code: fake.AppleCode("com.apple.git")}
-}
-
-func gitTransport() fake.Proc {
-	return fake.Proc{Path: "/Library/Developer/CommandLineTools/usr/libexec/git-core/git-remote-http", Args: []string{"git-remote-https", "origin", "https://github.com/atas/nazar.git"}, Cwd: "/Users/u/projects/foo", Code: fake.AppleCode("com.apple.git-remote-http")}
-}
-
 // gitDispatcher is the `git credential-nazar get` that git starts for
 // `credential.helper = nazar`; it runs git-credential-nazar as its child.
 func gitDispatcher() fake.Proc {
@@ -48,7 +40,7 @@ func gitDispatcher() fake.Proc {
 }
 
 func helperCLI() fake.Proc {
-	p := cliProc()
+	p := fake.NazarCLIProc()
 	p.Args = []string{"git-credential-nazar", "get"}
 	return p
 }
@@ -64,7 +56,7 @@ func startHelper(t *testing.T) *env {
 	t.Helper()
 	e := startSecrets(t)
 	e.approved(t, helperConfig)
-	e.asCLI(cliProc("secret", "add", "GH_TOKEN"))
+	e.asCLI(fake.NazarCLIProc("secret", "add", "GH_TOKEN"))
 	if _, p := e.addSecret(t, "GH_TOKEN", testValue); p != nil {
 		t.Fatal(p)
 	}
@@ -74,7 +66,7 @@ func startHelper(t *testing.T) *env {
 
 func TestHelperAnswersGitsTransport(t *testing.T) {
 	e := startHelper(t)
-	e.asCLI(gitFetch(), gitTransport(), gitDispatcher(), helperCLI())
+	e.asCLI(fake.GitFetchProc(), fake.GitTransportProc(), gitDispatcher(), helperCLI())
 	v, p := e.helper(t, map[string]string{"protocol": "https", "host": "GitHub.com"})
 	if p != nil || v.Name != "GH_TOKEN" || v.ValueBase64 != b64(testValue) || v.Username != "atas" {
 		t.Fatalf("%v: name %q, username %q, %d bytes", p, v.Name, v.Username, len(v.ValueBase64))
@@ -102,7 +94,7 @@ func TestHelperAnswersGitsTransport(t *testing.T) {
 // refusal comes before the pipeline (nothing asked, nothing opened).
 func TestHelperOnlyHTTPSAndConfiguredHosts(t *testing.T) {
 	e := startHelper(t)
-	e.asCLI(gitFetch(), gitTransport(), gitDispatcher(), helperCLI())
+	e.asCLI(fake.GitFetchProc(), fake.GitTransportProc(), gitDispatcher(), helperCLI())
 	for _, args := range []map[string]string{
 		{"protocol": "http", "host": "github.com"},
 		{"protocol": "ssh", "host": "github.com"},
@@ -135,14 +127,14 @@ func TestHelperReceiverIsTheTransport(t *testing.T) {
 	}
 	lookalike := gitDispatcher()
 	lookalike.Path, lookalike.Code = "/tmp/git", platform.CodeIdentity{Signed: true, TeamID: "EVILTEAM00", SigningID: "com.apple.git"}
-	e.asCLI(gitFetch(), gitTransport(), lookalike, helperCLI())
+	e.asCLI(fake.GitFetchProc(), fake.GitTransportProc(), lookalike, helperCLI())
 	if _, p := e.helper(t, args); p.ExitCode() != control.ExitRefused {
 		t.Fatalf("a look-alike dispatcher must be the receiver itself: %+v", p)
 	}
 	// The helper run directly by the transport (credential.helper set to
 	// the absolute path of git-credential-nazar) has the transport as its
 	// parent.
-	e.asCLI(gitFetch(), gitTransport(), helperCLI())
+	e.asCLI(fake.GitFetchProc(), fake.GitTransportProc(), helperCLI())
 	if _, p := e.helper(t, args); p != nil {
 		t.Fatalf("helper run by the transport: %+v", p)
 	}
@@ -155,7 +147,7 @@ func TestHelperReceiverIsTheTransport(t *testing.T) {
 func TestHelperAnswersOnlyTheGenuineCLI(t *testing.T) {
 	e := startHelper(t)
 	fakeCLI := fake.Proc{Path: "/Users/u/.local/bin/git-credential-nazar", Args: []string{"git-credential-nazar", "get"}, Code: fake.Unsigned}
-	e.asCLI(gitFetch(), gitTransport(), gitDispatcher(), fakeCLI)
+	e.asCLI(fake.GitFetchProc(), fake.GitTransportProc(), gitDispatcher(), fakeCLI)
 	if _, p := e.helper(t, map[string]string{"protocol": "https", "host": "github.com"}); p.ExitCode() != control.ExitRefused || p.Message != "peer is not the nazar CLI" {
 		t.Fatalf("%+v", p)
 	}
@@ -170,7 +162,7 @@ func TestHelperAnswersOnlyTheGenuineCLI(t *testing.T) {
 // the transport as the receiver, as an answered one does.
 func TestHelperRefusalTextAndAuditedReceiver(t *testing.T) {
 	e := startHelper(t)
-	e.asCLI(gitFetch(), gitTransport(), gitDispatcher(), helperCLI())
+	e.asCLI(fake.GitFetchProc(), fake.GitTransportProc(), gitDispatcher(), helperCLI())
 	if _, p := e.helper(t, map[string]string{"protocol": "https", "host": "gitlab.com"}); p.Message != "no secret for https://gitlab.com" {
 		t.Fatalf("%q", p.Message)
 	}
@@ -178,7 +170,7 @@ func TestHelperRefusalTextAndAuditedReceiver(t *testing.T) {
 		t.Fatalf("%q", p.Message)
 	}
 	fakeCLI := fake.Proc{Path: "/Users/u/.local/bin/git-credential-nazar", Args: []string{"git-credential-nazar", "get"}, Code: fake.Unsigned}
-	e.asCLI(gitFetch(), gitTransport(), gitDispatcher(), fakeCLI)
+	e.asCLI(fake.GitFetchProc(), fake.GitTransportProc(), gitDispatcher(), fakeCLI)
 	e.helper(t, map[string]string{"protocol": "https", "host": "github.com"})
 	lines := e.auditFor(t, "secret:GH_TOKEN")
 	if f := lines[len(lines)-1]; f["decision"] != string(audit.Blocked) || !strings.HasPrefix(f["receiver"], "git-remote-https ") {

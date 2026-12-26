@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"errors"
 	"slices"
+	"strconv"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -52,7 +53,7 @@ func recvExec(t *testing.T, ch <-chan platform.ProcessInfo) platform.ProcessInfo
 func TestExecEventsThroughTheCABI(t *testing.T) {
 	h, b, _, _ := newHarness(t)
 	x := b.Exec()
-	ref := h.f.Launch(platform.ProcessRef{}, fake.Proc{Path: "/nazar"})
+	ref := h.F.Launch(platform.ProcessRef{}, fake.Proc{Path: "/nazar"})
 	got := make(chan platform.ProcessInfo, 8)
 	cancel, err := x.OnProcessExec(ref, func(p platform.ProcessInfo) { got <- p })
 	if err != nil {
@@ -60,7 +61,7 @@ func TestExecEventsThroughTheCABI(t *testing.T) {
 	}
 	env := []string{"A=1", "B=two words"}
 	code := platform.CodeIdentity{AdHoc: true, CDHash: []byte{1, 2, 3}}
-	h.f.Exec(ref, fake.Proc{Path: "/bin/node", Args: []string{"/bin/node", "/s.js"}, Cwd: "/", Code: code}, env)
+	h.F.Exec(ref, fake.Proc{Path: "/bin/node", Args: []string{"/bin/node", "/s.js"}, Cwd: "/", Code: code}, env)
 	if p := recvExec(t, got); p.Ref != ref || p.Path != "/bin/node" || !slices.Equal(p.Args, []string{"/bin/node", "/s.js"}) ||
 		p.Cwd != "/" || !bytes.Equal(p.Code.CDHash, code.CDHash) {
 		t.Fatalf("event %+v", p)
@@ -68,22 +69,22 @@ func TestExecEventsThroughTheCABI(t *testing.T) {
 	if e, err := x.Environment(ref); err != nil || !slices.Equal(e, env) {
 		t.Fatalf("Environment = %q, %v", e, err)
 	}
-	other := `{"pid":` + itoa(ref.PID) + `,"generation":` + utoa(ref.Generation+1) +
+	other := `{"pid":` + strconv.Itoa(ref.PID) + `,"generation":` + strconv.FormatUint(ref.Generation+1, 10) +
 		`,"parentPid":1,"parentGeneration":0,"uid":501,"startMicros":1,"path":"/bin/node","args":["/bin/node"],"cwd":"/",` + zeroCode + `,"comm":"node"}`
 	for _, raw := range []string{"{", "", other} {
 		cfake.Corrupt("exec", []byte(raw))
-		h.f.Exec(ref, fake.Proc{Path: "/bin/node", Args: []string{"/bin/node"}, Cwd: "/", Code: code}, env)
+		h.F.Exec(ref, fake.Proc{Path: "/bin/node", Args: []string{"/bin/node"}, Cwd: "/", Code: code}, env)
 		if p := recvExec(t, got); p.Ref != ref || p.Path != "" || p.Args != nil || p.Cwd != "" || p.Code.CDHash != nil {
 			t.Fatalf("record %q must count as an exec of nothing, got %+v", raw, p)
 		}
 	}
-	h.f.SetEnvironmentUnreadable(ref, true)
+	h.F.SetEnvironmentUnreadable(ref, true)
 	if _, err := x.Environment(ref); !errors.Is(err, platform.ErrUnreadable) {
 		t.Fatalf("hidden: %v", err)
 	}
 	cancel()
 	cancel()
-	h.f.Exec(ref, fake.Proc{Path: "/bin/sh", Cwd: "/"}, env)
+	h.F.Exec(ref, fake.Proc{Path: "/bin/sh", Cwd: "/"}, env)
 	for tok := uint64(0); tok < 1000; tok++ {
 		cbridge.ProcessExecd(tok, []byte("{}")) // forged tokens run nothing
 	}
@@ -107,7 +108,7 @@ func TestExecEventsThroughTheCABI(t *testing.T) {
 // fn never holds up the platform's event handler (Swift's queue).
 func TestExecEventsDoNotBlockThePlatform(t *testing.T) {
 	h, b, _, _ := newHarness(t)
-	ref := h.f.Launch(platform.ProcessRef{}, fake.Proc{Path: "/nazar"})
+	ref := h.F.Launch(platform.ProcessRef{}, fake.Proc{Path: "/nazar"})
 	release, order := make(chan struct{}), make(chan string, 4)
 	cancel, err := b.Exec().OnProcessExec(ref, func(p platform.ProcessInfo) { <-release; order <- p.Path })
 	if err != nil {
@@ -116,8 +117,8 @@ func TestExecEventsDoNotBlockThePlatform(t *testing.T) {
 	defer cancel()
 	done := make(chan struct{})
 	go func() {
-		h.f.Exec(ref, fake.Proc{Path: "/a", Cwd: "/"}, nil)
-		h.f.Exec(ref, fake.Proc{Path: "/b", Cwd: "/"}, nil)
+		h.F.Exec(ref, fake.Proc{Path: "/a", Cwd: "/"}, nil)
+		h.F.Exec(ref, fake.Proc{Path: "/b", Cwd: "/"}, nil)
 		close(done)
 	}()
 	select {
@@ -139,7 +140,7 @@ func TestExecEventsDoNotBlockThePlatform(t *testing.T) {
 func TestExecSeenBeforeEnvironmentAnswers(t *testing.T) {
 	h, b, _, _ := newHarness(t)
 	x := b.Exec()
-	ref := h.f.Launch(platform.ProcessRef{}, fake.Proc{Path: "/nazar"})
+	ref := h.F.Launch(platform.ProcessRef{}, fake.Proc{Path: "/nazar"})
 	var seen atomic.Int32
 	cancel, err := x.OnProcessExec(ref, func(platform.ProcessInfo) {
 		time.Sleep(50 * time.Millisecond)
@@ -150,7 +151,7 @@ func TestExecSeenBeforeEnvironmentAnswers(t *testing.T) {
 	}
 	defer cancel()
 	for i := int32(1); i <= 3; i++ {
-		h.f.Exec(ref, fake.Proc{Path: "/bin/node", Cwd: "/"}, []string{"A=1"})
+		h.F.Exec(ref, fake.Proc{Path: "/bin/node", Cwd: "/"}, []string{"A=1"})
 		if _, err := x.Environment(ref); err != nil {
 			t.Fatal(err)
 		}

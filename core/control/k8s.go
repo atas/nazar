@@ -2,7 +2,7 @@ package control
 
 import "time"
 
-// The k8s commands (k8s design 7, Milestone 12).
+// The k8s commands (k8s design 7).
 const (
 	// CmdK8sCredential is the exec plugin's request (args: name, execInfo):
 	// gated, and a value command, answered only to the genuine nazar CLI.
@@ -27,11 +27,10 @@ type K8sCredential struct {
 const (
 	// CmdK8sCACreate sets a context up on one login prompt: its CA, its
 	// config entry (identity <user>-nazar, the cluster pin, the terminal's
-	// login rule) and the kubectl pin (loosen). Args: name, server,
-	// caSHA256, tlsServerName, proxyURL, kubectl (its path), kubeconfig
-	// (the file the CLI adds its entries to, for the prompt) and
-	// [onlyWhenUnlocked=true]. The reply is
-	// a K8sContext whose CA carries its certificate.
+	// login rule) (loosen). No program is pinned. Args: name, server,
+	// caSHA256, tlsServerName, proxyURL, kubeconfig (the file the CLI adds
+	// its entries to, for the prompt) and [onlyWhenUnlocked=true]. The
+	// reply is a K8sContext whose CA carries its certificate.
 	CmdK8sCACreate = "k8s.ca.create"
 	CmdK8sCAShow   = "k8s.ca.show" // args: name                     (read)
 	CmdK8sList     = "k8s.list"    //                                (read)
@@ -94,7 +93,7 @@ type K8sContext struct {
 	Policy *SSHKeyRules `json:"policy,omitempty"`
 	// Warnings are the config warnings about this context's own entry.
 	Warnings []string `json:"warnings"`
-	// State is one of the K8sState values; Remedy says what fixes it.
+	// State is one of the CAState values; Remedy says what fixes it.
 	State string `json:"state"`
 	CA    *K8sCA `json:"ca"`
 	// CABroken: a CA record exists but can't be used; UnusableReason says
@@ -105,13 +104,14 @@ type K8sContext struct {
 	Remedy         string `json:"remedy,omitempty"`
 }
 
-// States of a context (K8sContext.State).
+// States of a k8s context (K8sContext.State) and of an aws entry
+// (AWSEntry.State).
 const (
-	K8sStateOK         = "ok"          // configured, its CA usable
-	K8sStateNoEntry    = "no-entry"    // a CA, no config entry: nazar k8s forget NAME, then nazar k8s ca create NAME
-	K8sStateNoCA       = "no-ca"       // configured, no CA: the same remedy
-	K8sStateCAUnusable = "ca-unusable" // a CA record this agent can't use (CABroken)
-	K8sStateAbsent     = "absent"      // neither: the reply of k8s forget
+	CAStateOK         = "ok"          // configured, its CA usable
+	CAStateNoEntry    = "no-entry"    // a CA, no config entry: nazar <k8s|aws> forget NAME, then nazar <k8s|aws> ca create NAME
+	CAStateNoCA       = "no-ca"       // configured, no CA: the same remedy
+	CAStateCAUnusable = "ca-unusable" // a CA record this agent can't use (CABroken)
+	CAStateAbsent     = "absent"      // neither: the reply of forget
 )
 
 // K8sContextList is the reply to k8s.list.

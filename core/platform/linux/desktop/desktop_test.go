@@ -3,7 +3,6 @@
 package desktop
 
 import (
-	"crypto/sha256"
 	"errors"
 	"maps"
 	"os"
@@ -18,6 +17,7 @@ import (
 
 	"github.com/atas/nazar/core/platform"
 	"github.com/atas/nazar/core/platform/linux/procfs"
+	"github.com/atas/nazar/internal/testutil"
 )
 
 const testID = "dev.nazar.TestApp"
@@ -37,14 +37,6 @@ func writeEntry(t *testing.T, dataDir, id, body string) {
 	if err := os.WriteFile(filepath.Join(dir, id+".desktop"), []byte(body), 0o644); err != nil {
 		t.Fatal(err)
 	}
-}
-
-func sleepPath() string {
-	p, err := exec.LookPath("sleep")
-	if err != nil {
-		return "/bin/sleep"
-	}
-	return p
 }
 
 // TestMain lets a copy of this test binary stand for an installed program:
@@ -101,14 +93,8 @@ func startRunning(t *testing.T, want string, argv ...string) *exec.Cmd {
 		cmd.Process.Kill()
 		cmd.Wait()
 	})
-	link := filepath.Join("/proc", strconv.Itoa(cmd.Process.Pid), "exe")
-	for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(5 * time.Millisecond) {
-		if got, _ := os.Readlink(link); got == want {
-			return cmd
-		} else if time.Now().After(deadline) {
-			t.Fatalf("child %d runs %q, want %q", cmd.Process.Pid, got, want)
-		}
-	}
+	testutil.WaitExe(t, cmd.Process.Pid, want)
+	return cmd
 }
 
 // infoOf is the live record of pid, as core/caller would hold it.
@@ -129,16 +115,6 @@ func infoOf(t *testing.T, p *procfs.Procs, pid int) platform.ProcessInfo {
 // slice, so == does not apply).
 func zeroBundle(b platform.AppBundle) bool {
 	return b.BundleID == "" && b.Path == "" && !b.Code.Signed && b.Code.TeamID == "" && b.Code.CDHash == nil
-}
-
-func fileSum(t *testing.T, path string) []byte {
-	t.Helper()
-	data, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	h := sha256.Sum256(data)
-	return h[:]
 }
 
 // newIndex is an Index over dirs with a clock the test moves.
@@ -233,14 +209,14 @@ func TestAppForDesktopEntry(t *testing.T) {
 	if got.Name != "Test App" {
 		t.Errorf("Name = %q, want %q", got.Name, "Test App")
 	}
-	if want := PinTeam(fileSum(t, app)); got.Code.Team() != want {
+	if want := PinTeam(testutil.FileSum(t, app)); got.Code.Team() != want {
 		t.Errorf("Code.Team() = %q, want %q", got.Code.Team(), want)
 	}
 	if !got.Code.Signed || got.Code.AdHoc || got.Code.Apple {
 		t.Errorf("Code = %+v, want Signed with a team only", got.Code)
 	}
 	// The app is found behind a non-app child too (peer first).
-	child := startRunning(t, mustReal(t, sleepPath()), sleepPath(), "600")
+	child := startRunning(t, mustReal(t, testutil.SleepPath()), testutil.SleepPath(), "600")
 	chain := []platform.ProcessInfo{infoOf(t, x.procs, child.Process.Pid), info}
 	if got2, ok := x.AppFor(chain); !ok || got2.Ref != info.Ref || got2.BundleID != testID {
 		t.Errorf("AppFor(child, app) = %+v, %v; want the app", got2, ok)
@@ -259,10 +235,10 @@ func mustReal(t *testing.T, path string) string {
 func TestAppForIgnoresRecordPath(t *testing.T) {
 	x, p, app, appInfo := oneApp(t)
 	// A live non-app process whose record claims the app's path and code.
-	other := startRunning(t, mustReal(t, sleepPath()), sleepPath(), "600")
+	other := startRunning(t, mustReal(t, testutil.SleepPath()), testutil.SleepPath(), "600")
 	info := infoOf(t, p, other.Process.Pid)
 	info.Path = app
-	info.Code = platform.CodeIdentity{Signed: true, TeamID: PinTeam(fileSum(t, app)), CDHash: fileSum(t, app)}
+	info.Code = platform.CodeIdentity{Signed: true, TeamID: PinTeam(testutil.FileSum(t, app)), CDHash: testutil.FileSum(t, app)}
 	if got, ok := x.AppFor([]platform.ProcessInfo{info}); ok {
 		t.Errorf("AppFor(live non-app with the app's path) = %+v, true", got)
 	}
@@ -271,7 +247,7 @@ func TestAppForIgnoresRecordPath(t *testing.T) {
 		Ref:  platform.ProcessRef{PID: 424242, Generation: 424242001},
 		Path: app,
 		Args: []string{app},
-		Code: platform.CodeIdentity{Signed: true, TeamID: PinTeam(fileSum(t, app))},
+		Code: platform.CodeIdentity{Signed: true, TeamID: PinTeam(testutil.FileSum(t, app))},
 	}
 	if got, ok := x.AppFor([]platform.ProcessInfo{forged}); ok {
 		t.Errorf("AppFor(forged record) = %+v, true", got)
@@ -342,7 +318,7 @@ func TestInstalledAppChangedFile(t *testing.T) {
 	if after.Code.Team() == before.Code.Team() {
 		t.Errorf("team %q unchanged after the file changed", after.Code.Team())
 	}
-	if want := PinTeam(fileSum(t, app)); after.Code.Team() != want {
+	if want := PinTeam(testutil.FileSum(t, app)); after.Code.Team() != want {
 		t.Errorf("team = %q, want %q (the new file)", after.Code.Team(), want)
 	}
 }
@@ -691,7 +667,7 @@ func TestLinkDotsFollowTheKernel(t *testing.T) {
 	writeEntry(t, dir, "dev.nazar.Written", entryFor(dir+"/tmp/bin/../lib/inner"))
 	writeEntry(t, dir, "dev.nazar.ThroughFile", entryFor(throughFile))
 	x, _ := newIndex(t, p, dir)
-	if b, err := x.InstalledApp("dev.nazar.Linked"); err != nil || b.Path != runs || b.Code.Team() != PinTeam(fileSum(t, runs)) {
+	if b, err := x.InstalledApp("dev.nazar.Linked"); err != nil || b.Path != runs || b.Code.Team() != PinTeam(testutil.FileSum(t, runs)) {
 		t.Errorf("InstalledApp(Linked) = %+v, %v; want the file Exec runs, %s", b, err, runs)
 	}
 	// The lexical target of this one does not exist: the entry is still
@@ -765,7 +741,7 @@ func TestUpgradedRunningAppIsUnknown(t *testing.T) {
 		}
 	}
 	after, err := x.InstalledApp(testID)
-	if err != nil || after.Code.Team() == before.Code.Team() || after.Code.Team() != PinTeam(fileSum(t, app)) {
+	if err != nil || after.Code.Team() == before.Code.Team() || after.Code.Team() != PinTeam(testutil.FileSum(t, app)) {
 		t.Errorf("InstalledApp after the upgrade = %+v, %v; want the new file's pin", after, err)
 	}
 	fresh := startRunning(t, app, app, "600")
@@ -927,7 +903,7 @@ func TestServerExeWithScriptExec(t *testing.T) {
 	x.bins = []string{bin}
 	x.serverExes = map[string]string{"dev.nazar.Term": server}
 	b, err := x.InstalledApp("dev.nazar.Term")
-	if err != nil || b.Path != server || b.Code.Team() != PinTeam(fileSum(t, server)) {
+	if err != nil || b.Path != server || b.Code.Team() != PinTeam(testutil.FileSum(t, server)) {
 		t.Fatalf("InstalledApp(Term) = %+v, %v; want the server at %s with its pin", b, err, server)
 	}
 	running := startRunning(t, server, server, "600")
@@ -1103,7 +1079,7 @@ func TestServerExeTable(t *testing.T) {
 	if !ok || got.BundleID != id {
 		t.Fatalf("AppFor(server process) = %+v, %v; want %s", got, ok, id)
 	}
-	if want := PinTeam(fileSum(t, server)); got.Code.Team() != want {
+	if want := PinTeam(testutil.FileSum(t, server)); got.Code.Team() != want {
 		t.Errorf("team = %q, want %q (the server's file)", got.Code.Team(), want)
 	}
 	b, err := x.InstalledApp(id)
@@ -1316,7 +1292,7 @@ func TestRescanRetargetedExecutable(t *testing.T) {
 	}
 	*now = now.Add(rescanEvery)
 	b, err := x.InstalledApp(testID)
-	if err != nil || b.Path != v2 || b.Code.Team() != PinTeam(fileSum(t, v2)) {
+	if err != nil || b.Path != v2 || b.Code.Team() != PinTeam(testutil.FileSum(t, v2)) {
 		t.Fatalf("InstalledApp after the upgrade = %+v, %v; want %s with its pin", b, err, v2)
 	}
 	running := startRunning(t, v2, v2, "600")
@@ -1473,7 +1449,7 @@ func TestAppsAgreeWithAppFor(t *testing.T) {
 	x, p, app, info := oneApp(t)
 	// A second instance and a non-app process of this user, both live.
 	second := startRunning(t, app, app, "600")
-	startRunning(t, mustReal(t, sleepPath()), sleepPath(), "600")
+	startRunning(t, mustReal(t, testutil.SleepPath()), testutil.SleepPath(), "600")
 	apps := x.Apps()
 	want := map[platform.ProcessRef]bool{info.Ref: false, infoOf(t, p, second.Process.Pid).Ref: false}
 	for _, a := range apps {
@@ -1491,7 +1467,7 @@ func TestAppsAgreeWithAppFor(t *testing.T) {
 		if !ok || got.Ref != a.Ref || got.BundleID != a.BundleID || got.Name != a.Name || got.Code.Team() != a.Code.Team() {
 			t.Errorf("Apps() lists %+v but AppFor(its record) = %+v, %v", a, got, ok)
 		}
-		if a.Name != "Test App" || a.Code.Team() != PinTeam(fileSum(t, app)) {
+		if a.Name != "Test App" || a.Code.Team() != PinTeam(testutil.FileSum(t, app)) {
 			t.Errorf("Apps() entry %+v: want Name and the file's pin", a)
 		}
 	}
@@ -1695,7 +1671,7 @@ func TestTryExecOnlySaysInstalled(t *testing.T) {
 	x, _ := newIndex(t, p, dir)
 	x.bins = []string{bin}
 	for id, want := range map[string]string{"dev.nazar.Try": wrapper, "dev.nazar.Bare": second, "dev.nazar.PyTry": fourth} {
-		if b, err := x.InstalledApp(id); err != nil || b.Path != want || b.Code.Team() != PinTeam(fileSum(t, want)) {
+		if b, err := x.InstalledApp(id); err != nil || b.Path != want || b.Code.Team() != PinTeam(testutil.FileSum(t, want)) {
 			t.Errorf("InstalledApp(%s) = %+v, %v; want Exec's %s with its pin", id, b, err, want)
 		}
 	}
@@ -1715,7 +1691,7 @@ func TestTryExecOnlySaysInstalled(t *testing.T) {
 	// which the entry does not run, is not, and neither is a process of
 	// the Exec of an entry hidden by its TryExec.
 	running := startRunning(t, wrapper, wrapper, "600")
-	if got, ok := x.AppFor([]platform.ProcessInfo{infoOf(t, p, running.Process.Pid)}); !ok || got.BundleID != "dev.nazar.Try" || got.Code.Team() != PinTeam(fileSum(t, wrapper)) {
+	if got, ok := x.AppFor([]platform.ProcessInfo{infoOf(t, p, running.Process.Pid)}); !ok || got.BundleID != "dev.nazar.Try" || got.Code.Team() != PinTeam(testutil.FileSum(t, wrapper)) {
 		t.Errorf("AppFor(Exec's program) = %+v, %v; want dev.nazar.Try with the file's pin", got, ok)
 	}
 	for _, file := range []string{prog, third, py} {

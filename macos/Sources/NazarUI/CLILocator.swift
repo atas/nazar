@@ -14,12 +14,6 @@ public struct CLICandidate: Equatable, Sendable {
 public enum CLILocation: Equatable, Sendable {
     case found(URL, [CLICandidate])
     case notFound([CLICandidate])
-
-    public var candidates: [CLICandidate] {
-        switch self {
-        case .found(_, let c), .notFound(let c): return c
-        }
-    }
 }
 
 /// Finds the CLI of the installed agent (spec 6.1, Milestone 6): the
@@ -46,16 +40,13 @@ public enum CLILocator {
     public static func places(home: String) -> [(source: String, path: String)] {
         var out: [(String, String)] = []
         let plist = home + "/Library/LaunchAgents/\(agentLabel).plist"
-        switch agentProgram(plist: plist) {
-        case .success(let prog):
+        if let prog = agentProgram(plist: plist) {
             let macos = (prog as NSString).deletingLastPathComponent
             if (prog as NSString).lastPathComponent == agentExecutable && macos.hasSuffix(".app/Contents/MacOS") {
                 out.append(("LaunchAgent \(agentLabel)", macos + "/nazar"))
             } else {
                 out.append(("LaunchAgent \(agentLabel)", prog + " (not a nazar-agent.app)"))
             }
-        case .failure:
-            break
         }
         out.append(("Homebrew link", "/opt/homebrew/bin/nazar"))
         out.append(("Homebrew link", "/usr/local/bin/nazar"))
@@ -64,15 +55,15 @@ public enum CLILocator {
     }
 
     /// ProgramArguments[0] of a LaunchAgent plist (at most 64 KiB).
-    static func agentProgram(plist: String) -> Result<String, CocoaError> {
-        guard let fh = FileHandle(forReadingAtPath: plist) else { return .failure(CocoaError(.fileNoSuchFile)) }
+    static func agentProgram(plist: String) -> String? {
+        guard let fh = FileHandle(forReadingAtPath: plist) else { return nil }
         defer { try? fh.close() }
         let data = fh.readData(ofLength: 64 << 10)
         guard let obj = try? PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any],
               let args = obj["ProgramArguments"] as? [String], let first = args.first, first.hasPrefix("/") else {
-            return .failure(CocoaError(.fileReadCorruptFile))
+            return nil
         }
-        return .success(first)
+        return first
     }
 
     /// The first usable place, checked against requirement.

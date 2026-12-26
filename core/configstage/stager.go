@@ -2,8 +2,6 @@ package configstage
 
 import (
 	"bytes"
-	"crypto/sha256"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"sync"
@@ -23,7 +21,7 @@ const ApprovedVaultItem = "config/approved"
 // nothing for a while, and was then added without a prompt; before that
 // only with `nazar trust`), so a config with path: matchers that this
 // record does not name is held without them until the owner approves it
-// again (Open). It is a vault item of its own, never anything in the
+// again (OpenWithTrust). It is a vault item of its own, never anything in the
 // config: the approved item is config.yaml byte for byte, which any
 // process of the user could write while a new path: rule needed no
 // approval.
@@ -69,7 +67,7 @@ type Stager struct {
 	env     config.Env
 	vault   platform.Vault
 	onApply func(*config.Config)
-	// pins and apps, when set (OpenWithTrust), let a loosening change show
+	// pins and apps, when set, let a loosening change show
 	// and, on approval, record app: team pins (pins.go). Without them no
 	// config change ever pins.
 	pins PinStore
@@ -87,7 +85,7 @@ type Stager struct {
 	pending   *Pending
 	lastErr   config.Problems
 	approving bool
-	// unreadable is why the approved config could not be read at Open
+	// unreadable is why the approved config could not be read at the start
 	// (OpenOrDefault); "" once a config was saved as approved since.
 	unreadable string
 	// held is set when the active config is the approved one without its
@@ -97,61 +95,73 @@ type Stager struct {
 	held bool
 }
 
-// Open loads the last approved config from the vault: the built-in default
-// when there is none, or when the stored item no longer parses (corrupt, or
-// refused by today's validation; old forms a build before accepted are
-// read as it read them, config.ParseApproved). Any other vault error is returned, since
-// starting from the default would forget what was approved. onApply is
-// called whenever a config becomes active, the initial one included, with
-// applyMu held: it may read the Stager but must not call Observe, Approve
-// or ApplyAuthenticated.
-func Open(env config.Env, v platform.Vault, onApply func(*config.Config)) (*Stager, error) {
-	return OpenWithTrust(env, v, nil, nil, onApply)
-}
-
-// OpenWithTrust is Open with the trust store and the platform that let an
-// approved loosening pin app: matchers' teams from the installed apps (spec
-// 4.2). Loading the approved config here never pins anything: the gate was
+// OpenWithTrust loads the last approved config from the vault: the
+// built-in default when there is none, or when the stored item no longer
+// parses (corrupt, or refused by today's validation; old forms a build
+// before accepted are read as it read them, config.ParseApproved). Any
+// other vault error is returned, since starting from the default would
+// forget what was approved. onApply is called whenever a config becomes
+// active, the initial one included, with applyMu held: it may read the
+// Stager but must not call Observe, Approve or ApplyAuthenticated.
+//
+// pins and apps are the trust store and the platform that let an approved
+// loosening pin app: matchers' teams from the installed apps (spec 4.2).
+// Loading the approved config here never pins anything: the gate was
 // passed for the config, not for apps installed since.
 func OpenWithTrust(env config.Env, v platform.Vault, pins PinStore, apps AppResolver, onApply func(*config.Config)) (*Stager, error) {
-	s := &Stager{env: env, vault: v, onApply: onApply, pins: pins, apps: apps, active: config.Default(env)}
-	b, err := v.Get(ApprovedVaultItem)
-	switch {
-	case errors.Is(err, platform.ErrNotFound):
-	case err != nil:
+	c, held, err := readApproved(env, v)
+	if err != nil {
 		return nil, err
-	default:
-		// A record that can't be read is no record.
-		mark, markErr := v.Get(PathsApprovedVaultItem)
-		pathsOK := markErr == nil && string(mark) == contentHash(b)
-		c, probs := config.Parse(b, env)
-		if probs.HasErrors() {
-			// An approved config in old forms (config.Migrate): rewritten
-			// in today's where that keeps the meaning, and read as the
-			// build that approved it read it, so it stays in force.
-			if nb, ok := config.Migrate(b, env); ok {
-				c, probs = config.ParseApproved(nb, env)
-				pathsOK = pathsOK || markErr == nil && string(mark) == c.Hash
-				migrateApproved(v, c, pathsOK)
-			} else {
-				c, probs = config.ParseApproved(b, env)
-			}
-		}
-		if !probs.HasErrors() {
-			if c.HasPathMatchers() && !pathsOK {
-				// Approved while path: matched nothing, unless this
-				// build recorded approving exactly this config: held
-				// until the owner approves the file again.
-				c.DropPathMatchers()
-				s.held = true
-			}
-			s.active = c
-		}
 	}
+	return newStager(&Stager{env: env, vault: v, onApply: onApply, pins: pins, apps: apps, active: c, held: held}), nil
+}
+
+// newStager announces s's first config.
+func newStager(s *Stager) *Stager {
 	s.applyMu.Lock()
 	s.notify(s.active)
 	s.applyMu.Unlock()
-	return s, nil
+	return s
+}
+
+// readApproved is the approved config of the vault item, or the built-in
+// default (OpenWithTrust). held: it is the approved one without its path:
+// matchers (Stager.held).
+func readApproved(env config.Env, v platform.Vault) (c *config.Config, held bool, err error) {
+	b, err := v.Get(ApprovedVaultItem)
+	if errors.Is(err, platform.ErrNotFound) {
+		return config.Default(env), false, nil
+	}
+	if err != nil {
+		return nil, false, err
+	}
+	// A record that can't be read is no record.
+	mark, markErr := v.Get(PathsApprovedVaultItem)
+	pathsOK := markErr == nil && string(mark) == config.ContentHash(b)
+	c, probs := config.Parse(b, env)
+	if probs.HasErrors() {
+		// An approved config in old forms (config.Migrate): rewritten
+		// in today's where that keeps the meaning, and read as the
+		// build that approved it read it, so it stays in force.
+		if nb, ok := config.Migrate(b, env); ok {
+			c, probs = config.ParseApproved(nb, env)
+			pathsOK = pathsOK || markErr == nil && string(mark) == c.Hash
+			migrateApproved(v, c, pathsOK)
+		} else {
+			c, probs = config.ParseApproved(b, env)
+		}
+	}
+	if probs.HasErrors() {
+		return config.Default(env), false, nil
+	}
+	if c.HasPathMatchers() && !pathsOK {
+		// Approved while path: matched nothing, unless this build
+		// recorded approving exactly this config: held until the owner
+		// approves the file again.
+		c.DropPathMatchers()
+		held = true
+	}
+	return c, held, nil
 }
 
 // migrateApproved stores c, the approved config rewritten in today's
@@ -160,7 +170,7 @@ func OpenWithTrust(env config.Env, v platform.Vault, pins PinStore, apps AppReso
 // item, never config.yaml, so nothing becomes approved that was not. The
 // path: record follows only when it named the old item (pathsOK), and is
 // written first: a start that stops in between finds the record naming
-// the rewrite of the item still there, which Open accepts. A vault that
+// the rewrite of the item still there, which OpenWithTrust accepts. A vault that
 // refuses the writes leaves both as they were: c is in force from memory,
 // and the next start tries again.
 func migrateApproved(v platform.Vault, c *config.Config, pathsOK bool) {
@@ -172,15 +182,9 @@ func migrateApproved(v platform.Vault, c *config.Config, pathsOK bool) {
 	_ = v.Put(ApprovedVaultItem, c.Raw)
 }
 
-// contentHash is the hex SHA-256 of b, as config.Parse sets Config.Hash.
-func contentHash(b []byte) string {
-	sum := sha256.Sum256(b)
-	return hex.EncodeToString(sum[:])
-}
-
-// OpenOrDefault is OpenWithTrust for Nazar.app's start (since Milestone
-// 5): an approved config the vault can't read (an item of another build
-// of Nazar.app, a locked keychain) is treated
+// OpenOrDefault is OpenWithTrust for nazar-agent's start: an
+// approved config the vault can't read (an item of another build
+// of nazar-agent, a locked keychain) is treated
 // like no approved config at all. The built-in default, which blocks every
 // key, is active, so config.yaml is staged against it and takes effect only
 // through the login gate, showing every rule as new: never fail open.
@@ -191,15 +195,11 @@ func OpenOrDefault(env config.Env, v platform.Vault, pins PinStore, apps AppReso
 	if err == nil {
 		return s
 	}
-	s = &Stager{env: env, vault: v, onApply: onApply, pins: pins, apps: apps, active: config.Default(env),
-		unreadable: err.Error()}
-	s.applyMu.Lock()
-	s.notify(s.active)
-	s.applyMu.Unlock()
-	return s
+	return newStager(&Stager{env: env, vault: v, onApply: onApply, pins: pins, apps: apps, active: config.Default(env),
+		unreadable: err.Error()})
 }
 
-// Unreadable reports why the approved config could not be read at Open,
+// Unreadable reports why the approved config could not be read at the start,
 // or "" (it was read, there was none, or one was saved since).
 func (s *Stager) Unreadable() string {
 	s.mu.Lock()
@@ -243,7 +243,7 @@ func (s *Stager) LastProblems() config.Problems {
 // Problem (Applied stays true, LastProblems carries it). Withholding the
 // stricter config until the Keychain is reachable would keep the looser one
 // active, which is the one failure mode this package exists to prevent.
-// Nothing is lost either way: after a restart Open loads the older approved
+// Nothing is lost either way: after a restart OpenWithTrust loads the older approved
 // config and the file, still stricter than it, applies again at once.
 func (s *Stager) Observe(data []byte) Result {
 	var nw *config.Config
@@ -277,8 +277,7 @@ func (s *Stager) Observe(data []byte) Result {
 	}
 	s.mu.Unlock()
 
-	d := Classify(active, nw)
-	stagePins(s.pins, s.apps, active, nw, &d)
+	d := s.classify(active, nw)
 	if d.Loosens() {
 		s.mu.Lock()
 		s.pending = &Pending{Config: nw, Diff: d, Problems: probs}
@@ -365,9 +364,15 @@ func (s *Stager) Preview(data []byte) (Pending, error) {
 		return Pending{}, errors.New(probs.Error())
 	}
 	active := s.Active()
+	d := s.classify(active, nw)
+	return Pending{Config: nw, Diff: d, Problems: probs}, nil
+}
+
+// classify is Classify with the app: pins an approval of nw records.
+func (s *Stager) classify(active, nw *config.Config) Diff {
 	d := Classify(active, nw)
 	stagePins(s.pins, s.apps, active, nw, &d)
-	return Pending{Config: nw, Diff: d, Problems: probs}, nil
+	return d
 }
 
 // ApplyAuthenticated makes p.Config active without classification, after
@@ -410,7 +415,7 @@ func (s *Stager) apply(c *config.Config) error {
 // applyMu held.
 func (s *Stager) persist(c *config.Config) error {
 	if len(c.Raw) == 0 {
-		// The built-in default: no item, so a later Open starts from it too.
+		// The built-in default: no item, so a later OpenWithTrust starts from it too.
 		if err := s.vault.Delete(ApprovedVaultItem); err != nil && !errors.Is(err, platform.ErrNotFound) {
 			return err
 		}
@@ -418,7 +423,7 @@ func (s *Stager) persist(c *config.Config) error {
 		return err
 	} else if c.HasPathMatchers() {
 		// After the config: a record without its config names nothing
-		// approved, and a config without its record is held (Open).
+		// approved, and a config without its record is held (OpenWithTrust).
 		if err := s.vault.Put(PathsApprovedVaultItem, []byte(c.Hash)); err != nil {
 			return fmt.Errorf("could not record that its path: matchers were approved (vault item %s): %w", PathsApprovedVaultItem, err)
 		}

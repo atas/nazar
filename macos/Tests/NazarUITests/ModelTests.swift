@@ -6,18 +6,23 @@ import Testing
 // CLI's recorded output. Nothing is run and nothing is put on screen.
 @MainActor
 @Suite(.serialized) struct ModelTests {
-    func world() -> (FakeCLIRunner, CLIClient, ChangeRunner) {
-        let r = FakeCLIRunner()
-        let c = CLIClient(runner: r)
-        return (r, c, ChangeRunner(client: c))
+    /// A KeysModel that has read the recorded `ssh-key list`.
+    func loadedKeys() async throws -> (FakeCLIRunner, KeysModel) {
+        let (r, m) = world(KeysModel.init)
+        r.on(["ssh-key", "list"], try Fixture.result("ssh-key-list", exit: 0))
+        await m.refresh()
+        return (r, m)
+    }
+
+    /// The window ran no `config apply` and waits for nothing.
+    func expectNoApply(_ r: FakeCLIRunner, _ ch: ChangeRunner, sourceLocation: SourceLocation = #_sourceLocation) {
+        #expect(!r.calls.contains { $0.contains("apply") }, sourceLocation: sourceLocation)
+        #expect(!ch.busy, sourceLocation: sourceLocation)
     }
 
     @Test func keysRefreshShowsKeysAndWhyOneIsUnusable() async throws {
-        let (r, c, ch) = world()
-        r.on(["ssh-key", "list"], try Fixture.result("ssh-key-list", exit: 0))
-        let m = KeysModel(client: c, changes: ch)
-        await m.refresh()
-        #expect(m.keys.map(\.name) == ["github", "old", "prod"] && m.error == nil && m.since != nil)
+        let (r, m) = try await loadedKeys()
+        #expect(m.keys.map(\.name) == ["github", "old", "prod"] && m.error == nil)
         #expect(!m.keys[1].usable && m.keys[1].remedy != nil)
         #expect(r.calls == [["--json", "ssh-key", "list"]])
     }
@@ -26,10 +31,9 @@ import Testing
     /// the CLI runs `ssh-key create <name> --always-ask`; unchecked, the
     /// name alone.
     @Test func createKeyWithAndWithoutAlwaysAsk() async throws {
-        let (r, c, ch) = world()
+        let (r, m) = world(KeysModel.init)
         r.on(["ssh-key", "create"], try Fixture.result("ssh-key-create", exit: 0))
         r.on(["ssh-key", "list"], try Fixture.result("ssh-key-list", exit: 0))
-        let m = KeysModel(client: c, changes: ch)
         #expect(await m.create(name: "prod", alwaysAsk: true) == .done("Created prod"))
         #expect(await m.create(name: "work") == .done("Created work"))
         // The sheet's "only while unlocked" checkbox; with "always ask" it is
@@ -43,9 +47,8 @@ import Testing
     }
 
     @Test func unavailableIsShown() async throws {
-        let (r, c, ch) = world()
+        let (r, m) = world(KeysModel.init)
         r.on(["ssh-key", "list"], try Fixture.result("unavailable", exit: 5))
-        let m = KeysModel(client: c, changes: ch)
         await m.refresh()
         #expect(m.keys.isEmpty && (m.error ?? "").contains("isn't running"))
     }
@@ -56,11 +59,8 @@ import Testing
     /// ConfigEdit, then the ConfigDiff). The window runs no `config apply`
     /// and never answers the gate itself.
     @Test func addRuleIsApprovedInOneRun() async throws {
-        let (r, c, ch) = world()
-        r.on(["ssh-key", "list"], try Fixture.result("ssh-key-list", exit: 0))
+        let (r, m) = try await loadedKeys()
         r.on(["ssh-key", "rule", "add"], try Fixture.result("config-edit-approved", exit: 0))
-        let m = KeysModel(client: c, changes: ch)
-        await m.refresh()
         let rule = RuleDraft(apps: ["app:com.googlecode.iterm2"], scope: "use", gate: "none")
         let res = await m.addRule(to: m.keys[0], rule)
         #expect(res == .done("Rule added to github"))
@@ -68,61 +68,46 @@ import Testing
         #expect(calls == ["--json ssh-key list", "--json ssh-key rule add github", "--json ssh-key list"])
         let add = r.calls[1]
         #expect(add.suffix(3) == ["--if-hash", "HASH", "--allow-loosen-access"])
-        #expect(!r.calls.contains { $0.contains("apply") })
-        #expect(!ch.busy && !ch.waitingForApproval)
+        expectNoApply(r, m.changes)
     }
 
     /// Denied at the gate (exit 3): the change stays staged, the window
     /// says so with the CLI's words, and runs no `config apply` for it (the
     /// banner's Approve… is the person's choice).
     @Test func deniedEditKeepsTheChangeStaged() async throws {
-        let (r, c, ch) = world()
-        r.on(["ssh-key", "list"], try Fixture.result("ssh-key-list", exit: 0))
+        let (r, m) = try await loadedKeys()
         r.on(["ssh-key", "rule", "add"], try Fixture.result("config-edit-denied", exit: 3))
-        let m = KeysModel(client: c, changes: ch)
-        await m.refresh()
         let res = await m.addRule(to: m.keys[0], RuleDraft(apps: ["iterm"], gate: "none"))
         guard case .notApproved(let why) = res else { Issue.record("\(res)"); return }
         #expect(why.contains("not approved") && why.contains("stays staged"))
-        #expect(!r.calls.contains { $0.contains("apply") })
-        #expect(!ch.busy && !ch.waitingForApproval)
+        expectNoApply(r, m.changes)
     }
 
     /// A tightening is in force at once: no config apply.
     @Test func removeRuleNeedsNoApproval() async throws {
-        let (r, c, ch) = world()
-        r.on(["ssh-key", "list"], try Fixture.result("ssh-key-list", exit: 0))
+        let (r, m) = try await loadedKeys()
         r.on(["ssh-key", "rule", "remove"], try Fixture.result("config-edit-applied", exit: 0))
-        let m = KeysModel(client: c, changes: ch)
-        await m.refresh()
         #expect(await m.removeRule(of: m.keys[0], index: 1) == .done("Rule 1 of github removed"))
         #expect(!r.calls.contains { $0.contains("apply") })
         #expect(r.calls[1] == ["--json", "ssh-key", "rule", "remove", "github", "1", "--if-hash", "HASH", "--allow-loosen-access"])
     }
 
     @Test func deleteDeniedIsReported() async throws {
-        let (r, c, ch) = world()
-        r.on(["ssh-key", "list"], try Fixture.result("ssh-key-list", exit: 0))
+        let (r, m) = try await loadedKeys()
         r.on(["ssh-key", "delete"], try Fixture.result("ssh-key-delete-denied", exit: 3))
-        let m = KeysModel(client: c, changes: ch)
-        await m.refresh()
         #expect(await m.delete(m.keys[0]) == .notApproved("not deleted: user denied"))
     }
 
     @Test func publicKeyForTheClipboard() async throws {
-        let (r, c, ch) = world()
+        let (r, m) = try await loadedKeys()
         r.on(["ssh-key", "pubkey"], try Fixture.result("ssh-key-pubkey", exit: 0))
-        r.on(["ssh-key", "list"], try Fixture.result("ssh-key-list", exit: 0))
-        let m = KeysModel(client: c, changes: ch)
-        await m.refresh()
         #expect(await m.publicKey(m.keys[0])?.hasPrefix("ecdsa-sha2-nistp256 ") == true)
     }
 
     @Test func approvalsFollowTheStream() async throws {
-        let (r, c, ch) = world()
-        let lines = try Fixture.stdout("status-follow").split(separator: 0x0A).map { Data($0) }
+        let (r, m) = world(ApprovalsModel.init)
+        let lines = try Fixture.lines("status-follow")
         r.streamLines = ["status --follow": Array(lines.prefix(2))]
-        let m = ApprovalsModel(client: c, changes: ch)
         m.start()
         #expect(await eventually { m.count == 1 && m.status != nil })
         #expect(m.approvals[0].target == "ssh:github")
@@ -136,16 +121,15 @@ import Testing
     /// The stream carries the config state only in its first object, so the
     /// window reads `nazar status` again: a banner never outlives its cause.
     @Test func refreshStatusReplacesTheStreamsFirstObject() async throws {
-        let (r, c, ch) = world()
-        let lines = try Fixture.stdout("status-follow").split(separator: 0x0A).map { Data($0) }
+        let (r, m) = world(ApprovalsModel.init)
+        let lines = try Fixture.lines("status-follow")
         r.streamLines = ["status --follow": Array(lines.prefix(1))]
-        let m = ApprovalsModel(client: c, changes: ch)
         m.start()
         #expect(await eventually { m.status != nil })
         r.on(["status"], try Fixture.result("status", exit: 0))
         await m.refreshStatus()
         #expect(r.calls.last == ["--json", "status"])
-        let want = try #require(CLIClient.outcome(try Fixture.result("status", exit: 0)).first(Kind.status, as: Status.self))
+        let want = try Fixture.first("status", kind: Kind.status, as: Status.self)
         #expect(m.status == want)
         #expect(m.approvals == want.approvals)
     }
@@ -155,9 +139,8 @@ import Testing
     /// with the user's `Match exec` commands and ask another agent for its
     /// keys, which must not happen every few seconds.
     @Test func timerRefreshReadsConfigCheckNotStatus() async throws {
-        let (r, c, ch) = world()
+        let (r, m) = world(ApprovalsModel.init)
         r.on(["status"], try Fixture.result("status-setup", exit: 0))
-        let m = ApprovalsModel(client: c, changes: ch)
         await m.refreshStatus()
         var want = try #require(m.status)
         #expect(want.setup?.isEmpty == false)
@@ -172,9 +155,8 @@ import Testing
 
     /// With reconnectAfter set, a stream that ended starts again.
     @Test func approvalsReconnect() async throws {
-        let (r, c, ch) = world()
-        r.streamExit = 5 // Nazar.app's control socket isn't listening yet
-        let m = ApprovalsModel(client: c, changes: ch)
+        let (r, m) = world(ApprovalsModel.init)
+        r.streamExit = 5 // nazar-agent's control socket isn't listening yet
         m.reconnectAfter = 0.05
         m.start()
         #expect(await eventually { m.starts >= 3 })
@@ -183,10 +165,9 @@ import Testing
     }
 
     @Test func revokeOneUsesItsScope() async throws {
-        let (r, c, ch) = world()
+        let (r, m) = world(ApprovalsModel.init)
         r.on(["revoke"], try Fixture.result("revoke", exit: 0))
-        let m = ApprovalsModel(client: c, changes: ch)
-        let s = try #require(CLIClient.outcome(try Fixture.result("status", exit: 0)).first(Kind.status, as: Status.self))
+        let s = try Fixture.first("status", kind: Kind.status, as: Status.self)
         let a = s.approvals[0]
         #expect(m.revokeAction(a) == .revokeSession(String(a.scopeId.dropFirst("session:".count))))
         #expect(await m.revoke(a) == .done("Revoked"))
@@ -202,7 +183,7 @@ import Testing
     /// Two approvals of one tab that differ only in what they cover are two
     /// rows (Milestone 7): what an approval covers is part of its identity.
     @Test func approvalsDifferingInWhatTheyCoverAreDistinct() throws {
-        let s = try #require(CLIClient.outcome(try Fixture.result("status", exit: 0)).first(Kind.status, as: Status.self))
+        let s = try Fixture.first("status", kind: Kind.status, as: Status.self)
         let a = s.approvals[0]
         var b = a
         b.op = "login:SHA256:gh"
@@ -213,7 +194,7 @@ import Testing
     @Test func activityLoadsThenFollowsAndFilters() async throws {
         let (r, c, _) = world()
         r.on(["log", "--since"], try Fixture.result("log", exit: 0))
-        let more = try Fixture.stdout("log").split(separator: 0x0A).map { Data($0) }
+        let more = try Fixture.lines("log")
         r.streamLines = ["log --follow": [more[0]]]
         let m = ActivityModel(client: c)
         await m.start()
@@ -282,9 +263,8 @@ import Testing
     /// Reading the apps only reads: it lists the matchers and runs nothing
     /// else. With no problem there is nothing for the banner.
     @Test func appsOnlyReads() async throws {
-        let (r, c, ch) = world()
+        let (r, m) = world(AppsModel.init)
         r.on(["apps", "list"], try Fixture.result("apps-list", exit: 0))
-        let m = AppsModel(client: c, changes: ch)
         await m.refresh()
         #expect(m.apps.map(\.name) == ["iterm", "kubectl", ""])
         #expect(m.problems.isEmpty)
@@ -294,11 +274,10 @@ import Testing
     /// The banner shows each app with a problem once (a named and an inline
     /// matcher of one app are one line), and never a matcher that is fine.
     @Test func appProblemsAreOnePerApp() async throws {
-        let (r, c, ch) = world()
+        let (r, m) = world(AppsModel.init)
         // iTerm2's team changed: its named and its inline matcher both carry
         // the problem; kubectl's matcher is fine.
         r.on(["apps", "list"], try Fixture.result("apps-list-team-changed", exit: 0))
-        let m = AppsModel(client: c, changes: ch)
         await m.refresh()
         #expect(m.apps.filter { $0.problem != nil }.map(\.matcher.ref) == ["iterm", "app:com.googlecode.iterm2"])
         #expect(m.problems.map(\.id) == ["com.googlecode.iterm2"])
@@ -309,34 +288,25 @@ import Testing
     /// Trust runs `nazar trust --app <bundle-id>` once and nothing else: the
     /// gate is the agent's. A denial is reported, not retried.
     @Test func trustAppRunsOneCommand() async throws {
-        let (r, c, ch) = world()
+        let (r, m) = world(AppsModel.init)
         r.on(["trust", "--app"], try Fixture.result("trust-app", exit: 0))
-        let m = AppsModel(client: c, changes: ch)
         #expect(await m.trust("com.googlecode.iterm2") == .done("Trusted com.googlecode.iterm2"))
         #expect(r.calls == [["--json", "trust", "--app", "com.googlecode.iterm2"]])
 
-        let (r2, c2, ch2) = world()
+        let (r2, m2) = world(AppsModel.init)
         r2.on(["trust", "--app"], try Fixture.result("trust-app-denied", exit: 3))
-        let m2 = AppsModel(client: c2, changes: ch2)
         #expect(await m2.trust("com.googlecode.iterm2") == .notApproved("not pinned: user denied"))
         #expect(r2.calls.count == 1)
     }
 
     // MARK: Edge and attack cases (test author)
 
-    static func problem(_ exit: Int32, _ message: String) -> CLIResult {
-        CLIResult(exitCode: exit, stdout: Data("{\"apiVersion\":\"nazar/v1\",\"kind\":\"Problem\",\"code\":\"error\",\"message\":\"\(message)\"}\n".utf8))
-    }
-
     /// An edit aimed at a rule that moved is refused by the core (stale
     /// --if-hash). The window reports it, runs no config apply and reads the
     /// keys again.
     @Test func staleEditFailsWithoutApply() async throws {
-        let (r, c, ch) = world()
-        r.on(["ssh-key", "list"], try Fixture.result("ssh-key-list", exit: 0))
-        r.on(["ssh-key", "rule", "set"], Self.problem(1, "config.yaml changed since it was read"))
-        let m = KeysModel(client: c, changes: ch)
-        await m.refresh()
+        let (r, m) = try await loadedKeys()
+        r.on(["ssh-key", "rule", "set"], Fixture.problem(exit: 1, message: "config.yaml changed since it was read"))
         let rule = RuleDraft(try #require(m.keys[0].policy?.rules[1]))
         let res = await m.updateRule(of: m.keys[0], index: 2, rule)
         #expect(res == .failed("config.yaml changed since it was read"))
@@ -344,17 +314,14 @@ import Testing
         #expect(r.calls[1] == ["--json", "ssh-key", "rule", "set", "github", "2", "--apps", "kubectl", "--no-to",
                                "--scope", "use", "--gate", "login", "--no-expire", "--if-hash", "HASH", "--allow-loosen-access"])
         #expect(r.calls.last == ["--json", "ssh-key", "list"])
-        #expect(!ch.busy && !ch.waitingForApproval && ch.last == res)
+        #expect(!m.changes.busy && m.changes.last == res)
     }
 
     /// A key's own gate is an edit like the others: --if-hash and
     /// --allow-loosen-access, approved in the one run.
     @Test func setKeyGateSendsTheHash() async throws {
-        let (r, c, ch) = world()
-        r.on(["ssh-key", "list"], try Fixture.result("ssh-key-list", exit: 0))
+        let (r, m) = try await loadedKeys()
         r.on(["ssh-key", "set"], try Fixture.result("config-edit-applied", exit: 0))
-        let m = KeysModel(client: c, changes: ch)
-        await m.refresh()
         #expect(await m.setKeyGate(of: m.keys[0], scope: "session", gate: "login", expire: "8h") == .done("Gate of github changed"))
         #expect(r.calls[1] == ["--json", "ssh-key", "set", "github", "--scope", "session", "--gate", "login", "--expire", "8h", "--if-hash", "HASH", "--allow-loosen-access"])
         #expect(!r.calls.contains { $0.contains("apply") })
@@ -365,25 +332,18 @@ import Testing
     /// (exit 4: the ConfigEdit, then the Problem); the window says so with
     /// the CLI's words and runs no `config apply` on its own.
     @Test func editThatCannotAskYetLeavesItStaged() async throws {
-        let (r, c, ch) = world()
-        r.on(["ssh-key", "list"], try Fixture.result("ssh-key-list", exit: 0))
+        let (r, m) = try await loadedKeys()
         r.on(["ssh-key", "rule", "add"], try Fixture.result("config-edit-staged", exit: 4))
-        let m = KeysModel(client: c, changes: ch)
-        await m.refresh()
         let res = await m.addRule(to: m.keys[0], RuleDraft(apps: ["iterm"], gate: "none"))
         guard case .stillStaged(let why) = res else { Issue.record("\(res)"); return }
         #expect(why.contains("nazar can ask again") && why.contains("stays staged"))
-        #expect(!r.calls.contains { $0.contains("apply") })
-        #expect(!ch.busy && !ch.waitingForApproval)
+        expectNoApply(r, m.changes)
     }
 
-    /// Nazar.app stopping between the list and the edit: a failure, never done.
+    /// nazar-agent stopping between the list and the edit: a failure, never done.
     @Test func editWhileUnavailableFails() async throws {
-        let (r, c, ch) = world()
-        r.on(["ssh-key", "list"], try Fixture.result("ssh-key-list", exit: 0))
+        let (r, m) = try await loadedKeys()
         r.on(["ssh-key", "rule", "remove"], try Fixture.result("unavailable", exit: 5))
-        let m = KeysModel(client: c, changes: ch)
-        await m.refresh()
         let res = await m.removeRule(of: m.keys[0], index: 1)
         guard case .failed(let why) = res else { Issue.record("\(res)"); return }
         #expect(why.contains("isn't running"))
@@ -398,13 +358,13 @@ import Testing
         r.on(["config", "apply"], try Fixture.result("config-apply", exit: 0))
         #expect(await ch.approve() == .done("Approved and applied"))
         #expect(r.calls == [["--json", "config", "apply"]])
-        #expect(!ch.busy && !ch.waitingForApproval && ch.last == .done("Approved and applied"))
+        #expect(!ch.busy && ch.last == .done("Approved and applied"))
         let (r2, c2, ch2) = world()
         r2.on(["config", "apply"], try Fixture.result("config-apply-denied", exit: 3))
         #expect(await ch2.approve() == .notApproved("the config change was not approved; it stays staged"))
         #expect(r2.calls == [["--json", "config", "apply"]])
         let (r3, c3, ch3) = world()
-        r3.on(["config", "apply"], Self.problem(4, "an approval prompt is already open"))
+        r3.on(["config", "apply"], Fixture.problem(exit: 4, message: "an approval prompt is already open"))
         #expect(await ch3.approve() == .stillStaged("an approval prompt is already open"))
         #expect(r3.calls.count == 1)
         _ = (c2, c3)
@@ -414,27 +374,22 @@ import Testing
     /// is reported as staged with the window's own words; nothing is
     /// approved or retried.
     @Test func bareStagedReplyRunsNoApply() async throws {
-        let (r, c, ch) = world()
-        r.on(["ssh-key", "list"], try Fixture.result("ssh-key-list", exit: 0))
+        let (r, m) = try await loadedKeys()
         r.on(["ssh-key", "rule", "add"], CLIResult(exitCode: 4))
-        let m = KeysModel(client: c, changes: ch)
-        await m.refresh()
         let res = await m.addRule(to: m.keys[0], RuleDraft(apps: ["iterm"], gate: "none"))
         #expect(res == .stillStaged("the change is staged; run nazar config apply to approve it"))
-        #expect(!r.calls.contains { $0.contains("apply") })
-        #expect(!ch.busy && !ch.waitingForApproval)
+        expectNoApply(r, m.changes)
     }
 
     /// A Problem on the status stream is shown; objects that are not
     /// nazar/v1 are ignored; a removal of an approval never seen adds nothing.
     @Test func approvalsIgnoreForeignObjectsAndShowProblems() async throws {
-        let (r, c, ch) = world()
-        let lines = try Fixture.stdout("status-follow").split(separator: 0x0A).map { Data($0) }
+        let (r, m) = world(ApprovalsModel.init)
+        let lines = try Fixture.lines("status-follow")
         let foreign = Data(String(decoding: lines[1], as: UTF8.self).replacingOccurrences(of: "nazar/v1", with: "evil/v1").utf8)
         r.streamLines = ["status --follow": [lines[0], foreign, Data("not json".utf8), lines[2],
-                                             try Fixture.stdout("unavailable").split(separator: 0x0A).map { Data($0) }[0]]]
+                                             try Fixture.lines("unavailable")[0]]]
         r.streamExit = 5
-        let m = ApprovalsModel(client: c, changes: ch)
         m.start()
         #expect(await eventually { m.status != nil && !m.connected })
         #expect(m.count == 0)
@@ -448,8 +403,8 @@ import Testing
     @Test func activityIsBoundedAndSkipsOtherObjects() async throws {
         let (r, c, _) = world()
         r.on(["log", "--since"], CLIResult(exitCode: 0))
-        let log = try Fixture.stdout("log").split(separator: 0x0A).map { Data($0) }
-        let revoke = try Fixture.stdout("revoke").split(separator: 0x0A).map { Data($0) }[0]
+        let log = try Fixture.lines("log")
+        let revoke = try Fixture.lines("revoke")[0]
         r.streamLines = ["log --follow": Array(repeating: log[0], count: ActivityModel.maxEvents + 5)
             + [revoke, Data("not json".utf8), log[1]]]
         let m = ActivityModel(client: c)
@@ -462,9 +417,8 @@ import Testing
     /// Revoking an approval of an app with no app recorded falls back to its
     /// key, never to "revoke everything".
     @Test func revokeFallsBackToTheKey() throws {
-        let (_, c, ch) = world()
-        let m = ApprovalsModel(client: c, changes: ch)
-        let s = try #require(CLIClient.outcome(try Fixture.result("status", exit: 0)).first(Kind.status, as: Status.self))
+        let (_, m) = world(ApprovalsModel.init)
+        let s = try Fixture.first("status", kind: Kind.status, as: Status.self)
         var a = s.approvals[0]
         a.scopeId = "app:H7V7XYVQ7D:com.googlecode.iterm2"
         a.app = nil

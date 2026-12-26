@@ -7,6 +7,7 @@ import (
 	"github.com/atas/nazar/core/audit"
 	"github.com/atas/nazar/core/platform"
 	"github.com/atas/nazar/core/platform/fake"
+	"github.com/atas/nazar/internal/testkit"
 )
 
 // Milestone 5: Claude Code runs from a version-named file that its
@@ -25,7 +26,7 @@ func TestAuditAndDialogUseDisplayNames(t *testing.T) {
 	if r := e.b.Handle(e.req("github", tab.Peer())); !r.Allowed() || r.Outcome.RuleIndex != 1 {
 		t.Fatalf("Claude Code's rule must still match by signature: %+v", r)
 	}
-	chain := e.lastLine(t)["chain"]
+	chain := testkit.LastAudit(t, e.sink)["chain"]
 	// The mark is outside the name, so a binary literally named
 	// "claude-code (file deleted)" can't pass for it.
 	if !strings.Contains(chain, "claude-code(") || !strings.Contains(chain, ", Q6L2SF6YDW:com.anthropic.claude-code, deleted)") ||
@@ -74,11 +75,11 @@ func TestMatchedHopUsesDisplayName(t *testing.T) {
 		if f["rule"] != "1" {
 			t.Fatalf("want rule 1 (apps: claude), got %v", f)
 		}
-		if !strings.Contains(promptText(p), wantLine) {
-			t.Errorf("want %q in the dialog:\n%s", wantLine, promptText(p))
+		if !strings.Contains(testkit.PromptText(p), wantLine) {
+			t.Errorf("want %q in the dialog:\n%s", wantLine, testkit.PromptText(p))
 		}
-		if strings.Contains(promptText(p), "2.1.299") {
-			t.Errorf("the dialog shows the version-named file:\n%s", promptText(p))
+		if strings.Contains(testkit.PromptText(p), "2.1.299") {
+			t.Errorf("the dialog shows the version-named file:\n%s", testkit.PromptText(p))
 		}
 		procs, err := audit.ParseChain(f["matched"])
 		if err != nil || len(procs) != 1 || procs[0].Name != wantName || procs[0].Identity != "Q6L2SF6YDW:com.anthropic.claude-code" ||
@@ -108,7 +109,7 @@ func TestDeletedImpostorGetsNoIdentity(t *testing.T) {
 	if r := e.b.Handle(e.req("github", tab.Peer())); r.Allowed() || r.Outcome.RuleIndex == 1 {
 		t.Fatalf("an unsigned impostor must not match Claude Code's rule: %+v", r)
 	}
-	procs, err := audit.ParseChain(e.lastLine(t)["chain"])
+	procs, err := audit.ParseChain(testkit.LastAudit(t, e.sink)["chain"])
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -122,7 +123,7 @@ func TestDeletedImpostorGetsNoIdentity(t *testing.T) {
 		}
 	}
 	if !found {
-		t.Fatalf("impostor missing from the audit chain %q", e.lastLine(t)["chain"])
+		t.Fatalf("impostor missing from the audit chain %q", testkit.LastAudit(t, e.sink)["chain"])
 	}
 }
 
@@ -140,7 +141,7 @@ func TestLiteralDeletedNameIsNotMarked(t *testing.T) {
 	if r := e.b.Handle(e.req("github", tab.Peer())); r.Allowed() {
 		t.Fatalf("an unsigned look-alike must not be allowed: %+v", r)
 	}
-	chain := e.lastLine(t)["chain"]
+	chain := testkit.LastAudit(t, e.sink)["chain"]
 	if strings.Contains(chain, ", deleted)") || !strings.Contains(chain, `"claude-code (file deleted)"(`) {
 		t.Fatalf("want the literal name as one quoted name, not marked deleted: %q", chain)
 	}

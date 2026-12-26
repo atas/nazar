@@ -2,7 +2,6 @@ package main
 
 import (
 	"bytes"
-	"context"
 	"net"
 	"os"
 	"os/exec"
@@ -12,11 +11,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/atas/nazar/core/caller"
 	"github.com/atas/nazar/core/control"
 	"github.com/atas/nazar/core/k8s"
 	"github.com/atas/nazar/core/layout"
-	"github.com/atas/nazar/core/unixsock"
+	"github.com/atas/nazar/internal/testutil"
 )
 
 // `nazar k8s credential <context>` (k8s design 1.1, 7) is client-go's
@@ -28,38 +26,17 @@ const execInfoJSON = `{"apiVersion":"client.authentication.k8s.io/v1","kind":"Ex
 
 var credExp = time.Date(2026, 10, 18, 0, 15, 0, 0, time.UTC)
 
-// passwdServer runs a stub nazar-agent at <dir>/.nazar/run/control.sock that
-// answers k8s.credential with reply (nil: a credential).
-func passwdServer(t *testing.T, reply *control.Problem) (dir string, reqs *[]control.Request, dials *atomic.Int32) {
-	t.Helper()
-	dir, err := os.MkdirTemp("/tmp", "nzpw")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { os.RemoveAll(dir) })
-	if err := os.MkdirAll(layout.Root(dir), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	l, err := unixsock.Listen(layout.ControlSocket(dir))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { l.Close() })
-	var got []control.Request
-	var n atomic.Int32
-	srv := &control.Server{Resolve: func(int) *caller.Chain { n.Add(1); return &caller.Chain{} }, Handler: handlerFunc(func(_ context.Context, req control.Request, out control.Emitter) {
-		got = append(got, req)
+// k8sReply answers k8s.credential with reply (nil: a credential).
+func k8sReply(reply *control.Problem) func(control.Request) any {
+	return func(req control.Request) any {
 		if reply != nil {
-			_ = out.Emit(reply)
-			return
+			return reply
 		}
-		_ = out.Emit(control.K8sCredential{TypeMeta: control.Meta(control.KindK8sCredential), Name: req.Args["name"],
+		return control.K8sCredential{TypeMeta: control.Meta(control.KindK8sCredential), Name: req.Args["name"],
 			ClientCertificateData: "-----BEGIN CERTIFICATE-----\nCERT\n-----END CERTIFICATE-----\n",
 			ClientKeyData:         "-----BEGIN EC PRIVATE KEY-----\nKEY\n-----END EC PRIVATE KEY-----\n",
-			ExpirationTimestamp:   credExp})
-	})}
-	go func() { _ = srv.Serve(l) }()
-	return dir, &got, &n
+			ExpirationTimestamp:   credExp}
+	}
 }
 
 // decoySocket listens where an attacker-written env: block points and
@@ -91,7 +68,7 @@ func decoySocket(t *testing.T, path string) *atomic.Int32 {
 func credHarness(t *testing.T, reply *control.Problem) (*harness, *[]control.Request, *atomic.Int32) {
 	t.Helper()
 	h := newHarness(t)
-	dir, reqs, dials := passwdServer(t, reply)
+	dir, reqs, dials := credentialServer(t, k8sReply(reply))
 	h.a.accountHome = func() string { return dir }
 	h.env["KUBERNETES_EXEC_INFO"] = execInfoJSON
 	return h, reqs, dials
@@ -159,23 +136,9 @@ func TestK8sCredentialCLI(t *testing.T) {
 
 func TestK8sCredentialRefusesAMalformedReply(t *testing.T) {
 	h := newHarness(t)
-	dir, err := os.MkdirTemp("/tmp", "nzpw")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { os.RemoveAll(dir) })
-	if err := os.MkdirAll(layout.Root(dir), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	l, err := unixsock.Listen(layout.ControlSocket(dir))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { l.Close() })
-	srv := &control.Server{Resolve: func(int) *caller.Chain { return &caller.Chain{} }, Handler: handlerFunc(func(_ context.Context, _ control.Request, out control.Emitter) {
-		_ = out.Emit(control.K8sCredential{TypeMeta: control.Meta(control.KindK8sCredential), Name: "hydra", ClientKeyData: "KEY"})
-	})}
-	go func() { _ = srv.Serve(l) }()
+	dir, _, _ := credentialServer(t, func(control.Request) any {
+		return control.K8sCredential{TypeMeta: control.Meta(control.KindK8sCredential), Name: "hydra", ClientKeyData: "KEY"}
+	})
 	h.a.accountHome = func() string { return dir }
 	h.env["KUBERNETES_EXEC_INFO"] = execInfoJSON
 	if code := h.run("k8s", "credential", "hydra"); code != control.ExitError || h.out.Len() != 0 {
@@ -189,11 +152,7 @@ func TestK8sCredentialRefusesAMalformedReply(t *testing.T) {
 func TestK8sCredentialIgnoresTheEnvironment(t *testing.T) {
 	h, reqs, dials := credHarness(t, nil)
 	// A short dir: macOS limits a unix socket path to 104 bytes.
-	decoy, err := os.MkdirTemp("/tmp", "nzk")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { os.RemoveAll(decoy) })
+	decoy := testutil.ShortDir(t)
 	homeDials := decoySocket(t, layout.ControlSocket(decoy))
 	sockDials := decoySocket(t, filepath.Join(decoy, "sock"))
 	h.env["HOME"] = decoy
@@ -275,24 +234,10 @@ func TestReleaseBuildHasNoTestSocket(t *testing.T) {
 // Security review: a reply for another context is not passed on.
 func TestK8sCredentialRefusesAReplyForAnotherContext(t *testing.T) {
 	h := newHarness(t)
-	dir, err := os.MkdirTemp("/tmp", "nzpw")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { os.RemoveAll(dir) })
-	if err := os.MkdirAll(layout.Root(dir), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	l, err := unixsock.Listen(layout.ControlSocket(dir))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { l.Close() })
-	srv := &control.Server{Resolve: func(int) *caller.Chain { return &caller.Chain{} }, Handler: handlerFunc(func(_ context.Context, _ control.Request, out control.Emitter) {
-		_ = out.Emit(control.K8sCredential{TypeMeta: control.Meta(control.KindK8sCredential), Name: "staging",
-			ClientCertificateData: "C", ClientKeyData: "K", ExpirationTimestamp: credExp})
-	})}
-	go func() { _ = srv.Serve(l) }()
+	dir, _, _ := credentialServer(t, func(control.Request) any {
+		return control.K8sCredential{TypeMeta: control.Meta(control.KindK8sCredential), Name: "staging",
+			ClientCertificateData: "C", ClientKeyData: "K", ExpirationTimestamp: credExp}
+	})
 	h.a.accountHome = func() string { return dir }
 	h.env["KUBERNETES_EXEC_INFO"] = execInfoJSON
 	if code := h.run("k8s", "credential", "hydra"); code != control.ExitError || h.out.Len() != 0 {

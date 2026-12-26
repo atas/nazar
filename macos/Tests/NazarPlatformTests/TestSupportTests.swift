@@ -63,17 +63,14 @@ final class RecordingBackend: EnclaveBackend, @unchecked Sendable {
         let ctx = ScriptedAuthContext()
         let msg = Data("pass".utf8)
         let der = try b.sign(blob: sk, message: msg, context: ctx)
-        #expect(try P256.Signing.PublicKey(x963Representation: spub)
-            .isValidSignature(P256.Signing.ECDSASignature(derRepresentation: der), for: msg))
+        #expect(try verifies(spub, der, msg))
         #expect((inner.contexts.last ?? nil) === ctx)
         #expect(inner.signCalls == 1)
 
         let (ka, kpub) = try b.create(purpose: .keyAgreement, userPresence: false, whileLocked: false)
         let peer = P256.KeyAgreement.PrivateKey()
         let secret = try b.agree(blob: ka, peer: peer.publicKey, context: nil)
-        let want = try peer.sharedSecretFromKeyAgreement(with: P256.KeyAgreement.PublicKey(x963Representation: kpub))
-            .withUnsafeBytes { Data($0) }
-        #expect(secret == want && inner.agreeCalls == 1)
+        #expect(try secret == sharedSecret(peer, kpub) && inner.agreeCalls == 1)
         #expect(throws: PlatformError.notFound) { try b.sign(blob: Data([9]), message: msg, context: nil) }
     }
 }
@@ -145,7 +142,7 @@ final class RecordingBackend: EnclaveBackend, @unchecked Sendable {
     @Test func loginApprovalsReachTheKeyStore() throws {
         let login = ScriptedLoginEvaluator()
         let confirm = ScriptedConfirmer()
-        let p = SwiftPlatform.testPlatform(backend: SoftwareEnclaveBackend(), login: login, confirm: confirm)
+        let p = SwiftPlatform.testPlatform(backend: SoftwareEnclaveBackend(), login: login, dialog: confirm)
         let (h, _) = try p.enclave.createKey(purpose: 1, auth: 1, access: 0)
         #expect(throws: PlatformError.authRequired) { try p.enclave.sign(handle: h, data: Data("x".utf8), approval: 1) }
         login.push(true)
@@ -163,16 +160,16 @@ final class RecordingBackend: EnclaveBackend, @unchecked Sendable {
         let login = ScriptedLoginEvaluator()
         let confirm = ScriptedConfirmer()
         let w = RecordedWarnings()
-        let p = SwiftPlatform.testPlatform(backend: SoftwareEnclaveBackend(), login: login, confirm: confirm, warnings: w)
+        let p = SwiftPlatform.testPlatform(backend: SoftwareEnclaveBackend(), login: login, dialog: confirm, warnings: w)
         #expect(p.dialog === confirm)
         #expect(p.warnings === w)
         confirm.push(true)
-        #expect(try p.dialog.confirm(PromptSpec(title: "c")))
+        #expect(try p.dialog.answer(PromptSpec(title: "c")) == .allowed)
         #expect(confirm.prompts.map(\.title) == ["c"])
         p.warnings.show(WarningSpec(id: "i", title: "t"))
         #expect(w.shown.map(\.id) == ["i"])
 
-        let d = SwiftPlatform.testPlatform(backend: SoftwareEnclaveBackend(), login: login, confirm: confirm)
+        let d = SwiftPlatform.testPlatform(backend: SoftwareEnclaveBackend(), login: login, dialog: confirm)
         #expect(d.warnings is RecordedWarnings)
     }
 
@@ -182,11 +179,10 @@ final class RecordingBackend: EnclaveBackend, @unchecked Sendable {
         let name = "dev.nazar.test.testplatform.\(UUID().uuidString)"
         #expect(name != ScreenLockWatcher.systemName)
         let p = SwiftPlatform.testPlatform(backend: SoftwareEnclaveBackend(), login: ScriptedLoginEvaluator(),
-                                           confirm: ScriptedConfirmer(), screenLockName: name)
+                                           dialog: ScriptedConfirmer(), screenLockName: name)
         let c = Counter()
         p.screenLocks.register { c.hit() }
-        DistributedNotificationCenter.default().postNotificationName(Notification.Name(name), object: nil, userInfo: nil,
-                                                                    deliverImmediately: true)
+        post(name)
         #expect(c.wait(for: 1))
     }
 

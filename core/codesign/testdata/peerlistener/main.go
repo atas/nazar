@@ -1,4 +1,4 @@
-// peerlistener is the stand-in Nazar.app executable of the codesign tests.
+// peerlistener is the stand-in nazar-agent executable of the codesign tests.
 //
 //	peerlistener SOCK      listen on SOCK, hold every connection open
 //	peerlistener -own-fd3  listen() on the inherited fd 3 (a listening socket

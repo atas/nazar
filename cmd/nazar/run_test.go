@@ -12,6 +12,7 @@ import (
 	"golang.org/x/sys/unix"
 
 	"github.com/atas/nazar/core/control"
+	"github.com/atas/nazar/internal/testutil"
 )
 
 // Secrets design 6.3 step 5, 6.3.5 and D3: `nazar run
@@ -52,12 +53,7 @@ func newRunFixture(t *testing.T, h *harness) *runFixture {
 	t.Helper()
 	f := &runFixture{node: filepath.Join(h.home, "bin", "node"), srv: filepath.Join(h.home, "srv", "server.js")}
 	for _, p := range []string{f.node, f.srv} {
-		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(p, []byte("x "+p), 0o755); err != nil {
-			t.Fatal(err)
-		}
+		testutil.WriteFile(t, p, "x "+p, 0o755)
 	}
 	dev, ino := rootIdentity(t)
 	f.plan = control.RunPlan{TypeMeta: control.Meta(control.KindRunPlan), ExecPath: f.node, ExecArgv: []string{f.node, f.srv},
@@ -174,17 +170,17 @@ func TestRunRefusesAPlanItCannotConfirm(t *testing.T) {
 		msg  string
 	}{
 		{"a file rewritten", func(t *testing.T, f *runFixture, _ *control.RunPlan) {
-			os.WriteFile(f.srv, []byte("evil() // longer than before"), 0o755)
+			testutil.WriteFile(t, f.srv, "evil() // longer than before", 0o755)
 		}, "server.js changed"},
 		{"a file replaced", func(t *testing.T, f *runFixture, _ *control.RunPlan) {
 			// renamed aside, not removed: a removed file's inode can come
 			// back at once, with the same size and (coarse clock) times
 			os.Rename(f.srv, f.srv+".old")
-			os.WriteFile(f.srv, []byte("x "+f.srv), 0o755)
+			testutil.WriteFile(t, f.srv, "x "+f.srv, 0o755)
 		}, "server.js changed"},
 		{"a file now a symlink", func(t *testing.T, f *runFixture, _ *control.RunPlan) {
 			os.Rename(f.srv, f.srv+".real")
-			os.Symlink(f.srv+".real", f.srv)
+			testutil.Symlink(t, f.srv+".real", f.srv)
 		}, "server.js changed"},
 		{"a file gone", func(t *testing.T, f *runFixture, _ *control.RunPlan) { os.Remove(f.node) }, "node changed"},
 		{"a folder", func(t *testing.T, f *runFixture, p *control.RunPlan) {

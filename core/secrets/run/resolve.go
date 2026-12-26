@@ -5,23 +5,18 @@ package run
 
 import (
 	"crypto/sha256"
-	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
-	"regexp"
 	"slices"
 	"strconv"
 	"strings"
-	"syscall"
-
-	"golang.org/x/sys/unix"
 
 	"github.com/atas/nazar/core/config"
+	"github.com/atas/nazar/core/display"
+	"github.com/atas/nazar/core/execfile"
 	"github.com/atas/nazar/core/platform"
 )
 
@@ -160,12 +155,10 @@ func (r *Resolver) worded(err error) error {
 
 // show is s for a message: as is when plain, Go-quoted otherwise.
 func show(s string) string {
-	for _, r := range s {
-		if !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || strings.ContainsRune("/._-+@~", r)) {
-			return strconv.QuoteToASCII(s)
-		}
+	if display.Plain(s, "/._-+@~") {
+		return s
 	}
-	return s
+	return strconv.QuoteToASCII(s)
 }
 
 // why words a file error for a message: the errno alone, since a PathError
@@ -199,81 +192,25 @@ func (r *Resolver) resolve(argv []string) (*Resolution, error) {
 	if r.CodeHash == nil {
 		return nil, refuse("can't read the code identity of any receiver in this build")
 	}
-	entry, err := r.locate(argv[0])
-	if err != nil {
-		return nil, err
-	}
-	real, err := r.real(argv[0], entry)
-	if err != nil {
-		return nil, err
-	}
-	first, head, err := pin(real, false)
-	if err != nil {
-		return nil, err
-	}
 	res := &Resolution{Tail: slices.Clone(argv[1:])}
-	exec0, entryBase := entry, filepath.Base(entry)
-	var shebangArg []string
-	if strings.HasPrefix(string(head), "#!") {
-		script, _, err := pin(real, true)
-		if err != nil {
-			return nil, err
-		}
-		ientry, interp, arg, err := r.shebang(head, first.Size)
-		if err != nil {
-			return nil, err
-		}
-		img, ihead, err := pin(interp, false)
-		if err != nil {
-			return nil, err
-		}
-		if strings.HasPrefix(string(ihead), "#!") {
-			return nil, refuse("unsupported shebang in %s: its interpreter %s is a script too", show(real), show(interp))
-		}
-		res.Image, res.Script, exec0, shebangArg = img, &script, ientry, arg
-	} else {
-		res.Image = first
+	exec0, entryBase, shebangArg, err := r.image(argv[0], res)
+	if err != nil {
+		return nil, err
 	}
 	if err := r.kind(res, entryBase, argv); err != nil {
 		return nil, err
 	}
-	opts := slices.Clone(shebangArg)
-	if res.Script == nil {
-		opts = append(opts, argv[1:]...)
-	}
-	if res.Family == FamilyPython {
-		if f := skipsSite(opts); f != "" {
-			return nil, refuse("python %s ignores PYTHONPATH or skips site, so the loader can't run; nazar can't deliver by late-env to it", f)
-		}
-	}
-	if res.Family == FamilyNode && slices.ContainsFunc(opts, func(a string) bool { return strings.HasPrefix(a, "--inspect") }) {
-		return nil, refuse("node's debugger (--inspect) lets other processes read the receiver's memory; remove it")
-	}
-	if res.Kind == KindInterpreter {
-		stdin := argv
-		if res.Script != nil {
-			stdin = append(append([]string{exec0}, shebangArg...), res.Script.Path)
-		}
-		if w := config.InterpreterStdin(stdin); w != "" {
-			return nil, refuse("%s", w)
-		}
+	if err := refuseOptions(res, argv, exec0, shebangArg); err != nil {
+		return nil, err
 	}
 	code, err := r.CodeHash(res.Image.Path)
 	if err != nil || len(code) == 0 {
 		return nil, refuse("can't read the code identity of %s", show(res.Image.Path))
 	}
 	res.ImageCode = code
-	res.ExecArgv = append([]string{exec0}, shebangArg...)
-	if res.Script != nil {
-		res.ExecArgv = append(res.ExecArgv, res.Script.Path)
-	}
-	res.ExecArgv = append(res.ExecArgv, argv[1:]...)
-	for _, fe := range config.FileElements(argv, res.Kind == KindInterpreter && res.Script == nil) {
-		f, err := element(fe.Path)
-		if err != nil {
-			return nil, err
-		}
-		res.Files = append(res.Files, f)
+	res.ExecArgv = execArgv(res, argv, exec0, shebangArg)
+	if res.Files, err = pinElements(res, argv); err != nil {
+		return nil, err
 	}
 	if res.Kind == KindLauncher {
 		if res.Target, err = npxTarget(argv[1:]); err != nil {
@@ -281,6 +218,98 @@ func (r *Resolver) resolve(argv []string) (*Resolution, error) {
 		}
 	}
 	return res, nil
+}
+
+// image finds the file a0 runs and pins it as res.Image, or, when that
+// file starts with a shebang, pins it with its bytes as res.Script and its
+// interpreter as res.Image. exec0 is what to exec (the entry, or the
+// shebang's interpreter as written), entryBase the entry's base name and
+// shebangArg the shebang's argument, if any.
+func (r *Resolver) image(a0 string, res *Resolution) (exec0, entryBase string, shebangArg []string, err error) {
+	entry, err := r.locate(a0)
+	if err != nil {
+		return "", "", nil, err
+	}
+	real, err := r.real(a0, entry)
+	if err != nil {
+		return "", "", nil, err
+	}
+	first, head, err := pin(real, false)
+	if err != nil {
+		return "", "", nil, err
+	}
+	if !strings.HasPrefix(string(head), "#!") {
+		res.Image = first
+		return entry, filepath.Base(entry), nil, nil
+	}
+	script, _, err := pin(real, true)
+	if err != nil {
+		return "", "", nil, err
+	}
+	ientry, interp, arg, err := r.shebang(head, first.Size)
+	if err != nil {
+		return "", "", nil, err
+	}
+	img, ihead, err := pin(interp, false)
+	if err != nil {
+		return "", "", nil, err
+	}
+	if strings.HasPrefix(string(ihead), "#!") {
+		return "", "", nil, refuse("unsupported shebang in %s: its interpreter %s is a script too", show(real), show(interp))
+	}
+	res.Image, res.Script = img, &script
+	return ientry, filepath.Base(entry), arg, nil
+}
+
+// refuseOptions refuses the interpreter options a late-env delivery can't
+// live with: python flags that skip the loader, node's debugger, and a
+// program read from standard input, which is the caller's.
+func refuseOptions(res *Resolution, argv []string, exec0 string, shebangArg []string) error {
+	opts := slices.Clone(shebangArg)
+	if res.Script == nil {
+		opts = append(opts, argv[1:]...)
+	}
+	if res.Family == FamilyPython {
+		if f := skipsSite(opts); f != "" {
+			return refuse("python %s ignores PYTHONPATH or skips site, so the loader can't run; nazar can't deliver by late-env to it", f)
+		}
+	}
+	if res.Family == FamilyNode && slices.ContainsFunc(opts, func(a string) bool { return strings.HasPrefix(a, "--inspect") }) {
+		return refuse("node's debugger (--inspect) lets other processes read the receiver's memory; remove it")
+	}
+	if res.Kind == KindInterpreter {
+		stdin := argv
+		if res.Script != nil {
+			stdin = append(append([]string{exec0}, shebangArg...), res.Script.Path)
+		}
+		if w := config.InterpreterStdin(stdin); w != "" {
+			return refuse("%s", w)
+		}
+	}
+	return nil
+}
+
+// execArgv is the command line the receiver is started with: exec0, the
+// shebang's argument, the script, then the caller's arguments.
+func execArgv(res *Resolution, argv []string, exec0 string, shebangArg []string) []string {
+	out := append([]string{exec0}, shebangArg...)
+	if res.Script != nil {
+		out = append(out, res.Script.Path)
+	}
+	return append(out, argv[1:]...)
+}
+
+// pinElements pins the file elements of the command line (6.3.7).
+func pinElements(res *Resolution, argv []string) ([]File, error) {
+	var files []File
+	for _, fe := range config.FileElements(argv, res.Kind == KindInterpreter && res.Script == nil) {
+		f, err := element(fe.Path)
+		if err != nil {
+			return nil, err
+		}
+		files = append(files, f)
+	}
+	return files, nil
 }
 
 // element pins a file element of the command line (6.3.7): absolute, not a
@@ -314,7 +343,7 @@ func (r *Resolver) locate(a0 string) (string, error) {
 	}
 	for _, dir := range r.TrustedPath {
 		p := filepath.Join(dir, a0)
-		if fi, err := os.Stat(p); err == nil && fi.Mode().IsRegular() && fi.Mode()&0o111 != 0 {
+		if execfile.IsExecutable(p) {
 			return p, nil
 		}
 	}
@@ -485,242 +514,16 @@ func skipsSite(opts []string) string {
 		case strings.HasPrefix(a, "--"):
 			continue
 		}
-	cluster:
-		for j, c := range a[1:] {
-			switch c {
-			case 'I', 'E', 'S':
-				return "-" + string(c)
-			case 'c', 'm':
-				return ""
-			case 'W', 'X':
-				if j == len(a)-2 {
-					i++ // the value is the next argument
-				}
-				break cluster
-			}
+		switch found, ended, next := config.ShortOptions(a, "IES"); {
+		case found != 0:
+			return "-" + string(found)
+		case ended:
+			return ""
+		case next:
+			i++ // the value is the next argument
 		}
 	}
 	return ""
-}
-
-// npmName is a package spec nazar run can name a target for: an npm
-// package name, scoped or not, lower case, with an optional version that
-// npm can't read as a path ("." and ".." would be).
-var npmName = regexp.MustCompile(`^(@[a-z0-9][a-z0-9._~-]*/)?[a-z0-9][a-z0-9._~-]*(@[A-Za-z0-9_~^<>=*+-][A-Za-z0-9._~^<>=*+-]*)?$`)
-
-// npxTarget is the package `npx [-y|--yes] <package>[@version] [args…]`
-// runs (secrets design 6.3, D2): its bin is the target. Any other npx
-// command line is refused, because which process npx starts can't be told
-// from it.
-func npxTarget(tail []string) (string, error) {
-	i := 0
-	if i < len(tail) && (tail[i] == "-y" || tail[i] == "--yes") {
-		i++
-	}
-	if i >= len(tail) || !npmName.MatchString(tail[i]) || len(tail[i]) > 214 {
-		return "", usage("nazar run can't tell which process npx starts for this command line; write it as npx -y <package> [args]")
-	}
-	spec := tail[i]
-	if at := strings.LastIndexByte(spec, '@'); at > 0 {
-		spec = spec[:at]
-	}
-	return spec, nil
-}
-
-// pin opens path, a realpath, without following a final symlink and
-// without blocking, and requires a regular file (6.3.7, "Reading
-// attacker-writable files safely"); lstat first, so no device node is ever
-// opened. With hash it reads at most MaxPinnedFileSize and records the
-// SHA-256 (scripts and file elements); without, only the identity (the
-// image, pinned by its code identity). It returns the file's first bytes,
-// for the shebang.
-func pin(path string, hash bool) (File, []byte, error) {
-	if fi, err := os.Lstat(path); err != nil {
-		return File{}, nil, refuseFile(path, err)
-	} else if !fi.Mode().IsRegular() {
-		return File{}, nil, refuse("%s is not a regular file", show(path))
-	}
-	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK|syscall.O_CLOEXEC, 0)
-	if err != nil {
-		if errors.Is(err, syscall.ELOOP) {
-			return File{}, nil, refuse("%s is not a regular file", show(path))
-		}
-		return File{}, nil, refuseFile(path, err)
-	}
-	defer f.Close()
-	fi, err := f.Stat()
-	if err != nil {
-		return File{}, nil, refuseFile(path, err)
-	}
-	st, ok := fi.Sys().(*syscall.Stat_t)
-	if !fi.Mode().IsRegular() || !ok {
-		return File{}, nil, refuse("%s is not a regular file", show(path))
-	}
-	if err := onSystemVolume(f, path); err != nil {
-		return File{}, nil, err
-	}
-	if hash && fi.Size() > MaxPinnedFileSize {
-		return File{}, nil, refuse("%s is larger than %d MiB, more than nazar reads to pin a file", show(path), MaxPinnedFileSize>>20)
-	}
-	head := make([]byte, maxShebang+1)
-	n, _ := io.ReadFull(f, head)
-	head = head[:n]
-	out := File{Path: path, Dev: uint64(st.Dev), Ino: st.Ino, Size: fi.Size(), MtimeNs: fi.ModTime().UnixNano(), CtimeNs: ctimeNs(st)}
-	if hash {
-		h := sha256.New()
-		h.Write(head)
-		rest, err := io.Copy(h, io.LimitReader(f, MaxPinnedFileSize))
-		if err != nil {
-			return File{}, nil, refuseFile(path, err)
-		}
-		if int64(n)+rest != fi.Size() {
-			return File{}, nil, refuse("%s changed while nazar read it", show(path))
-		}
-		out.SHA256 = hex.EncodeToString(h.Sum(nil))
-	}
-	return out, head, nil
-}
-
-// Pin pins the regular file path, a realpath, with its SHA-256.
-func Pin(path string) (File, error) {
-	f, _, err := pin(path, true)
-	return f, err
-}
-
-// PinDir pins the folder path, a realpath, by its identity, and requires it
-// to hold exactly names (CPython imports a package, an extension
-// or cached bytecode found beside its loader before the loader, and any
-// module there shadows one the loader imports). An entry added, removed or
-// renamed in it, even one put back, and the folder moved aside and back,
-// change its mtime or ctime, which Repin then sees.
-func PinDir(path string, names ...string) (File, error) { return pinDir(path, names, true) }
-
-func pinDir(path string, names []string, list bool) (File, error) {
-	d, err := os.OpenFile(path, os.O_RDONLY|syscall.O_DIRECTORY|syscall.O_NOFOLLOW|syscall.O_CLOEXEC, 0)
-	if err != nil {
-		return File{}, refuseFile(path, err)
-	}
-	defer d.Close()
-	if err := onSystemVolume(d, path); err != nil {
-		return File{}, err
-	}
-	id := func() (File, error) {
-		fi, err := d.Stat()
-		if err != nil {
-			return File{}, refuseFile(path, err)
-		}
-		st, ok := fi.Sys().(*syscall.Stat_t)
-		if !ok || !fi.IsDir() {
-			return File{}, refuse("%s is not a folder", show(path))
-		}
-		return File{Path: path, Dir: true, Dev: uint64(st.Dev), Ino: st.Ino, Size: fi.Size(), MtimeNs: fi.ModTime().UnixNano(), CtimeNs: ctimeNs(st)}, nil
-	}
-	before, err := id()
-	if err != nil || !list {
-		return before, err
-	}
-	got, err := d.Readdirnames(-1)
-	if err != nil {
-		return File{}, refuseFile(path, err)
-	}
-	if after, err := id(); err != nil || after != before {
-		return File{}, refuse("%s changed while nazar read it", show(path))
-	}
-	slices.Sort(got)
-	if want := slices.Sorted(slices.Values(names)); !slices.Equal(got, want) {
-		return File{}, refuse("%s must hold only %s", show(path), strings.Join(want, ", "))
-	}
-	return before, nil
-}
-
-// onSystemVolume refuses a file or folder on a volume a process of this
-// user mounted (secrets design 6.3, D12): mounted over a folder, it hides
-// what the folder holds without changing it, and a share's server can give
-// nazar and the interpreter different bytes. Pin, PinDir, PinAbove and
-// Repin all apply
-// it, so it holds at the request, at the exec and right before the write.
-func onSystemVolume(f *os.File, path string) error {
-	uid, err := mountedBy(f)
-	switch {
-	case err != nil:
-		return refuse("%s: its volume can't be read", show(path))
-	case uid != 0:
-		return refuse("%s is on a volume you mounted", show(path))
-	}
-	return nil
-}
-
-// PinAbove pins, by identity, every folder above path, a realpath, that a
-// process of this user can move aside and back: one whose parent it can
-// write, or owns and so can make writable. Moving a folder changes its own
-// ctime, not that of anything in it, so the pins of a folder and its file
-// alone still match a tree put back after a swap above them.
-func PinAbove(path string) ([]File, error) { return (&Resolver{}).PinAbove(path) }
-
-// PinAbove is the package's PinAbove for the user r.UID.
-func (r *Resolver) PinAbove(path string) ([]File, error) {
-	var out []File
-	for d := filepath.Dir(path); d != filepath.Dir(d); d = filepath.Dir(d) {
-		if !r.movable(d) {
-			continue
-		}
-		f, err := pinDir(d, nil, false)
-		if err != nil {
-			return nil, r.worded(err)
-		}
-		out = append(out, f)
-	}
-	return out, nil
-}
-
-// movable reports whether a process of the user can rename dir: its
-// parent is writable, or the user's own. Unknown is movable.
-//
-// For this process's own user access(2) answers, ACLs and groups included.
-// For another user (Resolver.UID) only the parent's owner and mode can be
-// read, so the answer leans to movable: it is not only when the parent is
-// someone else's and neither its group nor others can write it.
-// A POSIX ACL needs no reading of its own on Linux: a named user or group
-// writes only through the ACL's mask, and the kernel keeps the mask in the
-// mode's group bits (acl(5)), so the group bit answers for every named
-// entry (TestNamedACLWriteShowsInTheMode).
-func (r *Resolver) movable(dir string) bool {
-	parent := filepath.Dir(dir)
-	var st unix.Stat_t
-	if r.foreign() {
-		return unix.Stat(parent, &st) != nil || movableBy(r.UID, st.Uid, uint32(st.Mode))
-	}
-	if unix.Access(parent, unix.W_OK) == nil {
-		return true
-	}
-	return unix.Stat(parent, &st) != nil || int(st.Uid) == os.Geteuid()
-}
-
-// movableBy is movable's rule for a user this process is not, from the
-// parent folder's owner and mode.
-func movableBy(uid int, owner, mode uint32) bool {
-	return int(owner) == uid || mode&0o022 != 0
-}
-
-// Repin pins f.Path again, re-resolving it (a symlink put in its place, or
-// above it, is a change), and reports whether it is still the same file
-// with the same bytes, or the same folder by its identity: nil, or a
-// refusal naming it.
-func Repin(f File) error {
-	if p, err := filepath.EvalSymlinks(f.Path); err != nil || p != f.Path {
-		return refuse("%s changed", show(filepath.Base(f.Path)))
-	}
-	var now File
-	var err error
-	if f.Dir {
-		now, err = pinDir(f.Path, nil, false)
-	} else {
-		now, _, err = pin(f.Path, f.SHA256 != "")
-	}
-	if err != nil || now != f {
-		return refuse("%s changed", show(filepath.Base(f.Path)))
-	}
-	return nil
 }
 
 // Recheck checks that every file res pinned is still what was pinned: the
@@ -807,71 +610,4 @@ func (r *Resolver) Locate(argv0 string) (string, error) {
 		return "", err
 	}
 	return r.real(argv0, entry)
-}
-
-// maxPackageJSON bounds the package.json IsBinOf reads.
-const maxPackageJSON = 1 << 20
-
-// IsBinOf reports whether main, a launcher's descendant's main module, is a
-// bin of package pkg (secrets design 6.3, D2): the same rule as the Node
-// loader's. Its realpath lies under the first node_modules of the path, in
-// node_modules/<pkg>/, with no node_modules after it, and that package's
-// package.json names pkg and lists the file among its bins. A dependency's
-// own copy, an install script and a look-alike package are not. It reads
-// files a launcher wrote (its cache), so it is a selector, not a boundary:
-// what a launcher runs is the launcher's choice (secrets design 10).
-func IsBinOf(main, pkg string) bool {
-	if main == "" || pkg == "" {
-		return false
-	}
-	real, err := filepath.EvalSymlinks(main)
-	if err != nil {
-		return false
-	}
-	const nm = "/node_modules/"
-	i := strings.Index(real, nm)
-	if i < 0 || !strings.HasPrefix(real[i+len(nm):], pkg+"/") {
-		return false
-	}
-	root := real[:i+len(nm)+len(pkg)]
-	if strings.Contains(real[len(root):], nm) {
-		return false
-	}
-	// Opened as a pinned file is (pin): never a FIFO that would block the
-	// agent, never a symlink, a regular file of bounded size.
-	fd, err := syscall.Open(filepath.Join(root, "package.json"), syscall.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK|syscall.O_CLOEXEC, 0)
-	if err != nil {
-		return false
-	}
-	f := os.NewFile(uintptr(fd), "package.json")
-	defer f.Close()
-	if fi, err := f.Stat(); err != nil || !fi.Mode().IsRegular() || fi.Size() > maxPackageJSON {
-		return false
-	}
-	var pj struct {
-		Name string          `json:"name"`
-		Bin  json.RawMessage `json:"bin"`
-	}
-	if err := json.NewDecoder(io.LimitReader(f, maxPackageJSON)).Decode(&pj); err != nil || pj.Name != pkg {
-		return false
-	}
-	var bins []string
-	var one string
-	var many map[string]any
-	switch {
-	case json.Unmarshal(pj.Bin, &one) == nil:
-		bins = []string{one}
-	case json.Unmarshal(pj.Bin, &many) == nil:
-		for _, b := range many {
-			if s, ok := b.(string); ok { // npm skips what is not a path
-				bins = append(bins, s)
-			}
-		}
-	}
-	for _, b := range bins {
-		if p, err := filepath.EvalSymlinks(filepath.Join(root, b)); err == nil && p == real {
-			return true
-		}
-	}
-	return false
 }

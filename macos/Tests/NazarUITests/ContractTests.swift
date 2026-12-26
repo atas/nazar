@@ -64,7 +64,7 @@ import Testing
     @Test func samplesCoverEveryCase() {
         func name(_ a: UIAction) -> String { String(describing: a).split(separator: "(").first.map(String.init) ?? "" }
         let names = Set(UIAction.samples.map(name))
-        #expect(names.count == 26, "\(names.sorted())")
+        #expect(names.count == 25, "\(names.sorted())")
     }
 
     // MARK: Edge and attack cases (test author)
@@ -139,9 +139,9 @@ import Testing
     /// templates with --follow.
     @Test func followsMatchesTheTemplate() {
         for a in UIAction.samples {
-            #expect(a.follows == a.template.contains("--follow"), "\(a)")
+            #expect(a.template.contains("--follow") == (a == .followStatus || a == .followLog), "\(a)")
         }
-        #expect(UIAction.samples.filter(\.follows) == [.followStatus, .followLog])
+        #expect(UIAction.samples.filter { $0.template.contains("--follow") } == [.followStatus, .followLog])
     }
 
     /// Values from the CLI's own output or from config.yaml (paths, session
@@ -152,7 +152,7 @@ import Testing
         #expect(UIAction.revokeSession("--all").argv == ["--json", "revoke", "--session", "--all"])
         #expect(UIAction.revokeApp("x --all").argv == ["--json", "revoke", "--app", "x --all"])
         #expect(UIAction.log(since: "1h --follow").argv == ["--json", "log", "--since", "1h --follow"])
-        #expect(!UIAction.log(since: "1h --follow").follows)
+        #expect(!UIAction.log(since: "1h --follow").argv.contains("--follow"))
         let r = RuleDraft(apps: ["a,b"], to: ["path:/x y"], scope: "use", gate: "none", expire: "1h")
         let argv = UIAction.setRule(.key("github"), index: 3, rule: r, ifHash: "--x").argv
         #expect(argv == ["--json", "ssh-key", "rule", "set", "github", "3", "--apps", "a,b", "--to", "path:/x y",
@@ -162,7 +162,7 @@ import Testing
     /// Editing an existing rule starts from what the CLI listed: matcher
     /// references, scope, gate, no expiry; a set without to/expire clears them.
     @Test func ruleDraftOfAnExistingRule() throws {
-        let l = try #require(CLIClient.outcome(try Fixture.result("ssh-key-list", exit: 0)).first(Kind.sshKeyList, as: SSHKeyList.self))
+        let l = try Fixture.first("ssh-key-list", kind: Kind.sshKeyList, as: SSHKeyList.self)
         let rules = try #require(l.items.first?.policy?.rules)
         #expect(RuleDraft(rules[0]) == RuleDraft(apps: ["iterm"], to: [], scope: "session", gate: "dialog", expire: ""))
         #expect(RuleDraft(rules[1]) == RuleDraft(apps: ["kubectl"], to: [], scope: "use", gate: "login", expire: ""))
@@ -178,13 +178,9 @@ import Testing
     /// is made with a requirement (the unchecked init is for the tests'
     /// shell scripts), and the app's session is wired to that one factory.
     @Test func onlyTheVerifiedRunnerIsWired() throws {
-        let src = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
-            .appendingPathComponent("../../Sources/NazarUI").standardizedFileURL
-        let files = try #require(FileManager.default.enumerator(at: src, includingPropertiesForKeys: nil)?
-            .compactMap { $0 as? URL }.filter { $0.pathExtension == "swift" && $0.lastPathComponent != "CLIRunner.swift" })
         var calls = 0
-        for f in files {
-            let text = try String(contentsOf: f, encoding: .utf8)
+        for f in try UISources.files() where f.lastPathComponent != "CLIRunner.swift" {
+            let text = try UISources.text(f)
             for part in text.components(separatedBy: "ProcessCLIRunner(").dropFirst() {
                 calls += 1
                 let args = part.prefix { $0 != ")" }
@@ -192,7 +188,7 @@ import Testing
             }
         }
         #expect(calls == 1, "\(calls) ProcessCLIRunner calls outside CLIRunner.swift; the app has one, UISession.verifiedRunner")
-        let session = try String(contentsOf: src.appendingPathComponent("UISession.swift"), encoding: .utf8)
+        let session = try UISources.text(UISources.root.appendingPathComponent("UISession.swift"))
         #expect(session.contains("static let verifiedRunner: (URL, CLIRequirement) -> CLIRunner = { ProcessCLIRunner(cli: $0, requirement: $1) }"))
         #expect(session.contains("makeRunner: verifiedRunner)"), "forThisApp does not wire verifiedRunner")
     }
@@ -203,21 +199,18 @@ import Testing
     /// CNazarBridge/CNazarCore, no sockets), and only CLIRunner.swift
     /// starts a process.
     @Test func sourcesStayAThinClient() throws {
-        let src = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
-            .appendingPathComponent("../../Sources/NazarUI").standardizedFileURL
-        let files = try #require(FileManager.default.enumerator(at: src, includingPropertiesForKeys: nil)?
-            .compactMap { $0 as? URL }.filter { $0.pathExtension == "swift" })
+        let files = try UISources.files()
         #expect(!files.isEmpty)
         let allowed: Set<String> = ["Foundation", "SwiftUI", "AppKit", "Combine", "Observation", "Security"]
         for f in files {
-            let text = try String(contentsOf: f, encoding: .utf8)
+            let text = try UISources.text(f)
             for line in text.split(separator: "\n") {
                 let t = line.trimmingCharacters(in: .whitespaces)
                 guard t.hasPrefix("import ") || t.hasPrefix("@testable import ") || t.hasPrefix("@_exported import ") else { continue }
                 let module = t.split(separator: " ").last.map(String.init) ?? ""
                 #expect(allowed.contains(module), "\(f.lastPathComponent): \(t)")
             }
-            let code = text.split(separator: "\n").filter { !$0.trimmingCharacters(in: .whitespaces).hasPrefix("//") }.joined(separator: "\n")
+            let code = try UISources.code(f).joined(separator: "\n")
             for never in ["NazarPlatform", "CNazarBridge", "CNazarCore", "socket(", "connect(", "SecItem", "SecKeychain", "SecTrustedApplication", "SecAccess",
                           "LAContext", "/usr/bin/env", "launchPath", "contentsOfFile: \"", "config.yaml\")",
                           // The Kubernetes tab never reads the kubeconfig.

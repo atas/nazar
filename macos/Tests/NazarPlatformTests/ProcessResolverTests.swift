@@ -4,6 +4,12 @@ import Foundation
 import Testing
 @testable import NazarPlatform
 
+/// The running Finder: the GUI app every session has.
+func runningFinder() throws -> NSRunningApplication {
+    try #require(NSWorkspace.shared.runningApplications.first { $0.bundleIdentifier == "com.apple.finder" },
+                 "Finder is not running (no GUI session?)")
+}
+
 /// A listening Unix socket under /tmp (sun_path is 104 bytes) and a peer
 /// process (/usr/bin/nc -U) connected to it.
 final class PeerFixture {
@@ -204,17 +210,11 @@ final class AllApps: GUIAppLookup {
     /// A dead child that nobody has reaped yet still has a kernel record:
     /// it is not a process for nazar.
     @Test func zombieIsNoProcess() throws {
-        var pid: pid_t = 0
-        let argv: [UnsafeMutablePointer<CChar>?] = [strdup("/usr/bin/true"), nil]
-        defer { for a in argv { free(a) } }
-        try #require(posix_spawn(&pid, "/usr/bin/true", nil, nil, argv, nil) == 0 && pid > 0)
-        var zombie: KProc?
-        for _ in 0..<500 {
-            if let k = KernelProc.info(pid), k.zombie { zombie = k; break }
-            usleep(10_000)
-        }
-        defer { var st: Int32 = 0; _ = waitpid(pid, &st, 0) }
-        let z = try #require(zombie)
+        let child = try RawChild(zombie: true)
+        defer { child.reap() }
+        let pid = child.pid
+        let z = try #require(KernelProc.info(pid))
+        try #require(z.zombie)
         #expect(throws: PlatformError.noProcess) { try r.process(ProcessRef(pid: pid, generation: 0)) }
         #expect(throws: PlatformError.noProcess) { try r.process(ProcessRef(pid: pid, generation: z.generation)) }
         #expect(r.responsibleFor(ProcessRef(pid: pid, generation: z.generation)) == nil)
@@ -241,8 +241,7 @@ final class AllApps: GUIAppLookup {
     }
 
     @Test func appForUsesTheLiveProcessNeverTheRecord() throws {
-        let finder = try #require(NSWorkspace.shared.runningApplications.first { $0.bundleIdentifier == "com.apple.finder" },
-                                  "Finder is not running (no GUI session?)")
+        let finder = try runningFinder()
         let rec = try r.process(ProcessRef(pid: finder.processIdentifier, generation: 0))
         let app = try #require(r.appFor([rec]))
         #expect(app.bundleId == "com.apple.finder" && app.code.apple && app.pid == rec.pid && app.generation == rec.generation)
@@ -298,8 +297,7 @@ final class AllApps: GUIAppLookup {
     /// process and non-PIDs are not.
     @Test func runningAppLookup() throws {
         let look = RunningAppLookup()
-        let finder = try #require(NSWorkspace.shared.runningApplications.first { $0.bundleIdentifier == "com.apple.finder" },
-                                  "Finder is not running (no GUI session?)")
+        let finder = try runningFinder()
         let f = try #require(look.app(pid: finder.processIdentifier))
         #expect(f.bundleId == "com.apple.finder" && !f.name.isEmpty)
         let s = try Sleeper()
@@ -334,8 +332,7 @@ final class AllApps: GUIAppLookup {
     /// answers for it what appFor answers for its record, and this test
     /// process (not an app) is not listed.
     @Test func runningAppsIncludeFinder() throws {
-        let finder = try #require(NSWorkspace.shared.runningApplications.first { $0.bundleIdentifier == "com.apple.finder" },
-                                  "Finder is not running (no GUI session?)")
+        let finder = try runningFinder()
         #expect(RunningAppLookup().regularApps().contains(finder.processIdentifier))
         let apps = r.apps()
         let app = try #require(apps.first { $0.pid == finder.processIdentifier })

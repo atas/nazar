@@ -45,15 +45,6 @@ type Handler interface {
 	Serve(ctx context.Context, req Request, peer *caller.Chain, out Emitter)
 }
 
-const (
-	// acceptRetryMin and acceptRetryMax bound the back-off between retries
-	// of a failed accept (fd exhaustion, an aborted connection, ...), as in
-	// net/http. The listener stays bound, so giving up would leave every
-	// later `nazar` command hanging instead of being answered.
-	acceptRetryMin = 5 * time.Millisecond
-	acceptRetryMax = time.Second
-)
-
 // Server accepts control connections.
 type Server struct {
 	Handler Handler
@@ -90,10 +81,6 @@ type Server struct {
 	// than its own sets it to a check of that user's uid
 	// (unixsock.RequireUID).
 	CheckPeer func(c *net.UnixConn) error
-
-	// peerCheck, when set, replaces CheckPeer. Tests swap it to prove the gate is
-	// wired and fails closed.
-	peerCheck func(c *net.UnixConn) error
 
 	// conns holds every accepted connection whose goroutine is still
 	// running, so Serve can close them when the listener goes away; wg
@@ -142,14 +129,10 @@ func (s *Server) logf(format string, args ...any) {
 	}
 }
 
+// checkPeer runs the UID gate: CheckPeer when set, else
+// unixsock.RequireSameUser, which refuses a peer whose UID cannot be read.
 func (s *Server) checkPeer(c *net.UnixConn) error {
-	if s.peerCheck != nil {
-		return s.peerCheck(c)
-	}
-	if s.CheckPeer != nil {
-		return s.CheckPeer(c)
-	}
-	return unixsock.RequireSameUser(c)
+	return unixsock.CheckPeer(c, s.CheckPeer)
 }
 
 // Serve accepts connections until l is closed; that is the only way it
@@ -162,25 +145,9 @@ func (s *Server) checkPeer(c *net.UnixConn) error {
 // would hang on it. Peers running as another user are dropped before
 // anything is read. Serve must not run twice at once on one Server.
 func (s *Server) Serve(l *net.UnixListener) error {
-	var delay time.Duration
-	for {
-		c, err := l.AcceptUnix()
-		if err != nil {
-			if errors.Is(err, net.ErrClosed) {
-				s.closeConns()
-				s.wg.Wait()
-				return nil
-			}
-			if delay == 0 {
-				delay = acceptRetryMin
-			} else {
-				delay = min(delay*2, acceptRetryMax)
-			}
-			s.logf("control: accept: %v; retrying in %v", err, delay)
-			time.Sleep(delay)
-			continue
-		}
-		delay = 0
+	err := unixsock.AcceptLoop(l, func(err error, delay time.Duration) {
+		s.logf("control: accept: %v; retrying in %v", err, delay)
+	}, func(c *net.UnixConn) {
 		s.track(c)
 		go func() {
 			defer s.untrack(c)
@@ -202,7 +169,10 @@ func (s *Server) Serve(l *net.UnixListener) error {
 				return peer
 			})
 		}()
-	}
+	})
+	s.closeConns()
+	s.wg.Wait()
+	return err
 }
 
 // ServeConn reads one request from c and serves it with the given peer. It
@@ -274,6 +244,14 @@ func (s *Server) serveConn(c net.Conn, isCLI func(Request, *caller.Chain) bool, 
 	if p != nil {
 		s.logf("control: %s", p.Message)
 		_ = out.Emit(p)
+		// A client still sending the line that was refused would have its
+		// write fail when c closes, and report that instead of the Problem.
+		// So the reply is ended first, and the rest of what the client
+		// sends is read and dropped until it closes or the request
+		// deadline passes.
+		if hc, ok := c.(interface{ CloseWrite() error }); ok && hc.CloseWrite() == nil {
+			_, _ = io.Copy(io.Discard, c)
+		}
 		return
 	}
 	if s.Handler == nil {

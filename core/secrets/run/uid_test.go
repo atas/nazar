@@ -6,6 +6,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/atas/nazar/internal/testutil"
 )
 
 // The agent as its own user, serving another (design 15.5): "can the user
@@ -37,17 +39,7 @@ func TestPinAboveForAnotherUser(t *testing.T) {
 	if os.Geteuid() == 0 {
 		t.Skip("running as root")
 	}
-	base, err := os.MkdirTemp("/tmp", "nzu")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { os.RemoveAll(base) })
-	if base, err = filepath.EvalSymlinks(base); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Chmod(base, 0o755); err != nil {
-		t.Fatal(err)
-	}
+	base := testutil.OpenDir(t)
 	open := filepath.Join(base, "open")
 	dir := filepath.Join(open, "in", "loaders")
 	if err := os.MkdirAll(dir, 0o755); err != nil {
@@ -97,7 +89,7 @@ func TestPinAboveForAnotherUser(t *testing.T) {
 
 func pathsOf(t *testing.T, dir string) string {
 	t.Helper()
-	pins, err := PinAbove(filepath.Join(dir, "node"))
+	pins, err := (&Resolver{}).PinAbove(filepath.Join(dir, "node"))
 	if err != nil {
 		t.Fatal(err)
 	}

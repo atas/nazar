@@ -10,17 +10,14 @@ import (
 	"github.com/atas/nazar/core/audit"
 	"github.com/atas/nazar/core/layout"
 	"github.com/atas/nazar/core/platform/fake"
+	"github.com/atas/nazar/internal/testutil"
 )
 
 // The sockets are reached through ~/.nazar as well as run/, so nazar-agent
 // refuses to start on a ~/.nazar open to others, as it did when the sockets
 // were directly in it, and does not fix the mode for whoever prepared it.
 func TestRunRefusesLooseHome(t *testing.T) {
-	home, err := os.MkdirTemp("/tmp", "nzd")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer os.RemoveAll(home)
+	home := testutil.ShortDir(t)
 	if err := os.Mkdir(layout.Root(home), 0o755); err != nil {
 		t.Fatal(err)
 	}

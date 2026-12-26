@@ -7,7 +7,7 @@ import Testing
 // strings it derives from CLI objects, and a scan of the view sources for
 // the one rule about untrusted text (shown verbatim and cleaned, through
 // plain(), never as a Markdown-parsed literal with a value in it). No view
-// is instantiated, no window, status item or NSApp run loop is touched, and
+// is instantiated, no window or NSApp run loop is touched, and
 // nothing here reaches a keychain.
 @Suite struct PresentationTests {
     @Test func scopeHelpSaysHowLongAnApprovalLasts() {
@@ -25,14 +25,12 @@ import Testing
     }
 
     @Test func rulesAndKeys() throws {
-        let l = try #require(CLIClient.outcome(try Fixture.result("ssh-key-list", exit: 0)).first(Kind.sshKeyList, as: SSHKeyList.self))
+        let l = try Fixture.first("ssh-key-list", kind: Kind.sshKeyList, as: SSHKeyList.self)
         let p = try #require(l.items[0].policy)
         #expect(Presentation.rule(p.rules[0]) == "iterm · session · dialog")
         #expect(Presentation.rule(p.rules[1]) == "kubectl · use · login")
         #expect(Presentation.others(p) == "Everyone else: session · dialog (the key's own gate)")
         #expect(Presentation.keyState(l.items[1]) == "can't be used")
-        #expect(Presentation.lastUsed(l.items[0], since: l.since).hasPrefix("approved "))
-        #expect(Presentation.lastUsed(l.items[1], since: l.since).hasPrefix("not used since Nazar started"))
         let r = RuleInfo(index: 1, apps: [MatcherInfo(name: nil, kind: "app", team: nil, id: "x", path: nil, command: nil, ref: "app:x")],
                          to: [MatcherInfo(name: nil, kind: "signed", team: "apple", id: nil, path: nil, command: nil, ref: "signed:apple")],
                          policy: PolicyInfo(scope: "app", gate: "none", expire: nil))
@@ -65,7 +63,7 @@ import Testing
     /// "Everyone else" names where the policy comes from: the key's own gate
     /// or defaults.fallback (an unconfigured key: block).
     @Test func othersOfAnUnconfiguredKey() throws {
-        let l = try #require(CLIClient.outcome(try Fixture.result("ssh-key-list", exit: 0)).first(Kind.sshKeyList, as: SSHKeyList.self))
+        let l = try Fixture.first("ssh-key-list", kind: Kind.sshKeyList, as: SSHKeyList.self)
         let p = try #require(l.items[1].policy)
         #expect(Presentation.others(p) == "Everyone else: block (defaults.fallback)")
     }
@@ -73,7 +71,7 @@ import Testing
     /// Every state a key can be in, unusable first (a broken key is never
     /// shown as protected).
     @Test func keyStates() throws {
-        let l = try #require(CLIClient.outcome(try Fixture.result("ssh-key-list", exit: 0)).first(Kind.sshKeyList, as: SSHKeyList.self))
+        let l = try Fixture.first("ssh-key-list", kind: Kind.sshKeyList, as: SSHKeyList.self)
         var k = l.items[0]
         #expect(Presentation.keyState(k) == "")
         k.userPresence = true
@@ -92,13 +90,17 @@ import Testing
     /// CLI's userPresence, the creation-time record); no other key does. The
     /// New key sheet's checkbox says what it does, in one line under it.
     @Test func alwaysAskBadgeAndCheckbox() throws {
-        let l = try #require(CLIClient.outcome(try Fixture.result("ssh-key-list", exit: 0)).first(Kind.sshKeyList, as: SSHKeyList.self))
+        let l = try Fixture.first("ssh-key-list", kind: Kind.sshKeyList, as: SSHKeyList.self)
         #expect(l.items.map { Presentation.keyBadge($0) } == ["", "", "Asks every time (chip)"])
         var k = l.items[2]
         k.userPresence = false
         #expect(Presentation.keyBadge(k) == "")
         #expect(Presentation.alwaysAskLabel == "Ask for Touch ID on every use (enforced by the chip)")
         #expect(Presentation.alwaysAskHelp == "Strongest protection, for keys like production root logins. Can't be loosened later.")
+        #expect(Presentation.newKeyHelp(alwaysAsk: false)
+            == "nazar asks for Touch ID / Watch / password once. The key starts blocked for every app; add rules on its page next.")
+        #expect(Presentation.newKeyHelp(alwaysAsk: true)
+            == "nazar asks for Touch ID / Watch / password once. The key starts blocked for every app; add rules on its page next, each with gate login and scope use.")
     }
 
     /// A usable key or stored secret the chip refuses while the Mac is
@@ -106,9 +108,9 @@ import Testing
     /// whileLocked, the creation-time record); a broken key, a secret
     /// without a value and one that works while locked carry none.
     @Test func onlyWhenUnlockedBadgeAndCheckbox() throws {
-        let l = try #require(CLIClient.outcome(try Fixture.result("ssh-key-list", exit: 0)).first(Kind.sshKeyList, as: SSHKeyList.self))
+        let l = try Fixture.first("ssh-key-list", kind: Kind.sshKeyList, as: SSHKeyList.self)
         #expect(l.items.map { Presentation.lockBadge($0) } == ["", "", "Only when unlocked"]) // github, old (broken), prod
-        let s = try #require(CLIClient.outcome(try Fixture.result("secret-list", exit: 0)).first(Kind.secretList, as: SecretList.self))
+        let s = try Fixture.first("secret-list", kind: Kind.secretList, as: SecretList.self)
         #expect(s.items.map { Presentation.lockBadge($0) } == ["", "Only when unlocked"]) // GH_TOKEN, NOTES
         var notes = s.items[1]
         notes.stored = false
@@ -132,23 +134,6 @@ import Testing
         #expect(Presentation.vaultLine(v("ssh-key/t-dialog")) == "Key t-dialog can't be used. It was probably made by an earlier build of Nazar; make it again.")
         #expect(Presentation.vaultLine(v("state/trust")) == "Item state/trust: e")
         #expect(Presentation.setupTitle.contains("outside nazar") && !Presentation.setupTitle.contains("ssh -G"))
-    }
-
-    /// Last use: decision, when (localized, not checked), by which app.
-    @Test func lastUsedLine() throws {
-        let l = try #require(CLIClient.outcome(try Fixture.result("ssh-key-list", exit: 0)).first(Kind.sshKeyList, as: SSHKeyList.self))
-        var k = l.items[0]
-        let now = l.since.addingTimeInterval(7200)
-        let s = Presentation.lastUsed(k, since: l.since, now: now)
-        #expect(s.hasPrefix("approved "))
-        #expect(s.hasSuffix(" by com.googlecode.iterm2"))
-        k.lastUsed?.app = nil
-        #expect(!Presentation.lastUsed(k, since: l.since, now: now).contains(" by "))
-        k.lastUsed?.app = ""
-        #expect(!Presentation.lastUsed(k, since: l.since, now: now).contains(" by "))
-        k.lastUsed = nil
-        #expect(Presentation.lastUsed(k, since: nil, now: now) == "not used")
-        #expect(Presentation.lastUsed(k, since: l.since, now: now).hasPrefix("not used since Nazar started "))
     }
 
     @Test func refsFieldSplitsLikeTheCLI() {
@@ -226,19 +211,26 @@ import Testing
     /// The fixture's rules (from the real CLI) are editable, and the
     /// window's Edit… is gated by Presentation.editable.
     @Test func editButtonIsGated() throws {
-        let l = try #require(CLIClient.outcome(try Fixture.result("ssh-key-list", exit: 0)).first(Kind.sshKeyList, as: SSHKeyList.self))
+        let l = try Fixture.first("ssh-key-list", kind: Kind.sshKeyList, as: SSHKeyList.self)
         let p = try #require(l.items[0].policy)
         #expect(p.rules.allSatisfy(Presentation.editable))
-        let src = try String(contentsOf: Self.views.appendingPathComponent("NazarWindowView.swift"), encoding: .utf8)
+        let src = try UISources.view("RuleSheet.swift")
         #expect(src.contains("let canEdit = Presentation.editable(r)"))
         #expect(src.contains("guard canEdit else { return }"))
         #expect(src.contains(".disabled(!canEdit)"))
-        #expect(src.components(separatedBy: "kind: .change(").count == 2)
+        // The one edit of an existing rule is the model's changeEdit, made
+        // only behind that gate: no view makes one of its own.
+        #expect(src.components(separatedBy: "model.changeEdit(of: holder, r)").count == 2)
+        let editing = try UISources.text(UISources.root.appendingPathComponent("RuleEditing.swift"))
+        #expect(editing.components(separatedBy: "kind: .change(").count == 2)
         // The Secrets tab shows a secret's rules with the same
         // RuleRows (its gated Edit…), never with rule buttons of its own.
-        let secrets = try String(contentsOf: Self.views.appendingPathComponent("SecretsTab.swift"), encoding: .utf8)
-        #expect(src.contains("struct RuleRows: View") && secrets.contains("RuleRows(") && !secrets.contains("Button(\"Edit…\")"))
-        #expect(secrets.components(separatedBy: "kind: .change(").count == 2)
+        let secrets = try UISources.view("SecretsTab.swift")
+        #expect(src.contains("struct RuleRows<Model: RuleEditing>: View") && secrets.contains("RuleRows(") && !secrets.contains("Button(\"Edit…\")"))
+        for (name, view) in try sources(UISources.views) {
+            #expect(!view.contains("kind: .change("), "\(name)")
+            #expect(!view.contains("changeEdit(") || name == "RuleSheet.swift", "\(name)")
+        }
     }
 
     /// Exactly the gates each picker may offer: a key's own gate applies to
@@ -320,7 +312,7 @@ import Testing
     /// A secret's state (only what needs attention, unusable first),
     /// how it is delivered, and who gets the fallback, in plain words.
     @Test func secretLines() throws {
-        let l = try #require(CLIClient.outcome(try Fixture.result("secret-list", exit: 0)).first(Kind.secretList, as: SecretList.self))
+        let l = try Fixture.first("secret-list", kind: Kind.secretList, as: SecretList.self)
         var gh = l.items[0]
         #expect(Presentation.secretState(gh) == "")
         #expect(Presentation.secretState(l.items[1]) == "no rules yet: every app is blocked")
@@ -337,7 +329,7 @@ import Testing
     /// really blocks: a login fallback (defaults.fallback, a hand-written
     /// gate) lets any app have the value after a prompt.
     @Test func noRulesSaysBlockedOnlyWhenTheFallbackBlocks() throws {
-        let l = try #require(CLIClient.outcome(try Fixture.result("secret-list", exit: 0)).first(Kind.secretList, as: SecretList.self))
+        let l = try Fixture.first("secret-list", kind: Kind.secretList, as: SecretList.self)
         var notes = l.items[1]
         #expect(Presentation.blocksEveryApp(try #require(notes.policy)))
         notes.policy?.fallback.gate = "login"
@@ -376,7 +368,7 @@ import Testing
     /// A context's state in the list (only what needs attention,
     /// unusable first), its page's lines, and who gets the fallback.
     @Test func k8sLines() throws {
-        let l = try #require(CLIClient.outcome(try Fixture.result("k8s-list", exit: 0)).first(Kind.k8sContextList, as: K8sContextList.self))
+        let l = try Fixture.first("k8s-list", kind: Kind.k8sContextList, as: K8sContextList.self)
         try #require(l.items.count == 3)
         var hydra = l.items[0]
         let eks = l.items[1], loose = l.items[2]
@@ -410,7 +402,7 @@ import Testing
     /// each is a line of docs/CLI.md, so the two can't drift, and none runs
     /// the plugin. The forget alert says what forget leaves behind.
     @Test func k8sSetupStepsAndForgetWarning() throws {
-        let docs = try String(contentsOf: Self.nazarUI.appendingPathComponent("../../../docs/CLI.md").standardized, encoding: .utf8)
+        let docs = try String(contentsOf: UISources.root.appendingPathComponent("../../../docs/CLI.md").standardized, encoding: .utf8)
         let lines = docs.split(separator: "\n").map(String.init)
         #expect(Presentation.k8sSetup.map(\.command) == ["nazar k8s ca create", "nazar k8s ca show hydra-nazar --microk8s"])
         for s in Presentation.k8sSetup {
@@ -424,20 +416,39 @@ import Testing
 
     /// The three pages share one rule list (its gated Edit…), one
     /// rule sheet and one log view; a context's rule sheet has no receiver
-    /// field: every RuleEdit the Kubernetes tab makes says so, and the
-    /// sheet hides the row and saves no receiver for it.
-    @Test func pagesShareTheRuleEditorAndTheLogView() throws {
-        func read(_ f: String) throws -> String { try String(contentsOf: Self.views.appendingPathComponent(f), encoding: .utf8) }
-        let window = try read("NazarWindowView.swift"), secrets = try read("SecretsTab.swift"), k8s = try read("K8sTab.swift")
-        #expect(window.contains("struct RecentActivity: View") && window.contains("struct RuleRows: View"))
+    /// field: the Kubernetes tab makes no RuleEdit of its own, the two the
+    /// models make take it from the holder's owner (a context names no
+    /// receiver), and the sheet hides the row and saves no receiver for it.
+    @MainActor @Test func pagesShareTheRuleEditorAndTheLogView() throws {
+        let rules = try UISources.view("RuleSheet.swift"), logs = try UISources.view("LogViews.swift"), keys = try UISources.view("KeysTab.swift")
+        let secrets = try UISources.view("SecretsTab.swift"), k8s = try UISources.view("K8sTab.swift")
+        #expect(logs.contains("struct RecentActivity: View") && rules.contains("struct RuleRows<Model: RuleEditing>: View"))
         for (name, src) in [("SecretsTab.swift", secrets), ("K8sTab.swift", k8s)] {
             #expect(src.contains("RecentActivity(log: model.activityLog"), "\(name)")
             #expect(!src.contains("Text(\"Last 24 hours\")") && !src.contains("Button(\"Edit…\")") && !src.contains("struct RuleSheet"), "\(name)")
         }
-        #expect(k8s.contains("RuleRows(") && k8s.components(separatedBy: "kind: .change(").count == 2)
-        #expect(k8s.components(separatedBy: "RuleEdit(").count == 3
-            && k8s.components(separatedBy: "receivers: false)").count == 3)
-        #expect(window.contains("if !isKeyGate && edit.receivers {") && window.contains("to: edit.receivers ? Presentation.refs(toField) : []"))
+        #expect(k8s.contains("RuleRows(") && !k8s.contains("RuleEdit(") && !secrets.contains("RuleEdit("))
+        // The only other RuleEdit a view makes is the key's own gate, which
+        // has no apps or receivers at all.
+        #expect(keys.components(separatedBy: "RuleEdit(").count == 2 && keys.contains("RuleEdit(kind: .keyGate"))
+        for f in ["NazarWindowView.swift", "Banners.swift", "RuleSheet.swift", "LogViews.swift"] {
+            #expect(!(try UISources.view(f)).contains("RuleEdit("), "\(f)")
+        }
+        let editing = try UISources.text(UISources.root.appendingPathComponent("RuleEditing.swift"))
+        #expect(editing.components(separatedBy: "RuleEdit(").count == 3
+            && editing.components(separatedBy: "receivers: h.ruleOwner.receivers)").count == 3)
+        let ctx = try #require(try Fixture.first("k8s-list", kind: Kind.k8sContextList, as: K8sContextList.self).items.first)
+        let rule = try #require(ctx.policy?.rules.first)
+        let (_, m) = world { K8sModel(client: $0, changes: $1) }
+        #expect(!m.addEdit(to: ctx).receivers && !m.changeEdit(of: ctx, rule).receivers)
+        let secret = try #require(try Fixture.first("secret-list", kind: Kind.secretList, as: SecretList.self).items.first)
+        let (_, s) = world { SecretsModel(client: $0, changes: $1) }
+        #expect(s.addEdit(to: secret).receivers)
+        let key = try #require(try Fixture.first("ssh-key-list", kind: Kind.sshKeyList, as: SSHKeyList.self).items.first)
+        let keyRule = try #require(key.policy?.rules.first)
+        let (_, k) = world { KeysModel(client: $0, changes: $1) }
+        #expect(k.addEdit(to: key).receivers && k.changeEdit(of: key, keyRule).receivers)
+        #expect(rules.contains("if !isKeyGate && edit.receivers {") && rules.contains("to: edit.receivers ? Presentation.refs(toField) : []"))
     }
 
     // MARK: Kubernetes edge and attack cases (test author)
@@ -464,7 +475,7 @@ import Testing
     /// Edge: a state this window doesn't know, or the reply of a forget, is
     /// shown in the CLI's word, never hidden as "fine".
     @Test func unknownK8sStateIsShownAsTheCLISaysIt() throws {
-        let l = try #require(CLIClient.outcome(try Fixture.result("k8s-list", exit: 0)).first(Kind.k8sContextList, as: K8sContextList.self))
+        let l = try Fixture.first("k8s-list", kind: Kind.k8sContextList, as: K8sContextList.self)
         var c = try #require(l.items.first)
         c.state = "absent"
         #expect(Presentation.k8sState(c) == "absent")
@@ -484,8 +495,8 @@ import Testing
     }
 
     /// The window's models: one CLIClient and one ChangeRunner for every
-    /// tab, and making them runs nothing (the views and the menu bar start
-    /// the streams; a window that is never opened costs no CLI run).
+    /// tab, and making them runs nothing (the views start the streams; a
+    /// window that is never opened costs no CLI run).
     @MainActor @Test func modelsShareOneClientAndRunNothing() {
         let runner = FakeCLIRunner()
         let m = NazarModels(runner: runner)
@@ -507,13 +518,9 @@ import Testing
 
     // MARK: the source scan
 
-    static let nazarUI = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
-        .appendingPathComponent("../../Sources/NazarUI").standardized
-    static let views = nazarUI.appendingPathComponent("Views")
-
     func sources(_ dir: URL) throws -> [(String, String)] {
         try FileManager.default.contentsOfDirectory(atPath: dir.path).filter { $0.hasSuffix(".swift") }.sorted().map {
-            ($0, try String(contentsOf: dir.appendingPathComponent($0), encoding: .utf8))
+            ($0, try UISources.text(dir.appendingPathComponent($0)))
         }
     }
 
@@ -525,7 +532,7 @@ import Testing
     /// (`action:`, `role:`, …); `Text(verbatim:` is counted (only plain()).
     static let textCalls = ["Text(", "Button(", "Label(", "TextField(", "SecureField(", "Toggle(", "Picker(", "Section(",
                             "Link(", "Menu(", "Tab(", "NavigationLink(", "GroupBox(", "LabeledContent(",
-                            ".alert(", ".confirmationDialog(", ".help(", ".navigationTitle("]
+                            ".alert(", ".confirmationDialog(", ".help(", ".navigationTitle(", ".confirmDestructive("]
     /// Ways around plain() that no view needs.
     static let neverInViews = ["AttributedString(markdown", "LocalizedStringKey(", "Text(attributed", ".init(verbatim:"]
 
@@ -541,43 +548,52 @@ import Testing
                 problems.append("\(at) uses \(never): \(rawLine)")
             }
             for call in textCalls {
-                var from = line.startIndex
-                while let r = line.range(of: call, range: from..<line.endIndex) {
-                    from = r.upperBound
-                    // Text( must be the call itself, not plainText( or TextField(.
-                    if !call.hasPrefix("."), r.lowerBound > line.startIndex {
-                        let before = line[line.index(before: r.lowerBound)]
-                        if before.isLetter || before.isNumber || before == "_" { continue }
-                    }
-                    let arg = line[r.upperBound...].drop { $0 == " " }
-                    if arg.hasPrefix("\"\"\"") || arg.hasPrefix("#") {
-                        problems.append("\(at): \(call) with a multi-line or raw literal: \(rawLine)")
-                    } else if arg.hasPrefix("\"") {
-                        switch literalEnd(arg.dropFirst()) {
-                        case .interpolates:
-                            problems.append("\(at) interpolates into a \(call)…\") literal: \(rawLine)")
-                        case .unterminated:
-                            problems.append("\(at): \(call) literal not closed on its line: \(rawLine)")
-                        case .ends(let rest):
-                            let next = rest.drop { $0 == " " }
-                            if next.hasPrefix("+") {
-                                problems.append("\(at) appends a value to a \(call)…\") literal: \(rawLine)")
-                            }
-                        }
-                    } else if arg.hasPrefix("verbatim:") {
-                        if call == "Text(" { verbatim += 1 } else { problems.append("\(at): \(call)verbatim: \(rawLine)") }
-                    } else if arg.hasPrefix(")") || arg.isEmpty {
-                        continue
-                    } else if let colon = arg.firstIndex(of: ":"),
-                              arg[..<colon].allSatisfy({ $0.isLetter || $0.isNumber || $0 == "_" }), !arg[..<colon].isEmpty {
-                        continue // a labelled argument: action:, role:, selection:, isPresented:, item:, …
-                    } else {
-                        problems.append("\(at): \(call) takes a value, not a literal (use plain()): \(rawLine)")
-                    }
+                for arg in callArguments(of: call, in: line) {
+                    if call == "Text(", arg.hasPrefix("verbatim:") { verbatim += 1 }
+                    if let p = problem(call: call, argument: arg) { problems.append("\(at)\(p): \(rawLine)") }
                 }
             }
         }
         return (problems, verbatim)
+    }
+
+    /// What follows each call of `call` in line, without leading spaces.
+    static func callArguments(of call: String, in line: Substring) -> [Substring] {
+        var args: [Substring] = []
+        var from = line.startIndex
+        while let r = line.range(of: call, range: from..<line.endIndex) {
+            from = r.upperBound
+            // Text( must be the call itself, not plainText( or TextField(.
+            if !call.hasPrefix("."), r.lowerBound > line.startIndex {
+                let before = line[line.index(before: r.lowerBound)]
+                if before.isLetter || before.isNumber || before == "_" { continue }
+            }
+            args.append(line[r.upperBound...].drop { $0 == " " })
+        }
+        return args
+    }
+
+    /// What is wrong with a text call's first argument, as the words that
+    /// follow file:line; nil for a plain literal, a labelled argument, no
+    /// argument and `Text(verbatim:` (scan counts those).
+    static func problem(call: String, argument arg: Substring) -> String? {
+        if arg.hasPrefix("\"\"\"") || arg.hasPrefix("#") {
+            return ": \(call) with a multi-line or raw literal"
+        }
+        if arg.hasPrefix("\"") {
+            switch literalEnd(arg.dropFirst()) {
+            case .interpolates: return " interpolates into a \(call)…\") literal"
+            case .unterminated: return ": \(call) literal not closed on its line"
+            case .ends(let rest): return rest.drop { $0 == " " }.hasPrefix("+") ? " appends a value to a \(call)…\") literal" : nil
+            }
+        }
+        if arg.hasPrefix("verbatim:") { return call == "Text(" ? nil : ": \(call)verbatim" }
+        if arg.hasPrefix(")") || arg.isEmpty { return nil }
+        if let colon = arg.firstIndex(of: ":"),
+           arg[..<colon].allSatisfy({ $0.isLetter || $0.isNumber || $0 == "_" }), !arg[..<colon].isEmpty {
+            return nil // a labelled argument: action:, role:, selection:, isPresented:, item:, …
+        }
+        return ": \(call) takes a value, not a literal (use plain())"
     }
 
     enum LiteralEnd { case interpolates, unterminated, ends(Substring) }
@@ -626,6 +642,9 @@ import Testing
             "Button(\"Revoke \\(a.target)\") { }",
             "Label(\"\\(app.name)\", systemImage: \"lock\")",
             ".alert(\"Delete \\(k.name)?\", isPresented: $x) {",
+            ".confirmDestructive(\"Delete \\(k.name)?\", item: $x, button: Text(\"Delete\"), message: plain(m)) { _ in }",
+            ".confirmDestructive(title, item: $x, button: Text(\"Delete\"), message: plain(m)) { _ in }",
+            ".confirmDestructive(\"Delete this key?\", item: $x, button: Text(k.name), message: plain(m)) { _ in }",
             "TextField(\"\\(hint)\", text: $s)",
             "Text(\"say \\\"hi\\\" \\(name)\")",
             "Text(key.name)",
@@ -655,6 +674,7 @@ import Testing
             plain("fix: " + v.remedy).font(.caption)
             plain("\\(r.index). " + Presentation.rule(r))
             .alert("Delete this key?", isPresented: $confirm) {
+            .confirmDestructive("Delete this key?", item: $confirm, button: Text("Delete"), message: plain(m)) { k in
             TextField("Name", text: $name)
             Text("a // b")
             let t = plainText(x) // Text(x) in a comment
@@ -670,8 +690,10 @@ import Testing
     /// other text-taking call) interpolates a value into a literal or takes
     /// a String value.
     @Test func untrustedTextGoesThroughPlain() throws {
-        let views = try sources(Self.views)
-        #expect(views.contains { $0.0 == "Presentation.swift" } && views.contains { $0.0 == "NazarWindowView.swift" })
+        let views = try sources(UISources.views)
+        for f in ["Presentation.swift", "NazarWindowView.swift", "Banners.swift", "KeysTab.swift", "RuleSheet.swift", "LogViews.swift"] {
+            #expect(views.contains { $0.0 == f }, "\(f)")
+        }
         var verbatim = 0
         for (name, src) in views {
             let r = Self.scan(name, src)
@@ -683,16 +705,16 @@ import Testing
         let pres = try #require(views.first { $0.0 == "Presentation.swift" }?.1)
         #expect(pres.contains("Text(verbatim: PlainText.clean("))
         // Outside Views, NazarUI calls no Text at all.
-        for (name, src) in try sources(Self.nazarUI) {
+        for (name, src) in try sources(UISources.root) {
             #expect(Self.scan(name, src).verbatim == 0, "\(name) calls Text(verbatim:) outside plain()")
         }
     }
 
     /// The window is a thin client: its views run CLI commands through the
-    /// models and put nothing on screen themselves (the app's NazarUIHost
-    /// owns the window and the status item); no process, no URL opening.
+    /// models and put nothing on screen themselves (the app, NazarUIApp,
+    /// owns the window); no process, no URL opening.
     @Test func viewsPutNothingOnScreenThemselves() throws {
-        for (name, src) in try sources(Self.views) {
+        for (name, src) in try sources(UISources.views) {
             let code = src.split(separator: "\n").map { Self.stripComment(String($0)) }.joined(separator: "\n")
             for never in ["NSStatusBar", "makeKeyAndOrderFront", "NSApp.run", "NSApplication.shared.run",
                           "NSWindow(", "Process(", "NSWorkspace", "openURL", "NSAppleScript", "CGEvent"] {

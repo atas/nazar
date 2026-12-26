@@ -24,13 +24,6 @@ import (
 	"time"
 )
 
-const (
-	// Subsystem is the unified-log subsystem nazar writes audit entries to.
-	Subsystem = "dev.nazar"
-	// Category is the unified-log category of audit entries.
-	Category = "audit"
-)
-
 // Decision is what happened to a request.
 type Decision string
 

@@ -114,11 +114,14 @@ type Kind struct { /* unexported: tag "k8s", prefix "k8s-ca/", noun "context", v
 func NewKind(tag, prefix, noun, subject string, valid func(string) bool) *Kind
 
 // The kind's errors, with the texts core/k8s has today for k8s.
-func (k *Kind) ErrExists() error      // "<tag>: a CA of that name exists"
-func (k *Kind) ErrNotFound() error    // "<tag>: no CA of that name"
-func (k *Kind) ErrInvalidName() error // "<tag>: invalid <noun> name"
-func (k *Kind) ErrUnreadable() error  // "<tag>: the vault refused to return the CA record"
-func (k *Kind) ErrBroken() error      // "<tag>: the CA record is unusable"
+type Errors struct {
+	Exists      error // "<tag>: a CA of that name exists"
+	NotFound    error // "<tag>: no CA of that name"
+	InvalidName error // "<tag>: invalid <noun> name"
+	Unreadable  error // "<tag>: the vault refused to return the CA record"
+	Broken      error // "<tag>: the CA record is unusable"
+}
+func (k *Kind) Errors() Errors
 
 func NewStore(k *Kind, p platform.Platform, v platform.Vault, now func() time.Time) *Store
 func (s *Store) Create(name string, access platform.Access) (*CA, error)
@@ -143,8 +146,7 @@ type LeafSpec struct {
 // Serial is a positive 127-bit serial; only NewSerial makes one.
 type Serial struct{ /* unexported *big.Int */ }
 func NewSerial() (Serial, error)
-func (s Serial) Hex() string     // 32 hex digits: the AWS role session name
-func (s Serial) Decimal() string // the Credential= of an X509 SigV4 header
+func (s Serial) Hex() string // 32 hex digits: the AWS role session name
 
 // Leaf is a minted certificate and its key. The key never leaves the
 // process; the caller drops it once used.
@@ -452,7 +454,7 @@ before the serial is drawn (check 0, an unknown or unconnected entry, a missing 
 has `operation` `aws credential` or none, and no serial; a later refusal or failure (the stdout
 check, check 1, the rules, the gate, AWS's error) shows a serial that was never issued. No access key ID, secret, token, certificate or
 signature is ever logged. AWS's error code and message are the reason of an `error` line, quoted
-and cut as `cluster.Display` does.
+and cut as `display.Quote` does.
 
 ### 6.3 Errors and exit codes of `aws credential`
 
@@ -813,7 +815,7 @@ Each step lands with its tests; `make check` passes after each; no step changes 
 ### Part 2: the AWS adapter
 
 1. **Config:** `core/config/aws.go` (`AWSEntry`, parse, validation table, `AddAWSEntry`,
-   `RemoveAWSEntry`, `AWSFallback`), `configstage` rules, `config.Entry` of kind aws for rule
+   `RemoveAWSEntry`), `configstage` rules, `config.Entry` of kind aws for rule
    edits.
 2. **Policy:** `EvaluateAWS(name, chain)` (check 1, check 3, rule id fingerprint), the broker's
    `AWS` request field, `aws:` op and prompt text.

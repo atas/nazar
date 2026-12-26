@@ -67,7 +67,7 @@ type AWSEntry struct {
 	// entry for it.
 	Policy   *SSHKeyRules `json:"policy,omitempty"`
 	Warnings []string     `json:"warnings"`
-	// State is one of the AWSState values; Remedy says what fixes it.
+	// State is one of the CAState values or AWSStateNotConnected; Remedy says what fixes it.
 	State          string `json:"state"`
 	CA             *AWSCA `json:"ca"`
 	CABroken       bool   `json:"caBroken"`
@@ -75,16 +75,9 @@ type AWSEntry struct {
 	Remedy         string `json:"remedy,omitempty"`
 }
 
-// States of an entry (AWSEntry.State): those of a k8s context, and
-// not-connected for an entry without its ARNs.
-const (
-	AWSStateOK           = K8sStateOK
-	AWSStateNotConnected = "not-connected" // configured and a CA, no ARNs yet
-	AWSStateNoEntry      = K8sStateNoEntry
-	AWSStateNoCA         = K8sStateNoCA
-	AWSStateCAUnusable   = K8sStateCAUnusable
-	AWSStateAbsent       = K8sStateAbsent
-)
+// AWSStateNotConnected is the one state of an entry (AWSEntry.State) that
+// is not a CAState: configured and a CA, no ARNs yet.
+const AWSStateNotConnected = "not-connected"
 
 // AWSEntryList is the reply to aws.list.
 type AWSEntryList struct {

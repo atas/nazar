@@ -22,11 +22,9 @@ set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 repo=$(dirname "$here")
 fail() { echo "release-linux: $*" >&2; exit 1; }
+# shellcheck source=scripts/releaselib.sh
+. "$here/releaselib.sh"
 usage="usage: release-linux.sh tarballs VERSION OUTDIR | formula VERSION SHA256SUMS TAPDIR"
-
-check_version() { # check_version <VERSION>
-    [[ "$1" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || fail "version $1 is not MAJOR.MINOR.PATCH"
-}
 
 # check_build <binary> <arch>: what go version -m says the binary was built
 # with. Reads the file only; the binary may be for another machine.
@@ -44,8 +42,37 @@ check_build() {
     grep -qE "^[[:space:]]+build[[:space:]]+GOARCH=$arch\$" <<<"$info" || fail "$bin does not say GOARCH=$arch"
 }
 
+# tarball <version> <arch>: the name of that tarball.
+tarball() { echo "nazar-$1-linux-$2.tar.gz"; }
+
+# build_folder <work> <version> <arch>: builds and checks the two programs
+# into the tarball's folder under work, with the licence and the README.
+build_folder() {
+    local work=$1 version=$2 arch=$3 dir cmd
+    dir="$work/$(basename "$(tarball "$version" "$arch")" .tar.gz)"
+    mkdir -p "$dir"
+    for cmd in nazar nazar-agent; do
+        (cd "$repo" && CGO_ENABLED=0 GOOS=linux GOARCH=$arch \
+            go build -trimpath -ldflags "-s -w -X main.version=$version" -o "$dir/$cmd" "./cmd/$cmd")
+        check_build "$dir/$cmd" "$arch"
+    done
+    cp "$repo/LICENSE" "$repo/README.md" "$dir/"
+    chmod 0755 "$dir/nazar" "$dir/nazar-agent"
+    chmod 0644 "$dir/LICENSE" "$dir/README.md"
+}
+
+# pack <work> <folder> <out>: packs work/folder into out/folder.tar.gz.
+# The files are named one by one, so the tarball holds exactly these four
+# paths.
+pack() {
+    local work=$1 folder=$2 out=$3
+    tar -C "$work" --format=ustar --owner=0 --group=0 --numeric-owner --mtime=@0 -cf - \
+        "$folder/LICENSE" "$folder/README.md" "$folder/nazar" "$folder/nazar-agent" |
+        gzip -n -9 >"$out/$folder.tar.gz"
+}
+
 tarballs() {
-    local version=$1 out=$2 arch cmd bin work folder
+    local version=$1 out=$2 arch work
     check_version "$version"
     # GNU tar's flags and sha256sum; a Mac has neither. make linux-run has both.
     [ "$(uname)" = Linux ] || fail "tarballs runs on Linux"
@@ -56,28 +83,12 @@ tarballs() {
     # shellcheck disable=SC2064 # the folder is known now
     trap "rm -rf '$work'" EXIT
     for arch in amd64 arm64; do
-        folder="nazar-$version-linux-$arch"
-        mkdir -p "$work/$folder"
-        for cmd in nazar nazar-agent; do
-            bin="$work/$folder/$cmd"
-            (cd "$repo" && CGO_ENABLED=0 GOOS=linux GOARCH=$arch \
-                go build -trimpath -ldflags "-s -w -X main.version=$version" -o "$bin" "./cmd/$cmd")
-            check_build "$bin" "$arch"
-        done
-        cp "$repo/LICENSE" "$repo/README.md" "$work/$folder/"
-        chmod 0755 "$work/$folder/nazar" "$work/$folder/nazar-agent"
-        chmod 0644 "$work/$folder/LICENSE" "$work/$folder/README.md"
-        # Named one by one, so the tarball holds exactly these four paths.
-        tar -C "$work" --format=ustar --owner=0 --group=0 --numeric-owner --mtime=@0 -cf - \
-            "$folder/LICENSE" "$folder/README.md" "$folder/nazar" "$folder/nazar-agent" |
-            gzip -n -9 >"$work/$folder.tar.gz"
+        build_folder "$work" "$version" "$arch"
+        pack "$work" "$(basename "$(tarball "$version" "$arch")" .tar.gz)" "$out"
     done
     cp "$here/install.sh" "$out/install.sh"
     chmod 0755 "$out/install.sh"
-    for arch in amd64 arm64; do
-        mv "$work/nazar-$version-linux-$arch.tar.gz" "$out/"
-    done
-    (cd "$out" && sha256sum install.sh "nazar-$version-linux-amd64.tar.gz" "nazar-$version-linux-arm64.tar.gz" >SHA256SUMS)
+    (cd "$out" && sha256sum install.sh "$(tarball "$version" amd64)" "$(tarball "$version" arm64)" >SHA256SUMS)
     echo "release-linux: $out"
     cat "$out/SHA256SUMS"
 }
@@ -88,23 +99,16 @@ sum_of() {
 }
 
 formula() {
-    local version=$1 sums=$2 tap=$3 amd arm tmpl rb
+    local version=$1 sums=$2 tap=$3 amd arm
     check_version "$version"
     [ -f "$sums" ] || fail "no $sums"
-    amd=$(sum_of "$sums" "nazar-$version-linux-amd64.tar.gz")
-    arm=$(sum_of "$sums" "nazar-$version-linux-arm64.tar.gz")
-    [ -n "$amd" ] || fail "$sums has no valid sum for nazar-$version-linux-amd64.tar.gz"
-    [ -n "$arm" ] || fail "$sums has no valid sum for nazar-$version-linux-arm64.tar.gz"
-    tmpl="$repo/packaging/homebrew/nazar-linux.rb.in"
+    amd=$(sum_of "$sums" "$(tarball "$version" amd64)")
+    arm=$(sum_of "$sums" "$(tarball "$version" arm64)")
+    [ -n "$amd" ] || fail "$sums has no valid sum for $(tarball "$version" amd64)"
+    [ -n "$arm" ] || fail "$sums has no valid sum for $(tarball "$version" arm64)"
     mkdir -p "$tap"
-    rb="$tap/nazar-linux.rb"
-    sed -e "s/@VERSION@/$version/g" -e "s/@AMD64_SHA256@/$amd/g" -e "s/@ARM64_SHA256@/$arm/g" "$tmpl" >"$rb.tmp"
-    if grep -q '@' "$rb.tmp"; then
-        rm -f "$rb.tmp"
-        fail "$tmpl still has a placeholder"
-    fi
-    mv "$rb.tmp" "$rb"
-    echo "release-linux: $rb"
+    render "$repo/packaging/homebrew/nazar-linux.rb.in" "$tap/nazar-linux.rb" "@VERSION@=$version" "@AMD64_SHA256@=$amd" "@ARM64_SHA256@=$arm"
+    echo "release-linux: $tap/nazar-linux.rb"
 }
 
 cmd=${1:-}

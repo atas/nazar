@@ -1,23 +1,20 @@
 package broker
 
 import (
-	"crypto/ecdsa"
-	"crypto/elliptic"
-	"crypto/rand"
-	"crypto/x509"
-	"crypto/x509/pkix"
-	"encoding/pem"
-	"math/big"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/atas/nazar/core/approval"
 	"github.com/atas/nazar/core/audit"
+	"github.com/atas/nazar/core/config"
 	"github.com/atas/nazar/core/k8s/cluster"
+	"github.com/atas/nazar/core/k8s/k8stest"
 	"github.com/atas/nazar/core/platform"
 	"github.com/atas/nazar/core/platform/fake"
 	"github.com/atas/nazar/core/policy"
+	"github.com/atas/nazar/internal/testkit"
+	"github.com/atas/nazar/internal/testutil"
 )
 
 // K8s design 2, 2.4: a request for a context's credential runs the
@@ -25,32 +22,10 @@ import (
 // client's identity, op k8s:<ctx>); checks 1 and 2 block without a prompt,
 // audited, with the block warning.
 
-var (
-	kctlCode = platform.CodeIdentity{Signed: true, TeamID: "KUBETEAM01", SigningID: "kubectl", CDHash: []byte{0x0c}}
-	k9Code   = platform.CodeIdentity{Signed: true, TeamID: "KUBETEAM01", SigningID: "k9s", CDHash: []byte{0x09}}
-)
-
-func kubectl(args ...string) fake.Proc {
-	return fake.Proc{Path: "/usr/local/bin/kubectl", Args: append([]string{"kubectl"}, args...), Cwd: "/Users/u/projects/foo", Code: kctlCode}
-}
+var k9Code = platform.CodeIdentity{Signed: true, TeamID: "KUBETEAM01", SigningID: "k9s", CDHash: []byte{0x09}}
 
 func k9s() fake.Proc {
 	return fake.Proc{Path: "/usr/local/bin/k9s", Args: []string{"k9s"}, Cwd: "/Users/u", Code: k9Code}
-}
-
-func testCA(t *testing.T) []byte {
-	t.Helper()
-	k, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	if err != nil {
-		t.Fatal(err)
-	}
-	tmpl := &x509.Certificate{SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: "ca"},
-		NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(time.Hour), IsCA: true, BasicConstraintsValid: true}
-	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &k.PublicKey, k)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})
 }
 
 type k8sBroker struct {
@@ -60,9 +35,9 @@ type k8sBroker struct {
 
 func newK8sBroker(t *testing.T) *k8sBroker {
 	t.Helper()
-	ca := testCA(t)
+	ca := testutil.CertPEM(t, "ca", nil, true)
 	info := cluster.Info{Server: "https://hydra.example:16443", CAData: ca}
-	pin, err := cluster.PinOf(info)
+	pin, err := k8stest.PinOf(info)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -87,24 +62,24 @@ func newK8sBroker(t *testing.T) *k8sBroker {
 func (e *k8sBroker) k8sReq(name string, peer platform.ProcessRef) Request {
 	info := e.info
 	return Request{
-		K8s: name, Cluster: &info, Chain: e.r.Resolve(peer),
+		Entry: config.K8sEntry(name), Cluster: &info, Chain: e.r.Resolve(peer),
 		Summary: "kubectl get pods", Operation: "k8s credential", Destination: info.Server,
 		Do: func(platform.ApprovalRef) error { e.calls.Add(1); return nil },
 	}
 }
 
-func cred() fake.Proc { return cliProc() }
+func cred() fake.Proc { return fake.NazarCLIProc() }
 
 func TestK8sApprovalCoversOneContextAndOneClient(t *testing.T) {
 	e := newK8sBroker(t)
 	e.f.SetDefaults(fake.Answer{}, fake.Answer{Allow: true})
-	tab := e.f.ITermTab(platform.ProcessRef{}, kubectl("get", "pods"), cred())
+	tab := e.f.ITermTab(platform.ProcessRef{}, fake.KubectlProc("get", "pods"), cred())
 	first := e.k8sReq("hydra", tab.Peer())
 	first.Op = approval.Op{ID: "login:SHA256:gh", Text: "github.com"} // a module can't choose what it covers
 	if r := e.b.Handle(first); r.Decision != audit.Approved || r.Outcome.Target != "k8s:hydra" {
 		t.Fatalf("first: %+v", r)
 	}
-	again := e.f.Launch(tab.Shell, kubectl("get", "svc"))
+	again := e.f.Launch(tab.Shell, fake.KubectlProc("get", "svc"))
 	if r := e.b.Handle(e.k8sReq("hydra", e.f.Launch(again, cred()))); r.Decision != audit.Allowed || r.Reason != "cached approval" {
 		t.Fatalf("another kubectl in the same tab, same context: %+v", r)
 	}
@@ -135,17 +110,17 @@ func TestK8sApprovalCoversOneContextAndOneClient(t *testing.T) {
 func TestK8sPromptNamesTheClientCommand(t *testing.T) {
 	e := newK8sBroker(t)
 	e.f.SetDefaults(fake.Answer{}, fake.Answer{Allow: true})
-	tab := e.f.ITermTab(platform.ProcessRef{}, kubectl("delete", "pod", "web-1", "-n", "prod"), cred())
+	tab := e.f.ITermTab(platform.ProcessRef{}, fake.KubectlProc("delete", "pod", "web-1", "-n", "prod"), cred())
 	if r := e.b.Handle(e.k8sReq("hydra", tab.Peer())); r.Decision != audit.Approved {
 		t.Fatal(r)
 	}
 	p := e.f.Shown()[0].Prompt
-	text := promptText(p)
+	text := testkit.PromptText(p)
 	if p.Title != `iTerm2 wants to use Kubernetes credential "hydra"` || !strings.Contains(text, "kubectl delete pod web-1 -n prod") ||
 		!strings.Contains(text, "for the Kubernetes credential for hydra") {
 		t.Fatalf("prompt %q:\n%s", p.Title, text)
 	}
-	f := e.lastLine(t)
+	f := testkit.LastAudit(t, e.sink)
 	if f["target"] != "k8s:hydra" || f["operation"] != "k8s credential" || f["destination"] != "https://hydra.example:16443" ||
 		!strings.HasPrefix(f["receiver"], "kubectl delete") || f["delivery"] != "" {
 		t.Fatalf("audit %v", f)
@@ -156,13 +131,13 @@ func TestK8sBlocksWarnAndAudit(t *testing.T) {
 	e := newK8sBroker(t)
 	e.f.SetDefaults(fake.Answer{Allow: true}, fake.Answer{Allow: true})
 	// Check 1: the program that ran nazar exited, so it can't be told.
-	tab := e.f.ITermTab(platform.ProcessRef{}, kubectl("get", "pods"), cred())
+	tab := e.f.ITermTab(platform.ProcessRef{}, fake.KubectlProc("get", "pods"), cred())
 	e.f.Exit(tab.Procs[0])
 	r := e.b.Handle(e.k8sReq("hydra", tab.Peer()))
 	if r.Decision != audit.Blocked || r.Reason != policy.ReasonK8sCaller || e.calls.Load() != 0 || len(e.f.Shown()) != 0 {
 		t.Fatalf("check 1: %+v", r)
 	}
-	f := e.lastLine(t)
+	f := testkit.LastAudit(t, e.sink)
 	if f["decision"] != "blocked" || f["target"] != "k8s:hydra" || f["reason"] != policy.ReasonK8sCaller {
 		t.Fatalf("audit %v", f)
 	}
@@ -172,14 +147,14 @@ func TestK8sBlocksWarnAndAudit(t *testing.T) {
 		t.Fatalf("warning %+v", w)
 	}
 	// Check 2: a look-alike server.
-	tab = e.f.ITermTab(platform.ProcessRef{}, kubectl("get", "pods"), cred())
+	tab = e.f.ITermTab(platform.ProcessRef{}, fake.KubectlProc("get", "pods"), cred())
 	req := e.k8sReq("hydra", tab.Peer())
-	req.Cluster = &cluster.Info{Server: "https://10.0.0.9:16443", CAData: testCA(t)}
+	req.Cluster = &cluster.Info{Server: "https://10.0.0.9:16443", CAData: testutil.CertPEM(t, "ca", nil, true)}
 	r = e.b.Handle(req)
 	if r.Decision != audit.Blocked || !strings.HasPrefix(r.Reason, policy.ReasonCluster) || e.calls.Load() != 0 || len(e.f.Shown()) != 0 {
 		t.Fatalf("check 2: %+v", r)
 	}
-	if f := e.lastLine(t); !strings.HasPrefix(f["reason"], policy.ReasonCluster) || !strings.Contains(f["reason"], "10.0.0.9") {
+	if f := testkit.LastAudit(t, e.sink); !strings.HasPrefix(f["reason"], policy.ReasonCluster) || !strings.Contains(f["reason"], "10.0.0.9") {
 		t.Fatalf("audit %v", f)
 	}
 	w = e.f.Warnings()
@@ -202,7 +177,7 @@ func TestK8sBlocksWarnAndAudit(t *testing.T) {
 		App:  &fake.App{BundleID: "com.todesktop.230313mzl4w4u92", Name: "Cursor"}})
 	sh := e.f.Launch(cursor, fake.Proc{Path: "/bin/zsh", Args: []string{"-zsh"}, Code: fake.AppleCode("com.apple.zsh")})
 	cl := e.f.Launch(sh, fake.ClaudeProc())
-	kc := e.f.Launch(cl, kubectl("get", "secrets"))
+	kc := e.f.Launch(cl, fake.KubectlProc("get", "secrets"))
 	r = e.b.Handle(e.k8sReq("hydra", e.f.Launch(kc, cred())))
 	if r.Decision != audit.Blocked || r.Reason != "no rule matched" {
 		t.Fatalf("no rule: %+v", r)
@@ -214,7 +189,7 @@ func TestK8sBlocksWarnAndAudit(t *testing.T) {
 	}
 	// A context with a leftover clients: line is off: no rule can allow
 	// it, so no draft, and the warning names the fix.
-	tab = e.f.ITermTab(platform.ProcessRef{}, kubectl("get", "pods"), cred())
+	tab = e.f.ITermTab(platform.ProcessRef{}, fake.KubectlProc("get", "pods"), cred())
 	if r := e.b.Handle(e.k8sReq("old", tab.Peer())); r.Decision != audit.Blocked || r.Reason != policy.ReasonK8sLeftoverClients || e.calls.Load() != 0 {
 		t.Fatalf("leftover clients: %+v", r)
 	}

@@ -9,8 +9,6 @@ package e2e
 // the image's real git and sh against local TLS servers.
 
 import (
-	"bytes"
-	"context"
 	"encoding/base64"
 	"encoding/json"
 	"encoding/pem"
@@ -25,6 +23,8 @@ import (
 	"time"
 
 	"github.com/atas/nazar/core/aws/awstest"
+	"github.com/atas/nazar/internal/linuxtest/container"
+	"github.com/atas/nazar/internal/testutil"
 )
 
 // gitTransport is the file git's HTTPS transport runs as on this image:
@@ -49,9 +49,7 @@ func certFile(t *testing.T, dir string, srv *httptest.Server) string {
 	t.Helper()
 	p := filepath.Join(dir, "server.crt")
 	// A certificate is public: the agent, another user, reads it too.
-	if err := os.WriteFile(p, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: srv.Certificate().Raw}), 0o644); err != nil {
-		t.Fatal(err)
-	}
+	testutil.WriteFile(t, p, string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: srv.Certificate().Raw})), 0o644)
 	return p
 }
 
@@ -78,10 +76,7 @@ func TestGitHTTPSCredentialHelper(t *testing.T) {
 	host := strings.TrimPrefix(srv.URL, "https://")
 	ca := certFile(t, w.home, srv)
 
-	w.q.Push(true)
-	if out, code := w.run(token, nil, filepath.Join(bin, "nazar"), "secret", "add", "GH_TOKEN"); code != 0 {
-		t.Fatalf("secret add: exit %d\n%s", code, out)
-	}
+	w.addSecret("GH_TOKEN", token)
 	w.approveConfig("apiVersion: nazar/v1\nkind: Config\napps:\n  githttp: {path: " + gitTransport(t) + "}\n" +
 		"secrets:\n  GH_TOKEN:\n    deliver: [helper]\n    helper:\n      git: {host: \"" + host + "\", username: atas}\n" +
 		"    rules:\n      - apps: [any]\n        to: [githttp]\n        gate: dialog\n        scope: use\n")
@@ -96,13 +91,8 @@ func TestGitHTTPSCredentialHelper(t *testing.T) {
 	if strings.Contains(out, token) {
 		t.Fatal("the token is in git's output")
 	}
-	if n := w.dialogs(); n != 1 {
-		t.Fatalf("%d dialogs shown, want 1", n)
-	}
-	approved := w.log("--decision", "approved", "--target", "secret:GH_TOKEN")
-	if !strings.Contains(approved, "git-remote-http") {
-		t.Fatalf("the approval does not name the transport as the receiver:\n%s", approved)
-	}
+	w.wantDialogs(1)
+	w.wantLog([]string{"--decision", "approved", "--target", "secret:GH_TOKEN"}, "git-remote-http")
 
 	// `git credential fill` from a shell: the dispatcher and the sh are
 	// stepped over and the receiver is git itself, which to: does not name.
@@ -111,15 +101,9 @@ func TestGitHTTPSCredentialHelper(t *testing.T) {
 	if strings.Contains(out, token) || strings.Contains(out, "password=") {
 		t.Fatalf("git credential fill got the token (exit %d):\n%s", code, out)
 	}
-	if n := w.dialogs(); n != 1 {
-		t.Fatalf("%d dialogs shown, want 1: the refusal comes before any prompt", n)
-	}
-	if allow, ok := w.q.Pop(0); !ok || !allow {
-		t.Fatal("credential fill consumed the queued answer: a prompt was shown")
-	}
-	if blocked := w.log("--decision", "blocked", "--target", "secret:GH_TOKEN"); !strings.Contains(blocked, "to:") {
-		t.Fatalf("no blocked line naming the to: rule:\n%s", blocked)
-	}
+	w.wantDialogs(1)
+	w.wantNoPrompt("credential fill")
+	w.wantLog([]string{"--decision", "blocked", "--target", "secret:GH_TOKEN"}, "to:")
 }
 
 // TestAWSCredentialProcess: an aws entry set up with nazar aws ca create
@@ -129,17 +113,35 @@ func TestGitHTTPSCredentialHelper(t *testing.T) {
 // Debian) and by a shell that relays the output through another program,
 // which is refused before any prompt.
 func TestAWSCredentialProcess(t *testing.T) {
+	a := setUpAWS(t)
+	a.checkDirect()
+	a.checkThroughShell()
+	a.checkLogs()
+	a.checkRelayRefused()
+}
+
+// awsCred is TestAWSCredentialProcess's world: the entry dev, connected to
+// the fake endpoint srv, behind the dialog gate on every use.
+type awsCred struct {
+	t     *testing.T
+	w     *world
+	srv   *awstest.Server
+	nazar string // the CLI
+}
+
+func setUpAWS(t *testing.T) *awsCred {
+	t.Helper()
 	const (
 		anchor  = "arn:aws:rolesanywhere:us-east-1:123456789012:trust-anchor/4579702c-9abb-47c2-88b2-c734e0b29539"
 		profile = "arn:aws:rolesanywhere:us-east-1:123456789012:profile/6f4943fb-13d4-4242-89c4-be367595c380"
 		role    = "arn:aws:iam::123456789012:role/dev"
 	)
-	var srv *awstest.Server
-	w := newWorld(t, func(w *world) {
-		srv = awstest.Start(t, "us-east-1", nil)
-		w.agentEnv = []string{"NAZAR_TEST_AWS_ENDPOINT=" + srv.URL, "NAZAR_TEST_AWS_ROOTS=" + certFile(t, w.home, srv.Server)}
+	a := &awsCred{t: t, nazar: filepath.Join(bin, "nazar")}
+	a.w = newWorld(t, func(w *world) {
+		a.srv = awstest.Start(t, "us-east-1", nil)
+		w.agentEnv = []string{"NAZAR_TEST_AWS_ENDPOINT=" + a.srv.URL, "NAZAR_TEST_AWS_ROOTS=" + certFile(t, w.home, a.srv.Server)}
 	})
-
+	w := a.w
 	w.q.Push(true)
 	if out, code := w.nazar("aws", "ca", "create", "dev"); code != 0 {
 		t.Fatalf("aws ca create: exit %d\n%s", code, out)
@@ -148,96 +150,98 @@ func TestAWSCredentialProcess(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	srv.SetAnchors(caPEM)
-	w.approveConfig("apiVersion: nazar/v1\nkind: Config\naws:\n  dev:\n    identity: {user: " + testUser + "-nazar}\n" +
+	a.srv.SetAnchors(caPEM)
+	w.approveConfig("apiVersion: nazar/v1\nkind: Config\naws:\n  dev:\n    identity: {user: " + container.TestUser + "-nazar}\n" +
 		"    trustAnchorArn: " + anchor + "\n    profileArn: " + profile + "\n    roleArn: " + role + "\n" +
 		"    rules:\n      - apps: [any]\n        gate: dialog\n        scope: use\n")
+	return a
+}
 
-	nazar := filepath.Join(bin, "nazar")
-	// run runs credential_process as a program would: stdout a pipe this
-	// process reads, stderr apart.
-	run := func(name string, args ...string) (stdout, stderr string, code int) {
-		t.Helper()
-		ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
-		defer cancel()
-		cmd := exec.CommandContext(ctx, name, args...)
-		cmd.Env = w.env()
-		var out, errb bytes.Buffer
-		cmd.Stdout, cmd.Stderr = &out, &errb
-		err := cmd.Run()
-		if ctx.Err() != nil {
-			t.Fatalf("%s %v hung", name, args)
-		}
-		if ee, ok := err.(*exec.ExitError); ok {
-			return out.String(), errb.String(), ee.ExitCode()
-		} else if err != nil {
-			t.Fatal(err)
-		}
-		return out.String(), errb.String(), 0
-	}
-	session := func(name string, stdout string) {
-		t.Helper()
-		var c struct {
-			Version         int    `json:"Version"`
-			AccessKeyID     string `json:"AccessKeyId"`
-			SecretAccessKey string `json:"SecretAccessKey"`
-			SessionToken    string `json:"SessionToken"`
-		}
-		if err := json.Unmarshal([]byte(stdout), &c); err != nil || c.Version != 1 || c.AccessKeyID != awstest.AccessKeyID ||
-			c.SecretAccessKey != awstest.SecretAccessKey || c.SessionToken != awstest.SessionToken {
-			t.Fatalf("%s: not the fake's session (%v): %s", name, err, stdout)
-		}
-	}
+// run runs credential_process as a program would, with the answer Allow
+// queued: stdout a pipe this process reads, stderr apart.
+func (a *awsCred) run(name string, args ...string) (stdout, stderr string, code int) {
+	a.t.Helper()
+	a.w.q.Push(true)
+	cmd := exec.Command(name, args...)
+	cmd.Env = a.w.env()
+	return testutil.RunCmd(a.t, cmd, 60*time.Second)
+}
 
-	// Directly, as the AWS CLI runs it.
-	w.q.Push(true)
-	out, errb, code := run(nazar, "aws", "credential", "dev")
+// wantSession fails the test unless stdout is the fake's session, as
+// credential_process prints one. name says which run it was.
+func (a *awsCred) wantSession(name, stdout string) {
+	a.t.Helper()
+	var c struct {
+		Version         int    `json:"Version"`
+		AccessKeyID     string `json:"AccessKeyId"`
+		SecretAccessKey string `json:"SecretAccessKey"`
+		SessionToken    string `json:"SessionToken"`
+	}
+	if err := json.Unmarshal([]byte(stdout), &c); err != nil || c.Version != 1 || c.AccessKeyID != awstest.AccessKeyID ||
+		c.SecretAccessKey != awstest.SecretAccessKey || c.SessionToken != awstest.SessionToken {
+		a.t.Fatalf("%s: not the fake's session (%v): %s", name, err, stdout)
+	}
+}
+
+// wantCounts fails the test unless n sessions were minted and n dialogs
+// shown so far.
+func (a *awsCred) wantCounts(n int) {
+	a.t.Helper()
+	if a.srv.Accepted() != n || a.w.dialogs() != n {
+		a.t.Fatalf("%d sessions, %d dialogs; want %d and %d", a.srv.Accepted(), a.w.dialogs(), n, n)
+	}
+}
+
+// Directly, as the AWS CLI runs it.
+func (a *awsCred) checkDirect() {
+	a.t.Helper()
+	out, errb, code := a.run(a.nazar, "aws", "credential", "dev")
 	if code != 0 {
-		t.Fatalf("aws credential: exit %d\n%s%s", code, out, errb)
+		a.t.Fatalf("aws credential: exit %d\n%s%s", code, out, errb)
 	}
-	session("direct", out)
-	if srv.Accepted() != 1 || w.dialogs() != 1 {
-		t.Fatalf("%d sessions, %d dialogs; want 1 and 1", srv.Accepted(), w.dialogs())
-	}
+	a.wantSession("direct", out)
+	a.wantCounts(1)
+}
 
-	// By /bin/sh -c, as the Go SDK and Terraform run it: dash stays
-	// between the program and the CLI, holding the write end it passed on.
-	w.q.Push(true)
-	out, errb, code = run("/bin/sh", "-c", nazar+" aws credential dev")
+// By /bin/sh -c, as the Go SDK and Terraform run it: dash stays between
+// the program and the CLI, holding the write end it passed on.
+func (a *awsCred) checkThroughShell() {
+	a.t.Helper()
+	out, errb, code := a.run("/bin/sh", "-c", a.nazar+" aws credential dev")
 	if code != 0 {
-		t.Fatalf("sh -c credential_process: exit %d\n%s%s", code, out, errb)
+		a.t.Fatalf("sh -c credential_process: exit %d\n%s%s", code, out, errb)
 	}
-	session("sh -c", out)
-	if srv.Accepted() != 2 || w.dialogs() != 2 {
-		t.Fatalf("%d sessions, %d dialogs; want 2 and 2", srv.Accepted(), w.dialogs())
-	}
-	// Two credential approvals in the log (the entry's setup is a third
-	// approved line), the second with the shell in its chain.
+	a.wantSession("sh -c", out)
+	a.wantCounts(2)
+}
+
+// Two credential approvals in the log (the entry's setup is a third
+// approved line), the second with the shell in its chain, and no session
+// secret in a log.
+func (a *awsCred) checkLogs() {
+	a.t.Helper()
+	w := a.w
 	approved := w.log("--decision", "approved", "--target", "aws:dev")
 	if strings.Count(approved, "approved for this request") != 2 || !strings.Contains(approved, "> dash(") {
-		t.Fatalf("want two credential approvals in the log, one through dash:\n%s", approved)
+		a.t.Fatalf("want two credential approvals in the log, one through dash:\n%s", approved)
 	}
 	for _, secret := range []string{awstest.SecretAccessKey, awstest.SessionToken} {
 		if strings.Contains(w.read(w.sys.AuditLog()), secret) || strings.Contains(w.read(w.agentLog), secret) {
-			t.Fatal("a session secret is in a log")
+			a.t.Fatal("a session secret is in a log")
 		}
 	}
+}
 
-	// A shell that relays the output through another program: the CLI's
-	// pipe goes to tee, not to the program that ran the shell, so it is
-	// refused before any prompt and nothing is minted.
-	w.q.Push(true)
-	out, errb, code = run("/bin/sh", "-c", nazar+" aws credential dev | tee /dev/null")
+// A shell that relays the output through another program: the CLI's pipe
+// goes to tee, not to the program that ran the shell, so it is refused
+// before any prompt and nothing is minted.
+func (a *awsCred) checkRelayRefused() {
+	a.t.Helper()
+	out, errb, code := a.run("/bin/sh", "-c", a.nazar+" aws credential dev | tee /dev/null")
 	if strings.Contains(out, awstest.AccessKeyID) || !strings.Contains(errb, "the credential's output does not go straight to the program that ran it") {
-		t.Fatalf("relayed through tee: exit %d\nstdout %s\nstderr %s", code, out, errb)
+		a.t.Fatalf("relayed through tee: exit %d\nstdout %s\nstderr %s", code, out, errb)
 	}
-	if srv.Accepted() != 2 || w.dialogs() != 2 {
-		t.Fatalf("%d sessions, %d dialogs; want still 2 and 2", srv.Accepted(), w.dialogs())
-	}
-	if allow, ok := w.q.Pop(0); !ok || !allow {
-		t.Fatal("the relayed run consumed the queued answer: a prompt was shown")
-	}
-	if blocked := w.log("--decision", "blocked", "--target", "aws:dev"); !strings.Contains(blocked, "does not go straight") {
-		t.Fatalf("the refusal is not in the log:\n%s", blocked)
-	}
+	a.wantCounts(2)
+	a.w.wantNoPrompt("the relayed run")
+	a.w.wantLog([]string{"--decision", "blocked", "--target", "aws:dev"}, "does not go straight")
 }

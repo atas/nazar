@@ -3,23 +3,9 @@
 package main
 
 import (
-	"errors"
-
 	"github.com/atas/nazar/core/control"
 	"github.com/atas/nazar/core/peertrust"
 )
-
-// On Linux no code signature names a program, so the macOS check of the
-// control socket's peer (checkAgentPeer against a code requirement) has
-// nothing to check: a CLI that is not in Linux mode (a.linux false)
-// refuses rather than silently trusting, as every other non-macOS build
-// does. In Linux mode the CLI checks the listener's user and its own
-// binary hash instead (checkLinuxAgent).
-var errNoCodeSigning = errors.New("no code-signature check for the control socket on this platform")
-
-func checkAgentPeer(int, string) error             { return errNoCodeSigning }
-func selfTeamID() (string, error)                  { return "", errNoCodeSigning }
-func designatedRequirement(string) (string, error) { return "", errNoCodeSigning }
 
 // checkLinuxAgent: the process listening on the control socket runs as
 // the nazar user that the system install recorded in d, which is neither

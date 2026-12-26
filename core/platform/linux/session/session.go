@@ -24,13 +24,13 @@
 // compositor run from a tty) keeps the tty session's type, so it counts as
 // no graphical session: locked. The docs say all of this (the same item 3).
 //
-// A Session takes its connections; it never opens the system or session
-// bus itself, so tests give it private buses with fakes on them.
+// A Session takes its connection; it never opens the system bus itself,
+// so tests give it a private bus with a fake on it.
 //
-// The warning half is a Notifier (notify.go), which needs no logind. An
-// agent that runs as a system user has no session bus: there the session
-// helper, which runs as the user, shows the warnings with a Notifier of
-// its own (design 15.4).
+// The warning half is a Notifier (notify.go), which needs no logind and
+// is not part of a Session. The agent runs as a system user and has no
+// session bus, so the session helper, which runs as the user, shows the
+// warnings with a Notifier (design 15.4).
 package session
 
 import (
@@ -42,17 +42,13 @@ import (
 	"time"
 
 	"github.com/godbus/dbus/v5"
+
+	"github.com/atas/nazar/core/platform/linux/logind"
 )
 
 const (
-	login1       = "org.freedesktop.login1"
-	managerPath  = dbus.ObjectPath("/org/freedesktop/login1")
-	managerIface = "org.freedesktop.login1.Manager"
-	userIface    = "org.freedesktop.login1.User"
-	sessionIface = "org.freedesktop.login1.Session"
-	propsIface   = "org.freedesktop.DBus.Properties"
-	busName      = "org.freedesktop.DBus"
-	busIface     = "org.freedesktop.DBus"
+	busName  = "org.freedesktop.DBus"
+	busIface = "org.freedesktop.DBus"
 )
 
 // callTimeout bounds every bus call: a stuck logind or notification server
@@ -74,14 +70,11 @@ const retryEvery = 30 * time.Second
 // errNoConn is the answer when the session was made without a connection.
 var errNoConn = errors.New("no connection to logind")
 
-// Session answers the lock questions of platform.Platform on Linux and
-// shows warnings. Every method may be called from any goroutine.
+// Session answers the lock questions of platform.Platform on Linux. Every
+// method may be called from any goroutine.
 type Session struct {
 	logind *dbus.Conn // the system bus in production; nil: lock state unknown
 	uid    int
-	// notifier shows the warnings (notify.go); with no connection it drops
-	// them.
-	notifier *Notifier
 
 	mu      sync.Mutex
 	closed  bool
@@ -95,12 +88,10 @@ type Session struct {
 }
 
 // New makes a session for the user with uid. logind is a connection to the
-// bus logind is on (the system bus); notify one to the bus the notification
-// server is on (the session bus). Either may be nil: then that part fails
-// closed (lock state unknown, warnings dropped). The connections stay the
-// caller's to close.
-func New(logind, notify *dbus.Conn, uid int) *Session {
-	return &Session{logind: logind, uid: uid, notifier: NewNotifier(notify)}
+// bus logind is on (the system bus). nil: it fails closed (lock state
+// unknown). The connection stays the caller's to close.
+func New(logind *dbus.Conn, uid int) *Session {
+	return &Session{logind: logind, uid: uid}
 }
 
 // sessionRef is logind's (so): a session id and its object path.
@@ -109,16 +100,10 @@ type sessionRef struct {
 	Path dbus.ObjectPath
 }
 
-// getProperty reads one property of obj with a deadline.
-func getProperty(ctx context.Context, obj dbus.BusObject, iface, name string, out any) error {
-	var v dbus.Variant
-	if err := obj.CallWithContext(ctx, propsIface+".Get", 0, iface, name).Store(&v); err != nil {
-		return fmt.Errorf("%s.%s: %w", iface, name, err)
-	}
-	if err := dbus.Store([]any{v.Value()}, out); err != nil {
-		return fmt.Errorf("%s.%s: %w", iface, name, err)
-	}
-	return nil
+// callContext is the context of one bus call or one lookup: callTimeout
+// from now.
+func callContext() (context.Context, context.CancelFunc) {
+	return context.WithTimeout(context.Background(), callTimeout)
 }
 
 // graphical reports whether a logind session type has a screen to lock.
@@ -142,51 +127,70 @@ func (s *Session) displaySession(ctx context.Context) (dbus.ObjectPath, sessionR
 		return "", sessionRef{}, errNoConn
 	}
 	var userPath dbus.ObjectPath
-	if err := s.logind.Object(login1, managerPath).CallWithContext(ctx, managerIface+".GetUser", 0, uint32(s.uid)).Store(&userPath); err != nil {
+	if err := s.logind.Object(logind.Name, logind.ManagerPath).CallWithContext(ctx, logind.ManagerIface+".GetUser", 0, uint32(s.uid)).Store(&userPath); err != nil {
 		return "", sessionRef{}, fmt.Errorf("logind: user %d: %w", s.uid, err)
 	}
-	user := s.logind.Object(login1, userPath)
+	user := s.logind.Object(logind.Name, userPath)
 
 	var display sessionRef
-	if err := getProperty(ctx, user, userIface, "Display", &display); err == nil && display.ID != "" {
-		var typ string
-		if err := getProperty(ctx, s.logind.Object(login1, display.Path), sessionIface, "Type", &typ); err != nil {
-			return userPath, sessionRef{}, fmt.Errorf("logind: session %s: %w", display.ID, err)
+	if err := logind.Property(ctx, user, logind.UserIface, "Display", &display); err == nil && display.ID != "" {
+		typ, err := s.sessionType(ctx, display)
+		if err != nil {
+			return userPath, sessionRef{}, err
 		}
 		if graphical(typ) {
 			return userPath, display, nil
 		}
 	}
+	ref, err := s.activeGraphical(ctx, user)
+	return userPath, ref, err
+}
 
+// sessionProp reads the property name of the logind session at path into v.
+func (s *Session) sessionProp(ctx context.Context, path dbus.ObjectPath, name string, v any) error {
+	return logind.Property(ctx, s.logind.Object(logind.Name, path), logind.SessionIface, name, v)
+}
+
+// sessionType reads the Type of the session ref names.
+func (s *Session) sessionType(ctx context.Context, ref sessionRef) (string, error) {
+	var typ string
+	if err := s.sessionProp(ctx, ref.Path, "Type", &typ); err != nil {
+		return "", fmt.Errorf("logind: session %s: %w", ref.ID, err)
+	}
+	return typ, nil
+}
+
+// activeGraphical is the first of the user's sessions that is of type x11
+// or wayland and active.
+func (s *Session) activeGraphical(ctx context.Context, user dbus.BusObject) (sessionRef, error) {
 	var refs []sessionRef
-	if err := getProperty(ctx, user, userIface, "Sessions", &refs); err != nil {
-		return userPath, sessionRef{}, fmt.Errorf("logind: sessions of user %d: %w", s.uid, err)
+	if err := logind.Property(ctx, user, logind.UserIface, "Sessions", &refs); err != nil {
+		return sessionRef{}, fmt.Errorf("logind: sessions of user %d: %w", s.uid, err)
 	}
 	for _, ref := range refs {
-		obj := s.logind.Object(login1, ref.Path)
-		var typ string
-		if err := getProperty(ctx, obj, sessionIface, "Type", &typ); err != nil {
-			return userPath, sessionRef{}, fmt.Errorf("logind: session %s: %w", ref.ID, err)
+		typ, err := s.sessionType(ctx, ref)
+		if err != nil {
+			return sessionRef{}, err
 		}
 		if !graphical(typ) {
 			continue
 		}
 		var active bool
-		if err := getProperty(ctx, obj, sessionIface, "Active", &active); err != nil {
-			return userPath, sessionRef{}, fmt.Errorf("logind: session %s: %w", ref.ID, err)
+		if err := s.sessionProp(ctx, ref.Path, "Active", &active); err != nil {
+			return sessionRef{}, fmt.Errorf("logind: session %s: %w", ref.ID, err)
 		}
 		if active {
-			return userPath, ref, nil
+			return ref, nil
 		}
 	}
-	return userPath, sessionRef{}, fmt.Errorf("logind: user %d has no graphical session", s.uid)
+	return sessionRef{}, fmt.Errorf("logind: user %d has no graphical session", s.uid)
 }
 
 // DisplaySession returns the id of the user's display session: logind's
 // User.Display when it is graphical, else the user's active session of type
 // x11 or wayland. It is the polkit subject for the login gate.
 func (s *Session) DisplaySession() (string, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), callTimeout)
+	ctx, cancel := callContext()
 	defer cancel()
 	_, ref, err := s.displaySession(ctx)
 	if err != nil {
@@ -198,7 +202,7 @@ func (s *Session) DisplaySession() (string, error) {
 // lockedHint reads the LockedHint of the session at path.
 func (s *Session) lockedHint(ctx context.Context, path dbus.ObjectPath) (bool, error) {
 	var locked bool
-	if err := getProperty(ctx, s.logind.Object(login1, path), sessionIface, "LockedHint", &locked); err != nil {
+	if err := s.sessionProp(ctx, path, "LockedHint", &locked); err != nil {
 		return false, fmt.Errorf("logind: %w", err)
 	}
 	return locked, nil
@@ -215,7 +219,7 @@ func (s *Session) Locked() (bool, error) {
 	if closed {
 		return false, errors.New("session closed")
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), callTimeout)
+	ctx, cancel := callContext()
 	defer cancel()
 	_, ref, err := s.displaySession(ctx)
 	if err != nil {
@@ -267,17 +271,17 @@ func (s *Session) OnScreenLock(fn func()) {
 // SessionRemoved to find the display session again; and the bus's own
 // NameOwnerChanged for logind, to notice it come or go.
 var lockMatches = [][]dbus.MatchOption{
-	{dbus.WithMatchSender(login1), dbus.WithMatchInterface(sessionIface), dbus.WithMatchMember("Lock")},
-	{dbus.WithMatchSender(login1), dbus.WithMatchInterface(propsIface), dbus.WithMatchMember("PropertiesChanged"), dbus.WithMatchArg(0, sessionIface)},
-	{dbus.WithMatchSender(login1), dbus.WithMatchInterface(propsIface), dbus.WithMatchMember("PropertiesChanged"), dbus.WithMatchArg(0, userIface)},
-	{dbus.WithMatchSender(login1), dbus.WithMatchInterface(managerIface), dbus.WithMatchMember("SessionNew")},
-	{dbus.WithMatchSender(login1), dbus.WithMatchInterface(managerIface), dbus.WithMatchMember("SessionRemoved")},
-	{dbus.WithMatchSender(busName), dbus.WithMatchInterface(busIface), dbus.WithMatchMember("NameOwnerChanged"), dbus.WithMatchArg(0, login1)},
+	{dbus.WithMatchSender(logind.Name), dbus.WithMatchInterface(logind.SessionIface), dbus.WithMatchMember("Lock")},
+	{dbus.WithMatchSender(logind.Name), dbus.WithMatchInterface(logind.PropsIface), dbus.WithMatchMember("PropertiesChanged"), dbus.WithMatchArg(0, logind.SessionIface)},
+	{dbus.WithMatchSender(logind.Name), dbus.WithMatchInterface(logind.PropsIface), dbus.WithMatchMember("PropertiesChanged"), dbus.WithMatchArg(0, logind.UserIface)},
+	{dbus.WithMatchSender(logind.Name), dbus.WithMatchInterface(logind.ManagerIface), dbus.WithMatchMember("SessionNew")},
+	{dbus.WithMatchSender(logind.Name), dbus.WithMatchInterface(logind.ManagerIface), dbus.WithMatchMember("SessionRemoved")},
+	{dbus.WithMatchSender(busName), dbus.WithMatchInterface(busIface), dbus.WithMatchMember("NameOwnerChanged"), dbus.WithMatchArg(0, logind.Name)},
 }
 
 // lockWatch is the state of the watch goroutine. Only that goroutine
-// touches it, so its bus calls hold no lock and never hold up ShowWarning,
-// Locked or Close.
+// touches it, so its bus calls hold no lock and never hold up Locked or
+// Close.
 //
 // The display session and its hint are kept across a lookup that fails,
 // so the signals that keep coming for it are still understood; known says
@@ -356,7 +360,7 @@ func (w *lockWatch) lost() bool {
 // addMatches asks the bus for the signals in lockMatches. A match that
 // fails is tried again at the next retry.
 func (w *lockWatch) addMatches() {
-	ctx, cancel := context.WithTimeout(context.Background(), callTimeout)
+	ctx, cancel := callContext()
 	defer cancel()
 	for _, opts := range lockMatches {
 		if err := w.s.logind.AddMatchSignalContext(ctx, opts...); err != nil {
@@ -368,7 +372,7 @@ func (w *lockWatch) addMatches() {
 
 // removeMatches tells the bus the session no longer wants the signals.
 func (s *Session) removeMatches() {
-	ctx, cancel := context.WithTimeout(context.Background(), callTimeout)
+	ctx, cancel := callContext()
 	defer cancel()
 	for _, opts := range lockMatches {
 		s.logind.RemoveMatchSignalContext(ctx, opts...)
@@ -394,7 +398,7 @@ func (s *Session) removeMatches() {
 // session's state is only the starting point, unless the screen went from
 // unlocked to locked with the change.
 func (w *lockWatch) resolve() {
-	ctx, cancel := context.WithTimeout(context.Background(), callTimeout)
+	ctx, cancel := callContext()
 	defer cancel()
 	wasLocked := w.locked()
 	id := ""
@@ -408,7 +412,7 @@ func (w *lockWatch) resolve() {
 	}()
 	w.known = false
 	var owner string
-	if err := w.s.logind.BusObject().CallWithContext(ctx, busIface+".GetNameOwner", 0, login1).Store(&owner); err != nil {
+	if err := w.s.logind.BusObject().CallWithContext(ctx, busIface+".GetNameOwner", 0, logind.Name).Store(&owner); err != nil {
 		w.owner = ""
 		return
 	}
@@ -447,14 +451,22 @@ func (w *lockWatch) sameLock() bool {
 	return same
 }
 
+// changedProps decodes a PropertiesChanged signal: the properties it gives
+// new values for and the names of those it only invalidates. Both are
+// empty for a signal that is too short.
+func changedProps(sig *dbus.Signal) (changed map[string]dbus.Variant, invalidated []string) {
+	if len(sig.Body) < 3 {
+		return nil, nil
+	}
+	changed, _ = sig.Body[1].(map[string]dbus.Variant)
+	invalidated, _ = sig.Body[2].([]string)
+	return changed, invalidated
+}
+
 // changes reports whether a PropertiesChanged signal changes or
 // invalidates one of the named properties.
 func changes(sig *dbus.Signal, names ...string) bool {
-	if len(sig.Body) < 3 {
-		return false
-	}
-	changed, _ := sig.Body[1].(map[string]dbus.Variant)
-	invalidated, _ := sig.Body[2].([]string)
+	changed, invalidated := changedProps(sig)
 	for _, name := range names {
 		if _, ok := changed[name]; ok || slices.Contains(invalidated, name) {
 			return true
@@ -482,86 +494,96 @@ func (w *lockWatch) handle(sig *dbus.Signal) {
 	}
 	fire := false
 	switch sig.Name {
-	case managerIface + ".SessionNew", managerIface + ".SessionRemoved":
+	case logind.ManagerIface + ".SessionNew", logind.ManagerIface + ".SessionRemoved":
 		w.resolve()
-	case propsIface + ".PropertiesChanged":
-		if len(sig.Body) < 1 {
-			return
-		}
-		switch iface, _ := sig.Body[0].(string); {
-		case iface == userIface && sig.Path == w.userPath:
-			// Only the user's sessions matter here; its idle hints change
-			// often and say nothing about which session is the display.
-			if changes(sig, "Display", "Sessions") {
-				w.resolve()
-			}
-		case iface == sessionIface && sig.Path == w.session:
-			if !w.known {
-				// logind is answering again after a lookup failed: find
-				// out where things stand rather than wait for the retry.
-				// The lookup reads the hint fresh, so the signal's value is
-				// not needed.
-				w.resolve()
-				return
-			}
-			hint, ok := w.changedHint(sig)
-			if !ok {
-				return
-			}
-			was := w.hint
-			w.hint = hint
-			switch {
-			case hint && !was:
-				fire = !w.sameLock()
-			case !hint:
-				// Unlocked: a Lock signal before this is answered or over.
-				w.lastLock = time.Time{}
-			}
-		}
-	case sessionIface + ".Lock":
-		if sig.Path != w.session {
-			return
-		}
-		if !w.known {
-			w.resolve() // as for the hint above
-			return
-		}
-		if w.hint {
-			return
-		}
-		w.lastLock = time.Now()
-		fire = true
+	case logind.PropsIface + ".PropertiesChanged":
+		fire = w.propertiesChanged(sig)
+	case logind.SessionIface + ".Lock":
+		fire = w.lockSignal(sig)
 	}
 	if fire {
 		w.s.fireLock()
 	}
 }
 
+// propertiesChanged applies a PropertiesChanged signal of the user or of
+// the display session and reports whether it is a new lock.
+func (w *lockWatch) propertiesChanged(sig *dbus.Signal) bool {
+	if len(sig.Body) < 1 {
+		return false
+	}
+	switch iface, _ := sig.Body[0].(string); {
+	case iface == logind.UserIface && sig.Path == w.userPath:
+		// Only the user's sessions matter here; its idle hints change
+		// often and say nothing about which session is the display.
+		if changes(sig, "Display", "Sessions") {
+			w.resolve()
+		}
+	case iface == logind.SessionIface && sig.Path == w.session:
+		if !w.known {
+			// logind is answering again after a lookup failed: find
+			// out where things stand rather than wait for the retry.
+			// The lookup reads the hint fresh, so the signal's value is
+			// not needed.
+			w.resolve()
+			return false
+		}
+		if hint, ok := w.changedHint(sig); ok {
+			return w.hintChanged(hint)
+		}
+	}
+	return false
+}
+
+// hintChanged records the display session's new LockedHint and reports
+// whether it is a new lock: the hint turned true, and not in answer to a
+// Lock signal reported just before.
+func (w *lockWatch) hintChanged(hint bool) bool {
+	was := w.hint
+	w.hint = hint
+	switch {
+	case hint && !was:
+		return !w.sameLock()
+	case !hint:
+		// Unlocked: a Lock signal before this is answered or over.
+		w.lastLock = time.Time{}
+	}
+	return false
+}
+
+// lockSignal applies a session's Lock signal and reports whether it is a
+// new lock: the display session's, known and not locked already.
+func (w *lockWatch) lockSignal(sig *dbus.Signal) bool {
+	if sig.Path != w.session {
+		return false
+	}
+	if !w.known {
+		w.resolve() // as for the hint in propertiesChanged
+		return false
+	}
+	if w.hint {
+		return false
+	}
+	w.lastLock = time.Now()
+	return true
+}
+
 // changedHint reads LockedHint out of a PropertiesChanged signal of the
 // display session: from its changed properties, or from logind when the
 // signal only invalidates it.
 func (w *lockWatch) changedHint(sig *dbus.Signal) (bool, bool) {
-	if len(sig.Body) < 3 {
+	changed, invalidated := changedProps(sig)
+	if v, ok := changed["LockedHint"]; ok {
+		hint, ok := v.Value().(bool)
+		return hint, ok
+	}
+	if !slices.Contains(invalidated, "LockedHint") {
 		return false, false
 	}
-	if changed, ok := sig.Body[1].(map[string]dbus.Variant); ok {
-		if v, ok := changed["LockedHint"]; ok {
-			hint, ok := v.Value().(bool)
-			return hint, ok
-		}
-	}
-	if invalidated, ok := sig.Body[2].([]string); ok {
-		for _, name := range invalidated {
-			if name != "LockedHint" {
-				continue
-			}
-			ctx, cancel := context.WithTimeout(context.Background(), callTimeout)
-			defer cancel()
-			hint, err := w.s.lockedHint(ctx, w.session)
-			return hint, err == nil
-		}
-	}
-	return false, false
+	ctx, cancel := callContext()
+	defer cancel()
+	hint, err := w.s.lockedHint(ctx, w.session)
+	return hint, err == nil
 }
 
 // fireLock runs the callbacks, in registration order, unless closed. A
@@ -589,14 +611,13 @@ func (s *Session) fireLock() {
 	s.mu.Unlock()
 }
 
-// Close stops the lock events and drops warnings not yet sent. The
-// connections stay open: they are the caller's. Close twice is fine. Close
-// waits for the event goroutine, unless a callback is running at the
-// time: the caller may be that callback (a platform shutting down on
-// lock) and a wait would never end. So a callback that is running, or
-// was about to run, when Close was called may still be finishing when it
-// returns; the callbacks after it do not run, and no lock after Close
-// runs any.
+// Close stops the lock events. The connection stays open: it is the
+// caller's. Close twice is fine. Close waits for the event goroutine,
+// unless a callback is running at the time: the caller may be that
+// callback (a platform shutting down on lock) and a wait would never end.
+// So a callback that is running, or was about to run, when Close was
+// called may still be finishing when it returns; the callbacks after it
+// do not run, and no lock after Close runs any.
 func (s *Session) Close() {
 	s.mu.Lock()
 	if s.closed {
@@ -604,7 +625,6 @@ func (s *Session) Close() {
 		return
 	}
 	s.closed = true
-	s.notifier.Close()
 	signals, stop, done, inCallback := s.signals, s.stop, s.done, s.inCallback
 	s.mu.Unlock()
 	if signals == nil {

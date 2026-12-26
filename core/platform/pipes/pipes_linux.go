@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
+	"slices"
 	"strconv"
 	"sync"
 	"time"
@@ -68,7 +69,7 @@ var readInfoFile = os.ReadFile
 
 // readStatFile reads /proc/<pid>/stat. A variable so the tests can show the
 // check a kernel thread's record, which a container does not list.
-var readStatFile = func(pid int) ([]byte, error) { return os.ReadFile(procPath(pid, "stat")) }
+var readStatFile = func(pid int) ([]byte, error) { return os.ReadFile(procfs.Path(pid, "stat")) }
 
 // StdoutReadBy: both refs are checked live before and after the reads, so
 // the answer is about the instances they name, never a recycled PID's.
@@ -98,7 +99,7 @@ var readStatFile = func(pid int) ([]byte, error) { return os.ReadFile(procPath(p
 // the CLI's write. So it stops a relay (tee), not a same-user reader
 // (doc.go, THREAT-MODEL Linux).
 func (procPipes) StdoutReadBy(writer, reader platform.ProcessRef) (bool, error) {
-	return readByLive(writer, 0, reader)
+	return readByLive(reader, writer)
 }
 
 // StdoutReadByThrough (platform.StdoutThrough): as StdoutReadBy, with via's
@@ -106,120 +107,101 @@ func (procPipes) StdoutReadBy(writer, reader platform.ProcessRef) (bool, error) 
 // (checked by its flags), so via passed the pipe on and cannot read it.
 // via is checked live with the other two.
 func (procPipes) StdoutReadByThrough(writer, via, reader platform.ProcessRef) (bool, error) {
-	if _, err := live(via); err != nil {
-		return false, err
-	}
-	ok, err := readByLive(writer, via.PID, reader)
-	if _, err := live(via); err != nil {
-		return false, err
-	}
-	return ok, err
+	return readByLive(reader, writer, via)
 }
 
-// readByLive checks writer and reader live before and after readBy; via is
-// 0 for no process between them.
-func readByLive(writer platform.ProcessRef, via int, reader platform.ProcessRef) (bool, error) {
-	ws, err := live(writer)
+// readByLive checks every ref live before and after readBy. writers are
+// the writer and, when there is a process between it and the reader, via.
+func readByLive(reader platform.ProcessRef, writers ...platform.ProcessRef) (bool, error) {
+	refs := append(slices.Clone(writers), reader)
+	starts, err := live(refs...)
 	if err != nil {
 		return false, err
 	}
-	if _, err := live(reader); err != nil {
-		return false, err
+	// via started the writer, so it is the older of the two. The reader's
+	// start stays out of the cutoff (unreadable says why).
+	cutoff := slices.Min(starts[:len(writers)])
+	pids := make([]int, len(writers))
+	for i, w := range writers {
+		pids[i] = w.PID
 	}
-	cutoff := ws.StartTicks
-	if via != 0 {
-		// via started the writer, so it is the older of the two.
-		vs, err := procfs.ReadStat(via)
-		if err != nil {
-			if errors.Is(err, platform.ErrNoProcess) {
-				return false, err
-			}
-			return false, fmt.Errorf("pipes: %w", err)
-		}
-		cutoff = min(cutoff, vs.StartTicks)
-	}
-	ok, err := readBy(writer.PID, via, reader.PID, cutoff)
-	if _, err := live(writer); err != nil {
-		return false, err
-	}
-	if _, err := live(reader); err != nil {
+	ok, err := readBy(pids, reader.PID, cutoff)
+	if _, err := live(refs...); err != nil {
 		return false, err
 	}
 	return ok, err
 }
 
-// readBy answers for the live processes writer and reader; cutoff is
-// unreadable's. via, when not 0, is the one process
-// whose fd 1 may hold the pipe's write end as well.
-func readBy(writer, via, reader int, cutoff uint64) (bool, error) {
+// readBy answers for the live processes writers and reader; cutoff is
+// unreadable's. writers[0] is the writer; the one after it, when there is
+// one, is the process whose fd 1 may hold the pipe's write end as well.
+func readBy(writers []int, reader int, cutoff uint64) (bool, error) {
 	mnt, err := pipeMount()
 	if err != nil {
 		return false, err
 	}
-	target, flags, err := pipeAt(writer, 1, mnt)
-	if err != nil {
-		if errors.Is(err, fs.ErrNotExist) {
-			return false, nil // fd 1 is closed
-		}
-		return false, err
-	}
-	if target == "" || flags&unix.O_ACCMODE != unix.O_WRONLY {
-		return false, nil
+	target, flags, open, err := endOf(writers[0], 1, mnt)
+	if err != nil || !open || target == "" || flags&unix.O_ACCMODE != unix.O_WRONLY {
+		return false, err // fd 1 is closed, no pipe or no write end
 	}
 	hs, err := holders(target, cutoff)
 	if err != nil {
 		return false, err
 	}
-	want := 2
-	if via != 0 {
-		want = 3
-	}
-	if len(hs) != want {
+	readerFD, ok := classify(hs, writers, reader)
+	if !ok {
 		return false, nil
 	}
-	readerFD, viaSeen := -1, false
+	for _, w := range writers[1:] {
+		// via's fd 1 is the write end it passed on: open for writing
+		// only, so via cannot read what writer writes.
+		t, flags, open, err := endOf(w, 1, mnt)
+		if err != nil || !open || t != target || flags&unix.O_ACCMODE != unix.O_WRONLY {
+			return false, err
+		}
+	}
+	t, flags, open, err := endOf(reader, readerFD, mnt)
+	if err != nil || !open { // closed since the scan
+		return false, err
+	}
+	return t == target && flags&unix.O_ACCMODE == unix.O_RDONLY && flags&unix.O_CLOEXEC != 0, nil
+}
+
+// classify sorts the pipe's holders into the fd 1 of each of writers and
+// one fd of reader, which it returns. Any other holder, a writer without
+// its fd 1 on the pipe or no fd of the reader is not ok.
+func classify(hs []holder, writers []int, reader int) (readerFD int, ok bool) {
+	if len(hs) != len(writers)+1 {
+		return -1, false
+	}
+	readerFD = -1
+	seen := map[int]bool{}
 	for _, h := range hs {
 		switch {
-		case h.pid == writer && h.fd == 1:
-		case via != 0 && h.pid == via && h.fd == 1 && !viaSeen:
-			viaSeen = true
+		case h.fd == 1 && slices.Contains(writers, h.pid) && !seen[h.pid]:
+			seen[h.pid] = true
 		case h.pid == reader && readerFD < 0:
 			readerFD = h.fd
 		default:
-			return false, nil
+			return -1, false
 		}
 	}
-	if readerFD < 0 || (via != 0 && !viaSeen) {
-		return false, nil
+	return readerFD, readerFD >= 0 && len(seen) == len(writers)
+}
+
+// endOf is pipeAt with a closed fd as open false, not an error.
+func endOf(pid, fd int, mnt int64) (target string, flags uint64, open bool, err error) {
+	target, flags, err = pipeAt(pid, fd, mnt)
+	if errors.Is(err, fs.ErrNotExist) {
+		return "", 0, false, nil
 	}
-	if via != 0 {
-		// via's fd 1 is the write end it passed on: open for writing
-		// only, so via cannot read what writer writes.
-		viaTarget, flags, err := pipeAt(via, 1, mnt)
-		if err != nil {
-			if errors.Is(err, fs.ErrNotExist) {
-				return false, nil
-			}
-			return false, err
-		}
-		if viaTarget != target || flags&unix.O_ACCMODE != unix.O_WRONLY {
-			return false, nil
-		}
-	}
-	readerTarget, flags, err := pipeAt(reader, readerFD, mnt)
-	if err != nil {
-		if errors.Is(err, fs.ErrNotExist) {
-			return false, nil // closed since the scan
-		}
-		return false, err
-	}
-	return readerTarget == target && flags&unix.O_ACCMODE == unix.O_RDONLY && flags&unix.O_CLOEXEC != 0, nil
+	return target, flags, err == nil, err
 }
 
 // pipeAt reads fd of pid: the pipe it is an end of ("" when it is no pipe)
 // and its open flags. A closed fd is fs.ErrNotExist.
 func pipeAt(pid, fd int, mnt int64) (string, uint64, error) {
-	info, err := readFDInfo(procPath(pid, "fdinfo/"+strconv.Itoa(fd)))
+	info, err := readFDInfo(procfs.Path(pid, "fdinfo/"+strconv.Itoa(fd)))
 	if err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
 			return "", 0, err
@@ -275,18 +257,14 @@ func pipeMount() (int64, error) {
 // shows its fds only there. Threads usually share one table, so an fd number
 // already seen in the process is not a second reference.
 func holders(target string, cutoff uint64) ([]holder, error) {
-	ents, err := os.ReadDir("/proc")
+	pids, err := procfs.PIDs()
 	if err != nil {
 		return nil, fmt.Errorf("pipes: list /proc: %w", err)
 	}
 	var hs []holder
 	var deadline time.Time // of the wait in readTask, set when first needed
-	for _, e := range ents {
-		pid, err := strconv.Atoi(e.Name())
-		if err != nil || pid <= 0 {
-			continue
-		}
-		tids, err := tasks(pid)
+	for _, pid := range pids {
+		tids, err := procfs.Tasks(pid)
 		if err != nil {
 			if err := unreadable(pid, pid, err, cutoff); err != nil {
 				return nil, err
@@ -380,21 +358,6 @@ func unreadable(pid, tid int, err error, cutoff uint64) error {
 		return nil
 	}
 	return fmt.Errorf("pipes: cannot tell who holds the pipe: process %d started after the program that asked and its fds cannot be read: %w", pid, err)
-}
-
-// tasks lists the thread ids of pid from /proc/<pid>/task.
-func tasks(pid int) ([]int, error) {
-	ents, err := os.ReadDir(procPath(pid, "task"))
-	if err != nil {
-		return nil, err
-	}
-	tids := make([]int, 0, len(ents))
-	for _, e := range ents {
-		if tid, err := strconv.Atoi(e.Name()); err == nil {
-			tids = append(tids, tid)
-		}
-	}
-	return tids, nil
 }
 
 // taskState is the state letter of one thread, from its own stat record:
@@ -511,17 +474,11 @@ func kernelThread(pid int) (bool, error) {
 	return kernelThreadStat(data)
 }
 
-// statFields are the fields of a stat record after the comm: state(3)
-// ppid(4) pgrp(5) session(6) tty_nr(7) tpgid(8) flags(9) and on. The comm
-// (field 2) is in parentheses and may hold spaces and parentheses itself,
-// so they are counted from the last ')'.
+// statFields are procfs.StatFields of a record that has its state and its
+// flags: state(3) is at index 0, flags(9) at 6.
 func statFields(data []byte) ([][]byte, error) {
-	end := bytes.LastIndexByte(data, ')')
-	if end < 0 {
-		return nil, errors.New("pipes: malformed stat")
-	}
-	fields := bytes.Fields(data[end+1:])
-	if len(fields) < 7 || len(fields[0]) != 1 {
+	fields, err := procfs.StatFields(data)
+	if err != nil || len(fields) < 7 || len(fields[0]) != 1 {
 		return nil, errors.New("pipes: malformed stat")
 	}
 	return fields, nil
@@ -541,29 +498,24 @@ func kernelThreadStat(data []byte) (bool, error) {
 	return flags&pfKernelThread != 0, nil
 }
 
-// live checks that ref names a live process: a full ref (never PID-only
-// or zero) whose PID holds the instance with that start, not a zombie.
-func live(ref platform.ProcessRef) (procfs.Stat, error) {
-	if ref.PID <= 0 || ref.Generation == 0 {
-		return procfs.Stat{}, platform.ErrNoProcess
-	}
-	st, err := procfs.ReadStat(ref.PID)
-	if err != nil {
+// live checks that every ref names a live process (procfs.Live): a full
+// ref (never PID-only or zero) whose PID holds the instance with that
+// start, not a zombie. It returns the start of each, in boot ticks.
+func live(refs ...platform.ProcessRef) ([]uint64, error) {
+	starts := make([]uint64, len(refs))
+	for i, ref := range refs {
+		st, err := procfs.Live(ref)
 		if errors.Is(err, platform.ErrNoProcess) {
-			return st, err
+			return nil, err
 		}
-		return st, fmt.Errorf("pipes: %w", err)
+		if err != nil {
+			return nil, fmt.Errorf("pipes: %w", err)
+		}
+		starts[i] = st.StartTicks
 	}
-	if procfs.Generation(st.StartTicks) != ref.Generation || st.State == 'Z' || st.State == 'X' {
-		return st, platform.ErrNoProcess
-	}
-	return st, nil
-}
-
-func procPath(pid int, file string) string {
-	return "/proc/" + strconv.Itoa(pid) + "/" + file
+	return starts, nil
 }
 
 func taskPath(pid, tid int, file string) string {
-	return procPath(pid, "task/"+strconv.Itoa(tid)+"/"+file)
+	return procfs.Path(pid, "task/"+strconv.Itoa(tid)+"/"+file)
 }

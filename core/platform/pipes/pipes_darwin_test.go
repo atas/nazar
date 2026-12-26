@@ -38,6 +38,7 @@ import (
 	"time"
 
 	"github.com/atas/nazar/core/k8s"
+	"github.com/atas/nazar/core/k8s/k8stest"
 	"github.com/atas/nazar/core/platform"
 	"github.com/atas/nazar/core/platform/pipes"
 	"golang.org/x/sys/unix"
@@ -62,9 +63,8 @@ func ref(pid int) (platform.ProcessRef, string, error) {
 	if err != nil {
 		return platform.ProcessRef{}, "", err
 	}
-	st := k.Proc.P_starttime
 	comm := unix.ByteSliceToString(k.Proc.P_comm[:])
-	return platform.ProcessRef{PID: pid, Generation: uint64(st.Sec)*1_000_000 + uint64(st.Usec)}, comm, nil
+	return platform.ProcessRef{PID: pid, Generation: pipes.Generation(k)}, comm, nil
 }
 
 // plugin is this binary run by kubectl as an exec plugin: it records
@@ -140,35 +140,8 @@ func TestRealKubectlPipesThePluginsStdout(t *testing.T) {
 			dir := t.TempDir()
 			found := filepath.Join(dir, "plugin.txt")
 			kc := filepath.Join(dir, "kubeconfig")
-			args := ""
-			for _, a := range tc.args {
-				args += fmt.Sprintf("\n      - %q", a)
-			}
-			if args == "" {
-				args = " []"
-			}
-			body := `apiVersion: v1
-kind: Config
-clusters:
-- name: test
-  cluster:
-    server: ` + srv.URL + `
-    certificate-authority-data: ` + base64.StdEncoding.EncodeToString(ca) + `
-users:
-- name: test
-  user:
-    exec:
-      apiVersion: client.authentication.k8s.io/v1
-      command: ` + fmt.Sprintf("%q", tc.command) + `
-      args:` + args + `
-      interactiveMode: Never
-      env:
-      - {name: ` + pluginEnv + `, value: ` + fmt.Sprintf("%q", found) + `}
-contexts:
-- name: test
-  context: {cluster: test, user: test}
-current-context: test
-`
+			body := k8stest.Kubeconfig(k8stest.ExecEntry{Name: "test", Server: srv.URL, CAPEM: ca,
+				Command: tc.command, Args: tc.args, Env: []string{pluginEnv + "=" + found}})
 			if err := os.WriteFile(kc, []byte(body), 0o600); err != nil {
 				t.Fatal(err)
 			}
@@ -295,26 +268,7 @@ func TestRealKubectlNeverLeaksTheCredential(t *testing.T) {
 				t.Fatal(err)
 			}
 			kc := filepath.Join(dir, "kubeconfig")
-			body := `apiVersion: v1
-kind: Config
-clusters:
-- name: test
-  cluster:
-    server: ` + srv.URL + `
-    certificate-authority-data: ` + base64.StdEncoding.EncodeToString(ca) + `
-users:
-- name: test
-  user:
-    exec:
-      apiVersion: client.authentication.k8s.io/v1
-      command: ` + fmt.Sprintf("%q", plug) + `
-      args: []
-      interactiveMode: Never
-contexts:
-- name: test
-  context: {cluster: test, user: test}
-current-context: test
-`
+			body := k8stest.Kubeconfig(k8stest.ExecEntry{Name: "test", Server: srv.URL, CAPEM: ca, Command: plug})
 			if err := os.WriteFile(kc, []byte(body), 0o600); err != nil {
 				t.Fatal(err)
 			}

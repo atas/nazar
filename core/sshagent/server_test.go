@@ -29,15 +29,15 @@ import (
 	"github.com/atas/nazar/core/audit"
 	"github.com/atas/nazar/core/broker"
 	"github.com/atas/nazar/core/caller"
-	"github.com/atas/nazar/core/config"
 	"github.com/atas/nazar/core/keys"
 	"github.com/atas/nazar/core/match"
 	"github.com/atas/nazar/core/platform"
 	"github.com/atas/nazar/core/platform/fake"
 	"github.com/atas/nazar/core/policy"
 	"github.com/atas/nazar/core/ssh/knownhosts"
-	"github.com/atas/nazar/core/trust"
 	"github.com/atas/nazar/core/unixsock"
+	"github.com/atas/nazar/internal/testkit"
+	"github.com/atas/nazar/internal/testutil"
 )
 
 var t0 = time.Date(2026, 10, 4, 0, 0, 0, 0, time.UTC)
@@ -75,40 +75,21 @@ func newEnv(t *testing.T) *env {
 	return newEnvWith(t, cfgSrc)
 }
 
-// parseCfg parses src as an approved config.
-func parseCfg(t *testing.T, src string) *config.Config {
-	t.Helper()
-	cfg, probs := config.Parse([]byte(src), config.Env{Home: "/Users/u"})
-	if probs.HasErrors() {
-		t.Fatal(probs.Error())
-	}
-	return cfg
-}
-
 // reload makes src the active config, as the daemon does when a config
 // change is approved: the broker's policy engine is swapped.
 func (e *env) reload(t *testing.T, src string) {
 	t.Helper()
-	e.eng.Store(policy.New(parseCfg(t, src), e.m))
+	e.eng.Store(policy.New(testkit.ParseConfig(t, src), e.m))
 }
 
 // newEnvWith is newEnv over the config src. The registry holds one key,
 // "github", whatever src configures.
 func newEnvWith(t *testing.T, src string) *env {
 	t.Helper()
-	cfg := parseCfg(t, src)
+	cfg := testkit.ParseConfig(t, src)
 	f := fake.New(t0)
 	f.SetDefaults(fake.Answer{}, fake.Answer{Allow: true})
-	st, err := trust.Open(fake.NewVault())
-	if err != nil {
-		t.Fatal(err)
-	}
-	// As config approval does (spec 4.2): iTerm2's team is pinned from
-	// the installed app when the config is approved, never while matching.
-	if _, err := st.Pin("com.googlecode.iterm2", fake.ITermCode.Team()); err != nil {
-		t.Fatal(err)
-	}
-	m := &match.Evaluator{Trust: st}
+	m, _ := testkit.PinnedEvaluator(t)
 	eng := &atomic.Pointer[policy.Engine]{}
 	eng.Store(policy.New(cfg, m))
 	sink := &audit.MemorySink{}
@@ -137,10 +118,7 @@ func newEnvWith(t *testing.T, src string) *env {
 // client starts ServeConn on one end of a pipe for chain and returns an
 // x/crypto agent client on the other.
 func (e *env) client(t *testing.T, peer platform.ProcessRef) (agent.ExtendedAgent, net.Conn) {
-	a, b := net.Pipe()
-	chain := e.srv.Resolver.Resolve(peer)
-	go func() { e.srv.ServeConn(a, chain); a.Close() }()
-	t.Cleanup(func() { b.Close() })
+	b := e.rawConn(t, peer)
 	return agent.NewClient(b), b
 }
 
@@ -167,7 +145,7 @@ func TestListIdentities(t *testing.T) {
 func TestSignGoesThroughBroker(t *testing.T) {
 	e := newEnv(t)
 	c, _ := e.client(t, e.peer)
-	data := sshsig("git")
+	data := testutil.SSHSIG("git")
 	sig, err := c.Sign(e.pub, data)
 	if err != nil {
 		t.Fatal(err)
@@ -188,12 +166,12 @@ func TestDeniedSignIsFailure(t *testing.T) {
 	e := newEnv(t)
 	e.f.SetDefaults(fake.Answer{}, fake.Answer{Allow: false})
 	c, _ := e.client(t, e.peer)
-	if _, err := c.Sign(e.pub, sshsig("git")); err == nil {
+	if _, err := c.Sign(e.pub, testutil.SSHSIG("git")); err == nil {
 		t.Fatal("denied request must fail")
 	}
 	unknown := e.f.Launch(platform.ProcessRef{}, fake.SSHProc("h"))
 	c2, _ := e.client(t, unknown)
-	if _, err := c2.Sign(e.pub, sshsig("git")); err == nil {
+	if _, err := c2.Sign(e.pub, testutil.SSHSIG("git")); err == nil {
 		t.Fatal("blocked request must fail")
 	}
 	if e.f.SignCalls() != 0 {
@@ -206,7 +184,7 @@ func TestUnknownKeyIsFailure(t *testing.T) {
 	c, _ := e.client(t, e.peer)
 	k, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	other, _ := ssh.NewPublicKey(&k.PublicKey)
-	if _, err := c.Sign(other, sshsig("git")); err == nil {
+	if _, err := c.Sign(other, testutil.SSHSIG("git")); err == nil {
 		t.Fatal("signing with a key nazar doesn't hold must fail")
 	}
 	if len(e.f.Shown()) != 0 {
@@ -249,13 +227,16 @@ func (e *env) bind(t *testing.T, c agent.ExtendedAgent, sid []byte, fwd bool) er
 // host key.
 func bindWith(c agent.ExtendedAgent, signer ssh.Signer, sid []byte, fwd bool) error {
 	sig, _ := signer.Sign(rand.Reader, sid)
-	_, err := c.Extension("session-bind@openssh.com", ssh.Marshal(struct {
-		HostKey   []byte
-		SessionID []byte
-		Signature []byte
-		Fwd       bool
-	}{signer.PublicKey().Marshal(), sid, ssh.Marshal(sig), fwd}))
+	_, err := c.Extension("session-bind@openssh.com", bindBody(signer.PublicKey().Marshal(), sid, sig, fwd))
 	return err
+}
+
+// bindBody is the body of a session-bind@openssh.com request.
+func bindBody(hostKey, sid []byte, sig *ssh.Signature, fwd bool) []byte {
+	return ssh.Marshal(struct {
+		HostKey, SessionID, Signature []byte
+		Fwd                           bool
+	}{hostKey, sid, ssh.Marshal(sig), fwd})
 }
 
 // otherHostSigner is a host key nazar has never seen: an attacker's.
@@ -294,14 +275,6 @@ func userauth(sid, pub []byte, hostKey ssh.PublicKey) []byte {
 func wireString(b, s []byte) []byte {
 	b = binary.BigEndian.AppendUint32(b, uint32(len(s)))
 	return append(b, s...)
-}
-
-func sshsig(ns string) []byte {
-	b := []byte("SSHSIG")
-	b = wireString(b, []byte(ns))
-	b = wireString(b, nil)
-	b = wireString(b, []byte("sha512"))
-	return wireString(b, bytes.Repeat([]byte{1}, 64))
 }
 
 func TestLoginNamesDestinationFromSessionBind(t *testing.T) {
@@ -475,10 +448,7 @@ func TestSessionBindUnderOtherExtensionNameIsNotRecorded(t *testing.T) {
 			c, _ := e.client(t, e.peer)
 			sid := bytes.Repeat([]byte{9}, 32)
 			sig, _ := e.signer.Sign(rand.Reader, sid)
-			body := ssh.Marshal(struct {
-				HostKey, SessionID, Signature []byte
-				Fwd                           bool
-			}{e.signer.PublicKey().Marshal(), sid, ssh.Marshal(sig), false})
+			body := bindBody(e.signer.PublicKey().Marshal(), sid, sig, false)
 			if _, err := c.Extension(name, body); err == nil {
 				t.Fatalf("a valid session-bind under extension name %q must fail", name)
 			}
@@ -534,10 +504,7 @@ func TestForgedSessionBindIsRefused(t *testing.T) {
 	c, _ := e.client(t, e.peer)
 	sid := bytes.Repeat([]byte{9}, 32)
 	sig, _ := e.signer.Sign(rand.Reader, []byte("another session"))
-	_, err := c.Extension("session-bind@openssh.com", ssh.Marshal(struct {
-		HostKey, SessionID, Signature []byte
-		Fwd                           bool
-	}{e.signer.PublicKey().Marshal(), sid, ssh.Marshal(sig), false}))
+	_, err := c.Extension("session-bind@openssh.com", bindBody(e.signer.PublicKey().Marshal(), sid, sig, false))
 	if err == nil {
 		t.Fatal("session-bind with a bad signature must fail")
 	}
@@ -604,7 +571,7 @@ func TestTooManyBinds(t *testing.T) {
 	if _, err := c.Sign(e.pub, userauth(bytes.Repeat([]byte{MaxBinds}, 32), e.pub.Marshal(), nil)); err == nil {
 		t.Fatal("sign after a bind refused for the limit must fail")
 	}
-	if _, err := c.Sign(e.pub, sshsig("git")); err == nil {
+	if _, err := c.Sign(e.pub, testutil.SSHSIG("git")); err == nil {
 		t.Fatal("SSHSIG after a bind refused for the limit must fail")
 	}
 	if len(e.f.Shown()) != 0 || e.f.SignCalls() != 0 {
@@ -627,8 +594,7 @@ func TestOversizedFrameClosesConnection(t *testing.T) {
 
 func TestServeOverUnixSocket(t *testing.T) {
 	e := newEnv(t)
-	dir, _ := os.MkdirTemp("/tmp", "nzag")
-	defer os.RemoveAll(dir)
+	dir := testutil.ShortDir(t)
 	path := filepath.Join(dir, "agent.sock")
 	l, err := unixsock.Listen(path)
 	if err != nil {
@@ -642,7 +608,7 @@ func TestServeOverUnixSocket(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer conn.Close()
-	if _, err := agent.NewClient(conn).Sign(e.pub, sshsig("git")); err != nil {
+	if _, err := agent.NewClient(conn).Sign(e.pub, testutil.SSHSIG("git")); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -783,10 +749,7 @@ func TestForgedBindDoesNotBind(t *testing.T) {
 	_, otherPriv, _ := ed25519.GenerateKey(rand.Reader)
 	otherSigner, _ := ssh.NewSignerFromKey(otherPriv)
 	sig, _ := otherSigner.Sign(rand.Reader, sid)
-	_, err := c.Extension("session-bind@openssh.com", ssh.Marshal(struct {
-		HostKey, SessionID, Signature []byte
-		Fwd                           bool
-	}{e.signer.PublicKey().Marshal(), sid, ssh.Marshal(sig), false}))
+	_, err := c.Extension("session-bind@openssh.com", bindBody(e.signer.PublicKey().Marshal(), sid, sig, false))
 	if err == nil {
 		t.Fatal("session-bind signed by another key must fail")
 	}
@@ -818,10 +781,7 @@ func TestRefusedBindFailsClosed(t *testing.T) {
 	sid := bytes.Repeat([]byte{9}, 32)
 	hostKey := wireString(wireString(nil, []byte("ssh-xmss@openssh.com")), bytes.Repeat([]byte{1}, 32))
 	sig, _ := e.signer.Sign(rand.Reader, sid)
-	_, err := c.Extension("session-bind@openssh.com", ssh.Marshal(struct {
-		HostKey, SessionID, Signature []byte
-		Fwd                           bool
-	}{hostKey, sid, ssh.Marshal(sig), true}))
+	_, err := c.Extension("session-bind@openssh.com", bindBody(hostKey, sid, sig, true))
 	if err == nil {
 		t.Fatal("session-bind with an unparseable host key must fail")
 	}
@@ -836,9 +796,9 @@ func TestRefusedBindFailsClosed(t *testing.T) {
 		"userauth bound session": userauth(bytes.Repeat([]byte{2}, 32), e.pub.Marshal(), nil),
 		"userauth other session": userauth(sid, e.pub.Marshal(), nil),
 		"userauth hostbound":     userauth(bytes.Repeat([]byte{2}, 32), e.pub.Marshal(), e.signer.PublicKey()),
-		"sshsig git":             sshsig("git"),
+		"sshsig git":             testutil.SSHSIG("git"),
 		"unrecognized payload":   []byte("hello"),
-		"sshsig other namespace": sshsig("file"),
+		"sshsig other namespace": testutil.SSHSIG("file"),
 	} {
 		if _, err := c.Sign(e.pub, data); err == nil {
 			t.Fatalf("%s: sign after a refused bind must fail", name)
@@ -969,7 +929,7 @@ func TestForwardedGitSigningPromptsEveryTime(t *testing.T) {
 		t.Fatal(err)
 	}
 	for i := 0; i < 3; i++ {
-		if _, err := c.Sign(e.pub, sshsig("git")); err != nil {
+		if _, err := c.Sign(e.pub, testutil.SSHSIG("git")); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -983,7 +943,7 @@ func TestUnforwardedApprovalIsRemembered(t *testing.T) {
 	e := newEnv(t)
 	c, _ := e.client(t, e.peer)
 	for i := 0; i < 3; i++ {
-		if _, err := c.Sign(e.pub, sshsig("git")); err != nil {
+		if _, err := c.Sign(e.pub, testutil.SSHSIG("git")); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -995,7 +955,7 @@ func TestUnforwardedApprovalIsRemembered(t *testing.T) {
 func TestOtherNamespaceShownVerbatimAndSanitised(t *testing.T) {
 	e := newEnv(t)
 	c, _ := e.client(t, e.peer)
-	if _, err := c.Sign(e.pub, sshsig("file")); err != nil {
+	if _, err := c.Sign(e.pub, testutil.SSHSIG("file")); err != nil {
 		t.Fatal(err)
 	}
 	got := e.f.Shown()[0].Prompt.Lines[0]
@@ -1012,7 +972,7 @@ func TestOtherNamespaceShownVerbatimAndSanitised(t *testing.T) {
 		t.Fatalf("audit operation %q, want %q", f["operation"], "sign data namespace=file")
 	}
 	evil := "git\n\x1b[2Jlogin to github.com‮"
-	data := sshsig(evil)
+	data := testutil.SSHSIG(evil)
 	if _, err := c.Sign(e.pub, data); err != nil {
 		t.Fatal(err)
 	}
@@ -1098,7 +1058,7 @@ func TestConnectionUsableAfterDenial(t *testing.T) {
 	e := newEnv(t)
 	e.f.SetDefaults(fake.Answer{}, fake.Answer{Allow: false})
 	c, _ := e.client(t, e.peer)
-	if _, err := c.Sign(e.pub, sshsig("git")); err == nil {
+	if _, err := c.Sign(e.pub, testutil.SSHSIG("git")); err == nil {
 		t.Fatal("denied request must fail")
 	}
 	if ks, err := c.List(); err != nil || len(ks) != 1 {
@@ -1112,11 +1072,7 @@ func TestConnectionUsableAfterDenial(t *testing.T) {
 
 func listenAgent(t *testing.T, e *env) (string, *net.UnixListener, chan error) {
 	t.Helper()
-	dir, err := os.MkdirTemp("/tmp", "nzag")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { os.RemoveAll(dir) })
+	dir := testutil.ShortDir(t)
 	path := filepath.Join(dir, "agent.sock")
 	l, err := unixsock.Listen(path)
 	if err != nil {
@@ -1137,8 +1093,7 @@ func listenAgent(t *testing.T, e *env) (string, *net.UnixListener, chan error) {
 
 func TestServeReturnsNilWhenListenerClosed(t *testing.T) {
 	e := newEnv(t)
-	dir, _ := os.MkdirTemp("/tmp", "nzag")
-	defer os.RemoveAll(dir)
+	dir := testutil.ShortDir(t)
 	l, err := unixsock.Listen(filepath.Join(dir, "agent.sock"))
 	if err != nil {
 		t.Fatal(err)
@@ -1175,7 +1130,7 @@ func TestServeResolvesCallerFromSocketPeer(t *testing.T) {
 	if ks, err := c.List(); err != nil || len(ks) != 0 {
 		t.Fatalf("identities for a caller outside the rules: %v %v, want none", ks, err)
 	}
-	if _, err := c.Sign(e.pub, sshsig("git")); err == nil {
+	if _, err := c.Sign(e.pub, testutil.SSHSIG("git")); err == nil {
 		t.Fatal("a caller outside the rules must be blocked")
 	}
 	if len(e.f.Shown()) != 0 || e.f.SignCalls() != 0 {
@@ -1193,7 +1148,7 @@ func TestServeUnidentifiedPeerFailsClosed(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer conn.Close()
-	if _, err := agent.NewClient(conn).Sign(e.pub, sshsig("git")); err == nil {
+	if _, err := agent.NewClient(conn).Sign(e.pub, testutil.SSHSIG("git")); err == nil {
 		t.Fatal("an unidentified peer must not get a signature")
 	}
 	if e.f.SignCalls() != 0 {
@@ -1219,10 +1174,7 @@ func TestConcurrentConnections(t *testing.T) {
 			c := agent.NewClient(conn)
 			sid := bytes.Repeat([]byte{byte(i + 1)}, 32)
 			sig, _ := e.signer.Sign(rand.Reader, sid)
-			if _, err := c.Extension("session-bind@openssh.com", ssh.Marshal(struct {
-				HostKey, SessionID, Signature []byte
-				Fwd                           bool
-			}{e.signer.PublicKey().Marshal(), sid, ssh.Marshal(sig), false})); err != nil {
+			if _, err := c.Extension("session-bind@openssh.com", bindBody(e.signer.PublicKey().Marshal(), sid, sig, false)); err != nil {
 				errs <- err
 				return
 			}
@@ -1255,7 +1207,7 @@ func TestBrokenKeyIsNotListed(t *testing.T) {
 	}
 }
 
-// --- Peer-UID gate (spec 5, Phase 0 S6): proven through the peerCheck seam ---
+// --- Peer-UID gate (spec 5, Phase 0 S6): proven through CheckPeer ---
 
 // A peer the UID check rejects is dropped before a byte is read: no reply
 // ever comes back, the fake's PeerOf is never asked (so no chain is
@@ -1268,7 +1220,7 @@ func TestServeDropsPeerTheCheckRejects(t *testing.T) {
 		peered.Add(1)
 		return e.peer, nil
 	}
-	e.srv.peerCheck = func(c *net.UnixConn) error {
+	e.srv.CheckPeer = func(c *net.UnixConn) error {
 		checked.Add(1)
 		return errors.New("unixsock: peer uid 0 is not 501")
 	}
@@ -1313,7 +1265,7 @@ func TestServeRunsPeerCheckBeforeResolving(t *testing.T) {
 		mu.Unlock()
 		return e.peer, nil
 	}
-	e.srv.peerCheck = func(c *net.UnixConn) error {
+	e.srv.CheckPeer = func(c *net.UnixConn) error {
 		uid, err := unixsock.PeerUID(c)
 		if err != nil {
 			return err
@@ -1332,7 +1284,7 @@ func TestServeRunsPeerCheckBeforeResolving(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer conn.Close()
-	if _, err := agent.NewClient(conn).Sign(e.pub, sshsig("git")); err != nil {
+	if _, err := agent.NewClient(conn).Sign(e.pub, testutil.SSHSIG("git")); err != nil {
 		t.Fatalf("a same-user peer passing the check must be served: %v", err)
 	}
 	mu.Lock()
@@ -1350,11 +1302,7 @@ func TestServeRunsPeerCheckBeforeResolving(t *testing.T) {
 // passes a live same-user conn and fails closed on one whose peer cannot be
 // read, never letting it in.
 func TestServerDefaultPeerCheckFailsClosed(t *testing.T) {
-	dir, err := os.MkdirTemp("/tmp", "nzag")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { os.RemoveAll(dir) })
+	dir := testutil.ShortDir(t)
 	path := filepath.Join(dir, "agent.sock")
 	l, err := unixsock.Listen(path) // never accepted: the conn sits in the backlog
 	if err != nil {
@@ -1403,10 +1351,7 @@ func TestHostileSessionBindCannotForgeLogLines(t *testing.T) {
 	hostKey := wireString(wireString(nil, []byte(algo)), bytes.Repeat([]byte{1}, 32))
 	sid := bytes.Repeat([]byte{9}, 32)
 	sig, _ := e.signer.Sign(rand.Reader, sid)
-	_, err := c.Extension("session-bind@openssh.com", ssh.Marshal(struct {
-		HostKey, SessionID, Signature []byte
-		Fwd                           bool
-	}{hostKey, sid, ssh.Marshal(sig), false}))
+	_, err := c.Extension("session-bind@openssh.com", bindBody(hostKey, sid, sig, false))
 	if err == nil {
 		t.Fatal("session-bind with an unparseable host key must fail")
 	}
@@ -1440,7 +1385,7 @@ func TestHostileSignRequestDoesNotForgeLogLines(t *testing.T) {
 	}
 	// SSHSIG namespace with control characters is allowed through the
 	// broker (it is shown sanitised) and must not log raw either.
-	if _, err := c.Sign(e.pub, sshsig("x\n\x1b[2Jagent: forged")); err != nil {
+	if _, err := c.Sign(e.pub, testutil.SSHSIG("x\n\x1b[2Jagent: forged")); err != nil {
 		t.Fatal(err)
 	}
 	for _, l := range logs() {
@@ -1512,7 +1457,7 @@ func TestRebindingSessionUnderAnotherKeyIsRefused(t *testing.T) {
 			t.Fatalf("%s: sign for the re-bound session must fail", name)
 		}
 	}
-	if _, err := c.Sign(e.pub, sshsig("git")); err == nil {
+	if _, err := c.Sign(e.pub, testutil.SSHSIG("git")); err == nil {
 		t.Fatal("SSHSIG after a refused bind must fail")
 	}
 	quiet(t, e, logs, "agent: refusing session-bind: ")
@@ -1553,7 +1498,7 @@ func TestDuplicateSessionBindIsRefused(t *testing.T) {
 			if _, err := c.Sign(e.pub, userauth(bytes.Repeat([]byte{6}, 32), e.pub.Marshal(), e.signer.PublicKey())); err == nil {
 				t.Fatal("sign after a refused duplicate bind must fail")
 			}
-			if _, err := c.Sign(e.pub, sshsig("git")); err == nil {
+			if _, err := c.Sign(e.pub, testutil.SSHSIG("git")); err == nil {
 				t.Fatal("SSHSIG after a refused duplicate bind must fail")
 			}
 			quiet(t, e, logs, "agent: refusing session-bind: session ID already recorded")
@@ -1584,7 +1529,7 @@ func TestBindAfterAuthenticationBindIsRefused(t *testing.T) {
 					}
 				}
 			}
-			if _, err := c.Sign(e.pub, sshsig("git")); err == nil {
+			if _, err := c.Sign(e.pub, testutil.SSHSIG("git")); err == nil {
 				t.Fatal("SSHSIG after a refused bind must fail")
 			}
 			quiet(t, e, logs, "agent: refusing session-bind: the connection is already bound for authentication")
@@ -1611,7 +1556,7 @@ func TestUserauthOnForwardingHopIsRefused(t *testing.T) {
 		}
 	}
 	quiet(t, e, logs, "agent: refusing to sign with github: userauth on a forwarding hop")
-	if _, err := c.Sign(e.pub, sshsig("git")); err != nil {
+	if _, err := c.Sign(e.pub, testutil.SSHSIG("git")); err != nil {
 		t.Fatalf("git signing through the forwarded agent: %v", err)
 	}
 	sid := bytes.Repeat([]byte{2}, 32)
@@ -1675,62 +1620,10 @@ func TestForwardedUserauthMustCarryHostKey(t *testing.T) {
 func TestServeSurvivesAcceptFailure(t *testing.T) {
 	e := newEnv(t)
 	e.f.SetDefaultPeer(e.peer)
-	acceptErr := make(chan string, 16)
-	e.srv.Logf = func(format string, args ...any) {
-		if strings.HasPrefix(format, "agent: accept:") {
-			select {
-			case acceptErr <- fmt.Sprintf(format, args...):
-			default:
-			}
-		}
-	}
+	logf, waitAcceptFailure := testutil.AcceptFailures("agent: accept:", nil)
+	e.srv.Logf = logf
 	path, _, serveDone := listenAgent(t, e)
-
-	var orig syscall.Rlimit
-	if err := syscall.Getrlimit(syscall.RLIMIT_NOFILE, &orig); err != nil {
-		t.Fatal(err)
-	}
-	probe, err := syscall.Open("/dev/null", syscall.O_RDONLY|syscall.O_CLOEXEC, 0)
-	if err != nil {
-		t.Fatal(err)
-	}
-	syscall.Close(probe)
-	low := orig
-	low.Cur = uint64(probe) + 8 // the lowest free fd number plus a few
-	if err := syscall.Setrlimit(syscall.RLIMIT_NOFILE, &low); err != nil {
-		t.Fatal(err)
-	}
-	var fill []int
-	var restoreOnce sync.Once
-	restore := func() {
-		restoreOnce.Do(func() {
-			for _, fd := range fill {
-				syscall.Close(fd)
-			}
-			if err := syscall.Setrlimit(syscall.RLIMIT_NOFILE, &orig); err != nil {
-				t.Errorf("restoring RLIMIT_NOFILE: %v", err)
-			}
-		})
-	}
-	defer restore()
-	for {
-		fd, err := syscall.Open("/dev/null", syscall.O_RDONLY|syscall.O_CLOEXEC, 0)
-		if err != nil {
-			if !errors.Is(err, syscall.EMFILE) {
-				restore()
-				t.Fatal(err)
-			}
-			break
-		}
-		fill = append(fill, fd)
-	}
-	if len(fill) == 0 {
-		restore()
-		t.Fatal("could not use up the fd table")
-	}
-	// Exactly one fd number is free now: the client's socket.
-	syscall.Close(fill[len(fill)-1])
-	fill = fill[:len(fill)-1]
+	restore := testutil.ExhaustFDs(t)
 
 	list := func() ([]*agent.Key, error) {
 		conn, err := net.Dial("unix", path)
@@ -1750,16 +1643,7 @@ func TestServeSurvivesAcceptFailure(t *testing.T) {
 		keys, err := list()
 		done <- outcome{keys, err}
 	}()
-	select {
-	case msg := <-acceptErr:
-		if !strings.Contains(msg, "too many open files") {
-			t.Logf("accept failed with %q (expected EMFILE, but any transient error will do)", msg)
-		}
-	case <-time.After(5 * time.Second):
-		restore()
-		t.Fatal("the server never reported an accept failure (or does not log one)")
-	}
-	restore()
+	waitAcceptFailure(t, restore)
 	// The triggering client is either served once the loop recovers (Linux
 	// leaves it queued) or told so at once (XNU closes the connection whose
 	// accept failed); it must not hang either way.
@@ -1864,8 +1748,8 @@ func TestLoginApprovalDoesNotCoverSigning(t *testing.T) {
 		op   string
 	}{
 		{"login", c, userauth(sid, e.pub.Marshal(), e.signer.PublicKey()), "login:" + ssh.FingerprintSHA256(e.signer.PublicKey())},
-		{"git", c, sshsig("git"), "sign:git"},
-		{"file", c, sshsig("file"), "sign:ns:file"},
+		{"git", c, testutil.SSHSIG("git"), "sign:git"},
+		{"file", c, testutil.SSHSIG("file"), "sign:ns:file"},
 		{"unbound login", unbound, userauth(bytes.Repeat([]byte{8}, 32), e.pub.Marshal(), nil), "login:unbound"},
 		{"raw data", c, []byte("not a payload"), "sign:data"},
 	}
@@ -1903,11 +1787,11 @@ func TestNamespaceIsNotAFixedKind(t *testing.T) {
 		first, then []byte
 		a, b        string
 	}{
-		{"namespace data, then raw data", sshsig("data"), raw, `data in namespace "data"`, "unrecognized data"},
-		{"raw data, then namespace data", raw, sshsig("data"), "unrecognized data", `data in namespace "data"`},
-		{"look-alike data, then raw data", sshsig("da​ta"), raw, `data in namespace "data"`, "unrecognized data"},
-		{"look-alike git, then git", sshsig("git\x00"), sshsig("git"), `data in namespace "git"`, "git commits and tags"},
-		{"git, then look-alike git", sshsig("git"), sshsig("git\x00"), "git commits and tags", `data in namespace "git"`},
+		{"namespace data, then raw data", testutil.SSHSIG("data"), raw, `data in namespace "data"`, "unrecognized data"},
+		{"raw data, then namespace data", raw, testutil.SSHSIG("data"), "unrecognized data", `data in namespace "data"`},
+		{"look-alike data, then raw data", testutil.SSHSIG("da​ta"), raw, `data in namespace "data"`, "unrecognized data"},
+		{"look-alike git, then git", testutil.SSHSIG("git\x00"), testutil.SSHSIG("git"), `data in namespace "git"`, "git commits and tags"},
+		{"git, then look-alike git", testutil.SSHSIG("git"), testutil.SSHSIG("git\x00"), "git commits and tags", `data in namespace "git"`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			e := newEnv(t)
@@ -1947,7 +1831,7 @@ func TestNamespaceKeyedExactly(t *testing.T) {
 			e := newEnv(t)
 			c, _ := e.client(t, e.peer)
 			for _, ns := range []string{tc.approved, tc.other, tc.approved, tc.other} {
-				if _, err := c.Sign(e.pub, sshsig(ns)); err != nil {
+				if _, err := c.Sign(e.pub, testutil.SSHSIG(ns)); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -2041,7 +1925,7 @@ func TestServeCheckPeerOption(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer conn2.Close()
-	if _, err := agent.NewClient(conn2).Sign(e2.pub, sshsig("git")); err != nil {
+	if _, err := agent.NewClient(conn2).Sign(e2.pub, testutil.SSHSIG("git")); err != nil {
 		t.Fatalf("a peer of the served uid must be served: %v", err)
 	}
 }

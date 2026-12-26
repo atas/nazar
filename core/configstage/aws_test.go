@@ -68,16 +68,11 @@ func TestClassifyAWS(t *testing.T) {
 		o := cfg(t, awsApps+base+tc.old)
 		nw := cfg(t, awsApps+base+tc.body)
 		d := Classify(o, nw)
-		if d.Loosens() != tc.loosens || d.Empty() {
-			t.Errorf("%s: loosens=%v empty=%v, want loosens=%v and a listed change:\n%s\n%q", tc.name, d.Loosens(), d.Empty(), tc.loosens, findingsText(d), d.Changes)
-			continue
+		want := target
+		if strings.Contains(tc.name, "new entry") {
+			want = "" // the new entry's own target, which why names
 		}
-		if tc.loosens && !strings.Contains(findingsText(d), tc.why) {
-			t.Errorf("%s: the findings must say %q:\n%s", tc.name, tc.why, findingsText(d))
-		}
-		if tc.loosens && !strings.Contains(tc.name, "new entry") && !hasTarget(d, target) {
-			t.Errorf("%s: the findings must name %s:\n%s", tc.name, target, findingsText(d))
-		}
+		checkDiff(t, tc.name, d, tc.loosens, want, tc.why)
 	}
 	if d := Classify(old, old); !d.Empty() {
 		t.Fatalf("self-diff: %+v", d)

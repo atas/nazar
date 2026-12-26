@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 )
 
@@ -275,7 +276,7 @@ func TestReviewNits(t *testing.T) {
 
 func mkfifo(t *testing.T, p string) {
 	t.Helper()
-	if err := mkfifoAt(p); err != nil {
+	if err := syscall.Mkfifo(p, 0o600); err != nil {
 		t.Fatal(err)
 	}
 }

@@ -19,16 +19,16 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
-	"slices"
-	"strings"
 	"sync"
 	"time"
 
 	"golang.org/x/crypto/ssh"
 
+	"github.com/atas/nazar/core/atomicfile"
 	"github.com/atas/nazar/core/config"
 	"github.com/atas/nazar/core/platform"
 	"github.com/atas/nazar/core/ssh/agentproto"
+	"github.com/atas/nazar/core/vaultrec"
 )
 
 // VaultPrefix is the Vault name prefix for key records: ssh-key/<name>.
@@ -68,7 +68,7 @@ type Info struct {
 	Created       time.Time
 	Broken        bool // the record could not be read; only Name and the fields below are set
 	// Unreadable: the Vault refused to return the record (an item of
-	// another build of Nazar.app, a locked keychain), as opposed to a
+	// another build of nazar-agent, a locked keychain), as opposed to a
 	// record that was read but does not decode. Problem says what failed.
 	Unreadable bool
 	Problem    string
@@ -82,7 +82,8 @@ type Registry struct {
 	v      platform.Vault
 	pubDir string
 	now    func() time.Time
-	tr     platform.Traits // p's, for the words of its errors
+	tr     platform.Traits  // p's, for the words of its errors
+	rec    vaultrec.Records // what the registry shares with the secret store
 }
 
 // NewRegistry returns a registry over p and v that exports public keys to
@@ -91,18 +92,19 @@ func NewRegistry(p platform.Platform, v platform.Vault, pubDir string, now func(
 	if now == nil {
 		now = time.Now
 	}
-	return &Registry{p: p, v: v, pubDir: pubDir, now: now, tr: platform.TraitsOf(p)}
+	return &Registry{p: p, v: v, pubDir: pubDir, now: now, tr: platform.TraitsOf(p),
+		rec: vaultrec.Records{Platform: p, Vault: v, Prefix: VaultPrefix, Tag: "keys", ErrExists: ErrExists}}
 }
 
 // Create makes a new Secure Enclave signing key protected by auth and access, stores
 // its handle in the Vault and writes <pubDir>/<name>.pub (0644). Nothing is
 // left behind when any step fails: the enclave key is deleted again and the
 // Vault item removed, so the name stays free.
-func (r *Registry) Create(name string, auth platform.AuthPolicy, access platform.Access) (Info, error) {
+func (r *Registry) Create(name string, auth platform.AuthPolicy, access platform.Access) (_ Info, err error) {
 	if !config.ValidKeyName(name) {
 		return Info{}, ErrInvalidName
 	}
-	if auth != platform.AuthNone && auth != platform.AuthUserPresence {
+	if !auth.Valid() {
 		return Info{}, fmt.Errorf("keys: unknown auth policy %v", auth)
 	}
 	if !access.Fits(auth) {
@@ -110,32 +112,35 @@ func (r *Registry) Create(name string, auth platform.AuthPolicy, access platform
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if err := r.checkFree(name); err != nil {
+	if err := r.rec.CheckFree(name); err != nil {
 		return Info{}, err
 	}
 
-	handle, raw, err := r.p.CreateKey(platform.PurposeSign, auth, access)
-	if errors.Is(err, platform.ErrLocked) {
-		return Info{}, platform.Locked(fmt.Sprintf("keys: %s is locked; a key that works only while it's unlocked can't be made now", r.tr.Machine))
-	}
+	handle, raw, err := r.rec.CreateKey(platform.PurposeSign, auth, access,
+		fmt.Sprintf("keys: %s is locked; a key that works only while it's unlocked can't be made now", r.tr.Machine))
 	if err != nil {
-		return Info{}, fmt.Errorf("keys: create %s key: %w", r.tr.KeyChip(), err)
+		return Info{}, err
 	}
+	defer func() {
+		if err != nil {
+			err = r.rec.Discard(handle, err)
+		}
+	}()
 	ecpub, err := ecdsa.ParseUncompressedPublicKey(elliptic.P256(), raw)
 	if err != nil {
-		return Info{}, r.discard(handle, fmt.Errorf("keys: platform returned a bad public key: %w", err))
+		return Info{}, fmt.Errorf("keys: platform returned a bad public key: %w", err)
 	}
 	pub, err := ssh.NewPublicKey(ecpub)
 	if err != nil {
-		return Info{}, r.discard(handle, err)
+		return Info{}, err
 	}
 	rec := record{Name: name, Handle: handle, PublicKey: pub.Marshal(), Auth: auth, Access: access, Created: r.now()}
 	b, err := json.Marshal(rec)
 	if err != nil {
-		return Info{}, r.discard(handle, err)
+		return Info{}, err
 	}
 	if err := r.v.Put(VaultPrefix+name, b); err != nil {
-		return Info{}, r.discard(handle, fmt.Errorf("keys: store key handle: %w", err))
+		return Info{}, fmt.Errorf("keys: store key handle: %w", err)
 	}
 	info := infoOf(rec, pub)
 	if err := r.writePub(name, info.AuthorizedKey); err != nil {
@@ -143,39 +148,9 @@ func (r *Registry) Create(name string, auth platform.AuthPolicy, access platform
 		if derr := r.v.Delete(VaultPrefix + name); derr != nil {
 			err = errors.Join(err, fmt.Errorf("keys: roll back key handle: %w", derr))
 		}
-		return Info{}, r.discard(handle, err)
+		return Info{}, err
 	}
 	return info, nil
-}
-
-// checkFree reports ErrExists when name, or a name differing only in letter
-// case (keys/<name>.pub lives on a case-insensitive file system), is already
-// taken. A Vault that cannot be read is an error: Create must not guess.
-func (r *Registry) checkFree(name string) error {
-	if _, err := r.v.Get(VaultPrefix + name); err == nil {
-		return ErrExists
-	} else if !errors.Is(err, platform.ErrNotFound) {
-		return fmt.Errorf("keys: read vault: %w", err)
-	}
-	names, err := r.v.List(VaultPrefix)
-	if err != nil {
-		return fmt.Errorf("keys: list vault: %w", err)
-	}
-	for _, n := range names {
-		if strings.EqualFold(strings.TrimPrefix(n, VaultPrefix), name) {
-			return ErrExists
-		}
-	}
-	return nil
-}
-
-// discard deletes a freshly created enclave key after a failed Create and
-// returns cause, joined with the delete error if that fails too.
-func (r *Registry) discard(handle []byte, cause error) error {
-	if err := r.p.DeleteKey(handle); err != nil && !errors.Is(err, platform.ErrNotFound) {
-		return errors.Join(cause, fmt.Errorf("keys: delete orphaned %s key: %w", r.tr.KeyChip(), err))
-	}
-	return cause
 }
 
 // writePub atomically writes <pubDir>/<name>.pub with mode 0644 whatever
@@ -186,35 +161,7 @@ func (r *Registry) writePub(name, authorizedKey string) error {
 	if err := os.MkdirAll(r.pubDir, 0o755); err != nil {
 		return err
 	}
-	tmp, err := os.CreateTemp(r.pubDir, "."+name+".pub.tmp-*")
-	if err != nil {
-		return err
-	}
-	tmpName := tmp.Name()
-	done := false
-	defer func() {
-		if !done {
-			tmp.Close()
-			os.Remove(tmpName)
-		}
-	}()
-	if _, err := tmp.WriteString(authorizedKey + "\n"); err != nil {
-		return err
-	}
-	if err := tmp.Chmod(0o644); err != nil {
-		return err
-	}
-	if err := tmp.Sync(); err != nil {
-		return err
-	}
-	if err := tmp.Close(); err != nil {
-		return err
-	}
-	if err := os.Rename(tmpName, r.pubPath(name)); err != nil {
-		return err
-	}
-	done = true
-	return nil
+	return atomicfile.Write(r.pubPath(name), []byte(authorizedKey+"\n"), 0o644)
 }
 
 // pubPath is the .pub file for a name that passed config.ValidKeyName.
@@ -247,17 +194,8 @@ func decode(name string, b []byte, chip string) (record, ssh.PublicKey, error) {
 	broken := func(why string) (record, ssh.PublicKey, error) {
 		return rec, nil, fmt.Errorf("%w: %s: %s", errBroken, name, why)
 	}
-	if rec.Name != name {
-		return broken("record name does not match")
-	}
-	if len(rec.Handle) == 0 {
-		return broken("no " + chip + " handle")
-	}
-	if rec.Auth != platform.AuthNone && rec.Auth != platform.AuthUserPresence {
-		return broken("unknown auth policy " + rec.Auth.String())
-	}
-	if !rec.Access.Valid() {
-		return broken("unknown access " + rec.Access.String())
+	if why := vaultrec.Problem(name, rec.Name, rec.Handle, rec.Auth, rec.Access, chip); why != "" {
+		return broken(why)
 	}
 	pub, err := ssh.ParsePublicKey(rec.PublicKey)
 	if err != nil {
@@ -307,27 +245,9 @@ func (r *Registry) Get(name string) (Info, error) {
 // key names, are listed with Broken set; the other keys are unaffected.
 // Only a Vault whose listing fails is an error.
 func (r *Registry) List() ([]Info, error) {
-	names, err := r.v.List(VaultPrefix)
-	if err != nil {
-		return nil, fmt.Errorf("keys: list vault: %w", err)
-	}
-	out := make([]Info, 0, len(names))
-	for _, n := range names {
-		if !strings.HasPrefix(n, VaultPrefix) {
-			continue
-		}
-		name := strings.TrimPrefix(n, VaultPrefix)
-		info, err := r.Get(name)
-		switch {
-		case errors.Is(err, ErrNotFound):
-			continue // deleted between List and Get
-		case err != nil:
-			info = Info{Name: name, Broken: true, Problem: err.Error()}
-		}
-		out = append(out, info)
-	}
-	slices.SortFunc(out, func(a, b Info) int { return strings.Compare(a.Name, b.Name) })
-	return out, nil
+	return vaultrec.List(r.rec, ErrNotFound, r.Get, func(name string, err error) Info {
+		return Info{Name: name, Broken: true, Problem: err.Error()}
+	})
 }
 
 // ByBlob finds a usable key by its exact SSH wire public key.
@@ -372,14 +292,8 @@ func (r *Registry) Delete(name string) error {
 		return err
 	}
 	if rec.Name == name && len(rec.Handle) > 0 {
-		shared, err := r.handleShared(name, rec.Handle)
-		if err != nil {
+		if err := r.rec.FreeKey(name, rec.Handle); err != nil {
 			return err
-		}
-		if !shared {
-			if err := r.p.DeleteKey(rec.Handle); err != nil && !errors.Is(err, platform.ErrNotFound) {
-				return fmt.Errorf("keys: delete %s key: %w", r.tr.KeyChip(), err)
-			}
 		}
 	}
 	if err := r.v.Delete(VaultPrefix + name); err != nil {
@@ -390,35 +304,6 @@ func (r *Registry) Delete(name string) error {
 		return fmt.Errorf("keys: remove %s.pub: %w", name, err)
 	}
 	return nil
-}
-
-// handleShared reports whether a Vault record other than name's carries the
-// same enclave handle. Any record whose JSON parses counts, broken or not: a
-// duplicated or corrupted Keychain item (restore, migration) must never let
-// deleting it wipe a different, working key. A Vault that cannot be read is
-// an error, so Delete never guesses.
-func (r *Registry) handleShared(name string, handle []byte) (bool, error) {
-	names, err := r.v.List(VaultPrefix)
-	if err != nil {
-		return false, fmt.Errorf("keys: list vault: %w", err)
-	}
-	for _, n := range names {
-		if !strings.HasPrefix(n, VaultPrefix) || n == VaultPrefix+name {
-			continue
-		}
-		b, err := r.v.Get(n)
-		if errors.Is(err, platform.ErrNotFound) {
-			continue // deleted between List and Get
-		}
-		if err != nil {
-			return false, fmt.Errorf("keys: read vault item %s: %w", n, err)
-		}
-		var other record
-		if json.Unmarshal(b, &other) == nil && bytes.Equal(other.Handle, handle) {
-			return true, nil
-		}
-	}
-	return false, nil
 }
 
 // Sign signs data with the named key under approval ref and returns an SSH

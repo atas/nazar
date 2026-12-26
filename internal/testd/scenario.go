@@ -3,7 +3,6 @@
 package testd
 
 import (
-	"crypto/sha256"
 	"encoding/json"
 	"os"
 	"sync"
@@ -30,27 +29,18 @@ type Scenario struct {
 }
 
 // New wires the scenario into f: peers, gate answers and code hashes. The
-// apps of the scripted chains are installed with their real teams, because
-// app: team pins come from the INSTALLED app when a config is approved
-// (spec 4.2): an integration test that approves `app: com.googlecode.iterm2`
-// gets a working matcher, as on a typical Mac.
+// apps of the scripted chains are installed with their real teams
+// (fake.InstallITerm says why).
 func New(f *fake.Fake, path string) *Scenario {
 	s := &Scenario{F: f, Path: path, chains: map[string]platform.ProcessRef{}, hang: make(chan struct{})}
-	f.InstallApp("/Applications/iTerm.app", "com.googlecode.iterm2", fake.ITermCode)
+	f.InstallITerm()
 	f.InstallApp("/System/Applications/Utilities/Terminal.app", "com.apple.Terminal", fake.AppleCode("com.apple.Terminal"))
 	f.PeerFunc = func(int) (platform.ProcessRef, error) { return s.peer(s.read().Chain), nil }
 	f.SetGateFuncs(
 		func(platform.Prompt) fake.Answer { return s.answer(s.read().Auth) },
 		func(platform.Prompt) fake.Answer { return s.answer(s.read().Confirm) },
 	)
-	f.CodeHashFunc = func(p string) ([]byte, error) {
-		b, err := os.ReadFile(p)
-		if err != nil {
-			return nil, err
-		}
-		sum := sha256.Sum256(b)
-		return sum[:20], nil
-	}
+	f.CodeHashFunc = fake.FileCodeHash
 	return s
 }
 

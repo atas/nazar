@@ -13,6 +13,13 @@ import (
 	"testing"
 )
 
+// The image's test user (test/linux/Dockerfile), as whom the tests run,
+// and the password a test polkit agent gives PAM on an allow.
+const (
+	TestUser     = "nazartest"
+	TestPassword = "nazar-test-password"
+)
+
 // envVar is set by the image (ENV in test/linux/Dockerfile).
 const envVar = "NAZAR_LINUX_TEST_CONTAINER"
 
@@ -54,4 +61,15 @@ func Require(m *testing.M) int {
 		return 1
 	}
 	return m.Run()
+}
+
+// NotHere skips the test for the reason given, except inside the Linux
+// test image, where no test is ever skipped: there it fails, naming what
+// the container run must allow.
+func NotHere(t testing.TB, reason string) {
+	t.Helper()
+	if os.Getenv(envVar) == "1" {
+		t.Fatalf("%s; in the test image this test must run: the container must allow unprivileged user and mount namespaces (docker run --security-opt seccomp=unconfined, and --security-opt apparmor=unconfined where AppArmor confines containers)", reason)
+	}
+	t.Skip(reason)
 }

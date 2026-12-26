@@ -1,55 +1,29 @@
 package main
 
 import (
-	"context"
 	"encoding/json"
 	"regexp"
 	"time"
 
-	"github.com/atas/nazar/core/config"
 	"github.com/atas/nazar/core/control"
 )
 
 // awsCredential is `nazar aws credential <name>`, the AWS CLI's and SDKs'
 // credential_process (aws design 3). It is a pipe, as k8s credential is:
 // no --json, no config file, no environment variable read at all, the
-// socket from the user database's home, the agent checked by its
-// signature, or on Linux by its hash against the record in that same home
-// (the nazartest build's test socket only). One write of the
+// socket from the user database's home (on Linux found by the process's
+// uid, a.system(), not through any home), the agent checked as
+// agentVerifier does, never with NAZAR_TEST_PEER (the nazartest build's
+// test socket only). One write of the
 // credential_process JSON to stdout, or one line to stderr and the exit
 // code (6.3).
 func (a *app) awsCredential(args []string) int {
-	if a.json {
-		return a.credFail(control.NewProblem(control.CodeUsage, "aws credential takes no --json: its stdout is the credential_process JSON"))
-	}
-	pos, err := a.parse(a.flags("aws credential"), args, 1)
+	name, err := a.credentialName(awsTarget, args, "credential_process JSON")
 	if err != nil {
 		return a.credFail(err)
 	}
-	name := pos[0]
-	if !config.ValidAWSName(name) {
-		return a.credFail(control.NewProblem(control.CodeUsage, "aws credential: invalid entry name %q", name))
-	}
-	c, err := a.credentialClient()
-	if err != nil {
-		return a.credFail(err)
-	}
-	var cred control.AWSCredential
-	if err := c.Call(context.Background(), control.NewRequest(control.CmdAWSCredential, map[string]string{"name": name}), control.KindAWSCredential, &cred); err != nil {
-		return a.credFail(err)
-	}
-	if cred.Name != name {
-		return a.credFail(control.NewProblem(control.CodeError, "aws credential: a credential for another entry came back"))
-	}
-	out, err := encodeProcessCredential(cred)
-	if err != nil {
-		return a.credFail(control.NewProblem(control.CodeError, "aws credential: a malformed credential came back"))
-	}
-	defer clear(out)
-	if _, err := a.stdout.Write(out); err != nil {
-		return control.ExitError
-	}
-	return control.ExitOK
+	return serveCredential(a, awsTarget, control.CmdAWSCredential, control.KindAWSCredential, map[string]string{"name": name},
+		func(c control.AWSCredential) string { return c.Name }, encodeProcessCredential)
 }
 
 // processCredential is the credential_process reply (aws design 3.5), in

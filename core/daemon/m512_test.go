@@ -139,7 +139,20 @@ func TestEditRefusedAfterItsOwnStagedLoosening(t *testing.T) {
 // (e.d.Reload, as the poller's tick does).
 func startQuiet(t *testing.T) *env {
 	t.Helper()
-	e := startWith(t, func(f *fake.Fake, o *Options) { o.Now = f.Now; o.PollInterval = time.Hour })
+	return startQuietWith(t, nil)
+}
+
+// startQuietWith is startQuiet with mod, when it is not nil, run on the
+// daemon's options after the clock and the poll interval are set.
+func startQuietWith(t *testing.T, mod func(*fake.Fake, *Options)) *env {
+	t.Helper()
+	e := startWith(t, func(f *fake.Fake, o *Options) {
+		o.Now = f.Now
+		o.PollInterval = time.Hour
+		if mod != nil {
+			mod(f, o)
+		}
+	})
 	e.f.SetDefaults(fake.Answer{Allow: true}, fake.Answer{Allow: true})
 	e.writeConfig(t, editBase)
 	e.d.Reload()
@@ -243,9 +256,7 @@ func TestLooseningEditStagesOnlyItsOwnChange(t *testing.T) {
 func TestRecreateRevokesApprovalsOfTheOldKey(t *testing.T) {
 	e := start(t)
 	e.f.SetDefaults(fake.Answer{Allow: true}, fake.Answer{})
-	if err := e.call(t, control.CmdSSHKeyCreate, map[string]string{"name": "github"}, control.KindSSHKey, &control.SSHKey{}); err != nil {
-		t.Fatal(err)
-	}
+	e.mustCreateKey(t, "github")
 	now := e.f.Now()
 	e.d.cache.Put(approval.Entry{Key: approval.Key{Target: "ssh:github", Rule: "fallback", ScopeID: "session:1"}, Scope: "session", Created: now})
 	e.d.cache.Put(approval.Entry{Key: approval.Key{Target: "ssh:github", Rule: "1", ScopeID: "app:T:x"}, Scope: "app", Created: now})
@@ -253,8 +264,7 @@ func TestRecreateRevokesApprovalsOfTheOldKey(t *testing.T) {
 	if err := e.vault.Delete(keys.VaultPrefix + "github"); err != nil { // `security delete-generic-password …`
 		t.Fatal(err)
 	}
-	var k control.SSHKey
-	if err := e.call(t, control.CmdSSHKeyCreate, map[string]string{"name": "github"}, control.KindSSHKey, &k); err != nil {
+	if _, err := e.sshKeyCreate(t, "github"); err != nil {
 		t.Fatalf("re-create: %v", err)
 	}
 	var left []string
@@ -805,17 +815,10 @@ func (v *putHookVault) Put(name string, b []byte) error {
 func TestEditHoldSurvivesAnApplyThatShowedNothing(t *testing.T) {
 	t.Run("nothing staged when asked", func(t *testing.T) {
 		var hv *putHookVault
-		e := startWith(t, func(f *fake.Fake, o *Options) {
-			o.Now = f.Now
-			o.PollInterval = time.Hour
+		e := startQuietWith(t, func(_ *fake.Fake, o *Options) {
 			hv = &putHookVault{Vault: o.Vault}
 			o.Vault = hv
 		})
-		e.f.SetDefaults(fake.Answer{Allow: true}, fake.Answer{Allow: true})
-		e.writeConfig(t, editBase)
-		e.d.Reload()
-		waitFor(t, func() bool { return e.d.stager.Active().SSHAgent.Keys["github"] != nil })
-		waitFor(t, func() bool { return !e.isOpen() })
 		res, edited := e.stageEdit(t)
 		logins := e.logins()
 		revert := func() { e.writeConfig(t, editBase); e.d.Reload() }
@@ -924,17 +927,10 @@ func TestEditHoldAppliesToAPromptClaimedBeforeIt(t *testing.T) {
 	for _, viaApply := range []bool{true, false} {
 		t.Run(map[bool]string{true: "config apply", false: "background prompt"}[viaApply], func(t *testing.T) {
 			var hv *putHookVault
-			e := startWith(t, func(f *fake.Fake, o *Options) {
-				o.Now = f.Now
-				o.PollInterval = time.Hour
+			e := startQuietWith(t, func(_ *fake.Fake, o *Options) {
 				hv = &putHookVault{Vault: o.Vault}
 				o.Vault = hv
 			})
-			e.f.SetDefaults(fake.Answer{Allow: true}, fake.Answer{Allow: true})
-			e.writeConfig(t, editBase)
-			e.d.Reload()
-			waitFor(t, func() bool { return e.d.stager.Active().SSHAgent.Keys["github"] != nil })
-			waitFor(t, func() bool { return !e.isOpen() })
 			// The user's edit X, made once to learn its bytes, undone, and
 			// past its hold.
 			res, x := e.stageEdit(t)

@@ -10,39 +10,27 @@ if [ "$(uname)" != Linux ]; then
     echo "install_test: needs Linux; use make linux-run CMD=scripts/install_test.sh" >&2
     exit 1
 fi
-tmpdir=${TMPDIR:-/tmp}
-tmp=$(mktemp -d "${tmpdir%/}/nz-install.XXXXXX")
-trap 'rm -rf "$tmp"' EXIT
+# shellcheck source=scripts/testlib.sh
+. "$here/testlib.sh"
+test_tmp nz-install
 inst="$here/install.sh"
 V=1.2.3
 
-failures=0
-passes=0
-pass() { passes=$((passes + 1)); echo "ok   $*"; }
-bad() { failures=$((failures + 1)); echo "FAIL $*"; }
-check() { # check <name> <cmd...>
-    local name=$1
-    shift
-    if "$@"; then pass "$name"; else bad "$name"; fi
-}
-same() { # same <name> <want> <got>
-    if [ "$2" = "$3" ]; then pass "$1"; else bad "$1: want [$2], got [$3]"; fi
-}
-
-case $(uname -m) in
-    x86_64) host=amd64 ;;
-    aarch64 | arm64) host=arm64 ;;
-    *) echo "install_test: no tarball for $(uname -m)" >&2; exit 1 ;;
-esac
+host_arch install_test
 
 # The release, as GitHub lays it out: download/vV/<asset> and, for the latest
 # release, latest/download/<asset>.
 "$here/release-linux.sh" tarballs "$V" "$tmp/built" >/dev/null
-rel="$tmp/rel"
-mkdir -p "$rel/download/v$V" "$rel/latest/download"
-cp "$tmp/built"/* "$rel/download/v$V/"
-cp "$tmp/built"/* "$rel/latest/download/"
-url="file://$rel/download"
+new_rel() { # new_rel <name>: a copy of the release at $rel2, url pointing at it
+    rel2="$tmp/$1"
+    mkdir -p "$rel2/download/v$V" "$rel2/latest/download"
+    cp "$tmp/built"/* "$rel2/download/v$V/"
+    cp "$tmp/built"/* "$rel2/latest/download/"
+    url="file://$rel2/download"
+}
+new_rel rel
+rel=$rel2
+good_rel() { url="file://$rel/download"; } # the good release again, after a bad one
 
 # The shims: a sudo that leaves a mark, and a uname that can lie.
 shims="$tmp/shims"
@@ -63,19 +51,32 @@ chmod +x "$shims"/*
 
 homes=0
 new_home() { homes=$((homes + 1)); H="$tmp/home$homes"; mkdir -p "$H"; }
-# go <args>: install.sh in the current home, under plain sh, with the shims.
-go_inst() {
-    rc=0
-    out=$(HOME="$H" PATH="$shims:$PATH" NAZAR_RELEASE_URL="$url" sh "$inst" "$@" 2>&1) || rc=$?
+# inst_with <PATH> <shell> [args...]: install.sh in the current home, under
+# the shell, with that PATH. Sets $out and $rc.
+inst_with() {
+    local path=$1 shell=$2
+    shift 2
+    run env HOME="$H" PATH="$path" NAZAR_RELEASE_URL="$url" "$shell" "$inst" "$@"
 }
+# go_inst [args...]: install.sh under plain sh, with the shims.
+go_inst() { inst_with "$shims:$PATH" sh "$@"; }
 refused() { # refused <name> <message>: refused, with the message, nothing installed
     if [ "$rc" -ne 0 ] && grep '^install: ' <<<"$out" | grep -qF -- "$2"; then
         pass "$1"
     else
         bad "$1: want \"$2\", got rc=$rc $out"
     fi
-    same "$1: nothing installed" "" "$(cd "$H" && find . -mindepth 1 ! -path './.local' ! -path './.local/lib' ! -path './.local/lib/nazar' ! -path './.local/bin' | LC_ALL=C sort | tr '\n' ' ')"
+    same "$1: nothing installed" "" "$(cd "$H" && find . -mindepth 1 ! -path './.local' ! -path './.local/lib' ! -path './.local/lib/nazar' ! -path './.local/bin' | one_line)"
     if [ -e "$H/.local/lib/nazar/$V" ] || [ -L "$H/.local/bin/nazar" ]; then bad "$1: no version folder and no link"; else pass "$1: no version folder and no link"; fi
+}
+# refuse_install <name> <message> [args...]: install.sh with the arguments,
+# in a new home, is refused.
+refuse_install() {
+    local name=$1 msg=$2
+    shift 2
+    new_home
+    go_inst "$@"
+    refused "$name" "$msg"
 }
 
 # --- the plain install ------------------------------------------------------
@@ -83,7 +84,7 @@ new_home
 go_inst "$V"
 same "installs: exit 0" 0 "$rc"
 dest="$H/.local/lib/nazar/$V"
-same "installs the four files" "LICENSE README.md nazar nazar-agent" "$(cd "$dest" && LC_ALL=C ls -A | LC_ALL=C sort | tr '\n' ' ' | sed 's/ $//')"
+same "installs the four files" "LICENSE README.md nazar nazar-agent" "$(cd "$dest" && LC_ALL=C ls -A | one_line)"
 check "the link is a link" test -L "$H/.local/bin/nazar"
 # An absolute link: nazar install takes over the slot only from a link that
 # names a nazar CLI by absolute path.
@@ -96,20 +97,20 @@ check "the folder is readable by the user's other tools" test "$(stat -c %a "$de
 # The printed lines are exact.
 cmd1="  sudo ~/.local/lib/nazar/$V/nazar install --system"
 cmd2="  nazar install"
-if grep -qxF -- "$cmd1" <<<"$out"; then pass "prints the install --system line"; else bad "prints the install --system line: $out"; fi
-if grep -qxF -- "$cmd2" <<<"$out"; then pass "prints the nazar install line"; else bad "prints the nazar install line: $out"; fi
+check "prints the install --system line" grep -qxF -- "$cmd1" <<<"$out"
+check "prints the nazar install line" grep -qxF -- "$cmd2" <<<"$out"
 same "the system line comes first" "$cmd1
 $cmd2" "$(grep -E '^  (sudo|nazar) ' <<<"$out")"
 # The agent runs as its own system user (design 15): the sudo line is also the upgrade, nobody
 # joins a group, so nobody has to log out.
-if grep -qF 'again after every upgrade' <<<"$out"; then pass "says the sudo line is run again after every upgrade"; else bad "says the sudo line is run again after every upgrade: $out"; fi
-if grep -qF 'log out' <<<"$out"; then bad "still says to log out: $out"; else pass "does not say to log out"; fi
+says "says the sudo line is run again after every upgrade" 'again after every upgrade'
+says_not "does not say to log out" 'log out'
 # The sudo line runs a user-owned file as root (THREAT-MODEL 7.2): the user is told to check it
 # against SHA256SUMS before following that line from anywhere but this install.
-if grep -qF 'check the file against SHA256SUMS first' <<<"$out"; then pass "says to check the file before a later sudo line"; else bad "says to check the file before a later sudo line: $out"; fi
-if grep -qF 'Linux preview' <<<"$out"; then pass "says it is a preview"; else bad "says it is a preview: $out"; fi
+says "says to check the file before a later sudo line" 'check the file against SHA256SUMS first'
+says "says it is a preview" 'Linux preview'
 check "it left nothing but the install" test ! -e "$H/.nazar"
-same "no temporary folder is left" "$V" "$(LC_ALL=C ls -A "$H/.local/lib/nazar" | tr '\n' ' ' | sed 's/ $//')"
+same "no temporary folder is left" "$V" "$(LC_ALL=C ls -A "$H/.local/lib/nazar" | one_line)"
 
 # Installing the same version again replaces the folder and keeps the link.
 echo stale >"$dest/stale"
@@ -127,9 +128,9 @@ ln -s /run/nazar/nobody "$H/.nazar/run"
 go_inst "$V"
 same "an upgrade: exit 0" 0 "$rc"
 same "an upgrade prints the sudo line alone" "$cmd1" "$(grep -E '^  (sudo|nazar) ' <<<"$out")"
-if grep -qF 'finish the upgrade' <<<"$out"; then pass "an upgrade says so"; else bad "an upgrade says so: $out"; fi
-if grep -qF 'check the file against SHA256SUMS first' <<<"$out"; then pass "an upgrade says to check the file before a later sudo line"; else bad "an upgrade says to check the file before a later sudo line: $out"; fi
-if grep -qF 'log out' <<<"$out"; then bad "an upgrade says to log out: $out"; else pass "an upgrade does not say to log out"; fi
+says "an upgrade says so" 'finish the upgrade'
+says "an upgrade says to check the file before a later sudo line" 'check the file against SHA256SUMS first'
+says_not "an upgrade does not say to log out" 'log out'
 same "an upgrade leaves ~/.nazar as it was" "run -> /run/nazar/nobody" "$(cd "$H/.nazar" && for f in * .[!.]*; do [ -L "$f" ] && echo "$f -> $(readlink "$f")"; done)"
 # An older install's ~/.nazar, a real run folder, is no upgrade of this kind:
 # both lines are printed, as for a first install.
@@ -151,7 +152,7 @@ same "the link moves to a newer version" "$H/.local/lib/nazar/1.2.4/nazar" "$(
     "$here/release-linux.sh" tarballs "$v2" "$tmp/built2" >/dev/null
     mkdir -p "$rel/download/v$v2"
     cp "$tmp/built2"/* "$rel/download/v$v2/"
-    HOME="$H" PATH="$shims:$PATH" NAZAR_RELEASE_URL="$url" sh "$inst" "$v2" >/dev/null 2>&1
+    go_inst "$v2"
     readlink "$H/.local/bin/nazar"
 )"
 check "the older version stays" test -x "$H/.local/lib/nazar/$V/nazar"
@@ -168,50 +169,31 @@ for pair in x86_64:amd64 aarch64:arm64 arm64:arm64; do
     tar -xzf "$rel/download/v$V/nazar-$V-linux-$a.tar.gz" -C "$tmp/x-$m"
     check "uname -m $m installs $a" cmp -s "$tmp/x-$m/nazar-$V-linux-$a/nazar" "$H/.local/lib/nazar/$V/nazar"
 done
-new_home
-FAKE_MACHINE=riscv64 go_inst "$V"
-refused "an unknown uname -m is refused" "riscv64"
-new_home
-FAKE_SYSTEM=Darwin go_inst "$V"
-refused "another system is refused" "Darwin"
+FAKE_MACHINE=riscv64 refuse_install "an unknown uname -m is refused" "riscv64" "$V"
+FAKE_SYSTEM=Darwin refuse_install "another system is refused" "Darwin" "$V"
 
 # --- what it refuses --------------------------------------------------------
 # A tarball that does not match SHA256SUMS.
-bad_rel() { # bad_rel <name>: a copy of the release, url pointing at it
-    rel2="$tmp/$1"
-    mkdir -p "$rel2/download/v$V" "$rel2/latest/download"
-    cp "$tmp/built"/* "$rel2/download/v$V/"
-    cp "$tmp/built"/* "$rel2/latest/download/"
-    url="file://$rel2/download"
-}
 tb="nazar-$V-linux-$host.tar.gz"
-bad_rel corrupt
+new_rel corrupt
 printf 'x' >>"$rel2/download/v$V/$tb"
-new_home
-go_inst "$V"
-refused "a corrupted tarball is refused" "checksum mismatch"
+refuse_install "a corrupted tarball is refused" "checksum mismatch" "$V"
 
-bad_rel unlisted
+new_rel unlisted
 grep -v "$tb" "$tmp/built/SHA256SUMS" >"$rel2/download/v$V/SHA256SUMS"
-new_home
-go_inst "$V"
-refused "a tarball SHA256SUMS does not list is refused" "SHA256SUMS does not list"
+refuse_install "a tarball SHA256SUMS does not list is refused" "SHA256SUMS does not list" "$V"
 
-bad_rel nosums
+new_rel nosums
 rm "$rel2/download/v$V/SHA256SUMS"
-new_home
-go_inst "$V"
-refused "a release with no SHA256SUMS is refused" "SHA256SUMS"
+refuse_install "a release with no SHA256SUMS is refused" "SHA256SUMS" "$V"
 
-bad_rel notarball
+new_rel notarball
 rm "$rel2/download/v$V/$tb"
-new_home
-go_inst "$V"
-refused "a release with no tarball for this machine is refused" "$tb"
+refuse_install "a release with no tarball for this machine is refused" "$tb" "$V"
 
 # A tarball whose sum matches but whose contents are not the four paths: the
 # sum is only as good as the site it came from.
-bad_rel forged
+new_rel forged
 d="nazar-$V-linux-$host"
 mkdir -p "$tmp/forged/$d"
 tar -xzf "$tmp/built/$tb" -C "$tmp/forged"
@@ -220,39 +202,25 @@ tar -C "$tmp/forged" -czf "$rel2/download/v$V/$tb" "$d"
 (cd "$rel2/download/v$V" && sha256sum "$tb") >"$tmp/forged.sum"
 grep -v "$tb" "$tmp/built/SHA256SUMS" >>"$tmp/forged.sum"
 cp "$tmp/forged.sum" "$rel2/download/v$V/SHA256SUMS"
-new_home
-go_inst "$V"
-refused "a tarball with anything else in it is refused" "unexpected"
+refuse_install "a tarball with anything else in it is refused" "unexpected" "$V"
 
-url="file://$rel/download"
+good_rel
 
 # The version goes into a path and a URL.
-new_home
-go_inst ../../evil
-refused "a version with a path in it is refused" "is not MAJOR.MINOR.PATCH"
-new_home
-go_inst v1.2.3
-refused "a version with a v is refused" "is not MAJOR.MINOR.PATCH"
-new_home
-go_inst "1.2.3
+refuse_install "a version with a path in it is refused" "is not MAJOR.MINOR.PATCH" ../../evil
+refuse_install "a version with a v is refused" "is not MAJOR.MINOR.PATCH" v1.2.3
+refuse_install "a version of two lines is refused" "version 1.2.3" "1.2.3
 evil"
-refused "a version of two lines is refused" "version 1.2.3"
-new_home
-go_inst 1.2.3 1.2.4
-refused "two arguments are refused" "usage"
+refuse_install "two arguments are refused" "usage" 1.2.3 1.2.4
 
 # A latest release with no Linux build (the Linux job failed that week).
-bad_rel nolatest
+new_rel nolatest
 rm "$rel2/latest/download/SHA256SUMS"
-new_home
-go_inst
-refused "a latest release with no Linux build says to name a version" "name a version"
-bad_rel badlatest
+refuse_install "a latest release with no Linux build says to name a version" "name a version"
+new_rel badlatest
 echo "$(printf '%064d' 0)  nazar-../../evil-linux-amd64.tar.gz" >"$rel2/latest/download/SHA256SUMS"
-new_home
-go_inst
-refused "a latest SHA256SUMS naming no version is refused" "name a version"
-url="file://$rel/download"
+refuse_install "a latest SHA256SUMS naming no version is refused" "name a version"
+good_rel
 
 # A file of the user's at the link's place is never replaced.
 new_home
@@ -273,10 +241,8 @@ done
 realsha=$(command -v sha256sum)
 realcp=$(command -v cp)
 realcurl=$(command -v curl)
-minimal() { # minimal <dir of extras>: run install.sh with only the tools and the extras
-    rc=0
-    out=$(HOME="$H" PATH="$1:$tools" NAZAR_RELEASE_URL="$url" "$tools/sh" "$inst" "$V" 2>&1) || rc=$?
-}
+# minimal <dir of extras>: install.sh with only the tools and the extras.
+minimal() { inst_with "$1:$tools" "$tools/sh" "$V"; }
 
 # shasum when there is no sha256sum.
 ex="$tmp/ex-shasum"
@@ -297,12 +263,12 @@ check "shasum was used" test -s "$tmp/shasum-ran"
 check "shasum instead of sha256sum installs" test -x "$H/.local/lib/nazar/$V/nazar"
 
 # shasum still catches a corrupted tarball.
-bad_rel corrupt2
+new_rel corrupt2
 printf 'x' >>"$rel2/download/v$V/$tb"
 new_home
 minimal "$ex"
 refused "shasum catches a corrupted tarball" "checksum mismatch"
-url="file://$rel/download"
+good_rel
 
 # Neither is a refusal, not an unchecked install.
 ex="$tmp/ex-nosum"
@@ -345,5 +311,4 @@ else
     pass "install.sh has no sudo command, only a line it prints"
 fi
 
-echo "install_test: $passes passed, $failures failed"
-[ "$failures" -eq 0 ]
+summary install_test

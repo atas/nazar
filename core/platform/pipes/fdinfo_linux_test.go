@@ -17,6 +17,7 @@ import (
 
 	"github.com/atas/nazar/core/platform"
 	"github.com/atas/nazar/core/platform/conformance"
+	"github.com/atas/nazar/core/platform/linux/procfs"
 	"github.com/atas/nazar/internal/linuxtest/stdoutcase"
 	"golang.org/x/sys/unix"
 )
@@ -24,7 +25,7 @@ import (
 // fdPath is the fd link of fd in pid. Only the tests read it, of their own
 // children.
 func fdPath(pid, fd int) string {
-	return procPath(pid, "fd/"+strconv.Itoa(fd))
+	return procfs.Path(pid, "fd/"+strconv.Itoa(fd))
 }
 
 func TestParseFDInfo(t *testing.T) {
@@ -182,7 +183,7 @@ func TestFIFOIsNoPipe(t *testing.T) {
 	cmd.Stdout = w
 	startChild(t, cmd)
 	w.Close()
-	if ok, err := New().StdoutReadBy(fullRef(t, cmd.Process.Pid), fullRef(t, os.Getpid())); ok || err != nil {
+	if ok, err := New().StdoutReadBy(stdoutcase.Ref(t, cmd.Process.Pid), stdoutcase.Ref(t, os.Getpid())); ok || err != nil {
 		t.Fatalf("StdoutReadBy with fd 1 a FIFO = %v, %v; want false and no error", ok, err)
 	}
 }

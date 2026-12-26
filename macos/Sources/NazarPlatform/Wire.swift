@@ -2,7 +2,7 @@ import Foundation
 
 // Wire format of the structured values that cross the C ABI as JSON
 // (nazar_bridge.h). Field names are part of the ABI and match
-// bridge/cbridge/wire.go. Data fields are base64 (JSONEncoder's default,
+// bridge/cbridge/internal/wire/wire.go. Data fields are base64 (JSONEncoder's default,
 // and what Go's encoding/json uses for []byte).
 
 /// One process instance: PID plus generation (start time in microseconds
@@ -15,7 +15,11 @@ public struct ProcessRef: Hashable, Sendable {
         self.pid = pid
         self.generation = generation
     }
-    public var isPIDOnly: Bool { pid != 0 && generation == 0 }
+
+    /// Whether this ref names one instance. A PID-only ref (generation 0)
+    /// names whatever process holds the PID, so it is never watched and
+    /// never an app; neither is pid 0 or -1.
+    public var isFull: Bool { pid > 0 && generation != 0 }
 }
 
 /// platform.CodeIdentity.

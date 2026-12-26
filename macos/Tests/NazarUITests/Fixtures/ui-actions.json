@@ -1,6 +1,5 @@
 [
   ["--json", "ssh-key", "list"],
-  ["--json", "ssh-key", "rules", "<key>"],
   ["--json", "ssh-key", "create", "<key>"],
   ["--json", "ssh-key", "create", "<key>", "--always-ask"],
   ["--json", "ssh-key", "create", "<key>", "--only-when-unlocked"],

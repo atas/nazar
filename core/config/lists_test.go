@@ -6,6 +6,8 @@ import (
 	"testing"
 
 	yaml "go.yaml.in/yaml/v3"
+
+	"github.com/atas/nazar/core/yamlnode"
 )
 
 // apps: and to: take one shape: a list. One matcher on its own (a name, or
@@ -113,7 +115,7 @@ func ruleShapes(t *testing.T, data []byte) (lists, singles int) {
 	walk = func(n *yaml.Node) {
 		if n.Kind == yaml.MappingNode {
 			for i := 0; i+1 < len(n.Content); i += 2 {
-				if k := n.Content[i].Value; (k == "apps" || k == "to") && lookup(n, "gate") != nil {
+				if k := n.Content[i].Value; (k == "apps" || k == "to") && yamlnode.Value(n, "gate") != nil {
 					if n.Content[i+1].Kind == yaml.SequenceNode {
 						lists++
 					} else {

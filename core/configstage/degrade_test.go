@@ -9,7 +9,7 @@ import (
 )
 
 // Milestone 5: an approved config the vault can't read (an item of
-// another build of Nazar.app) is "no approved config yet": the built-in
+// another build of nazar-agent) is "no approved config yet": the built-in
 // default is active, the file is staged against it, and nothing applies
 // without the gate.
 func TestOpenOrDefaultTreatsAnUnreadableApprovedConfigAsNone(t *testing.T) {
@@ -17,7 +17,7 @@ func TestOpenOrDefaultTreatsAnUnreadableApprovedConfigAsNone(t *testing.T) {
 	inner.Put(ApprovedVaultItem, src(base))
 	otherBuild := errors.New("platform: vault get failed (status 1)")
 	var applied []*config.Config
-	s := OpenOrDefault(env, getFailVault{inner, otherBuild}, nil, nil, func(c *config.Config) { applied = append(applied, c) })
+	s := OpenOrDefault(env, &fake.SpyVault{Vault: inner, FailGet: otherBuild}, nil, nil, func(c *config.Config) { applied = append(applied, c) })
 	if s.Unreadable() == "" {
 		t.Fatal("Unreadable must say why")
 	}
@@ -38,7 +38,7 @@ func TestOpenOrDefaultTreatsAnUnreadableApprovedConfigAsNone(t *testing.T) {
 // Approving needs a writable item; once one is saved the reason clears.
 func TestOpenOrDefaultClearsOnceAConfigIsSaved(t *testing.T) {
 	inner := fake.NewVault()
-	v := &flipVault{Vault: inner, fail: errors.New("platform: vault get failed (status 1)")}
+	v := &fake.SpyVault{Vault: inner, FailGet: errors.New("platform: vault get failed (status 1)")}
 	s := OpenOrDefault(env, v, nil, nil, nil)
 	s.Observe(src(base))
 	ok, err := s.Approve("", func(Pending) (bool, error) { return true, nil })
@@ -61,12 +61,3 @@ func TestOpenOrDefaultReadsAWorkingItem(t *testing.T) {
 		t.Fatalf("%q %+v", s.Unreadable(), s.Active())
 	}
 }
-
-// flipVault fails Get only; Put and Delete work (the user deleted the
-// item of the other build, so a new one can be added).
-type flipVault struct {
-	*fake.Vault
-	fail error
-}
-
-func (v *flipVault) Get(name string) ([]byte, error) { return nil, v.fail }

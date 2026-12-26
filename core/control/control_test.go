@@ -20,6 +20,7 @@ import (
 
 	"github.com/atas/nazar/core/caller"
 	"github.com/atas/nazar/core/unixsock"
+	"github.com/atas/nazar/internal/testutil"
 )
 
 // ---------------------------------------------------------------------------
@@ -30,11 +31,7 @@ import (
 // sun_path is 104 bytes, so t.TempDir() is too long).
 func shortSocket(t *testing.T) string {
 	t.Helper()
-	dir, err := os.MkdirTemp("/tmp", "nzc")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { os.RemoveAll(dir) })
+	dir := testutil.ShortDir(t)
 	return filepath.Join(dir, "control.sock")
 }
 
@@ -177,7 +174,7 @@ func rawExchange(t *testing.T, path, line string, wait time.Duration) []map[stri
 }
 
 // fakeServer is a hand-written control-socket peer (e.g. an impostor or a
-// buggy/hostile Nazar.app) for client tests. For every connection it reads
+// buggy/hostile nazar-agent) for client tests. For every connection it reads
 // what the client sends (up to a newline, EOF or 2 s) into received, then
 // calls reply, then closes. Its cleanup closes the listener and every
 // connection it accepted, then waits for the accept goroutine and the
@@ -298,7 +295,7 @@ func TestConstants(t *testing.T) {
 	// Kind names are part of the versioned --json contract.
 	for got, want := range map[string]string{
 		KindRequest: "Request", KindSSHKey: "SSHKey", KindSSHKeyList: "SSHKeyList",
-		KindApproval: "Approval", KindApprovalList: "ApprovalList", KindStatus: "Status",
+		KindApproval: "Approval", KindStatus: "Status",
 		KindConfigCheck: "ConfigCheck", KindConfigDiff: "ConfigDiff", KindAppPin: "AppPin",
 		KindRevokeResult: "RevokeResult", KindAuditEvent: "AuditEvent", KindAuditSummary: "AuditSummary",
 		KindProblem: "Problem",
@@ -340,7 +337,6 @@ func TestEveryObjectCarriesAPIVersionAndKind(t *testing.T) {
 		SSHKey{TypeMeta: Meta(KindSSHKey)},
 		SSHKeyList{TypeMeta: Meta(KindSSHKeyList)},
 		Approval{TypeMeta: Meta(KindApproval)},
-		ApprovalList{TypeMeta: Meta(KindApprovalList)},
 		Status{TypeMeta: Meta(KindStatus)},
 		ConfigCheck{TypeMeta: Meta(KindConfigCheck)},
 		ConfigDiff{TypeMeta: Meta(KindConfigDiff)},
@@ -863,73 +859,19 @@ func TestServeStopsItsConnectionsBeforeReturning(t *testing.T) {
 // TestServeSurvivesAcceptFailure: a transient accept error must not end
 // Serve. The socket stays bound while nobody accepts, so a dead loop would
 // make every later `nazar revoke/status/config` hang instead of being
-// answered, and any same-user process (or plain fd pressure in Nazar.app)
+// answered, and any same-user process (or plain fd pressure in nazar-agent)
 // could provoke it. Here accept fails with EMFILE: every fd number below a
 // lowered RLIMIT_NOFILE is used up except one, which the client's socket()
 // takes, so the server's accept() has none left.
 func TestServeSurvivesAcceptFailure(t *testing.T) {
-	acceptErr := make(chan string, 16)
 	h := &stubHandler{fn: func(_ context.Context, _ Request, out Emitter) {
 		out.Emit(RevokeResult{TypeMeta: Meta(KindRevokeResult), Revoked: 9})
 	}}
+	var waitAcceptFailure func(testing.TB, func())
 	ts := serveWith(t, h, func(s *Server) {
-		base := s.Logf
-		s.Logf = func(format string, args ...any) {
-			base(format, args...)
-			if strings.HasPrefix(format, "control: accept:") {
-				select {
-				case acceptErr <- fmt.Sprintf(format, args...):
-				default:
-				}
-			}
-		}
+		s.Logf, waitAcceptFailure = testutil.AcceptFailures("control: accept:", s.Logf)
 	})
-
-	var orig syscall.Rlimit
-	if err := syscall.Getrlimit(syscall.RLIMIT_NOFILE, &orig); err != nil {
-		t.Fatal(err)
-	}
-	probe, err := syscall.Open("/dev/null", syscall.O_RDONLY|syscall.O_CLOEXEC, 0)
-	if err != nil {
-		t.Fatal(err)
-	}
-	syscall.Close(probe)
-	low := orig
-	low.Cur = uint64(probe) + 8 // the lowest free fd number plus a few
-	if err := syscall.Setrlimit(syscall.RLIMIT_NOFILE, &low); err != nil {
-		t.Fatal(err)
-	}
-	var fill []int
-	var restoreOnce sync.Once
-	restore := func() {
-		restoreOnce.Do(func() {
-			for _, fd := range fill {
-				syscall.Close(fd)
-			}
-			if err := syscall.Setrlimit(syscall.RLIMIT_NOFILE, &orig); err != nil {
-				t.Errorf("restoring RLIMIT_NOFILE: %v", err)
-			}
-		})
-	}
-	defer restore()
-	for {
-		fd, err := syscall.Open("/dev/null", syscall.O_RDONLY|syscall.O_CLOEXEC, 0)
-		if err != nil {
-			if !errors.Is(err, syscall.EMFILE) {
-				restore()
-				t.Fatal(err)
-			}
-			break
-		}
-		fill = append(fill, fd)
-	}
-	if len(fill) == 0 {
-		restore()
-		t.Fatal("could not use up the fd table")
-	}
-	// Exactly one fd number is free now: the client's socket.
-	syscall.Close(fill[len(fill)-1])
-	fill = fill[:len(fill)-1]
+	restore := testutil.ExhaustFDs(t)
 
 	done := make(chan error, 1)
 	var res RevokeResult
@@ -941,16 +883,7 @@ func TestServeSurvivesAcceptFailure(t *testing.T) {
 	// done is buffered, so the client goroutine is checked afterwards; here
 	// only the accept failure matters (the client may already have been told
 	// about it by the kernel, see below).
-	select {
-	case msg := <-acceptErr:
-		if !strings.Contains(msg, "too many open files") {
-			t.Logf("accept failed with %q (expected EMFILE, but any transient error will do)", msg)
-		}
-	case <-time.After(5 * time.Second):
-		restore()
-		t.Fatal("the server never reported an accept failure (or does not log one)")
-	}
-	restore()
+	waitAcceptFailure(t, restore)
 	// The triggering client is either served once the loop recovers (Linux
 	// leaves it queued) or told so at once (XNU closes the connection whose
 	// accept failed); it must not hang either way.
@@ -980,26 +913,12 @@ func TestServeSurvivesAcceptFailure(t *testing.T) {
 	}
 }
 
-// TestServerDropsPeerTheCheckRejects pins the UID gate: a peer the check
-// rejects is closed before a byte is read, so no request is parsed, Resolve
-// and the handler never run and nothing is sent back.
-func TestServerDropsPeerTheCheckRejects(t *testing.T) {
-	var checked, resolved atomic.Int32
-	h := &stubHandler{fn: func(_ context.Context, _ Request, out Emitter) {
-		out.Emit(RevokeResult{TypeMeta: Meta(KindRevokeResult), Revoked: 1})
-	}}
-	ts := serveWith(t, h, func(s *Server) {
-		s.peerCheck = func(c *net.UnixConn) error {
-			checked.Add(1)
-			return errors.New("unixsock: peer uid 0 is not 501")
-		}
-		resolve := s.Resolve
-		s.Resolve = func(fd int) *caller.Chain {
-			resolved.Add(1)
-			return resolve(fd)
-		}
-	})
-	conn, err := net.Dial("unix", ts.path)
+// wantClosedUnread sends a revoke to the server at path and fails unless the
+// server closes the connection without an answer, as it does for a peer its
+// check refuses. It returns once the server's side has had time to finish.
+func wantClosedUnread(t *testing.T, path string) {
+	t.Helper()
+	conn, err := net.Dial("unix", path)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1014,6 +933,28 @@ func TestServerDropsPeerTheCheckRejects(t *testing.T) {
 		t.Fatalf("the server answered a refused peer: %q", b)
 	}
 	time.Sleep(50 * time.Millisecond)
+}
+
+// TestServerDropsPeerTheCheckRejects pins the UID gate: a peer the check
+// rejects is closed before a byte is read, so no request is parsed, Resolve
+// and the handler never run and nothing is sent back.
+func TestServerDropsPeerTheCheckRejects(t *testing.T) {
+	var checked, resolved atomic.Int32
+	h := &stubHandler{fn: func(_ context.Context, _ Request, out Emitter) {
+		out.Emit(RevokeResult{TypeMeta: Meta(KindRevokeResult), Revoked: 1})
+	}}
+	ts := serveWith(t, h, func(s *Server) {
+		s.CheckPeer = func(c *net.UnixConn) error {
+			checked.Add(1)
+			return errors.New("unixsock: peer uid 0 is not 501")
+		}
+		resolve := s.Resolve
+		s.Resolve = func(fd int) *caller.Chain {
+			resolved.Add(1)
+			return resolve(fd)
+		}
+	})
+	wantClosedUnread(t, ts.path)
 	if n := checked.Load(); n != 1 {
 		t.Fatalf("peer check ran %d times, want 1", n)
 	}
@@ -1026,7 +967,7 @@ func TestServerDropsPeerTheCheckRejects(t *testing.T) {
 	// Peers the check accepts are still served, so the gate is the check
 	// and not something else on the path.
 	ts2 := serveWith(t, h, func(s *Server) {
-		s.peerCheck = func(c *net.UnixConn) error {
+		s.CheckPeer = func(c *net.UnixConn) error {
 			uid, err := unixsock.PeerUID(c)
 			if err != nil {
 				return err
@@ -1104,11 +1045,7 @@ func TestServeConnWithoutUnixSocket(t *testing.T) {
 // ---------------------------------------------------------------------------
 
 func TestUnavailable(t *testing.T) {
-	dir, err := os.MkdirTemp("/tmp", "nzc")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer os.RemoveAll(dir)
+	dir := testutil.ShortDir(t)
 
 	// A stale socket: the file exists but nobody listens.
 	stale := filepath.Join(dir, "stale.sock")
@@ -1422,10 +1359,7 @@ func TestNoGoroutineLeakOnCancelledFollow(t *testing.T) {
 		})
 		cancel()
 	}
-	deadline := time.Now().Add(3 * time.Second)
-	for running.Load() != 0 && time.Now().Before(deadline) {
-		time.Sleep(10 * time.Millisecond)
-	}
+	testutil.Poll(3*time.Second, 10*time.Millisecond, func() bool { return running.Load() == 0 })
 	if n := running.Load(); n != 0 {
 		t.Fatalf("%d handlers still running after their clients left", n)
 	}
@@ -1470,21 +1404,7 @@ func TestServerCheckPeerOption(t *testing.T) {
 			return resolve(fd)
 		}
 	})
-	conn, err := net.Dial("unix", ts.path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer conn.Close()
-	asyncWrite(t, conn, []byte(mustJSON(t, NewRequest(CmdRevoke, map[string]string{"all": "true"}))+"\n"))
-	conn.SetReadDeadline(time.Now().Add(3 * time.Second))
-	b, err := io.ReadAll(conn)
-	if err != nil && !errors.Is(err, syscall.ECONNRESET) {
-		t.Fatalf("the server did not close a refused peer's connection promptly: %v", err)
-	}
-	if len(b) != 0 {
-		t.Fatalf("the server answered a refused peer: %q", b)
-	}
-	time.Sleep(50 * time.Millisecond)
+	wantClosedUnread(t, ts.path)
 	if n := resolved.Load(); n != 0 {
 		t.Fatalf("Resolve ran %d times for a refused peer", n)
 	}

@@ -13,6 +13,7 @@ import (
 	"github.com/atas/nazar/core/layout"
 	"github.com/atas/nazar/core/platform"
 	"github.com/atas/nazar/core/platform/fake"
+	"github.com/atas/nazar/internal/testkit"
 )
 
 // The create prompts' line on when the chip lets the new key work.
@@ -39,17 +40,12 @@ func promptHas(t *testing.T, f *fake.Fake, line string) {
 func TestSSHKeyCreateAccess(t *testing.T) {
 	e := start(t)
 	e.f.SetDefaults(fake.Answer{Allow: true}, fake.Answer{})
-	var k control.SSHKey
-	if err := e.call(t, control.CmdSSHKeyCreate, map[string]string{"name": "bot"}, control.KindSSHKey, &k); err != nil {
-		t.Fatal(err)
-	}
+	k := e.mustCreateKey(t, "bot")
 	if !k.WhileLocked {
 		t.Fatalf("default key: %+v", k)
 	}
 	promptHas(t, e.f, whileLockedLine)
-	if err := e.call(t, control.CmdSSHKeyCreate, map[string]string{"name": "github", "onlyWhenUnlocked": "true"}, control.KindSSHKey, &k); err != nil {
-		t.Fatal(err)
-	}
+	k = e.mustCreateKey(t, "github", "onlyWhenUnlocked", "true")
 	if k.WhileLocked {
 		t.Fatalf("--only-when-unlocked key: %+v", k)
 	}
@@ -75,7 +71,7 @@ func TestSSHKeyCreateAccess(t *testing.T) {
 			t.Errorf("list: %s whileLocked=%v", it.Name, it.WhileLocked)
 		}
 	}
-	if p := control.AsProblem(e.call(t, control.CmdSSHKeyCreate, map[string]string{"name": "x", "onlyWhenUnlocked": "yes"}, control.KindSSHKey, &k)); p.ExitCode() != control.ExitUsage {
+	if _, p := e.sshKeyCreate(t, "x", "onlyWhenUnlocked", "yes"); p.ExitCode() != control.ExitUsage {
 		t.Fatalf("onlyWhenUnlocked=yes: %+v", p)
 	}
 }
@@ -87,14 +83,11 @@ func TestSSHKeyCreateAccess(t *testing.T) {
 func TestAlwaysAskIsOnlyWhenUnlocked(t *testing.T) {
 	e := start(t)
 	e.f.SetDefaults(fake.Answer{Allow: true}, fake.Answer{})
-	for name, args := range map[string]map[string]string{
-		"prod":  {"name": "prod", "alwaysAsk": "true"},
-		"prod2": {"name": "prod2", "alwaysAsk": "true", "onlyWhenUnlocked": "true"},
+	for name, args := range map[string][]string{
+		"prod":  {"alwaysAsk", "true"},
+		"prod2": {"alwaysAsk", "true", "onlyWhenUnlocked", "true"},
 	} {
-		var k control.SSHKey
-		if err := e.call(t, control.CmdSSHKeyCreate, args, control.KindSSHKey, &k); err != nil {
-			t.Fatal(err)
-		}
+		k := e.mustCreateKey(t, name, args...)
 		if !k.UserPresence || k.WhileLocked {
 			t.Fatalf("%s: %+v", name, k)
 		}
@@ -105,10 +98,7 @@ func TestAlwaysAskIsOnlyWhenUnlocked(t *testing.T) {
 	}
 	// An entry that calls for user presence (every policy login + use).
 	e.approved(t, "apiVersion: nazar/v1\nkind: Config\napps:\n  iterm: {app: com.googlecode.iterm2}\nssh_agent:\n  keys:\n    hydra:\n      gate: block\n      rules:\n        - apps: [iterm]\n          gate: login\n          scope: use\n")
-	var k control.SSHKey
-	if err := e.call(t, control.CmdSSHKeyCreate, map[string]string{"name": "hydra"}, control.KindSSHKey, &k); err != nil {
-		t.Fatal(err)
-	}
+	k := e.mustCreateKey(t, "hydra")
 	if !k.UserPresence || k.WhileLocked {
 		t.Fatalf("hydra: %+v", k)
 	}
@@ -146,7 +136,7 @@ func TestLegacyKeyIsListedOnlyWhenUnlocked(t *testing.T) {
 func TestSecretAddAccess(t *testing.T) {
 	e := startSecrets(t)
 	e.f.SetDefaults(fake.Answer{Allow: true}, fake.Answer{})
-	e.asCLI(cliProc("secret", "add", "BOT"))
+	e.asCLI(fake.NazarCLIProc("secret", "add", "BOT"))
 	if s, p := e.addSecret(t, "BOT", testValue); p != nil || !s.WhileLocked {
 		t.Fatalf("default secret: %+v %+v", s, p)
 	}
@@ -170,16 +160,16 @@ func TestSecretAddAccess(t *testing.T) {
 		}
 	}
 	e.f.SetLocked(true)
-	e.asCLI(cliProc("get", "GH"))
+	e.asCLI(fake.NazarCLIProc("get", "GH"))
 	p := control.AsProblem(e.call(t, control.CmdSecretGet, map[string]string{"name": "GH"}, control.KindSecretValue, &control.SecretValue{}))
 	const why = "secrets: the Mac is locked; GH opens only while it's unlocked"
 	if p == nil || p.ExitCode() != control.ExitError || !strings.Contains(p.Message, why) {
 		t.Fatalf("locked get: an error (exit 1), not a refusal: %+v", p)
 	}
-	if f := e.lastAudit(t); f["reason"] != why || f["target"] != "secret:GH" {
+	if f := testkit.LastAudit(t, e.sink); f["reason"] != why || f["target"] != "secret:GH" {
 		t.Fatalf("audit %v", f)
 	}
-	e.asCLI(cliProc("get", "BOT"))
+	e.asCLI(fake.NazarCLIProc("get", "BOT"))
 	var v control.SecretValue
 	if err := e.call(t, control.CmdSecretGet, map[string]string{"name": "BOT"}, control.KindSecretValue, &v); err != nil || v.ValueBase64 != b64(testValue) {
 		t.Fatalf("locked get of a while-locked secret: %v", err)
@@ -244,13 +234,13 @@ func TestSSHKeyCreateOnlyWhenUnlockedWhileLocked(t *testing.T) {
 	e.f.SetDefaults(fake.Answer{Allow: true}, fake.Answer{})
 	before := e.readConfig(t)
 	e.f.SetLocked(true)
-	for _, args := range []map[string]string{
-		{"name": "work", "onlyWhenUnlocked": "true"},
-		{"name": "prod", "alwaysAsk": "true"},
+	for _, args := range [][]string{
+		{"work", "onlyWhenUnlocked", "true"},
+		{"prod", "alwaysAsk", "true"},
 	} {
-		name := args["name"]
+		name := args[0]
 		e.f.Advance(2 * time.Minute) // out of the cooldown an approval that made nothing starts
-		p := control.AsProblem(e.call(t, control.CmdSSHKeyCreate, args, control.KindSSHKey, &control.SSHKey{}))
+		_, p := e.sshKeyCreate(t, name, args[1:]...)
 		if p == nil || p.ExitCode() != control.ExitError || !strings.Contains(p.Message, "the Mac is locked") {
 			t.Fatalf("%s while locked: %+v", name, p)
 		}
@@ -263,13 +253,13 @@ func TestSSHKeyCreateOnlyWhenUnlockedWhileLocked(t *testing.T) {
 		if got := e.readConfig(t); got != before {
 			t.Fatalf("%s: config.yaml changed:\n%s", name, got)
 		}
-		if f := e.lastAudit(t); f["decision"] != "error" || !strings.Contains(f["reason"], "the Mac is locked") {
+		if f := testkit.LastAudit(t, e.sink); f["decision"] != "error" || !strings.Contains(f["reason"], "the Mac is locked") {
 			t.Fatalf("%s: audit %v", name, f)
 		}
 	}
 	e.f.Advance(2 * time.Minute)
-	var k control.SSHKey
-	if err := e.call(t, control.CmdSSHKeyCreate, map[string]string{"name": "bot"}, control.KindSSHKey, &k); err != nil || !k.WhileLocked {
+	k, err := e.sshKeyCreate(t, "bot")
+	if err != nil || !k.WhileLocked {
 		t.Fatalf("a while-locked key while locked: %+v %v", k, err)
 	}
 }

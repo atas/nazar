@@ -60,14 +60,11 @@ func TestAnotherSignatureAtTheSamePathIsRefused(t *testing.T) {
 	}
 }
 
-// Ad-hoc code has no team: TeamID of an ad-hoc bundle and SelfTeamID of
-// this (linker-signed) test binary are "", and a team requirement is never
-// met by an ad-hoc peer, whatever its identifier.
+// Ad-hoc code has no team: SelfTeamID of this (linker-signed) test binary
+// is "", and a team requirement is never met by an ad-hoc peer, whatever
+// its identifier.
 func TestAdHocCodeHasNoTeam(t *testing.T) {
 	app := bundle(t, t.TempDir(), "nazar-agent", "dev.nazar.agent")
-	if team, err := TeamID(app); err != nil || team != "" {
-		t.Fatalf("TeamID(ad-hoc bundle) = %q, %v; want \"\"", team, err)
-	}
 	if team, err := SelfTeamID(); err != nil || team != "" {
 		t.Fatalf("SelfTeamID() = %q, %v; want \"\" for a go test binary", team, err)
 	}
@@ -84,28 +81,7 @@ func TestAdHocCodeHasNoTeam(t *testing.T) {
 	}
 }
 
-func TestTeamIDAndParseRefuse(t *testing.T) {
-	dir := t.TempDir()
-	if _, err := TeamID(""); err == nil {
-		t.Error("TeamID(\"\") passed")
-	}
-	if _, err := TeamID(filepath.Join(dir, "missing")); err == nil {
-		t.Error("TeamID of a missing file passed")
-	}
-	plain := filepath.Join(dir, "plain")
-	if err := os.WriteFile(plain, []byte("#!/bin/sh\n"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := TeamID(plain); err == nil {
-		t.Error("TeamID of unsigned code passed")
-	}
-	app := bundle(t, dir, "nazar-agent", "dev.nazar.test")
-	if err := os.WriteFile(filepath.Join(app, "Contents", "Info.plist"), []byte("<plist/>"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := TeamID(app); err == nil {
-		t.Error("TeamID of a bundle modified after signing passed")
-	}
+func TestParseRequirementRefuses(t *testing.T) {
 	for _, r := range []string{"", "anchor", `identifier "x" and`, "garbage("} {
 		if ParseRequirement(r) == nil {
 			t.Errorf("ParseRequirement(%q) passed", r)

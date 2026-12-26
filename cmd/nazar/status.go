@@ -22,8 +22,8 @@ func (a *app) status(args []string) int {
 	err := a.client().Do(ctx, req, func(kind string, raw json.RawMessage) error {
 		if kind == control.KindStatus {
 			var s control.Status
-			if err := json.Unmarshal(raw, &s); err != nil {
-				return control.NewProblem(control.CodeError, "control: bad %s reply: %v", kind, err)
+			if err := control.DecodeReply(control.KindStatus, kind, raw, &s); err != nil {
+				return err
 			}
 			// The client side (ssh config, git signing, another agent) is
 			// the CLI's to check, after nazar-agent has answered:
@@ -44,8 +44,8 @@ func (a *app) status(args []string) int {
 		}
 		if kind == control.KindApproval {
 			var ap control.Approval
-			if err := json.Unmarshal(raw, &ap); err != nil {
-				return control.NewProblem(control.CodeError, "control: bad %s reply: %v", kind, err)
+			if err := control.DecodeReply(control.KindApproval, kind, raw, &ap); err != nil {
+				return err
 			}
 			fmt.Fprintf(a.stdout, "%s %s %s %s %s for %s (%s) %s\n", time.Now().Format("15:04:05"), term(ap.Event), term(ap.Target), term(ap.Scope), term(ap.ScopeID), term(ap.Covers), term(ap.Chain), term(ap.Reason))
 		}
@@ -59,7 +59,7 @@ func (a *app) status(args []string) int {
 
 func (a *app) printStatus(s control.Status) {
 	fmt.Fprintf(a.stdout, "agent socket: %s\n", term(s.AgentPath))
-	// Vault items Nazar.app runs without, in the order to fix them.
+	// Vault items nazar-agent runs without, in the order to fix them.
 	for _, v := range s.Vault {
 		fmt.Fprintf(a.stdout, "vault: %s\n  %s\n  effect: %s\n  fix: %s\n", term(v.Item), term(v.Reason), term(v.Effect), term(v.Remedy))
 	}
@@ -108,9 +108,6 @@ func (a *app) revoke(args []string) int {
 	if len(m) != 1 {
 		return a.usageError("revoke: give exactly one of --all, --key <name>, --session <id> or --app <bundle-id>")
 	}
-	var r control.RevokeResult
-	if err := a.call(control.CmdRevoke, m, control.KindRevokeResult, &r); err != nil {
-		return a.fail(err)
-	}
-	return a.emit(r, func() { fmt.Fprintf(a.stdout, "revoked %d approval(s)\n", r.Revoked) })
+	return request(a, control.CmdRevoke, control.KindRevokeResult, m,
+		func(r control.RevokeResult) { fmt.Fprintf(a.stdout, "revoked %d approval(s)\n", r.Revoked) })
 }

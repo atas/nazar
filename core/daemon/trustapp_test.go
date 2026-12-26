@@ -16,6 +16,8 @@ import (
 	"github.com/atas/nazar/core/control"
 	"github.com/atas/nazar/core/platform"
 	"github.com/atas/nazar/core/platform/fake"
+	"github.com/atas/nazar/internal/testkit"
+	"github.com/atas/nazar/internal/testutil"
 )
 
 // `nazar trust --app <bundle id>` (spec 4.2, 4.8, 6): pins the team of the
@@ -132,11 +134,7 @@ func mentionsFix(ps []control.ConfigProblem, id string) bool {
 func (e *env) auditFor(t *testing.T, s string) []map[string]string {
 	t.Helper()
 	var out []map[string]string
-	for _, l := range e.sink.Lines() {
-		f, err := audit.ParseLine(l)
-		if err != nil {
-			t.Fatalf("unparseable audit line %q: %v", l, err)
-		}
+	for _, f := range testkit.AuditLines(t, e.sink) {
 		if strings.Contains(f["target"], s) {
 			out = append(out, f)
 		}
@@ -163,7 +161,7 @@ func (e *env) signAs(t *testing.T, peer platform.ProcessRef) error {
 		t.Fatal(err)
 	}
 	defer conn.Close()
-	_, err = agent.NewClient(conn).Sign(pub, sshsig())
+	_, err = agent.NewClient(conn).Sign(pub, testutil.SSHSIG("git"))
 	return err
 }
 
@@ -192,9 +190,7 @@ func (e *env) offeredTo(t *testing.T, peer platform.ProcessRef) int {
 func TestTrustAppEndToEnd(t *testing.T) {
 	e := start(t)
 	e.f.SetDefaults(fake.Answer{Allow: true}, fake.Answer{Allow: true})
-	if err := e.call(t, control.CmdSSHKeyCreate, map[string]string{"name": "tool"}, control.KindSSHKey, &control.SSHKey{}); err != nil {
-		t.Fatal(err)
-	}
+	e.mustCreateKey(t, "tool")
 	// ssh-key create already gave "tool" one rule (for the iTerm tab that
 	// ran it), so wait for toolRules itself to be active: it is a loosening
 	// the background prompt approves asynchronously. Its audit line comes

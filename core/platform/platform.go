@@ -151,6 +151,9 @@ func (a Access) String() string {
 // Valid reports whether a is one of the defined values.
 func (a Access) Valid() bool { return a == AccessWhenUnlocked || a == AccessAfterFirstUnlock }
 
+// Valid reports whether a is one of the defined values.
+func (a AuthPolicy) Valid() bool { return a == AuthNone || a == AuthUserPresence }
+
 // Fits reports whether a key with auth may be made with access: a key
 // that asks for the user on every use can't work while the Mac is
 // locked, so AuthUserPresence takes AccessWhenUnlocked only.
@@ -233,6 +236,10 @@ func (r ProcessRef) IsZero() bool { return r.PID == 0 && r.Generation == 0 }
 // instance holds it (Generation 0 with a non-zero PID).
 func (r ProcessRef) IsPIDOnly() bool { return r.PID != 0 && r.Generation == 0 }
 
+// IsFull reports whether r names one process instance: a PID and the
+// generation of the instance that holds it.
+func (r ProcessRef) IsFull() bool { return r.PID > 0 && r.Generation != 0 }
+
 // String formats r as "pid/generation".
 func (r ProcessRef) String() string { return fmt.Sprintf("%d/%d", r.PID, r.Generation) }
 
@@ -246,6 +253,14 @@ type CodeIdentity struct {
 	CDHash    []byte // code directory hash of the running code
 }
 
+// AppleTeam is the team of Apple-signed code, as Team gives it and as a
+// `signed:` or `app:` matcher writes it.
+const AppleTeam = "apple"
+
+// ThirdPartyTeam reports whether team, a value of Team, is a signing team
+// other than Apple.
+func ThirdPartyTeam(team string) bool { return team != "" && team != AppleTeam }
+
 // Team returns the identity used by `signed:`/`app:` matchers: "apple" for
 // Apple-signed code, the team ID for Developer ID code, "" otherwise.
 // Unsigned and ad-hoc code yields "" whatever the other fields claim, so it
@@ -255,7 +270,7 @@ func (c CodeIdentity) Team() string {
 		return ""
 	}
 	if c.Apple {
-		return "apple"
+		return AppleTeam
 	}
 	return c.TeamID
 }
@@ -396,8 +411,8 @@ type Platform interface {
 	ShowWarning(w Warning)
 }
 
-// Vault stores small values that only Nazar.app can read: on macOS a login
-// Keychain item whose access list trusts only Nazar.app (spec 4.5, 4.8).
+// Vault stores small values that only nazar-agent can read: on macOS a login
+// Keychain item whose access list trusts only nazar-agent (spec 4.5, 4.8).
 // Get returns ErrNotFound for a missing name.
 type Vault interface {
 	Get(name string) ([]byte, error)

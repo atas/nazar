@@ -1,65 +1,39 @@
 package config
 
-// Covers reports whether every request rule b matches is also matched by
-// rule a, judged from the matchers alone (Canonical forms, so names don't
-// matter). It is conservative: false means "can't tell", never "definitely
-// not". Later tasks use it for shadowing warnings and tighten/loosen checks.
-func Covers(a, b Rule) bool {
-	return coversApps(a.Apps, b.Apps) && coversTo(a.To, b.To)
-}
-
-// CoversAll reports whether a matches every request (apps: any, no to:).
-func CoversAll(a Rule) bool {
-	return hasKind(a.Apps, MatchAny) && len(a.To) == 0
-}
-
-// coversApps: "any" covers every caller, unknown chains included (spec 4.2).
-// Otherwise every matcher of b must appear in a. A rule with no apps: matches
-// nothing, and nothing covers it (it can't exist after Parse).
-func coversApps(a, b []Matcher) bool {
-	if hasKind(a, MatchAny) {
-		return true
-	}
-	if len(b) == 0 {
-		return false
-	}
-	for _, m := range b {
-		if !contains(a, m) {
-			return false
-		}
-	}
-	return true
-}
-
-// coversTo: no to: (or to: any) accepts every receiver. A restricted a never
-// covers an unrestricted b.
-func coversTo(a, b []Matcher) bool {
-	if len(a) == 0 || hasKind(a, MatchAny) {
-		return true
-	}
-	if len(b) == 0 {
-		return false
-	}
-	for _, m := range b {
-		if !contains(a, m) {
-			return false
-		}
-	}
-	return true
-}
+import "slices"
 
 // shadowedBy returns, for each rule, the Index of the first earlier rule that
-// Covers it, or 0. It is exactly Covers applied pairwise under first-match,
-// but with the matchers interned once and candidates found through posting
-// lists, so a file at MaxFileSize (about 22k rules) takes milliseconds where
-// the naive loop took over a minute (Canonical rebuilds strings each call).
-func shadowedBy(rules []Rule) []int {
-	x := newCoverIndex(rules)
+// covers it, or 0; sets is internRules(rules). It is exactly coversSets
+// applied pairwise under first-match, but with the matchers interned once
+// and candidates found through posting lists, so a file at MaxFileSize
+// (about 22k rules) takes milliseconds where a loop over Canonical strings
+// took over a minute.
+func shadowedBy(rules []Rule, sets []ruleSets) []int {
+	x := newCoverIndex(sets)
 	out := make([]int, len(rules))
 	for j := range rules {
 		if i := x.firstCovering(j); i >= 0 {
 			out[j] = rules[i].Index
 		}
+	}
+	return out
+}
+
+// interner gives each distinct matcher (by Canonical) a small id, so
+// comparing matchers costs integer compares where Canonical rebuilds a
+// string each call.
+type interner map[string]int32
+
+func (in interner) ids(ms []Matcher) []int32 {
+	out := make([]int32, 0, len(ms))
+	for _, m := range ms {
+		c := m.Canonical()
+		id, ok := in[c]
+		if !ok {
+			id = int32(len(in))
+			in[c] = id
+		}
+		out = append(out, id)
 	}
 	return out
 }
@@ -70,6 +44,64 @@ type ruleSets struct {
 	apps, to        []int32
 }
 
+// sets interns r. toOpen is no to: at all and, with toAnyOpen, to: [any]
+// too (only in an approved config read the old way, ParseApproved).
+func (in interner) sets(r Rule, toAnyOpen bool) ruleSets {
+	return ruleSets{appsAny: hasKind(r.Apps, MatchAny), toOpen: len(r.To) == 0 || (toAnyOpen && hasKind(r.To, MatchAny)),
+		apps: in.ids(r.Apps), to: in.ids(r.To)}
+}
+
+// internRules interns the rules of one list, for the checks of their order:
+// a to: [any] is an open to: there.
+func internRules(rules []Rule) []ruleSets {
+	in := interner{}
+	out := make([]ruleSets, len(rules))
+	for k, r := range rules {
+		out[k] = in.sets(r, true)
+	}
+	return out
+}
+
+// MatcherSets is the condition of one slot of a rule list, a rule or the
+// fallback, with its matchers interned: Covers on two of them from one
+// NewMatcherSets costs integer compares.
+type MatcherSets struct {
+	all bool // the fallback: every request
+	ruleSets
+}
+
+// NewMatcherSets returns what interns a rule (nil: the fallback, which
+// every request reaches); the sets it returns compare with each other
+// only. Without toAnyOpen a to: [any] does not count as an open to:: it
+// matches every receiver too, but on a key's rule it also ties each
+// remembered approval to its receiver, so a rule with it never counts as
+// covering one without (configstage: removing it is a change the proof
+// can't show is safe, and waits for the gate).
+func NewMatcherSets(toAnyOpen bool) func(r *Rule) MatcherSets {
+	in := interner{}
+	return func(r *Rule) MatcherSets {
+		if r == nil {
+			return MatcherSets{all: true}
+		}
+		return MatcherSets{ruleSets: in.sets(*r, toAnyOpen)}
+	}
+}
+
+// Covers reports whether every request b matches is also matched by a,
+// judged from the matchers alone (Canonical forms, so names don't matter).
+// It is conservative: false means "can't tell", never "definitely not".
+// The fallback covers everything, and only a rule with apps: any and an
+// open to: covers the fallback.
+func (a MatcherSets) Covers(b MatcherSets) bool {
+	if a.all {
+		return true
+	}
+	if b.all {
+		return a.appsAny && a.toOpen
+	}
+	return coversSets(a.ruleSets, b.ruleSets)
+}
+
 // coverIndex holds each rule's interned matchers plus ascending position
 // lists. A rule a covers rule b only if (a has apps: any, or every atom of
 // b.apps) and (a has an open to:, none or any, or every atom of b.to). The
@@ -77,36 +109,20 @@ type ruleSets struct {
 // depend on b beyond one atom and are built once.
 type coverIndex struct {
 	sets     []ruleSets
-	coverAll []int // apps: any and open to: — covers every rule
+	coverAll []int // apps: any and open to:, so it covers every rule
 	// Per atom: rules whose apps:/to: contain it, and the subsets of those
 	// with an open to: / with apps: any.
 	postApps, postAppsOpen map[int32][]int
 	postTo, postToAny      map[int32][]int
 }
 
-func newCoverIndex(rules []Rule) *coverIndex {
-	ids := map[string]int32{}
-	intern := func(ms []Matcher) []int32 {
-		out := make([]int32, 0, len(ms))
-		for _, m := range ms {
-			c := m.Canonical()
-			id, ok := ids[c]
-			if !ok {
-				id = int32(len(ids))
-				ids[c] = id
-			}
-			out = append(out, id)
-		}
-		return out
-	}
+func newCoverIndex(sets []ruleSets) *coverIndex {
 	x := &coverIndex{
-		sets:     make([]ruleSets, len(rules)),
+		sets:     sets,
 		postApps: map[int32][]int{}, postAppsOpen: map[int32][]int{},
 		postTo: map[int32][]int{}, postToAny: map[int32][]int{},
 	}
-	for k, r := range rules {
-		s := ruleSets{appsAny: hasKind(r.Apps, MatchAny), toOpen: len(r.To) == 0 || hasKind(r.To, MatchAny), apps: intern(r.Apps), to: intern(r.To)}
-		x.sets[k] = s
+	for k, s := range sets {
 		if s.appsAny && s.toOpen {
 			x.coverAll = append(x.coverAll, k)
 		}
@@ -139,9 +155,9 @@ func (x *coverIndex) firstCovering(j int) int {
 	best = x.scan(x.postAppsOpen[aApps], j, best, b, always)
 	// Rules with both atoms: scan the shorter list, test the other atom.
 	if len(sTo) < len(sApps) {
-		return x.scan(sTo, j, best, b, func(i int) bool { return has(x.sets[i].apps, aApps) })
+		return x.scan(sTo, j, best, b, func(i int) bool { return slices.Contains(x.sets[i].apps, aApps) })
 	}
-	return x.scan(sApps, j, best, b, func(i int) bool { return has(x.sets[i].to, aTo) })
+	return x.scan(sApps, j, best, b, func(i int) bool { return slices.Contains(x.sets[i].to, aTo) })
 }
 
 // scan walks an ascending candidate list and returns the first position
@@ -158,30 +174,22 @@ func (x *coverIndex) scan(list []int, j, best int, b ruleSets, member func(int) 
 	return best
 }
 
-// coversSets is Covers on interned rules: see coversApps and coversTo.
+// coversSets reports whether rule a matches every request rule b matches.
+// Apps: "any" covers every caller, unknown chains included (spec 4.2);
+// otherwise every matcher of b must appear in a, and a rule with no apps:
+// matches nothing, so nothing covers it (it can't exist after Parse). To:
+// an open to: accepts every receiver; a restricted a never covers an
+// unrestricted b.
 func coversSets(a, b ruleSets) bool {
-	if !a.appsAny && (len(b.apps) == 0 || !subset(b.apps, a.apps)) {
+	if !a.appsAny && (len(b.apps) == 0 || !containsAll(a.apps, b.apps)) {
 		return false
 	}
-	return a.toOpen || (len(b.to) > 0 && subset(b.to, a.to))
+	return a.toOpen || (len(b.to) > 0 && containsAll(a.to, b.to))
 }
 
-func subset(b, a []int32) bool {
-	for _, x := range b {
-		if !has(a, x) {
-			return false
-		}
-	}
-	return true
-}
-
-func has(a []int32, x int32) bool {
-	for _, y := range a {
-		if y == x {
-			return true
-		}
-	}
-	return false
+// containsAll reports whether a has every atom of b.
+func containsAll(a, b []int32) bool {
+	return !slices.ContainsFunc(b, func(x int32) bool { return !slices.Contains(a, x) })
 }
 
 // rarest returns the shortest posting list among atoms and its atom; nil
@@ -198,20 +206,5 @@ func rarest(post map[int32][]int, atoms []int32) ([]int, int32) {
 }
 
 func hasKind(ms []Matcher, k MatcherKind) bool {
-	for _, m := range ms {
-		if m.Kind == k {
-			return true
-		}
-	}
-	return false
-}
-
-func contains(ms []Matcher, m Matcher) bool {
-	want := m.Canonical()
-	for _, x := range ms {
-		if x.Canonical() == want {
-			return true
-		}
-	}
-	return false
+	return slices.ContainsFunc(ms, func(m Matcher) bool { return m.Kind == k })
 }

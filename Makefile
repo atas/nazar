@@ -1,7 +1,6 @@
 GO ?= go
 SWIFT ?= swift
-# Only directories that exist, so `make test` works while the tree grows.
-SRC_DIRS := $(wildcard core cmd internal test bridge loaders packaging)
+SRC_DIRS := core cmd internal test bridge loaders packaging
 PKGS := $(patsubst %,./%/...,$(filter-out test,$(SRC_DIRS)))
 SWIFTPKG := --package-path macos --scratch-path build/swift -Xlinker -L$(CURDIR)/build
 AGENT := build/nazar-agent.app
@@ -14,7 +13,9 @@ UI_APP := build/Nazar UI.app
 .PHONY: test vet vet-cross integration fuzz build clean swift-build swift-test archives conformance agent ui check-launchd integration-swift integration-run check release-prepare release release-zips release-tap linux-image linux linux-run linux-tarballs
 
 # Unit tests against the fake platform (no Mac hardware, no prompts), then
-# the bundle check's own tests and the agent's sources (Milestone 6).
+# the scripts' own tests: check-agent.sh against forged bundles (tiny C
+# programs, ad-hoc signed, in a temporary folder) and the tree's agent
+# sources (Milestone 6); nazar-agent is never started.
 # -count=1 so a restored build cache (CI) or an earlier local run never
 # reports a stale "(cached)" ok.
 test: vet
@@ -22,16 +23,10 @@ test: vet
 	@if [ "$$(uname)" = Darwin ]; then scripts/check-agent_test.sh && scripts/check-ui_test.sh && scripts/release_test.sh; else echo "check-agent_test, check-ui_test, release_test: skipped (need macOS codesign)"; fi
 	@if [ "$$(uname)" = Linux ]; then scripts/release-linux_test.sh && scripts/install_test.sh; fi
 
-# check-agent.sh against forged bundles (tiny C programs, ad-hoc signed, in
-# a temporary folder) and the tree's agent sources; never starts nazar-agent.
-.PHONY: check-agent-test
-check-agent-test:
-	scripts/check-agent_test.sh
-
 vet:
 	$(GO) vet $(PKGS)
-	@if [ -d test ]; then $(GO) vet -tags integration ./test/... ./cmd/nazar/; fi
-	@if [ -d test ]; then $(GO) vet -tags 'integration swiftplatform' ./test/...; fi
+	$(GO) vet -tags integration ./test/... ./cmd/nazar/
+	$(GO) vet -tags 'integration swiftplatform' ./test/...
 	@out="$$(gofmt -l $(SRC_DIRS))"; if [ -n "$$out" ]; then echo "gofmt needed:"; echo "$$out"; exit 1; fi
 
 # Type-check and vet the files the host OS never builds: peer_darwin.go (LOCAL_PEERCRED, the
@@ -40,10 +35,10 @@ vet:
 CROSS_PKGS := $(filter-out ./bridge/...,$(PKGS))
 vet-cross:
 	CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 $(GO) vet $(CROSS_PKGS)
-	@if [ -d test ]; then CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 $(GO) vet -tags integration ./test/...; fi
+	CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 $(GO) vet -tags integration ./test/...
 	CGO_ENABLED=0 GOOS=linux GOARCH=amd64 $(GO) vet $(CROSS_PKGS)
 	CGO_ENABLED=0 GOOS=linux GOARCH=amd64 $(GO) vet -tags 'linuxplatform linuxe2e' $(CROSS_PKGS)
-	@if [ -d test ]; then CGO_ENABLED=0 GOOS=linux GOARCH=amd64 $(GO) vet -tags 'linuxplatform linuxe2e' ./test/...; fi
+	CGO_ENABLED=0 GOOS=linux GOARCH=amd64 $(GO) vet -tags 'linuxplatform linuxe2e' ./test/...
 
 # The Linux suite in a container (test/linux): a software TPM (swtpm), the
 # container's own system bus with polkitd, OpenSSH, git and kubectl, run as
@@ -160,7 +155,7 @@ integration-run: agent swift-build
 agent: archives
 	$(GO) build -ldflags "-X main.version=$(VERSION)" -o build/nazar ./cmd/nazar
 	codesign --force --sign - --options runtime --identifier dev.nazar.cli build/nazar
-	pin=$$(/usr/bin/codesign -dvvv build/nazar 2>&1 | sed -n 's/^CDHash=//p'); \
+	pin=$$(. scripts/bundlelib.sh; cdhash build/nazar); \
 	  [ -n "$$pin" ] || { echo "agent: no cdhash for build/nazar" >&2; exit 1; }; \
 	  $(GO) build -buildmode=c-archive -ldflags "-X main.devCLIPin=$$pin" -o build/libnazar-core.a ./bridge
 	$(SWIFT) build -c release $(SWIFTPKG) --product NazarAgent
@@ -189,7 +184,7 @@ ui: agent
 	cp macos/Resources/UI/Info.plist "$(UI_APP)/Contents/Info.plist"
 	cp macos/Resources/AppIcon.icns "$(UI_APP)/Contents/Resources/AppIcon.icns"
 	cp build/swift/release/NazarUIApp "$(UI_APP)/Contents/MacOS/NazarUI"
-	pin=$$(/usr/bin/codesign -dvvv $(AGENT)/Contents/MacOS/nazar 2>&1 | sed -n 's/^CDHash=//p'); \
+	pin=$$(. scripts/bundlelib.sh; cdhash $(AGENT)/Contents/MacOS/nazar); \
 	  [ -n "$$pin" ] && /usr/bin/plutil -insert NazarDevCLICDHash -string "$$pin" "$(UI_APP)/Contents/Info.plist"
 	codesign --force --sign - --options runtime "$(UI_APP)"
 	scripts/check-ui.sh "$(UI_APP)" $(AGENT)

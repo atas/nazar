@@ -359,7 +359,7 @@ secrets:
 - **Secrets parsed, now implemented (M8):** `core/config` no longer reports the `secrets`
   section as `Unimplemented` (only `k8s` is). `Config.Secrets map[string]*Secret` with
   `Secret{Name, Deliver []Delivery, Rules []Rule, Own *Policy}`; `Config.SecretNames`,
-  `SecretFallback` (own policy, else `defaults.fallback`) and `Deliver` (the entry's list, else
+  `EntryPolicy(e).Fallback` (own policy, else `defaults.fallback`) and `Deliver` (the entry's list, else
   `DefaultDeliver()`); `Delivery.Built()` says which methods this version has. Names follow
   `ValidSecretName` and must differ in more than letter case (the store compares names
   case-insensitively). `rules`, `scope`, `gate` and `expire` are read by the code that
@@ -1704,7 +1704,7 @@ an approval writes the record.
     `Reload()` and no `autoPrompt`; the CLI prints it and calls again with `hash =
     ConfigDiff.hash` (`Pending.Hash`), which the daemon passes to `Stager.Approve`, so a slot
     flip between the print and the dialog is `ErrStale`. The two daemon sites that start a
-    background prompt today, `configApply`'s blocked path (`handlers.go`, `d.autoPrompt`) and
+    background prompt today, `configApply`'s blocked path (`configcmd.go`, `d.autoPrompt`) and
     `Reload()` from the poller and `configCheck` (`daemon.go`, `autoPrompt`), **skip a
     `PinOnly` change**; the text-change behaviour is unchanged. Otherwise `vi server.js` from
     any process would put a Touch ID on the user's screen at the attacker's moment, and a pin
@@ -2941,7 +2941,8 @@ both. Rotate the Brave key afterwards and confirm the old value is nowhere on di
 | `aws` helper shape | Is one JSON-valued secret acceptable, or should access key id and secret be two secrets with one approval? | Open | Two secrets, same rule, scope cache makes the second silent |
 | `gate: none` with `file` | Allow it (a trusted app reading a token file silently) or refuse like `env`/`stdout`? **Proposed: allow**, since the reader is checked live and nothing is printed or `ps`-visible | Review | Refuse |
 
-Spikes S9, S12, S14 and S16 are throwaway code under `spikes/` and run **before** the task
+Spikes S9, S12, S14 and S16 were throwaway code under `spikes/` (removed once their results
+were recorded here) and ran **before** the task
 that needs each (S9 before `file`, S12 and S14 before `nazar run`, S16 before `env`); S13 and
 S15 before any change to 3.5 or 3.4; their results are recorded in this document (S12 in 6.3
 "As built in M10", S14 below and in 6.3.4) and the fallback column is applied to this document

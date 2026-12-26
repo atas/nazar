@@ -165,7 +165,6 @@ public struct VaultProblem: Decodable, Equatable, Sendable {
 }
 
 public struct Status: Decodable, Equatable, Sendable {
-    public var activeHash: String
     public var staged: ConfigDiff?
     public var problems: [ConfigProblem]?
     public var vault: [VaultProblem]?

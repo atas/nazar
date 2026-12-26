@@ -22,6 +22,7 @@ import (
 	"github.com/atas/nazar/core/platform"
 	"github.com/atas/nazar/core/platform/fake"
 	"github.com/atas/nazar/core/secrets/envpolicy"
+	"github.com/atas/nazar/internal/testutil"
 	"github.com/atas/nazar/loaders"
 )
 
@@ -43,17 +44,7 @@ const elfNode = "\x7fELF fake node for the daemon tests"
 
 func startRun(t *testing.T, mod func(f *fake.Fake, o *Options)) *runEnv {
 	t.Helper()
-	tmp := func() string {
-		d, err := os.MkdirTemp("/tmp", "nzr")
-		if err != nil {
-			t.Fatal(err)
-		}
-		t.Cleanup(func() { os.RemoveAll(d) })
-		if d, err = filepath.EvalSymlinks(d); err != nil { // /tmp is a symlink on macOS
-			t.Fatal(err)
-		}
-		return d
-	}
+	tmp := func() string { return testutil.RealShortDir(t) }
 	// The loaders in a folder of their own, as in the agent's bundle: the
 	// agent pins the folders above them, and the test writes npx's cache
 	// into root during a run.
@@ -118,6 +109,44 @@ var errGotPlan = errors.New("got the plan")
 // Problem) without waiting for the connection to end: the CLI execs.
 func (r *runEnv) run(t *testing.T, argv []string, callerEnv []string, extra map[string]string) (control.RunPlan, *control.Problem) {
 	t.Helper()
+	plan, err := r.runErr(t, argv, callerEnv, extra)
+	if errors.Is(err, errNoReply) {
+		t.Fatal(err)
+	}
+	return plan, control.AsProblem(err)
+}
+
+// runBehind starts run on a goroutine of its own, for a test that acts
+// while the dialog is open. wait returns what run would, and is called on
+// the test's goroutine.
+func (r *runEnv) runBehind(t *testing.T, argv []string, callerEnv []string) (wait func() (control.RunPlan, *control.Problem)) {
+	t.Helper()
+	type result struct {
+		plan control.RunPlan
+		err  error
+	}
+	done := make(chan result, 1)
+	go func() {
+		plan, err := r.runErr(t, argv, callerEnv, nil)
+		done <- result{plan, err}
+	}()
+	return func() (control.RunPlan, *control.Problem) {
+		t.Helper()
+		res := <-done
+		if errors.Is(res.err, errNoReply) {
+			t.Fatal(res.err)
+		}
+		return res.plan, control.AsProblem(res.err)
+	}
+}
+
+// errNoReply is a secret.run the agent ended with no plan and no Problem.
+var errNoReply = errors.New("no plan and no problem")
+
+// runErr is run for a goroutine that is not the test's, which must not
+// call t.Fatal (runBehind): a reply with neither a plan nor a Problem is
+// errNoReply, for the test's own goroutine to fail on.
+func (r *runEnv) runErr(t *testing.T, argv []string, callerEnv []string, extra map[string]string) (control.RunPlan, error) {
 	a, _ := json.Marshal(argv)
 	ce, _ := json.Marshal(callerEnv)
 	args := map[string]string{"name": "API_KEY", "argv": string(a), "callerEnv": string(ce)}
@@ -137,13 +166,13 @@ func (r *runEnv) run(t *testing.T, argv []string, callerEnv []string, extra map[
 		}
 		return errGotPlan
 	})
-	if errors.Is(err, errGotPlan) {
+	switch {
+	case errors.Is(err, errGotPlan):
 		return plan, nil
+	case err == nil:
+		return plan, errNoReply
 	}
-	if err == nil {
-		t.Fatal("no plan and no problem")
-	}
-	return plan, control.AsProblem(err)
+	return plan, err
 }
 
 func envVal(env []string, name string) string {
@@ -219,7 +248,7 @@ func (r *runEnv) lastAudit(t *testing.T, want audit.Decision) map[string]string 
 func TestRunHandsTheValueToTheExecdInterpreterOnly(t *testing.T) {
 	r := startRun(t, nil)
 	r.ready(t, itermRule)
-	tab := r.f.ITermTab(platform.ProcessRef{}, cliProc("run", "--secret", "API_KEY", "--", "node", r.srv))
+	tab := r.f.ITermTab(platform.ProcessRef{}, fake.NazarCLIProc("run", "--secret", "API_KEY", "--", "node", r.srv))
 	r.f.SetDefaultPeer(tab.Peer())
 	cli := tab.Peer()
 	caller := []string{"HTTPS_PROXY=http://proxy:8080", "NODE_OPTIONS=--require /tmp/evil.cjs", "PATH=/tmp/x:/usr/bin", "HOME=/tmp/h", "FOO=bar", "LANG=en_US.UTF-8"}
@@ -286,7 +315,7 @@ func TestRunHandsTheValueToTheExecdInterpreterOnly(t *testing.T) {
 		t.Fatalf("%d dialogs", n)
 	}
 	// The session approval is remembered for this receiver: no dialog.
-	cli2 := r.f.Launch(tab.Shell, cliProc("run"))
+	cli2 := r.f.Launch(tab.Shell, fake.NazarCLIProc("run"))
 	r.f.SetDefaultPeer(cli2)
 	plan2, p := r.run(t, []string{"node", r.srv}, caller, nil)
 	if p != nil {
@@ -300,7 +329,7 @@ func TestRunHandsTheValueToTheExecdInterpreterOnly(t *testing.T) {
 		t.Fatalf("a remembered approval must not ask again: %d dialogs", n)
 	}
 	// Another envAllow value is another receiver (D5): asked again.
-	cli3 := r.f.Launch(tab.Shell, cliProc("run"))
+	cli3 := r.f.Launch(tab.Shell, fake.NazarCLIProc("run"))
 	r.f.SetDefaultPeer(cli3)
 	moved := slices.Clone(caller)
 	moved[0] = "HTTPS_PROXY=http://elsewhere:8080"
@@ -354,7 +383,7 @@ func TestRunRefusedAtExec(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			r := startRun(t, nil)
 			r.ready(t, itermRule)
-			cli := r.asCLI(cliProc("run"))
+			cli := r.asCLI(fake.NazarCLIProc("run"))
 			plan, p := r.run(t, []string{"node", r.srv}, nil, nil)
 			if p != nil {
 				t.Fatal(p)
@@ -383,7 +412,7 @@ func TestRunRefusedAtExec(t *testing.T) {
 func TestRunSecondExecIsRefused(t *testing.T) {
 	r := startRun(t, nil)
 	r.ready(t, itermRule)
-	cli := r.asCLI(cliProc("run"))
+	cli := r.asCLI(fake.NazarCLIProc("run"))
 	plan, p := r.run(t, []string{"node", r.srv}, nil, nil)
 	if p != nil {
 		t.Fatal(p)
@@ -402,7 +431,7 @@ func TestRunWithoutExecOrConnection(t *testing.T) {
 	r := startRun(t, func(_ *fake.Fake, o *Options) { o.RunExecTimeout, o.RunHandoverTimeout = time.Second, time.Second })
 	r.ready(t, itermRule)
 	// The CLI dies instead of exec'ing.
-	cli := r.asCLI(cliProc("run"))
+	cli := r.asCLI(fake.NazarCLIProc("run"))
 	if _, p := r.run(t, []string{"node", r.srv}, nil, nil); p != nil {
 		t.Fatal(p)
 	}
@@ -411,7 +440,7 @@ func TestRunWithoutExecOrConnection(t *testing.T) {
 		t.Fatalf("audit %v", f)
 	}
 	// It execs, and nobody connects before the deadline.
-	cli = r.asCLI(cliProc("run"))
+	cli = r.asCLI(fake.NazarCLIProc("run"))
 	plan, p := r.run(t, []string{"node", r.srv}, nil, nil)
 	if p != nil {
 		t.Fatal(p)
@@ -435,7 +464,7 @@ func TestRunWithoutExecOrConnection(t *testing.T) {
 func TestRunLauncherServesOnlyTheTargetsBin(t *testing.T) {
 	r := startRun(t, nil)
 	r.ready(t, itermRule)
-	cli := r.asCLI(cliProc("run"))
+	cli := r.asCLI(fake.NazarCLIProc("run"))
 	plan, p := r.run(t, []string{"npx", "-y", "@brave/brave-search-mcp-server"}, nil, nil)
 	if p != nil {
 		t.Fatal(p)
@@ -502,7 +531,7 @@ func TestRunRefusedBeforeAnyPrompt(t *testing.T) {
 			if tc.peer != nil {
 				tc.peer(r)
 			} else {
-				r.asCLI(cliProc("run"))
+				r.asCLI(fake.NazarCLIProc("run"))
 			}
 			argv := []string{"node", r.srv}
 			if tc.argv != nil {
@@ -525,7 +554,7 @@ func TestRunNeedsLateEnvInDeliver(t *testing.T) {
 	r.approved(t, strings.Replace(strings.Replace(r.config(itermRule), "    deliver: [late-env]\n    envAllow: [HTTPS_PROXY]\n", "    deliver: [stdout]\n", 1),
 		"        to: [srv, brave-mcp]\n", "", 1))
 	r.d.secrets.Add("API_KEY", []byte(testValue), platform.AccessWhenUnlocked)
-	r.asCLI(cliProc("run"))
+	r.asCLI(fake.NazarCLIProc("run"))
 	_, p := r.run(t, []string{"node", r.srv}, nil, nil)
 	if p == nil || p.Code != control.CodeRefused || !strings.Contains(p.Message, "delivery not allowed") || r.f.CountShown(fake.KindConfirm) != 0 {
 		t.Fatalf("problem %+v", p)
@@ -540,7 +569,7 @@ func TestRunSilentForAChildOfTheNamedApp(t *testing.T) {
 	r.ready(t, "      - apps: [iterm]\n        gate: none\n")
 	r.f.SetDefaults(fake.Answer{}, fake.Answer{}) // a prompt would be refused
 	logins, dialogs := r.f.CountShown(fake.KindAuthenticate), r.f.CountShown(fake.KindConfirm)
-	r.asCLI(cliProc("run", "--secret", "API_KEY", "--", "node", r.srv))
+	r.asCLI(fake.NazarCLIProc("run", "--secret", "API_KEY", "--", "node", r.srv))
 	plan, p := r.run(t, []string{"node", r.srv}, nil, nil)
 	if p != nil {
 		t.Fatal(p)

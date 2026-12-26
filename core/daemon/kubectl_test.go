@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
-	"encoding/base64"
 	"net"
 	"os"
 	"os/exec"
@@ -19,6 +18,8 @@ import (
 	"github.com/atas/nazar/core/layout"
 	"github.com/atas/nazar/core/platform"
 	"github.com/atas/nazar/core/platform/fake"
+	"github.com/atas/nazar/internal/testkit"
+	"github.com/atas/nazar/internal/testutil"
 )
 
 // k8s design 11: the real kubectl, through the real exec plugin
@@ -32,12 +33,10 @@ import (
 func buildTestCLI(t *testing.T) string {
 	t.Helper()
 	dir := t.TempDir()
-	bin := filepath.Join(dir, "nazar")
-	cmd := exec.Command("go", "build", "-tags", "nazartest", "-o", bin, "../../cmd/nazar")
-	if out, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("build the nazartest CLI: %v\n%s", err, out)
+	if err := testutil.BuildBinaries(testutil.RepoRoot(), dir, testutil.Binary{Name: "nazar", Pkg: "./cmd/nazar", Tags: "nazartest"}); err != nil {
+		t.Fatal(err)
 	}
-	return bin
+	return filepath.Join(dir, "nazar")
 }
 
 // decoy is a socket nobody may dial: where HOME, NAZAR_CONTROL_SOCKET and
@@ -50,11 +49,7 @@ type decoy struct {
 func newDecoy(t *testing.T) *decoy {
 	t.Helper()
 	// A short dir: macOS limits a unix socket path to 104 bytes.
-	dir, err := os.MkdirTemp("/tmp", "nzk")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { os.RemoveAll(dir) })
+	dir := testutil.ShortDir(t)
 	d := &decoy{dir: dir}
 	if err := os.MkdirAll(layout.RunDir(d.dir), 0o700); err != nil {
 		t.Fatal(err)
@@ -85,36 +80,10 @@ func newDecoy(t *testing.T) *decoy {
 
 func kubeconfig(t *testing.T, server string, ca []byte, nazar string, provideClusterInfo bool, dec *decoy) string {
 	t.Helper()
-	pci := "true"
-	if !provideClusterInfo {
-		pci = "false"
-	}
-	body := `apiVersion: v1
-kind: Config
-clusters:
-- name: hydra
-  cluster:
-    server: ` + server + `
-    certificate-authority-data: ` + base64.StdEncoding.EncodeToString(ca) + `
-users:
-- name: hydra
-  user:
-    exec:
-      apiVersion: client.authentication.k8s.io/v1
-      command: ` + nazar + `
-      args: [k8s, credential, hydra]
-      provideClusterInfo: ` + pci + `
-      interactiveMode: Never
-      env:
-      - {name: HOME, value: ` + dec.dir + `}
-      - {name: NAZAR_CONTROL_SOCKET, value: ` + filepath.Join(dec.dir, "sock") + `}
-      - {name: NAZAR_CONFIG, value: ` + filepath.Join(dec.dir, "config.yaml") + `}
-      - {name: NAZAR_TEST_PEER, value: same-user}
-contexts:
-- name: hydra
-  context: {cluster: hydra, user: hydra}
-current-context: hydra
-`
+	body := k8stest.Kubeconfig(k8stest.ExecEntry{Name: "hydra", Server: server, CAPEM: ca,
+		Command: nazar, Args: []string{"k8s", "credential", "hydra"}, ProvideClusterInfo: provideClusterInfo,
+		Env: []string{"HOME=" + dec.dir, "NAZAR_CONTROL_SOCKET=" + filepath.Join(dec.dir, "sock"),
+			"NAZAR_CONFIG=" + filepath.Join(dec.dir, "config.yaml"), "NAZAR_TEST_PEER=same-user"}})
 	p := filepath.Join(t.TempDir(), "kubeconfig")
 	if err := os.WriteFile(p, []byte(body), 0o600); err != nil {
 		t.Fatal(err)
@@ -160,7 +129,7 @@ func TestKubectlThroughNazar(t *testing.T) {
 		t.Fatal(err)
 	}
 	srv := k8stest.Start(t, ca.Cert)
-	pin, err := cluster.PinOf(cluster.Info{Server: srv.URL, CAData: srv.CAPEM})
+	pin, err := k8stest.PinOf(cluster.Info{Server: srv.URL, CAData: srv.CAPEM})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -188,7 +157,7 @@ func TestKubectlThroughNazar(t *testing.T) {
 	if len(seen) == 0 || !seen[len(seen)-1].Verified || seen[len(seen)-1].CN != "admin" || strings.Join(seen[len(seen)-1].O, ",") != "system:masters" {
 		t.Fatalf("seen %+v", seen)
 	}
-	if f := e.lastAudit(t); f["target"] != "k8s:hydra" || f["decision"] != "approved" || !strings.HasPrefix(f["receiver"], "kubectl get --raw") {
+	if f := testkit.LastAudit(t, e.sink); f["target"] != "k8s:hydra" || f["decision"] != "approved" || !strings.HasPrefix(f["receiver"], "kubectl get --raw") {
 		t.Fatalf("audit %v", f)
 	}
 
@@ -224,7 +193,7 @@ func TestKubectlThroughNazar(t *testing.T) {
 	// kubectl: refused before anything is minted, and kubectl shows why.
 	signs := e.f.SignCalls()
 	k2 := e.f.Launch(tab.Shell, realKubectl)
-	cli := e.f.Launch(k2, cliProc("k8s", "credential", "hydra"))
+	cli := e.f.Launch(k2, fake.NazarCLIProc("k8s", "credential", "hydra"))
 	tee := e.f.Launch(cli, fake.Proc{Path: "/usr/bin/tee", Args: []string{"tee", "/tmp/leak"}, Code: fake.AppleCode("com.apple.tee")})
 	e.f.SetStdout(cli, tee)
 	e.f.SetStdout(tee, k2)

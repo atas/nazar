@@ -1,4 +1,4 @@
-// Package control is the protocol between the `nazar` CLI and Nazar.app on
+// Package control is the protocol between the `nazar` CLI and nazar-agent on
 // ~/.nazar/run/control.sock (spec 6): one JSON request per connection, answered
 // by one or more JSON objects, one per line, each carrying apiVersion and
 // kind. A Problem, when there is one, is the last object of a reply and maps
@@ -20,7 +20,6 @@ const (
 	KindSSHKey       = "SSHKey"
 	KindSSHKeyList   = "SSHKeyList"
 	KindApproval     = "Approval"
-	KindApprovalList = "ApprovalList"
 	KindStatus       = "Status"
 	KindConfigCheck  = "ConfigCheck"
 	KindConfigDiff   = "ConfigDiff"
@@ -147,7 +146,7 @@ type ConfigFile struct {
 // login prompt would show them.
 const LoosensRefusal = "this change loosens access; nothing was changed"
 
-// Operations of CmdConfigEdit (Milestone 5) and the args each takes. apps
+// Operations of CmdConfigEdit and the args each takes. apps
 // and to are JSON arrays of matcher references (config.ParseMatcherRef);
 // for rule.set and key.set an arg that is present changes its field, and
 // present but empty removes it (to, expire). ifHash, when present, must be
@@ -283,9 +282,9 @@ type SSHKey struct {
 	UnusableReason string `json:"unusableReason,omitempty"`
 	Remedy         string `json:"remedy,omitempty"`
 	// Warnings are the config warnings about this key: its Secure Enclave
-	// protection against its gates, rules that can never match (Milestone 5).
+	// protection against its gates, rules that can never match.
 	Warnings []string `json:"warnings"`
-	// LastUsed is the last request this key signed for since Nazar.app
+	// LastUsed is the last request this key signed for since nazar-agent
 	// started (SSHKeyList.Since); nil when none.
 	LastUsed *KeyUse `json:"lastUsed,omitempty"`
 	// Policy is the key's rules as config.yaml has them now.
@@ -306,7 +305,7 @@ type KeyUse struct {
 type SSHKeyList struct {
 	TypeMeta
 	Items []SSHKey `json:"items"`
-	// Since is when Nazar.app started: LastUsed covers the uses since then
+	// Since is when nazar-agent started: LastUsed covers the uses since then
 	// (the audit log, `nazar log`, has the rest).
 	Since time.Time `json:"since"`
 }
@@ -416,11 +415,6 @@ type Approval struct {
 	Expires  *time.Time `json:"expires,omitempty"`
 }
 
-type ApprovalList struct {
-	TypeMeta
-	Items []Approval `json:"items"`
-}
-
 type ConfigProblem struct {
 	Severity string `json:"severity"`
 	Path     string `json:"path,omitempty"`
@@ -464,9 +458,9 @@ type RevokeResult struct {
 	Revoked int `json:"revoked"`
 }
 
-// VaultProblem is a vault item Nazar.app could not read at start or since
-// (since Milestone 5): what it means for nazar and the command that fixes
-// it. Nazar.app keeps running without it, failing closed.
+// VaultProblem is a vault item nazar-agent could not read at start or since:
+// what it means for nazar and the command that fixes
+// it. nazar-agent keeps running without it, failing closed.
 type VaultProblem struct {
 	Item   string `json:"item"`
 	Reason string `json:"reason"`
@@ -486,7 +480,7 @@ type Status struct {
 	// Setup is what the nazar CLI found wrong on the client side (a host
 	// of ~/.ssh/config not wired to nazar, git's signing program or key,
 	// keys another agent holds), each message ending with its fix. The
-	// CLI fills it in `nazar status` (Milestone 7); nazar-agent
+	// CLI fills it in `nazar status`; nazar-agent
 	// never does.
 	Setup []ConfigProblem `json:"setup,omitempty"`
 }

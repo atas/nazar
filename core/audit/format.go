@@ -7,6 +7,8 @@ import (
 	"strconv"
 	"strings"
 	"unicode/utf8"
+
+	"github.com/atas/nazar/core/layout"
 )
 
 // ArgsMode mirrors config audit.args: "redacted" (default) or "none".
@@ -127,13 +129,12 @@ func quoteBody(v string) string {
 	return b.String()
 }
 
-// field is one key=value pair of a line. val is already quoted; shrink, when
-// set, re-renders the field so that its value is at most limit bytes (or as
-// short as it can get).
+// field is one key=value pair of a line. render gives the quoted value at
+// most limit bytes long (or as short as it can get); val is what it gave last.
 type field struct {
 	key    string
 	val    string
-	shrink func(limit int) string
+	render func(limit int) string
 }
 
 // Format returns the message text for e in the field order of spec 4.6,
@@ -142,41 +143,41 @@ type field struct {
 // fields are omitted. There is no timestamp: the log adds it. The result is
 // at most MaxLine bytes.
 func (f Formatter) Format(e Event) string {
-	fixed := func(k, v string, limit int) field {
-		return field{key: k, val: quote(clip(v, limit, quote))}
+	of := func(k string, limit int, render func(limit int) string) field {
+		return field{key: k, val: render(limit), render: render}
 	}
-	soft := func(k, v string, limit int) field {
-		return field{key: k, val: quote(clip(v, limit, quote)), shrink: func(limit int) string { return quote(clip(v, limit, quote)) }}
+	text := func(k, v string, limit int) field {
+		return of(k, limit, func(limit int) string { return quote(clip(v, limit, quote)) })
 	}
 	argv := func(k string, argv []string) field {
 		prog, args, hidden := f.receiverParts(argv) // redacted once; argv may be 1 MB
-		return field{key: k, val: quote(receiverFrom(prog, args, hidden, maxReceiver)), shrink: func(limit int) string { return quote(receiverFrom(prog, args, hidden, limit)) }}
+		return of(k, maxReceiver, func(limit int) string { return quote(receiverFrom(prog, args, hidden, limit)) })
 	}
 	chain := func(k string, procs []Proc) field {
-		return field{key: k, val: quote(formatChain(procs, maxChain)), shrink: func(limit int) string { return quote(formatChain(procs, limit)) }}
+		return of(k, maxChain, func(limit int) string { return quote(formatChain(procs, limit)) })
 	}
 	var matched []Proc
 	if e.Matched != (Proc{}) {
 		matched = []Proc{e.Matched}
 	}
 	fields := []field{
-		fixed("decision", string(e.Decision), maxShort),
-		fixed("reason", e.Reason, maxField),
-		fixed("target", e.Target, maxField),
-		fixed("delivery", e.Delivery, maxDelivery),
-		fixed("env_passed", strings.Join(e.EnvPassed, ","), maxField),
-		soft("destination", e.Destination, maxField),
-		soft("operation", e.Operation, maxField),
-		fixed("rule", e.Rule, maxShort),
-		fixed("scope", e.Scope, maxShort),
-		fixed("gate", e.Gate, maxShort),
-		fixed("app", e.App, maxIdent),
-		fixed("session", e.Session, maxIdent),
+		text("decision", string(e.Decision), maxShort),
+		text("reason", e.Reason, maxField),
+		text("target", e.Target, maxField),
+		text("delivery", e.Delivery, maxDelivery),
+		text("env_passed", strings.Join(e.EnvPassed, ","), maxField),
+		text("destination", e.Destination, maxField),
+		text("operation", e.Operation, maxField),
+		text("rule", e.Rule, maxShort),
+		text("scope", e.Scope, maxShort),
+		text("gate", e.Gate, maxShort),
+		text("app", e.App, maxIdent),
+		text("session", e.Session, maxIdent),
 		chain("chain", e.Chain),
 		chain("matched", matched),
 		argv("receiver", e.Receiver),
 		argv("command", e.Command),
-		soft("cwd", f.cwd(e.Cwd), maxField),
+		text("cwd", layout.Tilde(f.Home, e.Cwd), maxField),
 	}
 	for i := range fields {
 		if fields[i].val == `""` {
@@ -193,7 +194,7 @@ func (f Formatter) Format(e Event) string {
 			if fields[i].key != k || fields[i].val == "" {
 				continue
 			}
-			fields[i].val = fields[i].shrink(max(len(fields[i].val)-over, 0))
+			fields[i].val = fields[i].render(max(len(fields[i].val)-over, 0))
 			line = joinFields(fields)
 		}
 	}
@@ -310,10 +311,8 @@ func formatChain(chain []Proc, limit int) string {
 		return ""
 	}
 	elems := make([]string, n)
-	cost := make([]int, n) // quoted bytes of each element's contents
 	for i, p := range chain {
 		elems[i] = chainElement(p)
-		cost[i] = len(quoteBody(elems[i]))
 	}
 	if s := strings.Join(elems, " > "); len(quote(s)) <= limit {
 		return s
@@ -339,32 +338,11 @@ func formatChain(chain []Proc, limit int) string {
 		for _, i := range order[:k] {
 			keep[i] = true
 		}
-		if chainSize(cost, keep) <= limit || k == 0 {
-			return renderChain(elems, keep)
+		if s := renderChain(elems, keep); len(quote(s)) <= limit || k == 0 {
+			return s
 		}
 	}
 	return clipMarker(n) // unreachable: k == 0 always returns
-}
-
-// chainSize is the quoted size of renderChain(elems, keep) given the quoted
-// size of each element's contents: the kept elements, one marker per run of
-// dropped ones, " > " between them and the quotes.
-func chainSize(cost []int, keep []bool) int {
-	size, parts := 2, 0
-	for i := 0; i < len(keep); i++ {
-		if keep[i] {
-			size += cost[i]
-		} else {
-			j := i
-			for j+1 < len(keep) && !keep[j+1] {
-				j++
-			}
-			size += len(clipMarker(j - i + 1))
-			i = j
-		}
-		parts++
-	}
-	return size + 3*(parts-1)
 }
 
 // renderChain joins the kept elements, with each run of dropped elements
@@ -389,7 +367,8 @@ func renderChain(elems []string, keep []bool) string {
 // ParseChain is the inverse of formatChain for the value of the chain field
 // (as returned by ParseLine): outermost element first. Elements Format
 // dropped ("…+N") are skipped. Anything that Format could not have produced
-// is an error. `nazar log` must use this rather than splitting the string,
+// is an error. Only tests call it, as the inverse of the chain format: a
+// reader must parse the value this way rather than split the string,
 // because a quoted name may contain "(", ")", "," or spaces.
 func ParseChain(s string) ([]Proc, error) {
 	if s == "" {
@@ -534,25 +513,6 @@ func receiverFrom(prog string, args []string, hidden, limit int) string {
 	}
 	q := func(s string) string { return quote(argQuote(s) + tail) }
 	return argQuote(clip(prog, limit, q)) + tail
-}
-
-// cwd shortens p with ~ when it is Home or lies under it. A sibling that
-// merely shares Home as a string prefix (/Users/uevil) is left alone.
-func (f Formatter) cwd(p string) string {
-	home := f.Home
-	if home != "" && home != "/" {
-		home = strings.TrimRight(home, "/")
-	}
-	if home == "" || home == "/" {
-		return p
-	}
-	if p == home {
-		return "~"
-	}
-	if strings.HasPrefix(p, home+"/") {
-		return "~" + p[len(home):]
-	}
-	return p
 }
 
 // ParseLine is the inverse of Format: it returns the fields of one message

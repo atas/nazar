@@ -12,22 +12,13 @@ import (
 
 // Message numbers (draft-miller-ssh-agent section 5.1).
 const (
-	MsgFailure                 = 5
-	MsgSuccess                 = 6
-	MsgRequestIdentities       = 11
-	MsgIdentitiesAnswer        = 12
-	MsgSignRequest             = 13
-	MsgSignResponse            = 14
-	MsgAddIdentity             = 17
-	MsgRemoveIdentity          = 18
-	MsgRemoveAllIdentities     = 19
-	MsgAddSmartcardKey         = 20
-	MsgRemoveSmartcardKey      = 21
-	MsgLock                    = 22
-	MsgUnlock                  = 23
-	MsgAddIDConstrained        = 25
-	MsgAddSmartcardConstrained = 26
-	MsgExtension               = 27
+	MsgFailure           = 5
+	MsgSuccess           = 6
+	MsgRequestIdentities = 11
+	MsgIdentitiesAnswer  = 12
+	MsgSignRequest       = 13
+	MsgSignResponse      = 14
+	MsgExtension         = 27
 )
 
 // MaxMessageLen is the largest message accepted (OpenSSH's AGENT_MAX_LEN).
@@ -85,54 +76,55 @@ func Failure() []byte { return []byte{MsgFailure} }
 func Success() []byte { return []byte{MsgSuccess} }
 
 // reader decodes SSH wire types (RFC 4251 section 5) from a byte slice.
-// Every accessor fails on a short buffer instead of reading past it.
-type reader struct{ b []byte }
-
-func (r *reader) uint32() (uint32, error) {
-	if len(r.b) < 4 {
-		return 0, errShort
-	}
-	v := binary.BigEndian.Uint32(r.b)
-	r.b = r.b[4:]
-	return v, nil
+// No accessor reads past a short buffer: the first one that would sets err,
+// and from then on every accessor returns the zero value and reads nothing.
+// A parser reads its fields in order and checks done once.
+type reader struct {
+	b   []byte
+	err error
 }
 
-func (r *reader) byte() (byte, error) {
-	if len(r.b) < 1 {
-		return 0, errShort
+// take returns the next n bytes, or nil once the reader has failed.
+func (r *reader) take(n uint64) []byte {
+	if r.err == nil && n > uint64(len(r.b)) {
+		r.err = errShort
 	}
-	v := r.b[0]
-	r.b = r.b[1:]
-	return v, nil
-}
-
-func (r *reader) bool() (bool, error) {
-	v, err := r.byte()
-	return v != 0, err
-}
-
-// bytes reads a length-prefixed string. The result aliases the input.
-func (r *reader) bytes() ([]byte, error) {
-	n, err := r.uint32()
-	if err != nil {
-		return nil, err
-	}
-	if uint64(n) > uint64(len(r.b)) {
-		return nil, errShort
+	if r.err != nil {
+		return nil
 	}
 	v := r.b[:n]
 	r.b = r.b[n:]
-	return v, nil
+	return v
 }
 
-func (r *reader) string() (string, error) {
-	b, err := r.bytes()
-	return string(b), err
+func (r *reader) uint32() uint32 {
+	if v := r.take(4); v != nil {
+		return binary.BigEndian.Uint32(v)
+	}
+	return 0
 }
 
-// done fails unless every byte was consumed: trailing data is a malformed
-// message, never silently ignored.
+func (r *reader) byte() byte {
+	if v := r.take(1); v != nil {
+		return v[0]
+	}
+	return 0
+}
+
+func (r *reader) bool() bool { return r.byte() != 0 }
+
+// bytes reads a length-prefixed string. The result aliases the input.
+func (r *reader) bytes() []byte { return r.take(uint64(r.uint32())) }
+
+func (r *reader) string() string { return string(r.bytes()) }
+
+// done returns the first error of the accessors; without one it fails
+// unless every byte was consumed: trailing data is a malformed message,
+// never silently ignored.
 func (r *reader) done() error {
+	if r.err != nil {
+		return r.err
+	}
 	if len(r.b) != 0 {
 		return fmt.Errorf("agentproto: %d trailing bytes", len(r.b))
 	}

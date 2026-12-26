@@ -1,11 +1,10 @@
 package daemon
 
 import (
-	"bytes"
 	"encoding/base64"
 	"errors"
 	"fmt"
-	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -15,6 +14,7 @@ import (
 	"github.com/atas/nazar/core/config"
 	"github.com/atas/nazar/core/configstage"
 	"github.com/atas/nazar/core/control"
+	"github.com/atas/nazar/core/display"
 	"github.com/atas/nazar/core/platform"
 	"github.com/atas/nazar/core/secrets"
 	"github.com/atas/nazar/core/secrets/seal"
@@ -34,10 +34,10 @@ const errNotCLI = "peer is not the nazar CLI"
 // blocked audit line with the caller's chain, no prompt, nothing opened.
 func (d *Daemon) refuseNotCLI(req control.Request, peer *caller.Chain) error {
 	if req.Command == control.CmdK8sCredential {
-		return d.refuseK8sNotCLI(req, peer)
+		return d.refuseCredentialNotCLI(k8sKind, req, peer)
 	}
 	if req.Command == control.CmdAWSCredential {
-		return d.refuseAWSNotCLI(req, peer)
+		return d.refuseCredentialNotCLI(awsKind, req, peer)
 	}
 	name := req.Args["name"]
 	dlv := config.DeliverStdout
@@ -61,7 +61,7 @@ func (d *Daemon) refuseNotCLI(req control.Request, peer *caller.Chain) error {
 			recv = peer.Parent()
 		}
 	}
-	d.broker.Refuse(broker.Request{Secret: name, Delivery: dlv, Chain: peer, Receiver: recv, Operation: req.Command}, errNotCLI)
+	d.broker.Refuse(broker.Request{Entry: config.SecretEntry(name), Delivery: dlv, Chain: peer, Receiver: recv, Operation: req.Command}, errNotCLI)
 	return control.NewProblem(control.CodeRefused, errNotCLI)
 }
 
@@ -72,24 +72,17 @@ func (d *Daemon) secretObj(name string, info *secrets.Info, c *config.Config) co
 	for _, m := range c.Deliver(name) {
 		s.Deliver = append(s.Deliver, string(m))
 	}
-	if cs, ok := c.Secrets[name]; ok {
-		s.Configured = true
-		for _, r := range cs.Rules {
-			s.Rules = append(s.Rules, fmt.Sprintf("%d: %s", r.Index, r.Canonical()))
-		}
-	}
-	s.Rules = append(s.Rules, "fallback: "+c.SecretFallback(name).String())
+	_, s.Configured = c.Secrets[name]
+	s.Rules = c.EntryPolicy(config.SecretEntry(name)).Lines()
 	// The structured rules are the config the window shows and edits (the
 	// staged change when there is one), as for a key.
-	shown, staged := d.shownConfig()
-	pol := entryRules(config.SecretEntry(name), shown, staged)
-	s.Policy, s.Warnings = &pol, entryWarnings(d.stager.LastProblems(), "secrets.", name, shown.SecretNames())
+	s.Policy, s.Warnings = d.shownPolicy(config.SecretEntry(name), (*config.Config).SecretNames)
 	if info != nil {
 		s.Stored = true
 		s.UserPresence = info.Auth == platform.AuthUserPresence
 		s.WhileLocked = !info.Broken && info.Access == platform.AccessAfterFirstUnlock
 		if info.Broken {
-			s.Broken, s.UnusableReason, s.Remedy = true, d.vault.secretReason(*info), d.vault.secretRemedy(name)
+			s.Broken, s.UnusableReason, s.Remedy = true, d.vault.reason(secretItem, info.Name, info.Unreadable, info.Problem), d.vault.remedy(secretItem, name)
 		} else {
 			created := info.Created
 			s.Created = &created
@@ -149,22 +142,10 @@ func deliverLine(c *config.Config, name string) string {
 	for _, m := range c.Deliver(name) {
 		ms = append(ms, string(m))
 	}
-	if s, ok := c.Secrets[name]; ok && !slicesEqual(s.Deliver, config.DefaultDeliver()) {
+	if s, ok := c.Secrets[name]; ok && !slices.Equal(s.Deliver, config.DefaultDeliver()) {
 		return "deliver: " + strings.Join(ms, ", ") + " (its entry in config.yaml)"
 	}
 	return "deliver: " + strings.Join(ms, ", ") + " (the default; edit config.yaml to change it)"
-}
-
-func slicesEqual(a, b []config.Delivery) bool {
-	if len(a) != len(b) {
-		return false
-	}
-	for i := range a {
-		if a[i] != b[i] {
-			return false
-		}
-	}
-	return true
 }
 
 // secretValue decodes and checks the value of a secret.add request.
@@ -212,33 +193,20 @@ func (d *Daemon) storedLike(name string) (string, error) {
 // locked unless onlyWhenUnlocked is "true" (createAccess). Every refusal
 // but the prompt's own comes before any prompt.
 func (d *Daemon) secretAdd(args map[string]string, peer *caller.Chain, out control.Emitter) error {
-	name := args["name"]
-	if !config.ValidSecretName(name) {
-		return control.NewProblem(control.CodeUsage, "invalid secret name %q (letters, digits, _ . - and /, at most 64 bytes)", name)
-	}
-	onlyWhenUnlocked, err := onlyWhenUnlockedArg("secret add", args)
+	a, err := secretAddArgs(args)
 	if err != nil {
 		return err
 	}
-	access := createAccess(platform.AuthNone, onlyWhenUnlocked)
-	value, err := secretValue(args["valueBase64"])
-	if err != nil {
-		return err
-	}
-	defer clear(value)
-	d.Reload()
-	data, err := d.readConfig()
-	if err != nil {
-		return err
-	}
-	active := d.stager.Active()
-	if pend, pending := d.stager.Pending(); pending || !sameContent(data, active) {
-		if pending {
-			if _, ok := pend.Config.Secrets[name]; ok {
-				return control.NewProblem(control.CodeStaged, "config.yaml has an entry for %q that isn't approved yet; run `nazar config apply`, then `nazar secret add %s` again", name, name)
-			}
+	defer clear(a.value)
+	name, access, value := a.name, a.access, a.value
+	data, active, err := d.approvedFile(func(staged *config.Config) error {
+		if _, ok := staged.Secrets[name]; ok {
+			return control.NewProblem(control.CodeStaged, "config.yaml has an entry for %q that isn't approved yet; run `nazar config apply`, then `nazar secret add %s` again", name, name)
 		}
-		return control.NewProblem(control.CodeStaged, "config.yaml has changes that aren't approved yet; run `nazar config check`")
+		return nil
+	})
+	if err != nil {
+		return err
 	}
 	switch taken, err := d.storedLike(name); {
 	case err != nil:
@@ -248,88 +216,89 @@ func (d *Daemon) secretAdd(args map[string]string, peer *caller.Chain, out contr
 	case taken != "":
 		return control.NewProblem(control.CodeError, "a secret named %q already exists, and names must differ in more than letter case", taken)
 	}
-	_, hasEntry := active.Secrets[name]
-	var p *configPreview
-	lines := []string{deliverLine(active, name), accessLine(access, d.traits)}
-	if hasEntry {
-		lines = append(lines, "for its entry in config.yaml (secrets."+name+"; its rules are kept)")
-	} else {
-		var rule *config.RuleSpec
-		if app := terminalApp(peer); app != "" {
-			r := defaultRule
-			r.Apps = []string{"app:" + app}
-			rule = &r
-		} else {
-			lines = append(lines, "no rule yet: every caller is blocked until one is added (nazar secret rule add "+name+" …)")
-		}
-		newData, err := config.AddSecret(data, name, rule)
-		if err != nil {
-			return err
-		}
-		pv, err := d.stager.Preview(newData)
-		if err != nil {
-			return err
-		}
-		p = &configPreview{data: newData, pending: pv}
-		lines = append(lines, pv.Diff.Changes...)
-		for _, f := range pv.Diff.Loosening {
-			lines = append(lines, "loosens "+f.Target+": "+f.Why)
-		}
-	}
-	target := "secret:" + name
-	cl, err := d.claimLogin(target, "add secret", "not added", peer)
+	p, lines, err := d.newSecretEntry(a, data, active, peer)
 	if err != nil {
 		return err
 	}
-	defer cl.close() // any return before cl.end(true) is an approval that applied nothing
-	dec, reason := d.broker.Login(platform.Prompt{
+	target := config.SecretEntry(name).Target()
+	g := gatedOp{d: d, op: "add secret", refusal: "not added", target: target, peer: peer}
+	cl, reason, err := g.ask(platform.Prompt{
 		Title:  fmt.Sprintf("Add secret %q?", name),
 		Lines:  lines,
 		Reason: fmt.Sprintf("add secret %q", name),
 	})
-	if dec != audit.Approved {
-		cl.end(false)
-		d.logOp(target, dec, "add secret: "+reason, peer)
-		return control.NewProblem(control.CodeRefused, "not added: %s", reason)
-	}
-	d.reloadMu.Lock()
-	defer d.reloadMu.Unlock()
-	again, err := d.readConfig()
 	if err != nil {
-		d.logOp(target, audit.Error, "add secret: approved, but config.yaml could not be re-read after the prompt; nothing added: "+err.Error(), peer)
 		return err
 	}
-	if !bytes.Equal(again, data) {
-		cl.end(false)
-		d.logOp(target, audit.Error, "add secret: approved, but config.yaml changed while the prompt was open; nothing added", peer)
-		return control.NewProblem(control.CodeStaged, "config.yaml changed while the prompt was open; run `nazar secret add` again")
+	defer cl.close() // any return before cl.end(true) is an approval that applied nothing
+	d.reloadMu.Lock()
+	defer d.reloadMu.Unlock()
+	if err := g.recheck(cl, data, "added", "run `nazar secret add` again", reason); err != nil {
+		return err
 	}
-	d.logOp(target, dec, "add secret: "+reason, peer)
 	// Approvals remembered for this name (a secret removed before, or a
 	// request for a name nothing was stored under) never cover the new
 	// value: they go before it exists.
 	d.cache.RevokeTarget(target, "secret added")
 	info, err := d.secrets.Add(name, value, access)
 	if err != nil {
-		d.logOp(target, audit.Error, "add secret: approved, but the secret could not be stored: "+err.Error(), peer)
+		g.failed("the secret could not be stored", err)
 		return err
 	}
 	if p != nil {
-		if err := d.writeConfig(p.data); err != nil {
-			d.logOp(target, audit.Error, "add secret: approved and stored, but config.yaml could not be updated: "+err.Error(), peer)
-			return fmt.Errorf("secret stored, but config.yaml could not be updated (the secret stays blocked until configured): %w", err)
-		}
-		if err := d.stager.ApplyAuthenticated(p.pending); err != nil {
-			d.logOp(target, audit.Error, "add secret: approved and stored, but the new config.yaml could not be applied: "+err.Error(), peer)
+		if err := g.commit(*p, "stored", "secret", "stored"); err != nil {
 			return err
 		}
-		d.mu.Lock()
-		d.lastSeen = contentHash(p.data)
-		d.mu.Unlock()
-		d.prompts.forget() // the contents seen so far were changes against the old config
 	}
 	cl.end(true)
 	return out.Emit(d.secretObj(name, &info, d.stager.Active()))
+}
+
+// secretAddReq is secret add's request. The holder clears value.
+type secretAddReq struct {
+	name   string
+	access platform.Access
+	value  []byte
+}
+
+// secretAddArgs reads secret add's arguments.
+func secretAddArgs(args map[string]string) (a secretAddReq, err error) {
+	a.name = args["name"]
+	if !config.ValidSecretName(a.name) {
+		return a, control.NewProblem(control.CodeUsage, "invalid secret name %q (letters, digits, _ . - and /, at most 64 bytes)", a.name)
+	}
+	onlyWhenUnlocked, err := boolArg("secret add", "onlyWhenUnlocked", args)
+	if err != nil {
+		return a, err
+	}
+	a.access = createAccess(platform.AuthNone, onlyWhenUnlocked)
+	a.value, err = secretValue(args["valueBase64"])
+	return a, err
+}
+
+// newSecretEntry is the prompt's lines for a, and, when active has no entry
+// for it, data (the approved config.yaml) with one: the secret's own gate
+// block, plus the rule for the terminal app of peer when there is one. An
+// entry there already is kept, and p is nil.
+func (d *Daemon) newSecretEntry(a secretAddReq, data []byte, active *config.Config, peer *caller.Chain) (p *configPreview, lines []string, err error) {
+	name := a.name
+	lines = []string{deliverLine(active, name), accessLine(a.access, d.traits)}
+	if _, hasEntry := active.Secrets[name]; hasEntry {
+		return nil, append(lines, "for its entry in config.yaml (secrets."+name+"; its rules are kept)"), nil
+	}
+	rule := ruleForPeer(peer, defaultRule)
+	if rule == nil {
+		lines = append(lines, noRuleLine("secret", name))
+	}
+	newData, err := config.AddSecret(data, name, rule)
+	if err != nil {
+		return nil, nil, err
+	}
+	pv, err := d.stager.Preview(newData)
+	if err != nil {
+		return nil, nil, err
+	}
+	return &configPreview{data: newData, pending: pv}, append(lines, pv.Diff.PromptLines()...), nil
 }
 
 // configPreview is a config edit and how it classifies.
@@ -338,49 +307,23 @@ type configPreview struct {
 	pending configstage.Pending
 }
 
-// secretDelete erases a secret behind the login gate (secrets design 3.4).
-// No stored secret of that name, or a record the Keychain won't give this
-// agent, is refused before any prompt; config.yaml is never edited.
+// secretDelete erases a secret behind the login gate (secrets design 3.4),
+// as deleteItem does; config.yaml keeps its entry.
 func (d *Daemon) secretDelete(name string, peer *caller.Chain, out control.Emitter) error {
-	c := d.stager.Active()
-	info, err := d.secrets.Get(name)
-	if errors.Is(err, secrets.ErrNotFound) {
-		if _, ok := c.Secrets[name]; ok {
-			return control.NewProblem(control.CodeError, "no secret named %q; config.yaml keeps its entry: nazar secret add %s stores one for it", name, name)
-		}
-	}
-	if errors.Is(err, secrets.ErrNotFound) || errors.Is(err, secrets.ErrInvalidName) {
-		return control.NewProblem(control.CodeError, "no secret named %q", name)
-	}
-	if err != nil {
-		return err
-	}
-	if info.Unreadable {
-		return control.NewProblem(control.CodeError, "secret %s can't be deleted by this nazar-agent: %s; nothing was changed. To fix it: %s", name, d.vault.unreadable(), d.vault.secretRemedy(name))
-	}
-	target := "secret:" + name
-	cl, err := d.claimLogin(target, "delete secret", "not deleted", peer)
-	if err != nil {
-		return err
-	}
-	defer cl.close() // any return before cl.end(true) is an approval that applied nothing
-	dec, reason := d.broker.Login(platform.Prompt{
-		Title:  fmt.Sprintf("Delete secret %q?", name),
-		Lines:  []string{d.deleted("This can't be undone;", "secret") + " config.yaml keeps its entry."},
-		Reason: fmt.Sprintf("delete secret %q", name),
-	})
-	d.logOp(target, dec, "delete secret: "+reason, peer)
-	if dec != audit.Approved {
-		cl.end(false)
-		return control.NewProblem(control.CodeRefused, "not deleted: %s", reason)
-	}
-	if err := d.secrets.Delete(name); err != nil {
-		d.logOp(target, audit.Error, "delete secret: approved, but the secret could not be deleted: "+err.Error(), peer)
-		return err
-	}
-	d.cache.RevokeTarget(target, "secret deleted")
-	cl.end(true)
-	return out.Emit(d.secretObj(name, nil, d.stager.Active()))
+	return d.deleteItem(deleteSpec{
+		kind: secretItem, entry: config.SecretEntry(name),
+		notFound: secrets.ErrNotFound, invalidName: secrets.ErrInvalidName,
+		makes: "nazar secret add " + name + " stores one for it",
+		get: func() (unreadable bool, err error) {
+			info, err := d.secrets.Get(name)
+			return info.Unreadable, err
+		},
+		lines: func() []string {
+			return []string{d.deleted("This can't be undone;", "secret") + " config.yaml keeps its entry."}
+		},
+		delete: func() error { return d.secrets.Delete(name) },
+		obj:    func() any { return d.secretObj(name, nil, d.stager.Active()) },
+	}, name, peer, out)
 }
 
 // secretGet is the stdout delivery on the control socket (secrets design
@@ -391,35 +334,56 @@ func (d *Daemon) secretGet(name string, peer *caller.Chain, out control.Emitter)
 	if !config.ValidSecretName(name) {
 		return control.NewProblem(control.CodeUsage, "invalid secret name %q", name)
 	}
+	if err := d.usableSecret(name, "nazar get", "", peer); err != nil {
+		return err
+	}
+	peer = caller.OrUnknown(peer)
+	value, err := d.deliverValue(broker.Request{
+		Entry: config.SecretEntry(name), Delivery: config.DeliverStdout, Chain: peer, Receiver: peer.Parent(),
+		Summary: "nazar get " + name, Operation: "nazar get",
+	}, name)
+	defer clear(value)
+	if err != nil {
+		return err
+	}
+	return out.Emit(control.SecretValue{TypeMeta: control.Meta(control.KindSecretValue), Name: name, ValueBase64: base64.StdEncoding.EncodeToString(value)})
+}
+
+// usableSecret is nil when a secret is stored under name and can be
+// used, for a command that delivers it (op, as the audit log names it: "nazar get"). A name with
+// nothing stored, or a record that can't be used, is audited as an error
+// and refused before any prompt; hint ends the reply for a missing one.
+func (d *Daemon) usableSecret(name, op, hint string, peer *caller.Chain) error {
 	info, err := d.secrets.Get(name)
+	target := config.SecretEntry(name).Target()
 	switch {
 	case errors.Is(err, secrets.ErrNotFound):
-		d.logOp("secret:"+name, audit.Error, "nazar get: no such secret", peer)
-		return control.NewProblem(control.CodeError, "no secret named %q", name)
+		d.logOp(target, audit.Error, op+": no such secret", peer)
+		return control.NewProblem(control.CodeError, "no secret named %q%s", name, hint)
 	case err != nil:
 		return err
 	case info.Broken:
-		d.logOp("secret:"+name, audit.Error, "nazar get: the secret's record is unusable", peer)
-		return control.NewProblem(control.CodeError, "secret %s can't be used: %s; fix: %s", name, d.vault.secretReason(info), d.vault.secretRemedy(name))
+		d.logOp(target, audit.Error, op+": the secret's record is unusable", peer)
+		return control.NewProblem(control.CodeError, "secret %s can't be used: %s; fix: %s", name, d.vault.reason(secretItem, info.Name, info.Unreadable, info.Problem), d.vault.remedy(secretItem, name))
 	}
-	if peer == nil {
-		peer = &caller.Chain{Unknown: true}
-	}
+	return nil
+}
+
+// deliverValue puts req, a request for secret name, through the broker and
+// returns the value it opened, or the CLI's Problem for a request that was
+// not allowed. The caller clears the value once it is sent.
+func (d *Daemon) deliverValue(req broker.Request, name string) ([]byte, error) {
 	var value []byte
-	defer func() { clear(value) }()
-	r := d.broker.Handle(broker.Request{
-		Secret: name, Delivery: config.DeliverStdout, Chain: peer, Receiver: peer.Parent(),
-		Summary: "nazar get " + name, Operation: "nazar get",
-		Do: func(ref platform.ApprovalRef) error {
-			v, err := d.secrets.Open(name, ref)
-			value = v
-			return err
-		},
-	})
-	if !r.Allowed() {
-		return resultProblem(r)
+	req.Do = func(ref platform.ApprovalRef) error {
+		v, err := d.secrets.Open(name, ref)
+		value = v
+		return err
 	}
-	return out.Emit(control.SecretValue{TypeMeta: control.Meta(control.KindSecretValue), Name: name, ValueBase64: base64.StdEncoding.EncodeToString(value)})
+	if r := d.broker.Handle(req); !r.Allowed() {
+		clear(value)
+		return nil, resultProblem(r)
+	}
+	return value, nil
 }
 
 // resultProblem is the CLI's Problem for a request the broker did not
@@ -435,120 +399,15 @@ func resultProblem(r broker.Result) error {
 	return control.NewProblem(code, "refused: %s", r.Reason)
 }
 
-// gitReceiver is the receiver of a git credential request (secrets design
-// 6.1): the CLI's parent, which is git's HTTPS transport when the
-// transport runs the helper by its path. For `credential.helper = nazar`
-// git runs `git credential-nazar get`, which runs the CLI as its child: a
-// parent that is Apple's own git (by signature, never by path or name)
-// running exactly that is skipped, once, and its parent is the receiver.
-// Anything else, a look-alike git included, is the receiver itself.
-//
-// Without code signatures (Linux) there is no Apple git to recognise, and
-// git runs every helper through `/bin/sh -c`, which on Debian and Ubuntu
-// is dash and stays as the helper's parent (macOS's sh execs it). So there
-// the dispatcher is known by what it runs (a `git` running
-// `credential-nazar`) and the shell by what it was told to run (the
-// helper's command line, nothing else), and each is stepped over once. A
-// to: rule still has to match what is left, and only the file the kernel
-// reports as running can match path: (match.Evaluator.path). Both must be
-// the system's own files (isSystemGit, isSystemShell): a git or sh from a
-// folder the user can write to is not stepped over, so it is the receiver
-// itself and a to: rule that names the transport refuses it. Otherwise a
-// look-alike git set as the helper would run the real one, read the token
-// and pass as the transport above it.
-func (d *Daemon) gitReceiver(peer *caller.Chain) *caller.Chain {
-	recv := peer.Parent()
-	p, ok := recv.Peer()
-	if !ok {
-		return recv
-	}
-	if d.traits.CodeSigning {
-		if p.Code.Team() == "apple" && p.Code.SigningID == "com.apple.git" && len(p.Args) >= 2 && p.Args[1] == "credential-nazar" {
-			return recv.Parent()
-		}
-		return recv
-	}
-	if isSystemGit(p) && len(p.Args) >= 2 && p.Args[1] == "credential-nazar" {
-		recv = recv.Parent()
-		if p, ok = recv.Peer(); !ok {
-			return recv
-		}
-	}
-	if isHelperShell(p) {
-		return recv.Parent()
-	}
-	return recv
-}
-
-// isSystemGit reports whether p runs the system's git: the file the kernel
-// reports is git under /bin, /usr/bin or git's own folder there, which only
-// root can write to. A git elsewhere (Homebrew's, one under the home
-// folder) is a program like any other, and is the receiver itself.
-func isSystemGit(p platform.ProcessInfo) bool {
-	switch dir, base := filepath.Split(p.Path); dir {
-	case "/bin/", "/usr/bin/", "/usr/lib/git-core/", "/usr/libexec/git-core/":
-		return base == "git"
-	}
-	return false
-}
-
-// isHelperShell reports whether p is the /bin/sh git runs a credential
-// helper through (run-command.c, prepare_shell_cmd, which passes the
-// command again as $0): `sh -c '<helper> get' '<helper> get'`, or `sh -c
-// '<cmd> "$@"' <cmd> <args…>` for a command with separate arguments. It
-// must be the system's shell (sh, dash or bash under /bin or /usr/bin, by
-// the file the kernel reports) given that one command and nothing else:
-// the command runs the nazar helper (`git credential-nazar …` or the
-// `git-credential-nazar` link by its path), with no `;`, `|`, `&&` or
-// redirection, which would make the shell a program of its own. The
-// positional parameters ($0 and the "$@" arguments) are not parsed by
-// the shell, so they are only required to be what git puts there.
-func isHelperShell(p platform.ProcessInfo) bool {
-	if !isSystemShell(p) || len(p.Args) < 3 || p.Args[1] != "-c" {
-		return false
-	}
-	command, rest := p.Args[2], p.Args[3:]
-	switch {
-	case len(rest) == 0:
-	case len(rest) == 1 && rest[0] == command:
-	default:
-		c, ok := strings.CutSuffix(command, ` "$@"`)
-		if !ok || len(rest) < 2 || rest[0] != c {
-			return false
-		}
-		command = c
-	}
-	if strings.ContainsAny(command, ";|&<>()`$\n") {
-		return false
-	}
-	f := strings.Fields(command)
-	if len(f) == 0 {
-		return false
-	}
-	if len(f) == 1 {
-		// `sh -c '<link> "$@"' <link> get`: the link by its path alone.
-		return len(rest) >= 2 && filepath.Base(f[0]) == "git-credential-nazar"
-	}
-	switch filepath.Base(f[0]) {
-	case "git":
-		return f[1] == "credential-nazar"
-	case "git-credential-nazar":
-		return true
-	}
-	return false
-}
-
 // urlText is protocol://host for a message: as is when it is plain
 // (letters, digits and . - : only), Go-quoted otherwise, since both come
 // from whoever ran the CLI.
 func urlText(protocol, host string) string {
 	u := protocol + "://" + host
-	for _, r := range protocol + host {
-		if !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '.' || r == '-' || r == ':') {
-			return strconv.QuoteToASCII(u)
-		}
+	if display.Plain(protocol+host, ".-:") {
+		return u
 	}
-	return u
+	return strconv.QuoteToASCII(u)
 }
 
 // secretHelper answers git's credential protocol (secrets design 6.1):
@@ -576,33 +435,18 @@ func (d *Daemon) secretHelper(args map[string]string, peer *caller.Chain, out co
 			user = u
 		}
 	}
-	info, err := d.secrets.Get(name)
-	switch {
-	case errors.Is(err, secrets.ErrNotFound):
-		d.logOp("secret:"+name, audit.Error, "git credential: no such secret", peer)
-		return control.NewProblem(control.CodeError, "no secret named %q; config.yaml names it for %s: nazar secret add %s stores it", name, g, name)
-	case err != nil:
+	hint := fmt.Sprintf("; config.yaml names it for %s: nazar secret add %s stores it", g, name)
+	if err := d.usableSecret(name, "git credential", hint, peer); err != nil {
 		return err
-	case info.Broken:
-		d.logOp("secret:"+name, audit.Error, "git credential: the secret's record is unusable", peer)
-		return control.NewProblem(control.CodeError, "secret %s can't be used: %s; fix: %s", name, d.vault.secretReason(info), d.vault.secretRemedy(name))
 	}
-	if peer == nil {
-		peer = &caller.Chain{Unknown: true}
-	}
-	var value []byte
-	defer func() { clear(value) }()
-	r := d.broker.Handle(broker.Request{
-		Secret: name, Delivery: config.DeliverHelper, Chain: peer, Receiver: d.gitReceiver(peer),
+	peer = caller.OrUnknown(peer)
+	value, err := d.deliverValue(broker.Request{
+		Entry: config.SecretEntry(name), Delivery: config.DeliverHelper, Chain: peer, Receiver: d.gitReceiver(peer),
 		Summary: "git credential for " + g.String(), Operation: "git credential", Destination: g.Host,
-		Do: func(ref platform.ApprovalRef) error {
-			v, err := d.secrets.Open(name, ref)
-			value = v
-			return err
-		},
-	})
-	if !r.Allowed() {
-		return resultProblem(r)
+	}, name)
+	defer clear(value)
+	if err != nil {
+		return err
 	}
 	return out.Emit(control.SecretValue{TypeMeta: control.Meta(control.KindSecretValue), Name: name, Username: user,
 		ValueBase64: base64.StdEncoding.EncodeToString(value)})
@@ -627,8 +471,7 @@ func (d *Daemon) secretAdvice(c *config.Config) []control.ConfigProblem {
 	var out []control.ConfigProblem
 	for _, name := range c.SecretNames() {
 		if !stored[name] {
-			out = append(out, control.ConfigProblem{Severity: string(config.SevWarning), Path: "secrets." + name,
-				Message: fmt.Sprintf("secret %s is configured but not stored; run `nazar secret add %s`", name, name)})
+			out = append(out, warning("secrets."+name, fmt.Sprintf("secret %s is configured but not stored; run `nazar secret add %s`", name, name)))
 		}
 	}
 	return out

@@ -12,11 +12,11 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"runtime"
-	"strings"
-	"syscall"
 	"testing"
 	"time"
+
+	"github.com/atas/nazar/internal/linuxtest/daemon"
+	"github.com/atas/nazar/internal/testutil"
 )
 
 // startTimeout bounds how long dbus-daemon may take to listen.
@@ -24,15 +24,11 @@ const startTimeout = 10 * time.Second
 
 // ConfigFile is test/linux/dbus-private.conf in this source tree.
 func ConfigFile() (string, error) {
-	_, file, _, ok := runtime.Caller(0)
-	if !ok {
-		return "", os.ErrNotExist
-	}
-	path := filepath.Join(filepath.Dir(file), "..", "..", "..", "test", "linux", "dbus-private.conf")
+	path := filepath.Join(testutil.RepoRoot(), "test", "linux", "dbus-private.conf")
 	if _, err := os.Stat(path); err != nil {
 		return "", err
 	}
-	return filepath.Clean(path), nil
+	return path, nil
 }
 
 // Start runs a private dbus-daemon with test/linux/dbus-private.conf,
@@ -50,15 +46,7 @@ func Start(t testing.TB) (address string) {
 // user connect.
 func StartShared(t testing.TB) (address string) {
 	t.Helper()
-	dir, err := os.MkdirTemp("/tmp", "nzbus")
-	if err != nil {
-		t.Fatalf("dbustest: %v", err)
-	}
-	t.Cleanup(func() { os.RemoveAll(dir) })
-	if err := os.Chmod(dir, 0o711); err != nil {
-		t.Fatalf("dbustest: %v", err)
-	}
-	return start(t, dir)
+	return start(t, daemon.SharedDir(t))
 }
 
 func start(t testing.TB, dir string) (address string) {
@@ -80,47 +68,18 @@ func start(t testing.TB, dir string) (address string) {
 	var stderr bytes.Buffer
 	cmd.Stdout = w
 	cmd.Stderr = &stderr
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	err = cmd.Start()
+	p := daemon.Start(t, cmd)
 	w.Close()
-	if err != nil {
-		t.Fatalf("dbustest: dbus-daemon: %v", err)
-	}
-	exited := make(chan struct{})
-	var waitErr error
-	go func() { waitErr = cmd.Wait(); close(exited) }()
-	stop := func() {
-		select {
-		case <-exited:
-			return
-		default:
-		}
-		cmd.Process.Signal(syscall.SIGTERM)
-		select {
-		case <-exited:
-		case <-time.After(5 * time.Second):
-			cmd.Process.Kill()
-			<-exited
-		}
-	}
-	t.Cleanup(stop)
 
 	// dbus-daemon prints the address once it listens.
-	line := make(chan string, 1)
-	go func() {
-		s, _ := bufio.NewReader(r).ReadString('\n')
-		line <- strings.TrimSpace(s)
-	}()
-	select {
-	case address = <-line:
-		if address != "" {
-			return address
-		}
-		stop()
-		t.Fatalf("dbustest: dbus-daemon printed no address (%v): %s", waitErr, stderr.String())
-	case <-time.After(startTimeout):
-		stop()
+	address, ok := testutil.ReadLine(bufio.NewReader(r), startTimeout)
+	if !ok {
+		daemon.Stop(p)
 		t.Fatalf("dbustest: dbus-daemon did not listen within %v: %s", startTimeout, stderr.String())
 	}
-	return ""
+	if address == "" {
+		daemon.Stop(p)
+		t.Fatalf("dbustest: dbus-daemon printed no address (%v): %s", p.Err(), stderr.String())
+	}
+	return address
 }

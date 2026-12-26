@@ -33,19 +33,7 @@ const readmePath = "../../docs/GUIDE.md"
 // use no quoting).
 func quickStartCommands(t *testing.T) [][]string {
 	t.Helper()
-	b, err := os.ReadFile(readmePath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	text := string(b)
-	start := strings.Index(text, "\n## Quick start\n")
-	if start < 0 {
-		t.Fatal("README has no Quick start section")
-	}
-	text = text[start+1:]
-	if end := strings.Index(text, "\n## "); end >= 0 {
-		text = text[:end]
-	}
+	text := section(t, readmePath, "## Quick start")
 	fence := regexp.MustCompile("(?s)```bash\n(.*?)```")
 	var create []string
 	var rules [][]string
@@ -91,9 +79,7 @@ func TestReadmeQuickStartRulesReachTheExamplePosture(t *testing.T) {
 		if len(c) >= 2 && (c[1] == "create" || (len(c) >= 3 && c[1] == "rule" && c[2] == "add")) { // the lines that loosen, as the README writes them
 			loosening++
 		}
-		if code := w.h.run(c...); code != 0 {
-			t.Fatalf("README Quick start: `nazar %s` exits %d\nstdout %s\nstderr %s", strings.Join(c, " "), code, w.h.out, w.h.errb)
-		}
+		w.h.mustRun(t, c...)
 		// Not one prompt inside another's cooldown: a user takes seconds per
 		// line, not none.
 		w.f.Advance(10 * time.Second)
@@ -135,7 +121,7 @@ func TestReadmeQuickStartRulesReachTheExamplePosture(t *testing.T) {
 	}
 	// The example: "anything else → blocked". A dialog here would let any
 	// process as the user put an Allow button for this key on screen.
-	if fb := cfg.Fallback("github"); fb.Gate != config.GateBlock {
+	if fb := cfg.EntryPolicy(config.KeyEntry("github")).Fallback; fb.Gate != config.GateBlock {
 		t.Errorf("callers no github rule matches get %s; the example blocks them", fb)
 	}
 }

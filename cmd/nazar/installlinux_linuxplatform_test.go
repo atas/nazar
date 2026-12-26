@@ -16,6 +16,7 @@ import (
 	"testing"
 
 	"github.com/atas/nazar/internal/linuxtest/container"
+	"github.com/atas/nazar/internal/testutil"
 )
 
 func TestGetentReadsTheUserDatabase(t *testing.T) {
@@ -56,11 +57,7 @@ func TestSocketAnswers(t *testing.T) {
 	if err := container.Check(); err != nil {
 		t.Fatal(err)
 	}
-	dir, err := os.MkdirTemp("/tmp", "nzp")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer os.RemoveAll(dir)
+	dir := testutil.ShortDir(t)
 	// The socket is run/control.sock under the open folder, and the user's.
 	if err := os.Mkdir(filepath.Join(dir, "run"), 0o700); err != nil {
 		t.Fatal(err)

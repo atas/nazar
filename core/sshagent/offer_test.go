@@ -7,6 +7,8 @@ import (
 	"github.com/atas/nazar/core/audit"
 	"github.com/atas/nazar/core/platform"
 	"github.com/atas/nazar/core/platform/fake"
+	"github.com/atas/nazar/internal/testkit"
+	"github.com/atas/nazar/internal/testutil"
 )
 
 // twoKeysSrc gives the iTerm tab the github key and Claude Code the work
@@ -88,10 +90,10 @@ func TestCallerOfferedNothingIsReported(t *testing.T) {
 	if w := e.f.Warnings(); len(w) != 2 || !strings.HasPrefix(w[0].Title, "Blocked: ") || w[0].ID == w[1].ID {
 		t.Fatalf("want one block warning per withheld key: %+v", w)
 	}
-	if _, err := c.Sign(e.pub, sshsig("git")); err == nil {
+	if _, err := c.Sign(e.pub, testutil.SSHSIG("git")); err == nil {
 		t.Fatal("a withheld key must still refuse to sign for this caller")
 	}
-	if f := lastAudit(t, e); f["decision"] != "blocked" || f["target"] != "ssh:github" || f["operation"] != "sign git commit" {
+	if f := testkit.LastAudit(t, e.sink); f["decision"] != "blocked" || f["target"] != "ssh:github" || f["operation"] != "sign git commit" {
 		t.Fatalf("sign with a withheld key: %v", f)
 	}
 	if len(e.f.Shown()) != 0 || e.f.SignCalls() != 0 {

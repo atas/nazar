@@ -3,20 +3,18 @@ package daemon
 import (
 	"encoding/hex"
 	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/atas/nazar/core/config"
-	"github.com/atas/nazar/core/configstage"
 	"github.com/atas/nazar/core/control"
 	"github.com/atas/nazar/core/k8s/cluster"
-	"github.com/atas/nazar/core/keys"
+	"github.com/atas/nazar/core/k8s/k8stest"
 	"github.com/atas/nazar/core/layout"
 	"github.com/atas/nazar/core/platform"
 	"github.com/atas/nazar/core/platform/fake"
 	"github.com/atas/nazar/core/secrets/envpolicy"
-	"github.com/atas/nazar/core/trust"
+	"github.com/atas/nazar/internal/testutil"
 )
 
 // Every message the daemon words from its platform's traits, pinned on
@@ -56,10 +54,8 @@ func TestLinuxPromptsNeverSayFixed(t *testing.T) {
 	}
 	e := startWith(t, onLinux)
 	e.f.SetDefaults(fake.Answer{Allow: true}, fake.Answer{Allow: true})
-	for _, args := range []map[string]string{{"name": "a"}, {"name": "b", "onlyWhenUnlocked": "true"}, {"name": "c", "alwaysAsk": "true"}} {
-		if err := e.call(t, control.CmdSSHKeyCreate, args, control.KindSSHKey, &control.SSHKey{}); err != nil {
-			t.Fatal(err)
-		}
+	for _, args := range [][]string{{"a"}, {"b", "onlyWhenUnlocked", "true"}, {"c", "alwaysAsk", "true"}} {
+		e.mustCreateKey(t, args[0], args[1:]...)
 		if lines := strings.Join(lastLoginLines(e), "\n"); strings.Contains(lines, "fixed for") || strings.Contains(lines, "chip") {
 			t.Errorf("ssh-key create %v prompt claims a chip's protection:\n%s", args, lines)
 		}
@@ -133,12 +129,9 @@ func TestPresenceAdviceWording(t *testing.T) {
 			`SSH key "github" was created with user presence enforced by nazar, but ` + gateWhat(t, dialog) + ` can reach it, so those requests fail; re-create the key without user presence`},
 		{"linux use", platform.LinuxTraits, use, platform.AuthUserPresence, ""},
 	} {
-		if got := presenceAdviceOn(tc.tr, tc.c, "github", tc.auth); got != tc.want {
+		if got := presenceAdvice(tc.tr, tc.c, "github", tc.auth); got != tc.want {
 			t.Errorf("%s:\n got %q\nwant %q", tc.name, got, tc.want)
 		}
-	}
-	if presenceAdvice(use, "github", platform.AuthNone) != presenceAdviceOn(platform.MacTraits, use, "github", platform.AuthNone) {
-		t.Error("presenceAdvice is the macOS wording")
 	}
 }
 
@@ -244,13 +237,11 @@ func TestCreateHintAndDeletePromptWording(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			e := startWith(t, tc.mod)
 			e.f.SetDefaults(fake.Answer{Allow: true}, fake.Answer{Allow: true})
-			p := control.AsProblem(e.call(t, control.CmdSSHKeyCreate, map[string]string{"name": "github", "scope": "use"}, control.KindSSHKey, &control.SSHKey{}))
+			_, p := e.sshKeyCreate(t, "github", "scope", "use")
 			if p == nil || p.Message != tc.hint {
 				t.Errorf("hint %+v, want %q", p, tc.hint)
 			}
-			if err := e.call(t, control.CmdSSHKeyCreate, map[string]string{"name": "github"}, control.KindSSHKey, &control.SSHKey{}); err != nil {
-				t.Fatal(err)
-			}
+			e.mustCreateKey(t, "github")
 			if err := e.call(t, control.CmdSSHKeyDelete, map[string]string{"name": "github"}, control.KindSSHKey, &control.SSHKey{}); err != nil {
 				t.Fatal(err)
 			}
@@ -281,19 +272,17 @@ func startAdminOn(t *testing.T, linux bool) *adminEnv {
 		return startAdmin(t)
 	}
 	e := startWith(t, func(f *fake.Fake, o *Options) {
-		o.VerifyCLI = genuineCLI(f)
-		o.Pipes = f
-		o.RunHost = func(int) (envpolicy.Host, error) { return envpolicy.Host{Home: "/home/dev", User: "dev"}, nil }
+		adminOptions(f, o, "/home/dev")
 		onLinux(f, o)
 	})
-	clusterPEM := clusterCA(t, "hydra cluster CA")
-	pin, err := cluster.PinOf(cluster.Info{Server: "https://hydra.example:16443", CAData: clusterPEM})
+	clusterPEM := testutil.CertPEM(t, "hydra cluster CA", nil, true)
+	pin, err := k8stest.PinOf(cluster.Info{Server: "https://hydra.example:16443", CAData: clusterPEM})
 	if err != nil {
 		t.Fatal(err)
 	}
 	e.approved(t, "apiVersion: nazar/v1\nkind: Config\napps:\n  iterm: {app: com.googlecode.iterm2}\n")
 	e.f.SetDefaults(fake.Answer{Allow: true}, fake.Answer{})
-	e.asCLI(cliProc("k8s"))
+	e.asCLI(fake.NazarCLIProc("k8s"))
 	return &adminEnv{env: e, pin: pin, clusterPEM: clusterPEM}
 }
 
@@ -374,7 +363,7 @@ func TestAWSCAWording(t *testing.T) {
 			})
 			env.approved(t, "apiVersion: nazar/v1\nkind: Config\napps:\n  iterm: {app: com.googlecode.iterm2}\n")
 			env.f.SetDefaults(fake.Answer{Allow: true}, fake.Answer{})
-			env.asCLI(cliProc("aws"))
+			env.asCLI(fake.NazarCLIProc("aws"))
 			e = &awsAdmin{env: env}
 		} else {
 			e = startAWSAdmin(t)
@@ -499,20 +488,7 @@ func TestKeychainRemediesUnchanged(t *testing.T) {
 // files and the rm that removes one, never the Keychain; a key delete is
 // refused with the same fix.
 func TestLinuxUnreadableItemsNameTheVaultFiles(t *testing.T) {
-	var v *otherBuildVault
-	e := startWith(t, func(f *fake.Fake, o *Options) {
-		onLinux(f, o)
-		inner := o.Vault.(*fake.Vault)
-		for _, n := range []string{PromptsVaultItem, configstage.ApprovedVaultItem, trust.VaultItem, keys.VaultPrefix + "github"} {
-			inner.Put(n, []byte("unreadable"))
-		}
-		v = &otherBuildVault{Vault: inner, foreign: map[string]bool{PromptsVaultItem: true, configstage.ApprovedVaultItem: true,
-			trust.VaultItem: true, keys.VaultPrefix + "github": true}}
-		o.Vault = v
-		p := layout.ConfigFile(o.Home)
-		os.MkdirAll(filepath.Dir(p), 0o700)
-		os.WriteFile(p, []byte(keyConfig), 0o600)
-	})
+	e, v := startAfterRebuildWith(t, onLinux, func(string) string { return keyConfig })
 	st := e.status(t)
 	if len(st.Vault) != 4 {
 		t.Fatalf("vault problems %+v", st.Vault)

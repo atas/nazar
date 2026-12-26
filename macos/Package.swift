@@ -21,11 +21,13 @@ let package = Package(
             linkerSettings: [.linkedFramework("Security"), .linkedFramework("LocalAuthentication"),
                              .linkedFramework("AppKit"), .linkedFramework("CryptoKit"),
                              .linkedFramework("Carbon")]),
-        .testTarget(name: "NazarPlatformTests", dependencies: ["NazarPlatform", "CNazarBridge"]),
+        // Helpers of the two test targets, and of nothing else.
+        .target(name: "NazarTestSupport", path: "Tests/NazarTestSupport"),
+        .testTarget(name: "NazarPlatformTests", dependencies: ["NazarPlatform", "CNazarBridge", "NazarTestSupport"]),
         // The Nazar window (spec 6.1): a thin client of the nazar CLI. No Go
         // core, no platform layer, no sockets.
         .target(name: "NazarUI"),
-        .testTarget(name: "NazarUITests", dependencies: ["NazarUI"], exclude: ["Fixtures"]),
+        .testTarget(name: "NazarUITests", dependencies: ["NazarUI", "NazarTestSupport"], exclude: ["Fixtures"]),
         // Nazar UI.app's executable (Milestone 6): NazarUI and nothing else.
         // `make ui`.
         .executableTarget(name: "NazarUIApp", dependencies: ["NazarUI"]),

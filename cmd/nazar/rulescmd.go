@@ -3,21 +3,21 @@ package main
 import (
 	"encoding/json"
 	"errors"
+	"flag"
 	"fmt"
 	"strconv"
 	"strings"
 	"text/tabwriter"
-	"unicode"
-	"unicode/utf8"
 
 	"github.com/atas/nazar/core/config"
 	"github.com/atas/nazar/core/configstage"
 	"github.com/atas/nazar/core/control"
+	"github.com/atas/nazar/core/display"
 )
 
 // The commands behind the Nazar window (spec 6, 6.1; Milestone 5): reading
 // a key's rules and the top-level apps, editing rules and a key's own gate,
-// and opening the window. An edit is made by Nazar.app (config.edit), which
+// and opening the window. An edit is made by nazar-agent (config.edit), which
 // writes config.yaml and stages it: a tightening is in force at once (exit
 // 0); a loosening is written only with --allow-loosen-access, and then the
 // CLI sends at once the config.apply bound to it that shows the login gate
@@ -58,13 +58,46 @@ type policyFlags struct {
 	noExpire            boolFlag
 }
 
+// register adds the four flags to fs.
+func (p *policyFlags) register(fs *flag.FlagSet) {
+	fs.Var(&p.scope, "scope", "")
+	fs.Var(&p.gate, "gate", "")
+	fs.Var(&p.expire, "expire", "")
+	fs.Var(&p.noExpire, "no-expire", "")
+}
+
+// any reports whether one of them was given.
+func (p *policyFlags) any() bool {
+	return p.scope.set || p.gate.set || p.expire.set || p.noExpire.set
+}
+
+// editFlags are the two flags every edit takes: --if-hash and
+// --allow-loosen-access.
+type editFlags struct {
+	ifHash      onceFlag
+	allowLoosen bool
+}
+
+func (e *editFlags) register(fs *flag.FlagSet) {
+	fs.Var(&e.ifHash, "if-hash", "")
+	fs.BoolVar(&e.allowLoosen, "allow-loosen-access", false, "") // =false is not given
+}
+
+// addTo adds the ones that were given to m, config.edit's arguments.
+func (e *editFlags) addTo(m map[string]string) {
+	if e.ifHash.set {
+		m["ifHash"] = e.ifHash.value
+	}
+	if e.allowLoosen {
+		m["allowLoosen"] = "true"
+	}
+}
+
 // args checks the flags that were given and adds them to m (expire "" for
 // --no-expire). allowNone says whether --gate none is allowed (rules yes,
 // a key's own gate no).
 func (p *policyFlags) args(cmd string, m map[string]string, allowNone bool) error {
-	usage := func(format string, a ...any) error {
-		return control.NewProblem(control.CodeUsage, cmd+": "+format, a...)
-	}
+	usage := func(format string, a ...any) error { return usagef(cmd, format, a...) }
 	if p.scope.set {
 		switch config.Scope(p.scope.value) {
 		case config.ScopeUse, config.ScopeSession, config.ScopeApp:
@@ -103,7 +136,7 @@ func (p *policyFlags) args(cmd string, m map[string]string, allowNone bool) erro
 func refsArg(cmd, name string, refs []string) (string, error) {
 	for _, r := range refs {
 		if _, err := config.ParseMatcherRef(r); err != nil {
-			return "", control.NewProblem(control.CodeUsage, "%s: --%s: %v", cmd, name, err)
+			return "", usagef(cmd, "--%s: %v", name, err)
 		}
 	}
 	if refs == nil {
@@ -117,25 +150,18 @@ func refsArg(cmd, name string, refs []string) (string, error) {
 func ruleIndex(cmd, what, v string) (string, error) {
 	n, err := strconv.Atoi(v)
 	if err != nil || n < 1 {
-		return "", control.NewProblem(control.CodeUsage, "%s: %s must be a rule number from 1, not %q", cmd, what, v)
+		return "", usagef(cmd, "%s must be a rule number from 1, not %q", what, v)
 	}
 	return strconv.Itoa(n), nil
 }
 
 // sshKeyRules is `nazar ssh-key rules <name>`.
 func (a *app) sshKeyRules(args []string) int {
-	pos, err := a.parse(a.flags("ssh-key rules"), args, 1)
+	name, err := a.nameArg(keyTarget, "ssh-key rules", args)
 	if err != nil {
 		return a.fail(err)
 	}
-	if !config.ValidKeyName(pos[0]) {
-		return a.usageError("ssh-key rules: invalid key name %q", pos[0])
-	}
-	var r control.SSHKeyRules
-	if err := a.call(control.CmdSSHKeyRules, map[string]string{"name": pos[0]}, control.KindSSHKeyRules, &r); err != nil {
-		return a.fail(err)
-	}
-	return a.emit(r, func() { a.printRules(r) })
+	return request(a, control.CmdSSHKeyRules, control.KindSSHKeyRules, map[string]string{"name": name}, a.printRules)
 }
 
 // printRules is the human view of a key's rules; every value is
@@ -172,14 +198,45 @@ func refList(ms []control.MatcherInfo) string {
 }
 
 // ruleTarget is what a rule command edits: an SSH key's rules, a secret's,
-// a k8s context's or an aws entry's, with one implementation. noun is
-// also config.edit's arg that names the entry, unless arg names it. noTo,
-// when set, is why --to and --no-to are refused.
+// a k8s context's or an aws entry's, with one implementation. Everything
+// that differs between the four is a field here.
 type ruleTarget struct {
 	cmd, noun string // "ssh-key", "key"; "secret", "secret"; "k8s", "context"; "aws", "entry"
 	valid     func(string) bool
-	noTo      string
-	arg       string // config.edit's arg when it is not noun: "aws"
+	// noTo, when set, is why --to and --no-to are refused.
+	noTo string
+	// arg is config.edit's arg that names the entry, when it is not noun.
+	arg string
+	// configPath is what comes before the entry's name in its config.yaml
+	// path ("k8s.contexts.", "aws."), for the targets that have a CA.
+	configPath string
+	// nameHint says what a name is made of, for an invalid one.
+	nameHint string
+	// log is the target's kind in the log: log --target <log>:<name>.
+	log string
+	// example is the name the help's examples use, addExample the examples
+	// of rule add, rulesCommand where the rule numbers are shown and
+	// helpExtra what the rule commands' help adds for this target.
+	example, addExample, rulesCommand, helpExtra string
+	// entries asks nazar-agent for the target's entries, for completion.
+	entries func(*app) []entry
+}
+
+// checkName refuses a name that is not one of t's, as cmd's usage error.
+func (t ruleTarget) checkName(cmd, name string) error {
+	if !t.valid(name) {
+		return usagef(cmd, "invalid %s name %q", t.noun, name)
+	}
+	return nil
+}
+
+// nameArg is the one argument of cmd, a name of t's.
+func (a *app) nameArg(t ruleTarget, cmd string, args []string) (string, error) {
+	pos, err := a.parse(a.flags(cmd), args, 1)
+	if err != nil {
+		return "", err
+	}
+	return pos[0], t.checkName(cmd, pos[0])
 }
 
 // editArg is config.edit's arg that names t's entry.
@@ -191,13 +248,129 @@ func (t ruleTarget) editArg() string {
 }
 
 var (
-	keyTarget    = ruleTarget{"ssh-key", "key", config.ValidKeyName, "", ""}
-	secretTarget = ruleTarget{"secret", "secret", config.ValidSecretName, "", ""}
-	k8sTarget    = ruleTarget{"k8s", "context", config.ValidK8sContextName,
-		"k8s rules take no --to: the program that runs the plugin (kubectl, helm …) receives the credential", ""}
-	awsTarget = ruleTarget{"aws", "entry", config.ValidAWSName,
-		"aws rules take no --to: the program that runs credential_process receives the credential", "aws"}
+	keyTarget = ruleTarget{
+		cmd: "ssh-key", noun: "key", valid: config.ValidKeyName, log: "ssh",
+		example: "github",
+		addExample: "  nazar ssh-key rule add github --apps app:com.googlecode.iterm2 --gate login --scope session\n" +
+			"  nazar ssh-key rule add github --apps signed:Q6L2SF6YDW:com.anthropic.claude-code --gate dialog --scope session --at 1",
+		rulesCommand: "`nazar ssh-key rules`",
+		entries: func(a *app) []entry {
+			return listEntries(a, control.CmdSSHKeyList, func(l *control.SSHKeyList) []control.SSHKey { return l.Items },
+				func(k control.SSHKey) entry { return entry{k.Name, "\t" + completionText(k.Fingerprint), k.Policy} })
+		},
+	}
+	secretTarget = ruleTarget{
+		cmd: "secret", noun: "secret", valid: config.ValidSecretName, log: "secret",
+		example:      "GH_TOKEN",
+		addExample:   "  nazar secret rule add GH_TOKEN --apps app:com.googlecode.iterm2 --to signed:apple:com.apple.git-remote-http --gate login --scope session",
+		rulesCommand: "`nazar --json secret list`",
+		helpExtra:    "\n\nA secret's own gate stays block: callers no rule matches are refused.",
+		entries: func(a *app) []entry {
+			return listEntries(a, control.CmdSecretList, func(l *control.SecretList) []control.Secret { return l.Items },
+				func(s control.Secret) entry { return entry{name: s.Name, policy: s.Policy} })
+		},
+	}
+	k8sTarget = ruleTarget{
+		cmd: "k8s", noun: "context", valid: config.ValidK8sContextName, log: "k8s", configPath: "k8s.contexts.",
+		nameHint:     "letters, digits, . _ @ -",
+		noTo:         "k8s rules take no --to: the program that runs the plugin (kubectl, helm …) receives the credential",
+		example:      "hydra-nazar",
+		addExample:   "  nazar k8s rule add hydra-nazar --apps app:com.googlecode.iterm2 --gate login --scope session",
+		rulesCommand: "`nazar k8s list`",
+		helpExtra:    "\n\nk8s rules take no --to: the program that runs the plugin (kubectl, helm, k9s …) receives the\ncredential. Rules are judged on whoever ran that program, never on the program itself. The\ncontext's own gate stays block.",
+		entries: func(a *app) []entry {
+			return listEntries(a, control.CmdK8sList, func(l *control.K8sContextList) []control.K8sContext { return l.Items },
+				func(c control.K8sContext) entry { return entry{name: c.Name, policy: c.Policy} })
+		},
+	}
+	awsTarget = ruleTarget{
+		cmd: "aws", noun: "entry", valid: config.ValidAWSName, log: "aws", arg: "aws", configPath: "aws.",
+		nameHint:     "letters, digits, . _ -",
+		noTo:         "aws rules take no --to: the program that runs credential_process receives the credential",
+		example:      "dev",
+		addExample:   "  nazar aws rule add dev --apps signed:Q6L2SF6YDW:com.anthropic.claude-code --gate dialog --scope session",
+		rulesCommand: "`nazar aws list`",
+		helpExtra:    "\n\naws rules take no --to: the program that runs credential_process (the AWS CLI, an SDK,\nterraform …) receives the credential. Rules are judged on whoever ran that program, never on the\nprogram itself. The entry's own gate stays block.",
+		entries: func(a *app) []entry {
+			return listEntries(a, control.CmdAWSList, func(l *control.AWSEntryList) []control.AWSEntry { return l.Items },
+				func(e control.AWSEntry) entry { return entry{name: e.Name, policy: e.Policy} })
+		},
+	}
+	// ruleTargets are the four, in the order completion offers them.
+	ruleTargets = []ruleTarget{keyTarget, secretTarget, k8sTarget, awsTarget}
 )
+
+// ruleFlags are the flags of rule add, set and remove.
+type ruleFlags struct {
+	apps, to refsFlag
+	noTo     boolFlag
+	at       onceFlag
+	pol      policyFlags
+	edit     editFlags
+}
+
+// ruleAddArgs checks rule add's flags and adds its op and --at to m.
+func ruleAddArgs(cmd string, f *ruleFlags, m map[string]string) (err error) {
+	m["op"] = control.EditRuleAdd
+	if len(f.apps.refs) == 0 || !f.pol.gate.set {
+		return usagef(cmd, "--apps and --gate are required")
+	}
+	if f.pol.noExpire.set {
+		return usagef(cmd, "--no-expire is for rule set")
+	}
+	if f.at.set {
+		m["at"], err = ruleIndex(cmd, "--at", f.at.value)
+	}
+	return err
+}
+
+// ruleSetArgs checks rule set's flags and adds its op and rule number to m.
+func ruleSetArgs(cmd string, t ruleTarget, f *ruleFlags, number string, m map[string]string) (err error) {
+	m["op"] = control.EditRuleSet
+	if m["index"], err = ruleIndex(cmd, "the rule number", number); err != nil {
+		return err
+	}
+	if !f.apps.set && !f.to.set && !f.noTo.set && !f.pol.any() {
+		flags := "--apps, --to, --no-to, --scope, --gate, --expire, --no-expire"
+		if t.noTo != "" {
+			flags = "--apps, --scope, --gate, --expire, --no-expire"
+		}
+		return usagef(cmd, "give at least one of %s", flags)
+	}
+	if f.apps.set && len(f.apps.refs) == 0 {
+		return usagef(cmd, "--apps needs at least one matcher")
+	}
+	if f.to.set && f.noTo.set {
+		return usagef(cmd, "give --to or --no-to, not both")
+	}
+	return nil
+}
+
+// ruleRemoveArgs adds rule remove's op and rule number to m.
+func ruleRemoveArgs(cmd, number string, m map[string]string) (err error) {
+	m["op"] = control.EditRuleRemove
+	m["index"], err = ruleIndex(cmd, "the rule number", number)
+	return err
+}
+
+// args checks the matchers and the policy flags that were given and adds
+// them to m (to "" for --no-to).
+func (f *ruleFlags) args(cmd string, m map[string]string) (err error) {
+	if f.apps.set {
+		if m["apps"], err = refsArg(cmd, "apps", f.apps.refs); err != nil {
+			return err
+		}
+	}
+	if f.to.set {
+		if m["to"], err = refsArg(cmd, "to", f.to.refs); err != nil {
+			return err
+		}
+	}
+	if f.noTo.set {
+		m["to"] = ""
+	}
+	return f.pol.args(cmd, m, true)
+}
 
 // ruleEdit is `nazar ssh-key rule add|set|remove`, `nazar secret rule
 // add|set|remove`, `nazar k8s rule add|set|remove` and `nazar aws rule
@@ -209,25 +382,18 @@ func (a *app) ruleEdit(t ruleTarget, args []string) int {
 	sub, args := args[0], args[1:]
 	cmd := t.cmd + " rule " + sub
 	fs := a.flags(cmd)
-	var apps, to refsFlag
-	var noTo boolFlag
-	var at, ifHash onceFlag
-	var pol policyFlags
-	fs.Var(&ifHash, "if-hash", "")
-	allowLoosen := fs.Bool("allow-loosen-access", false, "") // =false is not given
+	var f ruleFlags
+	f.edit.register(fs)
 	switch sub {
 	case "add", "set":
-		fs.Var(&apps, "apps", "")
-		fs.Var(&to, "to", "")
-		fs.Var(&pol.scope, "scope", "")
-		fs.Var(&pol.gate, "gate", "")
-		fs.Var(&pol.expire, "expire", "")
-		fs.Var(&pol.noExpire, "no-expire", "")
+		fs.Var(&f.apps, "apps", "")
+		fs.Var(&f.to, "to", "")
+		f.pol.register(fs)
 		if sub == "add" {
-			fs.Var(&at, "at", "")
+			fs.Var(&f.at, "at", "")
 		}
 		if sub == "set" || t.noTo != "" { // for k8s and aws, registered to be refused with the reason
-			fs.Var(&noTo, "no-to", "")
+			fs.Var(&f.noTo, "no-to", "")
 		}
 	case "remove":
 	default:
@@ -242,74 +408,29 @@ func (a *app) ruleEdit(t ruleTarget, args []string) int {
 		return a.fail(err)
 	}
 	name := pos[0]
-	if !t.valid(name) {
-		return a.usageError("%s: invalid %s name %q", cmd, t.noun, name)
+	if err := t.checkName(cmd, name); err != nil {
+		return a.fail(err)
 	}
-	if t.noTo != "" && (to.set || noTo.set) {
+	if t.noTo != "" && (f.to.set || f.noTo.set) {
 		return a.usageError("%s: %s", cmd, t.noTo)
 	}
 	m := map[string]string{t.editArg(): name}
-	if ifHash.set {
-		m["ifHash"] = ifHash.value
-	}
-	if *allowLoosen {
-		m["allowLoosen"] = "true"
-	}
+	f.edit.addTo(m)
 	switch sub {
 	case "add":
-		m["op"] = control.EditRuleAdd
-		if len(apps.refs) == 0 || !pol.gate.set {
-			return a.usageError("%s: --apps and --gate are required", cmd)
-		}
-		if pol.noExpire.set {
-			return a.usageError("%s: --no-expire is for rule set", cmd)
-		}
-		if at.set {
-			if m["at"], err = ruleIndex(cmd, "--at", at.value); err != nil {
-				return a.fail(err)
-			}
-		}
+		err = ruleAddArgs(cmd, &f, m)
 	case "set":
-		m["op"] = control.EditRuleSet
-		if m["index"], err = ruleIndex(cmd, "the rule number", pos[1]); err != nil {
-			return a.fail(err)
-		}
-		if !apps.set && !to.set && !noTo.set && !pol.scope.set && !pol.gate.set && !pol.expire.set && !pol.noExpire.set {
-			flags := "--apps, --to, --no-to, --scope, --gate, --expire, --no-expire"
-			if t.noTo != "" {
-				flags = "--apps, --scope, --gate, --expire, --no-expire"
-			}
-			return a.usageError("%s: give at least one of %s", cmd, flags)
-		}
-		if apps.set && len(apps.refs) == 0 {
-			return a.usageError("%s: --apps needs at least one matcher", cmd)
-		}
-		if to.set && noTo.set {
-			return a.usageError("%s: give --to or --no-to, not both", cmd)
-		}
+		err = ruleSetArgs(cmd, t, &f, pos[1], m)
 	case "remove":
-		m["op"] = control.EditRuleRemove
-		if m["index"], err = ruleIndex(cmd, "the rule number", pos[1]); err != nil {
-			return a.fail(err)
-		}
+		err = ruleRemoveArgs(cmd, pos[1], m)
 	}
-	if apps.set {
-		if m["apps"], err = refsArg(cmd, "apps", apps.refs); err != nil {
-			return a.fail(err)
-		}
+	if err == nil {
+		err = f.args(cmd, m)
 	}
-	if to.set {
-		if m["to"], err = refsArg(cmd, "to", to.refs); err != nil {
-			return a.fail(err)
-		}
-	}
-	if noTo.set {
-		m["to"] = ""
-	}
-	if err := pol.args(cmd, m, true); err != nil {
+	if err != nil {
 		return a.fail(err)
 	}
-	return a.configEdit(m, *allowLoosen)
+	return a.configEdit(m, f.edit.allowLoosen)
 }
 
 // sshKeySet is `nazar ssh-key set <key>`: the key's own scope, gate and
@@ -318,34 +439,25 @@ func (a *app) sshKeySet(args []string) int {
 	cmd := "ssh-key set"
 	fs := a.flags(cmd)
 	var pol policyFlags
-	var ifHash onceFlag
-	fs.Var(&pol.scope, "scope", "")
-	fs.Var(&pol.gate, "gate", "")
-	fs.Var(&pol.expire, "expire", "")
-	fs.Var(&pol.noExpire, "no-expire", "")
-	fs.Var(&ifHash, "if-hash", "")
-	allowLoosen := fs.Bool("allow-loosen-access", false, "") // =false is not given
+	var edit editFlags
+	pol.register(fs)
+	edit.register(fs)
 	pos, err := a.parse(fs, args, 1)
 	if err != nil {
 		return a.fail(err)
 	}
-	if !config.ValidKeyName(pos[0]) {
-		return a.usageError("%s: invalid key name %q", cmd, pos[0])
+	if err := keyTarget.checkName(cmd, pos[0]); err != nil {
+		return a.fail(err)
 	}
-	if !pol.scope.set && !pol.gate.set && !pol.expire.set && !pol.noExpire.set {
+	if !pol.any() {
 		return a.usageError("%s: give at least one of --scope, --gate, --expire, --no-expire", cmd)
 	}
 	m := map[string]string{"op": control.EditKeySet, "key": pos[0]}
-	if ifHash.set {
-		m["ifHash"] = ifHash.value
-	}
-	if *allowLoosen {
-		m["allowLoosen"] = "true"
-	}
+	edit.addTo(m)
 	if err := pol.args(cmd, m, false); err != nil {
 		return a.fail(err)
 	}
-	return a.configEdit(m, *allowLoosen)
+	return a.configEdit(m, edit.allowLoosen)
 }
 
 // allowLoosenFlag is the flag that lets an edit loosen access.
@@ -369,24 +481,22 @@ func (a *app) configEdit(m map[string]string, allowLoosen bool) int {
 		}
 		return a.fail(err)
 	}
-	if r.Staged != nil && allowLoosen {
-		if rc := a.emit(r, func() { a.printEdit(r) }); rc != control.ExitOK {
-			return rc
-		}
-		return a.approveEdit(r.Staged.Hash)
-	}
 	if rc := a.emit(r, func() {
 		a.printEdit(r)
-		if r.Staged != nil {
+		if r.Staged != nil && !allowLoosen {
 			a.applyHint()
 		}
 	}); rc != control.ExitOK {
 		return rc
 	}
-	if r.Staged != nil {
+	switch {
+	case r.Staged == nil:
+		return control.ExitOK
+	case allowLoosen:
+		return a.approveEdit(r.Staged.Hash)
+	default:
 		return control.ExitStaged
 	}
-	return control.ExitOK
 }
 
 func (a *app) printEdit(r control.ConfigEdit) {
@@ -398,12 +508,7 @@ func (a *app) printEdit(r control.ConfigEdit) {
 		fmt.Fprintln(a.stdout, "config.yaml already says that; nothing changed")
 	case r.Staged != nil:
 		fmt.Fprintf(a.stdout, "%s updated; the change loosens access, so it needs your approval:\n", term(r.Path))
-		for _, c := range r.Staged.Changes {
-			fmt.Fprintf(a.stdout, "  %s\n", term(c))
-		}
-		for _, l := range r.Staged.Loosening {
-			fmt.Fprintf(a.stdout, "  loosens: %s\n", term(l))
-		}
+		a.printStaged(r.Staged.Changes, r.Staged.Loosening)
 	default:
 		fmt.Fprintf(a.stdout, "%s updated; the change is in force\n", term(r.Path))
 	}
@@ -426,15 +531,10 @@ func (a *app) refusedLoosening(p *control.Problem) int {
 	fix := suggestedCommand(a.argv)
 	if a.json {
 		p.Fix = fix
-		if err := json.NewEncoder(a.stdout).Encode(p); err != nil {
-			return control.ExitError
-		}
-		return p.ExitCode()
+		return a.fail(p)
 	}
 	fmt.Fprintf(a.stderr, "nazar: %s:\n", term(p.Message))
-	for _, d := range p.Details {
-		fmt.Fprintf(a.stderr, "  %s\n", term(d))
-	}
+	printLines(a.stderr, "  ", p.Details)
 	if fix == "" {
 		fmt.Fprintf(a.stderr, "to make it, add %s to the command (%s)\n", allowLoosenFlag, a.traits().LoginGate)
 	} else {
@@ -462,7 +562,7 @@ func suggestedCommand(argv []string) string {
 		case w == allowLoosenFlag || strings.HasPrefix(w, allowLoosenFlag+"="):
 			continue // given as =false (or already there): once, at the end
 		}
-		if !utf8.ValidString(w) || strings.ContainsAny(w, `!\`) || strings.IndexFunc(w, func(r rune) bool { return !unicode.IsPrint(r) }) >= 0 {
+		if !printableText(w) || strings.ContainsAny(w, `!\`) {
 			return ""
 		}
 		if plainShellWord(w) {
@@ -479,15 +579,7 @@ func suggestedCommand(argv []string) string {
 // and flag values are made of these), and not starting with = (zsh's
 // =command expansion).
 func plainShellWord(w string) bool {
-	if w == "" || w[0] == '=' {
-		return false
-	}
-	for _, r := range w {
-		if !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || strings.ContainsRune("._-/:,@+=", r)) {
-			return false
-		}
-	}
-	return true
+	return w != "" && w[0] != '=' && display.Plain(w, "._-/:,@+=")
 }
 
 // approveEdit is the config.apply the edit that staged hash sends at once
@@ -505,8 +597,8 @@ func plainShellWord(w string) bool {
 // `config check`'s hash for no file; an edit always writes one) is refused
 // here and never sent back.
 func (a *app) approveEdit(hash string) int {
-	if !validConfigHash(hash) || hash == "missing" {
-		return a.fail(control.NewProblem(control.CodeError, "nazar-agent staged the change under an invalid hash; run `nazar config check`"))
+	if err := checkStagedHash(hash); err != nil {
+		return a.fail(err)
 	}
 	if !a.json {
 		fmt.Fprintf(a.stdout, "approve it with %s\n", a.approval())
@@ -539,42 +631,38 @@ func (a *app) apps(args []string) int {
 	if len(args) == 0 || args[0] != "list" {
 		return a.usageError("apps needs a subcommand: list")
 	}
-	if _, err := a.parse(a.flags("apps list"), args[1:], 0); err != nil {
-		return a.fail(err)
+	return listCommand(a, "apps list", control.CmdAppsList, control.KindAppList, args[1:], a.printAppList)
+}
+
+// printAppList is the human view of `nazar apps list`.
+func (a *app) printAppList(l control.AppList) {
+	if l.Staged {
+		fmt.Fprintln(a.stdout, "config.yaml has a staged change: these apps apply once it is approved (`nazar config apply`)")
 	}
-	var l control.AppList
-	if err := a.call(control.CmdAppsList, nil, control.KindAppList, &l); err != nil {
-		return a.fail(err)
-	}
-	return a.emit(l, func() {
-		if l.Staged {
-			fmt.Fprintln(a.stdout, "config.yaml has a staged change: these apps apply once it is approved (`nazar config apply`)")
+	tw := tabwriter.NewWriter(a.stdout, 0, 4, 2, ' ', 0)
+	fmt.Fprintln(tw, "NAME\tMATCHER\tPINNED TEAM\tUSED BY")
+	name := func(e control.AppEntry) string {
+		if e.Name == "" {
+			return "-" // written inline in a rule
 		}
-		tw := tabwriter.NewWriter(a.stdout, 0, 4, 2, ' ', 0)
-		fmt.Fprintln(tw, "NAME\tMATCHER\tPINNED TEAM\tUSED BY")
-		name := func(e control.AppEntry) string {
-			if e.Name == "" {
-				return "-" // written inline in a rule
+		return e.Name
+	}
+	for _, e := range l.Items {
+		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\n", term(name(e)), term(matcherText(e.Matcher)), term(e.PinnedTeam), term(strings.Join(e.UsedBy, ", ")))
+	}
+	tw.Flush()
+	for _, e := range l.Items {
+		if e.Problem != "" {
+			what := e.Name
+			if what == "" {
+				what = matcherText(e.Matcher)
 			}
-			return e.Name
-		}
-		for _, e := range l.Items {
-			fmt.Fprintf(tw, "%s\t%s\t%s\t%s\n", term(name(e)), term(matcherText(e.Matcher)), term(e.PinnedTeam), term(strings.Join(e.UsedBy, ", ")))
-		}
-		tw.Flush()
-		for _, e := range l.Items {
-			if e.Problem != "" {
-				what := e.Name
-				if what == "" {
-					what = matcherText(e.Matcher)
-				}
-				fmt.Fprintf(a.stdout, "%s: %s\n", term(what), term(e.Problem))
-				if e.Fix != "" {
-					fmt.Fprintf(a.stdout, "  fix: %s\n", term(e.Fix))
-				}
+			fmt.Fprintf(a.stdout, "%s: %s\n", term(what), term(e.Problem))
+			if e.Fix != "" {
+				fmt.Fprintf(a.stdout, "  fix: %s\n", term(e.Fix))
 			}
 		}
-	})
+	}
 }
 
 // matcherText is a matcher in the form --apps takes, or its kind.
@@ -616,20 +704,20 @@ var errUINotInstalled = errors.New("no app with bundle id " + uiBundleID)
 // Services knows none, exit 1 with how to install it.
 func (a *app) ui(args []string) int {
 	if a.linux {
-		return a.fail(control.NewProblem(control.CodeError, "ui: %s", uiOnLinux))
+		return a.errorf("ui: %s", uiOnLinux)
 	}
 	if _, err := a.parse(a.flags("ui"), args, 0); err != nil {
 		return a.fail(err)
 	}
 	if a.openUI == nil {
-		return a.fail(control.NewProblem(control.CodeError, "ui: not available in this build"))
+		return a.errorf("ui: not available in this build")
 	}
 	path, err := a.openUI(uiBundleID)
 	if errors.Is(err, errUINotInstalled) {
-		return a.fail(control.NewProblem(control.CodeError, "%s", uiInstallHint))
+		return a.errorf("%s", uiInstallHint)
 	}
 	if err != nil {
-		return a.fail(control.NewProblem(control.CodeError, "opening Nazar UI.app: %v", err))
+		return a.errorf("opening Nazar UI.app: %v", err)
 	}
 	return a.emit(UIOpened{TypeMeta: control.Meta(control.KindUI), App: path, Opened: true}, func() {
 		fmt.Fprintf(a.stdout, "opened %s\n", term(path))

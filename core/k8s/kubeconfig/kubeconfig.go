@@ -11,17 +11,20 @@
 package kubeconfig
 
 import (
-	"bytes"
 	"errors"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 
 	yaml "go.yaml.in/yaml/v3"
 
+	"github.com/atas/nazar/core/boundedio"
+	"github.com/atas/nazar/core/display"
 	"github.com/atas/nazar/core/k8s"
-	"github.com/atas/nazar/core/k8s/cluster"
+	"github.com/atas/nazar/core/layout"
+	"github.com/atas/nazar/core/yamlnode"
 )
 
 // maxFile bounds a kubeconfig (and a file it names) nazar reads.
@@ -79,7 +82,7 @@ func Load(paths []string) (*Set, error) {
 		}
 		doc, err := parse(raw)
 		if err != nil {
-			return nil, fmt.Errorf("%s: %v", cluster.Display(p), err)
+			return nil, fmt.Errorf("%s: %v", display.Quote(p), err)
 		}
 		s.Files = append(s.Files, &File{Path: p, Raw: raw, doc: doc})
 	}
@@ -89,86 +92,65 @@ func Load(paths []string) (*Set, error) {
 // parse decodes exactly one YAML document whose top level is a mapping (nil
 // for an empty file) and refuses anchors, aliases and merge keys.
 func parse(raw []byte) (*yaml.Node, error) {
-	dec := yaml.NewDecoder(bytes.NewReader(raw))
-	var doc yaml.Node
-	if err := dec.Decode(&doc); errors.Is(err, io.EOF) {
+	doc, _, err := yamlnode.One(raw)
+	switch {
+	case doc == nil && errors.Is(err, io.EOF):
 		return nil, nil
-	} else if err != nil {
+	case doc == nil:
 		return nil, fmt.Errorf("not a kubeconfig: %v", err)
-	}
-	var more yaml.Node
-	if err := dec.Decode(&more); !errors.Is(err, io.EOF) {
+	case err != nil:
 		return nil, errors.New("more than one YAML document: nazar edits only single-document kubeconfigs")
 	}
 	if len(doc.Content) != 1 || doc.Content[0].Kind != yaml.MappingNode {
 		return nil, errors.New("not a kubeconfig")
 	}
-	var plain func(n *yaml.Node) bool
-	plain = func(n *yaml.Node) bool {
-		if n.Kind == yaml.AliasNode || n.Anchor != "" || n.Tag == "!!merge" {
-			return false
-		}
-		for _, c := range n.Content {
-			if !plain(c) {
-				return false
-			}
-		}
-		return true
-	}
-	if !plain(&doc) {
+	if !plainTree(doc) {
 		return nil, errors.New("anchors, aliases and merge keys (&, *, <<) are not supported: write the values out")
 	}
-	// A key given twice reads one way here and another in kubectl (the
-	// last one wins there): refused, so what nazar reads is what kubectl
-	// reads.
-	var dup func(n *yaml.Node) bool
-	dup = func(n *yaml.Node) bool {
-		if n.Kind == yaml.MappingNode {
-			seen := map[string]bool{}
-			for i := 0; i+1 < len(n.Content); i += 2 {
-				if k := n.Content[i].Value; seen[k] {
-					return true
-				} else {
-					seen[k] = true
-				}
-			}
-		}
-		for _, c := range n.Content {
-			if dup(c) {
-				return true
-			}
-		}
-		return false
-	}
-	if dup(&doc) {
+	if repeatsKey(doc) {
 		return nil, errors.New("a key is given twice in one mapping: kubectl would read the last one; remove the other")
 	}
 	return doc.Content[0], nil
+}
+
+// plainTree reports whether n and everything under it is free of anchors,
+// aliases and merge keys.
+func plainTree(n *yaml.Node) bool {
+	if n.Kind == yaml.AliasNode || n.Anchor != "" || n.Tag == "!!merge" {
+		return false
+	}
+	return !slices.ContainsFunc(n.Content, func(c *yaml.Node) bool { return !plainTree(c) })
+}
+
+// repeatsKey reports whether a mapping at n or under it gives a key twice.
+// Such a key reads one way here and another in kubectl (the last one wins
+// there): refused, so what nazar reads is what kubectl reads.
+func repeatsKey(n *yaml.Node) bool {
+	if n.Kind == yaml.MappingNode {
+		seen := map[string]bool{}
+		for i := 0; i+1 < len(n.Content); i += 2 {
+			k := n.Content[i].Value
+			if seen[k] {
+				return true
+			}
+			seen[k] = true
+		}
+	}
+	return slices.ContainsFunc(n.Content, repeatsKey)
 }
 
 // readFile reads a regular file of at most maxFile bytes: a FIFO or a
 // device (/dev/tty) is refused before it is opened, so it can neither hang
 // the CLI nor take what is typed at its questions.
 func readFile(p string) ([]byte, error) {
-	if fi, err := os.Stat(p); err != nil {
-		return nil, err
-	} else if !fi.Mode().IsRegular() {
-		return nil, fmt.Errorf("%s is not a regular file", cluster.Display(p))
+	data, err := boundedio.ReadRegular(p, maxFile)
+	switch {
+	case errors.Is(err, boundedio.ErrNotRegular):
+		return nil, fmt.Errorf("%s is not a regular file", display.Quote(p))
+	case errors.Is(err, boundedio.ErrTooLarge):
+		return nil, fmt.Errorf("%s is larger than %d bytes", display.Quote(p), maxFile)
 	}
-	f, err := os.Open(p)
-	if err != nil {
-		return nil, err
-	}
-	defer f.Close()
-	var b bytes.Buffer
-	n, err := b.ReadFrom(io.LimitReader(f, maxFile+1))
-	if err != nil {
-		return nil, err
-	}
-	if n > maxFile {
-		return nil, fmt.Errorf("%s is larger than %d bytes", cluster.Display(p), maxFile)
-	}
-	return b.Bytes(), nil
+	return data, err
 }
 
 // named is one entry of a kubeconfig list (clusters, users, contexts).
@@ -180,12 +162,8 @@ type named struct {
 
 // find returns the first entry called name in list of the set's files.
 func (s *Set) find(list, field, name string) (named, bool) {
-	for _, f := range s.Files {
-		for _, it := range items(f, list) {
-			if scalar(it, "name") == name {
-				return named{file: f, item: it, body: mapping(it, field)}, true
-			}
-		}
+	if all := s.findAll(list, field, name); len(all) > 0 {
+		return all[0], true
 	}
 	return named{}, false
 }
@@ -207,28 +185,15 @@ func items(f *File, list string) []*yaml.Node {
 	if f.doc == nil {
 		return nil
 	}
-	n := get(f.doc, list)
+	n := yamlnode.Value(f.doc, list)
 	if n == nil || n.Kind != yaml.SequenceNode {
 		return nil
 	}
 	return n.Content
 }
 
-// get is the value of key in mapping m, or nil.
-func get(m *yaml.Node, key string) *yaml.Node {
-	if m == nil || m.Kind != yaml.MappingNode {
-		return nil
-	}
-	for i := 0; i+1 < len(m.Content); i += 2 {
-		if m.Content[i].Value == key {
-			return m.Content[i+1]
-		}
-	}
-	return nil
-}
-
 func scalar(m *yaml.Node, key string) string {
-	n := get(m, key)
+	n := yamlnode.Value(m, key)
 	if n == nil || n.Kind != yaml.ScalarNode {
 		return ""
 	}
@@ -236,14 +201,14 @@ func scalar(m *yaml.Node, key string) string {
 }
 
 func mapping(m *yaml.Node, key string) *yaml.Node {
-	n := get(m, key)
+	n := yamlnode.Value(m, key)
 	if n == nil || n.Kind != yaml.MappingNode {
 		return nil
 	}
 	return n
 }
 
-func has(m *yaml.Node, key string) bool { return get(m, key) != nil }
+func has(m *yaml.Node, key string) bool { return yamlnode.Value(m, key) != nil }
 
 // keysAre reports whether mapping m has exactly the keys in want (each
 // once), with optional ones allowed.
@@ -274,7 +239,7 @@ func keysAre(m *yaml.Node, want []string, optional ...string) bool {
 // runsNazar reports whether an exec mapping runs `… k8s credential
 // <context>`, whatever its command.
 func runsNazar(ex *yaml.Node, context string) bool {
-	args := get(ex, "args")
+	args := yamlnode.Value(ex, "args")
 	if args == nil || args.Kind != yaml.SequenceNode || len(args.Content) != 3 {
 		return false
 	}
@@ -297,7 +262,7 @@ func exactEntry(u *yaml.Node, context string) (string, bool) {
 	}
 	cmd := scalar(ex, "command")
 	if scalar(ex, "apiVersion") != k8s.ExecAPIVersion || scalar(ex, "provideClusterInfo") != "true" || scalar(ex, "interactiveMode") != "Never" ||
-		!filepath.IsAbs(cmd) || filepath.Clean(cmd) != cmd {
+		!layout.CleanAbs(cmd) {
 		return "", false
 	}
 	return cmd, true

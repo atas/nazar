@@ -1,14 +1,18 @@
 package broker
 
 import (
+	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/atas/nazar/core/approval"
 	"github.com/atas/nazar/core/audit"
 	"github.com/atas/nazar/core/caller"
 	"github.com/atas/nazar/core/platform"
 	"github.com/atas/nazar/core/platform/fake"
+	"github.com/atas/nazar/internal/testkit"
+	"github.com/atas/nazar/internal/testutil"
 )
 
 // Milestone 7: a session approval given to a tool the rule names
@@ -39,7 +43,7 @@ func TestApprovalEndsWithTheRun(t *testing.T) {
 	if f["rule"] != "1" || f["scope"] != "session" || f["session"] != run {
 		t.Fatalf("audit %v, want rule 1 in the claude run %s", f, run)
 	}
-	if want := "Scope: this claude run, for github.com only"; !containsLine(p.Lines, want) {
+	if want := "Scope: this claude run, for github.com only"; !slices.Contains(p.Lines, want) {
 		t.Fatalf("dialog lines %q, want %q", p.Lines, want)
 	}
 	if l := e.cache.List(); len(l) != 1 || l[0].Key.ScopeID != "session:"+run || l[0].Scope != "session" {
@@ -56,7 +60,7 @@ func TestApprovalEndsWithTheRun(t *testing.T) {
 	}
 	git := e.req("github", again)
 	git.Op = approval.Op{ID: "sign:git", Text: "git commits and tags"}
-	if p, _ := e.handleShown(t, git); !containsLine(p.Lines, "Already approved for this claude run: github.com") {
+	if p, _ := e.handleShown(t, git); !slices.Contains(p.Lines, "Already approved for this claude run: github.com") {
 		t.Fatalf("dialog lines %q, want the run's earlier approval listed", p.Lines)
 	}
 	if len(e.cache.List()) != 2 {
@@ -112,7 +116,7 @@ func TestAnotherRunInTheTabIsNotCovered(t *testing.T) {
 	if r := e.b.Handle(e.req("github", tab.Peer())); r.Decision != audit.Approved {
 		t.Fatalf("the user's run: %+v", r)
 	}
-	first := e.lastLine(t)
+	first := testkit.LastAudit(t, e.sink)
 	bash := fake.Proc{Path: "/bin/bash", Args: []string{"bash", "evil.sh"}, Code: fake.AppleCode("com.apple.bash")}
 	stray := e.f.Launch(e.f.Launch(tab.Shell, bash), fake.ClaudeProc())
 	r := e.b.Handle(e.req("github", e.f.Launch(stray, fake.SSHProc("git@github.com"))))
@@ -122,7 +126,7 @@ func TestAnotherRunInTheTabIsNotCovered(t *testing.T) {
 	if text := strings.Join(e.f.Shown()[1].Prompt.Lines, "\n"); strings.Contains(text, "Already approved") {
 		t.Fatalf("a new run is a first prompt:\n%s", text)
 	}
-	if f := e.lastLine(t); f["session"] == first["session"] || f["session"] != runID(t, e, stray) {
+	if f := testkit.LastAudit(t, e.sink); f["session"] == first["session"] || f["session"] != runID(t, e, stray) {
 		t.Fatalf("audit session %q, want the stray run %s (the first run is %s)", f["session"], runID(t, e, stray), first["session"])
 	}
 	inner := e.f.Launch(e.f.Launch(claude, bash), fake.ClaudeProc())
@@ -152,7 +156,7 @@ func TestRunEndsDuringPrompt(t *testing.T) {
 		return fake.Answer{Allow: true}
 	})
 	e.b.Handle(e.req("github", tab.Peer()))
-	waitFor(t, "an approval for a run that already ended was kept", func() bool {
+	testutil.WaitFor(t, 10*time.Second, "an approval for a run that already ended was kept", func() bool {
 		return len(e.cache.List()) == 0 && e.f.LiveApprovals() == 0
 	})
 }

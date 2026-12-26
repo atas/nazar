@@ -181,7 +181,7 @@ func TestSignerOnlyInCreateAndIssue(t *testing.T) {
 // signsWithCAHandle is the one call outside core/certs known to pass a CA
 // handle to Sign, and why it may: the conformance suite checks that a
 // deleted CA's key no longer signs. It also proves the scan finds such a
-// call through k8s.CA's embedded certs.CA.
+// call.
 var signsWithCAHandle = map[string]bool{
 	"github.com/atas/nazar/core/platform/conformance": true,
 }

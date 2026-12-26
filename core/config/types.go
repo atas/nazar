@@ -5,13 +5,14 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
-	"path/filepath"
+	"maps"
 	"regexp"
 	"slices"
 	"sort"
 	"strings"
 	"time"
 
+	"github.com/atas/nazar/core/hexsum"
 	"github.com/atas/nazar/core/layout"
 )
 
@@ -33,6 +34,28 @@ const (
 	GateNone   Gate = "none"
 	GateBlock  Gate = "block"
 )
+
+// Strength orders the gates by what they prove (spec 4.2), from weakest to
+// strictest: none proves nothing, dialog that someone is there, login that
+// it's you, and block refuses. -1 for a gate nazar doesn't know. (A switch,
+// not a map: configstage calls it up to a million times per key on every
+// file change.)
+func (g Gate) Strength() int {
+	switch g {
+	case GateNone:
+		return 0
+	case GateDialog:
+		return 1
+	case GateLogin:
+		return 2
+	case GateBlock:
+		return 3
+	}
+	return -1
+}
+
+// ContentHash is the hex SHA-256 of a config file's content: Config.Hash.
+func ContentHash(data []byte) string { return hexsum.Of(data) }
 
 // Prompts reports whether the gate asks the user (login or dialog).
 func (g Gate) Prompts() bool { return g == GateLogin || g == GateDialog }
@@ -147,8 +170,14 @@ func (r Rule) Canonical() string {
 // ID identifies the rule for approval caching: position plus a hash of its
 // meaning, so an edited or moved rule never inherits the old rule's approvals.
 func (r Rule) ID() string {
-	sum := sha256.Sum256([]byte(r.Canonical()))
-	return fmt.Sprintf("%d:%s", r.Index, hex.EncodeToString(sum[:4]))
+	return fmt.Sprintf("%d:%s", r.Index, ShortHash(r.Canonical()))
+}
+
+// ShortHash is the first four bytes of s's SHA-256, in hex: the hash in a
+// rule id.
+func ShortHash(s string) string {
+	sum := sha256.Sum256([]byte(s))
+	return hex.EncodeToString(sum[:4])
 }
 
 // atoms joins the matchers' Canonical forms, sorted. Each element is quoted
@@ -216,44 +245,18 @@ type Config struct {
 
 // KeyNames returns the configured key names, sorted.
 func (c *Config) KeyNames() []string {
-	names := make([]string, 0, len(c.SSHAgent.Keys))
-	for n := range c.SSHAgent.Keys {
-		names = append(names, n)
-	}
-	sort.Strings(names)
-	return names
-}
-
-// Fallback is the policy for callers no rule of key matches: the key's own
-// policy if set, otherwise defaults.fallback. Unknown keys get defaults.fallback.
-func (c *Config) Fallback(key string) Policy {
-	if k, ok := c.SSHAgent.Keys[key]; ok && k.Own != nil {
-		return *k.Own
-	}
-	return c.Defaults.Fallback
+	return slices.Sorted(maps.Keys(c.SSHAgent.Keys))
 }
 
 // Policies lists every policy that can apply to key: all its rules plus
 // its fallback (its own policy or defaults.fallback).
 func (c *Config) Policies(key string) []Policy {
 	var ps []Policy
-	if k, ok := c.SSHAgent.Keys[key]; ok {
-		for _, r := range k.Rules {
-			ps = append(ps, r.Policy)
-		}
+	p := c.EntryPolicy(KeyEntry(key))
+	for _, r := range p.Rules {
+		ps = append(ps, r.Policy)
 	}
-	return append(ps, c.Fallback(key))
-}
-
-// Gates lists every gate that can apply to key: all its rules plus its fallback.
-func (c *Config) Gates(key string) []Gate {
-	var gs []Gate
-	if k, ok := c.SSHAgent.Keys[key]; ok {
-		for _, r := range k.Rules {
-			gs = append(gs, r.Policy.Gate)
-		}
-	}
-	return append(gs, c.Fallback(key).Gate)
+	return append(ps, p.Fallback)
 }
 
 // PresenceFits reports whether a user-presence key can serve every policy
@@ -379,22 +382,7 @@ func (c *Config) GitSecret(host string) (string, bool) {
 
 // SecretNames returns the configured secret names, sorted.
 func (c *Config) SecretNames() []string {
-	names := make([]string, 0, len(c.Secrets))
-	for n := range c.Secrets {
-		names = append(names, n)
-	}
-	sort.Strings(names)
-	return names
-}
-
-// SecretFallback is the policy for callers no rule of secret name matches:
-// its own policy if set, otherwise defaults.fallback (also for a secret
-// without an entry).
-func (c *Config) SecretFallback(name string) Policy {
-	if s, ok := c.Secrets[name]; ok && s.Own != nil {
-		return *s.Own
-	}
-	return c.Defaults.Fallback
+	return slices.Sorted(maps.Keys(c.Secrets))
 }
 
 // Deliver is the methods secret name may be delivered by: its entry's
@@ -452,174 +440,4 @@ func Default(env Env) *Config {
 	}
 	c.Raw, c.Hash = nil, ""
 	return c
-}
-
-// interpreterRE is the typed names of the interpreters nazar run has a
-// loader for (secrets design 6.3 step 3): what a command: matcher's text
-// shows. The run resolver decides the real kind from the realpath.
-var interpreterRE = regexp.MustCompile(`(?i)^(node|nodejs|python|python3|python3\.[0-9]{1,3}t?)$`)
-
-// Interpreter reports whether name, a file's base name, is a Node or
-// Python interpreter, ignoring case (APFS does: NODE is node) and with the
-// free-threaded python3.Nt builds.
-func Interpreter(name string) bool { return interpreterRE.MatchString(name) }
-
-// FileElement is one element of a command line that names a file (secrets
-// design 6.3.7): Index is its position in argv, Path the file, which for
-// --require=./x.cjs is the part after "=".
-type FileElement struct {
-	Index int
-	Path  string
-}
-
-// fileFlags take a file to load as their value, separately or after "=".
-var fileFlags = []string{"-r", "--require", "--import", "--env-file", "--env-file-if-exists", "--loader",
-	"--experimental-loader", "--openssl-config", "--experimental-config-file", "--snapshot-blob"}
-
-// codeFlags end an interpreter's options without a script: the next
-// element is code or a module name, opaque to nazar.
-var codeFlags = []string{"-m", "-c", "-e", "-p", "--eval", "--print"}
-
-// valueFlags take a separate value that is not a file (python -W, -X).
-var valueFlags = []string{"-W", "-X"}
-
-var scriptExts = []string{".js", ".mjs", ".cjs", ".ts", ".py", ".pyw", ".sh", ".rb", ".pl"}
-
-// fileShaped reports whether a reads as a path whatever its position: an
-// absolute path, one starting ./ or ../ (or . and ..), or a name ending in
-// a script extension.
-func fileShaped(a string) bool {
-	if strings.HasPrefix(a, "/") || a == "." || a == ".." || strings.HasPrefix(a, "./") || strings.HasPrefix(a, "../") {
-		return true
-	}
-	if strings.HasPrefix(a, "-") {
-		return false
-	}
-	for _, e := range scriptExts {
-		if strings.HasSuffix(a, e) {
-			return true
-		}
-	}
-	return false
-}
-
-// FileElements returns the file elements of argv[1:] (secrets design
-// 6.3.7): file-shaped elements, the values of the file flags, and, for an
-// interpreter, its script: the first element after its own options unless
-// one of them takes code or a module. The reading is conservative: a flag
-// nazar does not know is taken to stand alone, so a value it takes may be
-// read as the script and refused, never a script as a value.
-func FileElements(argv []string, interpreter bool) []FileElement {
-	var out []FileElement
-	options := interpreter
-	for i := 1; i < len(argv); i++ {
-		a := argv[i]
-		switch {
-		case slices.Contains(fileFlags, a):
-			if i+1 < len(argv) {
-				i++
-				out = append(out, FileElement{Index: i, Path: argv[i]})
-			}
-			continue
-		case strings.HasPrefix(a, "-") && strings.Contains(a, "="):
-			// A file flag's value, and the path value of any other
-			// --flag=value (6.3.7 (d)): pinned when absolute, refused when
-			// relative, rather than left unchecked.
-			k, v, _ := strings.Cut(a, "=")
-			if slices.Contains(fileFlags, k) || strings.HasPrefix(k, "--") && fileShaped(v) {
-				out = append(out, FileElement{Index: i, Path: v})
-				continue
-			}
-		}
-		if options {
-			switch {
-			case a == "--":
-				options = false
-				if i+1 < len(argv) {
-					i++
-					out = append(out, FileElement{Index: i, Path: argv[i]})
-				}
-			case slices.Contains(codeFlags, a):
-				options = false
-				i++ // the code or module is opaque
-			case slices.Contains(valueFlags, a):
-				i++
-				// -X pycache_prefix=/path names a directory to load from.
-				if i < len(argv) {
-					if _, v, ok := strings.Cut(argv[i], "="); ok && fileShaped(v) {
-						out = append(out, FileElement{Index: i, Path: v})
-					}
-				}
-			case strings.HasPrefix(a, "-"):
-			default:
-				options = false
-				out = append(out, FileElement{Index: i, Path: a})
-			}
-			continue
-		}
-		if fileShaped(a) {
-			out = append(out, FileElement{Index: i, Path: a})
-		}
-	}
-	return out
-}
-
-// interactiveFlags make node read the caller's standard input as a REPL.
-var interactiveFlags = []string{"-i", "--interactive"}
-
-// InterpreterStdin says why an interpreter's command line would run code
-// from its standard input, which is the caller's (6.3.8): no script and no
-// code or module flag, "-" as the script, or -i (node, or inside a python
-// flag cluster such as -ui). "" when it does not. argv[0] is the
-// interpreter; the reading of options is FileElements'.
-func InterpreterStdin(argv []string) string {
-	name := filepath.Base(argv[0])
-	stdin := name + " with no script reads its program from standard input, which is the caller's; name the script"
-	interactive := "-i makes " + name + " read the caller's standard input; remove it"
-	for i := 1; i < len(argv); i++ {
-		a := argv[i]
-		switch {
-		case a == "-":
-			return stdin
-		case a == "--":
-			if i+1 >= len(argv) || argv[i+1] == "-" {
-				return stdin
-			}
-			return ""
-		case slices.Contains(interactiveFlags, a):
-			return interactive
-		case slices.Contains(codeFlags, a):
-			if a == "-m" || a == "-c" {
-				return "" // python: the rest are the code's arguments
-			}
-			// node: options may still follow -e and -p and their code.
-			for j := i + 2; j < len(argv) && strings.HasPrefix(argv[j], "-"); j++ {
-				if slices.Contains(interactiveFlags, argv[j]) {
-					return interactive
-				}
-			}
-			return ""
-		case slices.Contains(valueFlags, a), slices.Contains(fileFlags, a):
-			i++
-		case strings.HasPrefix(a, "--"):
-		case strings.HasPrefix(a, "-"):
-			for j, c := range a[1:] {
-				if c == 'i' {
-					return interactive
-				}
-				if c == 'c' || c == 'm' {
-					return ""
-				}
-				if c == 'W' || c == 'X' {
-					if j == len(a)-2 {
-						i++
-					}
-					break
-				}
-			}
-		default:
-			return "" // the script
-		}
-	}
-	return stdin
 }

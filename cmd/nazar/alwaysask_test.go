@@ -13,22 +13,18 @@ import (
 // entry); without the flag the argument is not sent at all.
 func TestCreateAlwaysAskSendsTheRequestArg(t *testing.T) {
 	h := newHarness(t)
-	h.serve(t, func(_ context.Context, req control.Request, out control.Emitter) { replyFor(req, out) })
+	h.serve(t, replyFor)
 	for i, args := range [][]string{
 		{"--json", "ssh-key", "create", "prod", "--always-ask"},
 		{"--json", "ssh-key", "create", "--always-ask", "prod"},
 	} {
-		if code := h.run(args...); code != 0 {
-			t.Fatalf("%v: exit %d %s %s", args, code, h.out, h.errb)
-		}
+		h.mustRun(t, args...)
 		r := h.requests()[i]
 		if r.Command != control.CmdSSHKeyCreate || len(r.Args) != 2 || r.Args["name"] != "prod" || r.Args["alwaysAsk"] != "true" {
 			t.Fatalf("%v: request %+v", args, r)
 		}
 	}
-	if code := h.run("--json", "ssh-key", "create", "work"); code != 0 {
-		t.Fatal(code)
-	}
+	h.mustRun(t, "--json", "ssh-key", "create", "work")
 	if r := h.requests()[2]; len(r.Args) != 1 || r.Args["name"] != "work" {
 		t.Fatalf("without the flag only the name is sent: %+v", r.Args)
 	}
@@ -60,7 +56,7 @@ func TestCreateAlwaysAskRefusesAKeyWithoutIt(t *testing.T) {
 // create output says so too.
 func TestKeyListMarksAlwaysAskKeys(t *testing.T) {
 	h := newHarness(t)
-	h.serve(t, func(_ context.Context, req control.Request, out control.Emitter) {
+	h.serve(t, func(ctx context.Context, req control.Request, out control.Emitter) {
 		switch req.Command {
 		case control.CmdSSHKeyList:
 			out.Emit(control.SSHKeyList{TypeMeta: control.Meta(control.KindSSHKeyList), Items: []control.SSHKey{
@@ -68,12 +64,10 @@ func TestKeyListMarksAlwaysAskKeys(t *testing.T) {
 				{TypeMeta: control.Meta(control.KindSSHKey), Name: "prod", Type: "ecdsa-sha2-nistp256", Fingerprint: "SHA256:pr", Configured: true, UserPresence: true, Rules: []string{"1: y", "fallback: gate=block"}},
 			}})
 		default:
-			replyFor(req, out)
+			replyFor(ctx, req, out)
 		}
 	})
-	if code := h.run("ssh-key", "list"); code != 0 {
-		t.Fatal(code)
-	}
+	h.mustRun(t, "ssh-key", "list")
 	for _, line := range strings.Split(h.out.String(), "\n") {
 		switch {
 		case strings.HasPrefix(line, "prod"):

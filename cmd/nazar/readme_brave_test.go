@@ -2,8 +2,6 @@ package main
 
 import (
 	"encoding/json"
-	"os"
-	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -17,28 +15,12 @@ import (
 // secret late-env only, and hand it only to the command line the
 // ~/.claude.json entry runs, as the real CLI sends it (secrets design 6.3, D3).
 func TestReadmeBraveMigration(t *testing.T) {
-	b, err := os.ReadFile(readmePath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	text := string(b)
-	start := strings.Index(text, "\n## Secrets: an MCP server's key (Brave Search)\n")
-	if start < 0 {
-		t.Fatal("README has no Brave Search section")
-	}
-	text = text[start+1:]
-	if end := strings.Index(text, "\n## "); end >= 0 {
-		text = text[:end]
-	}
-	yamlBlock := regexp.MustCompile("(?s)```yaml\n(.*?)```").FindStringSubmatch(text)
-	jsonBlock := regexp.MustCompile("(?s)```jsonc\n(.*?)```").FindStringSubmatch(text)
-	if yamlBlock == nil || jsonBlock == nil {
-		t.Fatal("the section needs its yaml and jsonc blocks")
-	}
+	text := section(t, readmePath, "## Secrets: an MCP server's key (Brave Search)")
+	yamlBlock, jsonBlock := fenced(t, text, "yaml"), fenced(t, text, "jsonc")
 	// The block is the whole entry (no other config needed, the claude
 	// matcher inline): it must load with no problem at all, warnings
 	// included ("no to:" would mean any node or python3 gets the key).
-	body := "apiVersion: nazar/v1\nkind: Config\n" + yamlBlock[1]
+	body := "apiVersion: nazar/v1\nkind: Config\n" + yamlBlock
 	c, probs := config.Parse([]byte(body), config.Env{Home: t.TempDir()})
 	if len(probs) != 0 {
 		t.Fatalf("the README's config does not load cleanly:\n%v\n%s", probs, body)
@@ -50,7 +32,7 @@ func TestReadmeBraveMigration(t *testing.T) {
 		t.Fatal("step 3 must say to replace the rule `nazar secret add` wrote (no to:)")
 	}
 	var lines []string
-	for _, l := range strings.Split(jsonBlock[1], "\n") {
+	for _, l := range strings.Split(jsonBlock, "\n") {
 		if !strings.HasPrefix(strings.TrimSpace(l), "//") {
 			lines = append(lines, l)
 		}

@@ -18,74 +18,14 @@ import (
 
 var t0 = time.Date(2026, 10, 18, 0, 0, 0, 0, time.UTC)
 
-// spyPlatform is the fake platform with the calls the store makes written to
-// a trace it shares with spyVault (so tests can check their order), and with
-// the failures a broken platform layer could produce.
-type spyPlatform struct {
-	*fake.Fake
-	trace     *[]string
-	creates   []string                // "<purpose>/<auth>" of every CreateKey
-	handles   [][]byte                // every handle CreateKey returned
-	pubFunc   func(pub []byte) []byte // rewrites the public key CreateKey returns
-	deleteErr error                   // DeleteKey fails with this
-}
-
-func (s *spyPlatform) CreateKey(p platform.Purpose, a platform.AuthPolicy, access platform.Access) ([]byte, []byte, error) {
-	*s.trace = append(*s.trace, "CreateKey")
-	s.creates = append(s.creates, p.String()+"/"+a.String())
-	h, pub, err := s.Fake.CreateKey(p, a, access)
-	if err != nil {
-		return nil, nil, err
-	}
-	s.handles = append(s.handles, h)
-	if s.pubFunc != nil {
-		pub = s.pubFunc(pub)
-	}
-	return h, pub, nil
-}
-
-func (s *spyPlatform) DeleteKey(h []byte) error {
-	*s.trace = append(*s.trace, "DeleteKey")
-	if s.deleteErr != nil {
-		return s.deleteErr
-	}
-	return s.Fake.DeleteKey(h)
-}
-
-type spyVault struct {
-	*fake.Vault
-	trace      *[]string
-	FailGetOf  map[string]error // Get of these names (with prefix) fails; the rest work
-	FailDelete error
-}
-
-func (v *spyVault) Get(name string) ([]byte, error) {
-	if err := v.FailGetOf[name]; err != nil {
-		return nil, err
-	}
-	return v.Vault.Get(name)
-}
-
-func (v *spyVault) Put(name string, b []byte) error {
-	*v.trace = append(*v.trace, "Put "+name)
-	return v.Vault.Put(name, b)
-}
-
-func (v *spyVault) Delete(name string) error {
-	*v.trace = append(*v.trace, "Delete "+name)
-	if v.FailDelete != nil {
-		return v.FailDelete
-	}
-	return v.Vault.Delete(name)
-}
-
-func newStore(t *testing.T) (*Store, *spyPlatform, *spyVault) {
+// newStore is a store over a spy platform and a spy vault that write
+// their calls to one trace, so tests can check their order.
+func newStore(t *testing.T) (*Store, *fake.Spy, *fake.SpyVault) {
 	t.Helper()
-	trace := &[]string{}
-	f := fake.New(t0)
-	p := &spyPlatform{Fake: f, trace: trace}
-	v := &spyVault{Vault: fake.NewVault(), trace: trace}
-	return NewStore(p, v, f.Now), p, v
+	p := fake.NewSpy(t, t0)
+	p.Trace = &fake.Trace{}
+	v := &fake.SpyVault{Vault: fake.NewVault(), Trace: p.Trace}
+	return NewStore(p, v, p.Now), p, v
 }
 
 func mustAdd(t *testing.T, s *Store, name, value string) Info {
@@ -120,17 +60,9 @@ func alive(t *testing.T, p platform.Platform, h []byte) bool {
 	return err == nil
 }
 
-func record0(t *testing.T, v *spyVault, name string) record {
+func record0(t *testing.T, v *fake.SpyVault, name string) record {
 	t.Helper()
-	b, err := v.Vault.Get(VaultPrefix + name)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var rec record
-	if err := json.Unmarshal(b, &rec); err != nil {
-		t.Fatal(err)
-	}
-	return rec
+	return fake.RecordAs[record](t, v.Vault, VaultPrefix+name)
 }
 
 func TestAddSealsToANewKeyAndOpens(t *testing.T) {
@@ -141,8 +73,8 @@ func TestAddSealsToANewKeyAndOpens(t *testing.T) {
 		t.Fatalf("Info = %+v", info)
 	}
 	// Slice 1: a key-agreement key, never Secure Enclave user presence (3.5).
-	if len(p.creates) != 1 || p.creates[0] != "key-agreement/none" {
-		t.Fatalf("CreateKey calls = %v, want [key-agreement/none]", p.creates)
+	if len(p.Purposes) != 1 || p.Purposes[0] != platform.PurposeKeyAgreement || p.Auths[0] != platform.AuthNone {
+		t.Fatalf("CreateKey calls = %v %v, want [key-agreement] [none]", p.Purposes, p.Auths)
 	}
 	if got := mustOpen(t, s, "GITHUB_PERSONAL_ACCESS_TOKEN"); got != value {
 		t.Fatal("Open did not return the value that was added")
@@ -184,8 +116,8 @@ func TestNamesAreValidatedBeforeAnyKeyIsMade(t *testing.T) {
 			t.Errorf("Open(%q) = %v, want ErrInvalidName", n, err)
 		}
 	}
-	if len(p.creates) != 1 {
-		t.Fatalf("a refused name made an enclave key: %v", p.creates)
+	if len(p.Purposes) != 1 {
+		t.Fatalf("a refused name made an enclave key: %v", p.Purposes)
 	}
 }
 
@@ -197,8 +129,8 @@ func TestAddRefusesTakenNames(t *testing.T) {
 			t.Errorf("Add(%q) = %v, want ErrExists", n, err)
 		}
 	}
-	if len(p.creates) != 1 {
-		t.Fatalf("a refused add made an enclave key: %v", p.creates)
+	if len(p.Purposes) != 1 {
+		t.Fatalf("a refused add made an enclave key: %v", p.Purposes)
 	}
 	if mustOpen(t, s, "GH_TOKEN") != "one" {
 		t.Fatal("a refused add changed the stored value")
@@ -211,7 +143,7 @@ func TestAddRefusesWhenTheVaultCannotBeRead(t *testing.T) {
 	if _, err := s.Add("GH", []byte("v"), platform.AccessWhenUnlocked); err == nil || errors.Is(err, ErrExists) {
 		t.Fatalf("Add with an unreadable Vault = %v, want a read error", err)
 	}
-	if len(p.creates) != 0 {
+	if len(p.Purposes) != 0 {
 		t.Fatal("Add guessed the name was free and made a key")
 	}
 }
@@ -224,7 +156,7 @@ func TestValueLimits(t *testing.T) {
 	if _, err := s.Add("E", make([]byte, seal.MaxValue+1), platform.AccessWhenUnlocked); !errors.Is(err, seal.ErrTooLarge) {
 		t.Fatalf("Add(MaxValue+1) = %v, want seal.ErrTooLarge", err)
 	}
-	if len(p.creates) != 0 {
+	if len(p.Purposes) != 0 {
 		t.Fatal("a key was made for a value that cannot be stored")
 	}
 	big := bytes.Repeat([]byte{0xa5}, seal.MaxValue)
@@ -251,12 +183,12 @@ func TestAddLeavesNothingBehindOnFailure(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for name, setup := range map[string]func(p *spyPlatform, v *spyVault){
-		"the vault write fails": func(p *spyPlatform, v *spyVault) { v.FailPut = errors.New("keychain locked") },
-		"the public key is another key's": func(p *spyPlatform, v *spyVault) {
-			p.pubFunc = func([]byte) []byte { return other.PublicKey().Bytes() }
+	for name, setup := range map[string]func(p *fake.Spy, v *fake.SpyVault){
+		"the vault write fails": func(p *fake.Spy, v *fake.SpyVault) { v.FailPut = errors.New("keychain locked") },
+		"the public key is another key's": func(p *fake.Spy, v *fake.SpyVault) {
+			p.PubFunc = func([]byte) []byte { return other.PublicKey().Bytes() }
 		},
-		"the public key is not a point": func(p *spyPlatform, v *spyVault) { p.pubFunc = func([]byte) []byte { return []byte{4, 1, 2} } },
+		"the public key is not a point": func(p *fake.Spy, v *fake.SpyVault) { p.PubFunc = func([]byte) []byte { return []byte{4, 1, 2} } },
 	} {
 		t.Run(name, func(t *testing.T) {
 			s, p, v := newStore(t)
@@ -264,7 +196,7 @@ func TestAddLeavesNothingBehindOnFailure(t *testing.T) {
 			if _, err := s.Add("GH", []byte("v"), platform.AccessWhenUnlocked); err == nil {
 				t.Fatal("Add succeeded; the value would be lost for good")
 			}
-			if len(p.handles) != 1 || alive(t, p, p.handles[0]) {
+			if len(p.Handles) != 1 || alive(t, p, p.Handles[0]) {
 				t.Fatal("the enclave key of a failed Add must be deleted")
 			}
 			if _, err := v.Vault.Get("secret/GH"); !errors.Is(err, platform.ErrNotFound) {
@@ -288,8 +220,8 @@ func TestReplaceReSealsToTheSameKey(t *testing.T) {
 	if bytes.Equal(after.Enc, before.Enc) || bytes.Equal(after.Sealed, before.Sealed) {
 		t.Fatal("Replace must seal afresh")
 	}
-	if len(p.creates) != 1 {
-		t.Fatalf("Replace made a key: %v", p.creates)
+	if len(p.Purposes) != 1 {
+		t.Fatalf("Replace made a key: %v", p.Purposes)
 	}
 	if mustOpen(t, s, "GH") != "new" {
 		t.Fatal("Replace did not store the new value")
@@ -306,7 +238,7 @@ func TestReplaceRefusesADeadKey(t *testing.T) {
 	s, p, v := newStore(t)
 	mustAdd(t, s, "GH", "old")
 	before, _ := v.Vault.Get("secret/GH")
-	if err := p.Fake.DeleteKey(p.handles[0]); err != nil { // the handle died (a wiped enclave, another Mac)
+	if err := p.Fake.DeleteKey(p.Handles[0]); err != nil { // the handle died (a wiped enclave, another Mac)
 		t.Fatal(err)
 	}
 	if _, err := s.Replace("GH", []byte("new")); !errors.Is(err, platform.ErrNotFound) {
@@ -399,12 +331,12 @@ func TestBrokenAndUnreadableRecords(t *testing.T) {
 func TestDeleteErasesTheKeyThenTheRecord(t *testing.T) {
 	s, p, v := newStore(t)
 	mustAdd(t, s, "GH", "v")
-	h := p.handles[0]
-	*p.trace = nil
+	h := p.Handles[0]
+	p.Trace.Reset()
 	if err := s.Delete("GH"); err != nil {
 		t.Fatal(err)
 	}
-	if got := strings.Join(*p.trace, ","); got != "DeleteKey,Delete secret/GH" {
+	if got := strings.Join(p.Trace.Calls(), ","); got != "DeleteKey,Delete secret/GH" {
 		t.Fatalf("Delete calls = %s; want the key first, then the record", got)
 	}
 	if alive(t, p, h) {
@@ -425,7 +357,7 @@ func TestDeleteErasesTheKeyThenTheRecord(t *testing.T) {
 func TestDeleteStopsWhenTheEnclaveRefuses(t *testing.T) {
 	s, p, v := newStore(t)
 	mustAdd(t, s, "GH", "v")
-	p.deleteErr = errors.New("enclave busy")
+	p.DeleteErr = errors.New("enclave busy")
 	if err := s.Delete("GH"); err == nil {
 		t.Fatal("Delete succeeded although DeleteKey failed")
 	}
@@ -465,11 +397,11 @@ func TestDeleteKeepsAKeyAnotherRecordUses(t *testing.T) {
 	rec.Name = "B" // a duplicated item (a restore) under another name
 	b, _ := json.Marshal(rec)
 	v.Vault.Put("secret/B", b)
-	*p.trace = nil
+	p.Trace.Reset()
 	if err := s.Delete("B"); err != nil {
 		t.Fatal(err)
 	}
-	if strings.Contains(strings.Join(*p.trace, ","), "DeleteKey") {
+	if strings.Contains(strings.Join(p.Trace.Calls(), ","), "DeleteKey") {
 		t.Fatal("deleting B destroyed the key A still uses")
 	}
 	if mustOpen(t, s, "A") != "v" {
@@ -481,12 +413,12 @@ func TestDeleteNeverTouchesAnUnreadableRecord(t *testing.T) {
 	s, p, v := newStore(t)
 	mustAdd(t, s, "GH", "v")
 	v.FailGetOf = map[string]error{"secret/GH": errors.New("errSecInteractionNotAllowed")}
-	*p.trace = nil
+	p.Trace.Reset()
 	if err := s.Delete("GH"); !errors.Is(err, ErrUnreadable) {
 		t.Fatalf("Delete of an unreadable record = %v, want ErrUnreadable", err)
 	}
-	if len(*p.trace) != 0 {
-		t.Fatalf("an unreadable record (a locked keychain reads the same as a lost one) must never be deleted: %v", *p.trace)
+	if len(p.Trace.Calls()) != 0 {
+		t.Fatalf("an unreadable record (a locked keychain reads the same as a lost one) must never be deleted: %v", p.Trace.Calls())
 	}
 	v.FailGetOf = nil
 	if mustOpen(t, s, "GH") != "v" {
@@ -520,25 +452,18 @@ func TestAddKeepsAccess(t *testing.T) {
 			t.Fatalf("Get(%s) = %+v, %v; want access %v", name, got, err, want)
 		}
 	}
-	raw, _ := v.Get(VaultPrefix + "GH")
-	var m map[string]any
-	if err := json.Unmarshal(raw, &m); err != nil {
-		t.Fatal(err)
-	}
+	m := v.Record(t, VaultPrefix+"GH")
 	if _, ok := m["access"]; ok {
 		t.Fatal("a when-unlocked record carries an access field")
 	}
 	m["access"] = 4
-	raw, _ = json.Marshal(m)
-	if err := v.Put(VaultPrefix+"GH", raw); err != nil {
-		t.Fatal(err)
-	}
+	v.PutRecord(t, VaultPrefix+"GH", m)
 	if got, err := s.Get("GH"); err != nil || !got.Broken {
 		t.Fatalf("Get(GH) with access 4 = %+v, %v; want broken", got, err)
 	}
-	before := len(p.creates)
-	if _, err := s.Add("ODD", []byte("v"), platform.Access(2)); err == nil || len(p.creates) != before {
-		t.Fatalf("unknown access: %v, %d keys made", err, len(p.creates)-before)
+	before := len(p.Purposes)
+	if _, err := s.Add("ODD", []byte("v"), platform.Access(2)); err == nil || len(p.Purposes) != before {
+		t.Fatalf("unknown access: %v, %d keys made", err, len(p.Purposes)-before)
 	}
 }
 

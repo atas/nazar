@@ -102,6 +102,15 @@ func Synthetic(info platform.ProcessInfo) *Chain {
 	return &Chain{Procs: []platform.ProcessInfo{p}, Synthetic: true}
 }
 
+// OrUnknown is c, or the unknown chain when there is none: whoever judges a
+// caller always judges a chain.
+func OrUnknown(c *Chain) *Chain {
+	if c == nil {
+		return &Chain{Unknown: true}
+	}
+	return c
+}
+
 // Peer returns the process connected to the socket (the receiver for ssh).
 func (c *Chain) Peer() (platform.ProcessInfo, bool) {
 	if len(c.Procs) == 0 {
@@ -174,7 +183,7 @@ func (c *Chain) Tool(ref platform.ProcessRef) (platform.ProcessInfo, bool) {
 			return platform.ProcessInfo{}, false
 		}
 		if p.Ref == ref {
-			return p, p.Code.Team() != "apple"
+			return p, p.Code.Team() != platform.AppleTeam
 		}
 	}
 	return platform.ProcessInfo{}, false
@@ -302,27 +311,27 @@ func (c *Chain) Summary() string {
 			name += " (responsible)"
 		case AppFromHelper:
 			h, _ := c.Helper()
-			hn, deleted := ProcName(h)
-			via := safeName(hn)
-			if deleted {
-				via += DeletedMark
-			}
-			name += " (via " + via + ")"
+			name += " (via " + shownName(h) + ")"
 		}
 		parts = append(parts, name)
 	}
 	for _, p := range c.Below() {
-		name, deleted := ProcName(p)
-		part := safeName(name)
-		if deleted {
-			part += DeletedMark
-		}
-		parts = append(parts, part)
+		parts = append(parts, shownName(p))
 	}
 	if c.Truncated {
 		parts = append([]string{"…"}, parts...)
 	}
 	return strings.Join(parts, " → ")
+}
+
+// shownName is one process of a Summary: its ProcName through safeName,
+// then DeletedMark, outside the quoting, when its file is gone.
+func shownName(p platform.ProcessInfo) string {
+	name, deleted := ProcName(p)
+	if deleted {
+		return safeName(name) + DeletedMark
+	}
+	return safeName(name)
 }
 
 // maxNameLen bounds one element of a Summary.

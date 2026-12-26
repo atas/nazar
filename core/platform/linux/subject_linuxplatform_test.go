@@ -24,6 +24,7 @@ import (
 	"github.com/atas/nazar/internal/linuxtest/dbustest"
 	"github.com/atas/nazar/internal/linuxtest/fakelogind"
 	"github.com/atas/nazar/internal/linuxtest/fakenotify"
+	"github.com/atas/nazar/internal/linuxtest/fakepolkitd"
 	"github.com/atas/nazar/internal/linuxtest/swtpm"
 )
 
@@ -32,14 +33,7 @@ import (
 func subjectBus(t *testing.T) func() *dbus.Conn {
 	t.Helper()
 	address := dbustest.Start(t)
-	return func() *dbus.Conn {
-		conn, err := dbus.Connect(address)
-		if err != nil {
-			t.Fatalf("connect %s: %v", address, err)
-		}
-		t.Cleanup(func() { conn.Close() })
-		return conn
-	}
+	return func() *dbus.Conn { return dbustest.Connect(t, address) }
 }
 
 // wantSessionSubject checks s is the unix-session subject of session id.
@@ -58,7 +52,7 @@ func TestDisplaySubjectIsTheDisplaySession(t *testing.T) {
 	connect := subjectBus(t)
 	uid := os.Getuid()
 	l := fakelogind.Serve(t, connect(), uid)
-	p := &Platform{session: session.New(connect(), nil, uid)}
+	p := &Platform{session: session.New(connect(), uid)}
 	t.Cleanup(p.session.Close)
 
 	s, err := p.displaySubject()
@@ -84,26 +78,19 @@ func TestDisplaySubjectNoSession(t *testing.T) {
 		l := fakelogind.Serve(t, connect(), uid)
 		l.SetDisplay(fakelogind.TTYSession)
 		l.SetNoGraphicalSession()
-		p := &Platform{session: session.New(connect(), nil, uid)}
+		p := &Platform{session: session.New(connect(), uid)}
 		t.Cleanup(p.session.Close)
 		if s, err := p.displaySubject(); err == nil {
 			t.Fatalf("displaySubject = %+v, want an error", s)
 		}
 	})
 	t.Run("no connection to logind", func(t *testing.T) {
-		p := &Platform{session: session.New(nil, nil, os.Getuid())}
+		p := &Platform{session: session.New(nil, os.Getuid())}
 		t.Cleanup(p.session.Close)
 		if s, err := p.displaySubject(); err == nil {
 			t.Fatalf("displaySubject = %+v, want an error", s)
 		}
 	})
-}
-
-// authorityReply is CheckAuthorization's return value, (bba{ss}).
-type authorityReply struct {
-	IsAuthorized bool
-	IsChallenge  bool
-	Details      map[string]string
 }
 
 // defaultSubjectPlatform is a Platform from New with no Subject, its polkit
@@ -116,19 +103,12 @@ func defaultSubjectPlatform(t *testing.T) (*Platform, *fakelogind.Logind, <-chan
 	l := fakelogind.Serve(t, connect(), uid)
 
 	asked := make(chan polkit.Subject, 8)
-	server := connect()
-	err := server.ExportMethodTable(map[string]any{
-		"CheckAuthorization": func(s polkit.Subject, _ string, _ map[string]string, _ uint32, _ string) (authorityReply, *dbus.Error) {
+	fakepolkitd.Serve(t, connect(), map[string]any{
+		"CheckAuthorization": func(s polkit.Subject, _ string, _ map[string]string, _ uint32, _ string) (fakepolkitd.Reply, *dbus.Error) {
 			asked <- s
-			return authorityReply{IsAuthorized: true}, nil
+			return fakepolkitd.Reply{IsAuthorized: true}, nil
 		},
-	}, "/org/freedesktop/PolicyKit1/Authority", "org.freedesktop.PolicyKit1.Authority")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if r, err := server.RequestName("org.freedesktop.PolicyKit1", dbus.NameFlagDoNotQueue); err != nil || r != dbus.RequestNameReplyPrimaryOwner {
-		t.Fatalf("own polkit's name: %v, %v", r, err)
-	}
+	})
 
 	tr, err := linuxudstpm.Open(swtpm.Start(t))
 	if err != nil {
@@ -199,9 +179,9 @@ func TestDefaultSubjectNoGraphicalSessionFailsClosed(t *testing.T) {
 	}
 }
 
-// A Platform made with a Screen sends its warnings there and never to the
-// notification server, though it was given a connection to one: an agent
-// outside the user's session must not notify on whatever bus it has.
+// A Platform made with a Screen sends its warnings there and never to a
+// notification server on the bus it was given: an agent outside the user's
+// session must not notify on whatever bus it has.
 func TestScreenReplacesTheNotificationServer(t *testing.T) {
 	connect := subjectBus(t)
 	uid := os.Getuid()
@@ -216,7 +196,7 @@ func TestScreenReplacesTheNotificationServer(t *testing.T) {
 		t.Fatalf("vault: %v", err)
 	}
 	screen := &fakeScreen{}
-	p, err := New(Options{TPM: tr, Vault: v, Logind: connect(), Notify: connect(), Screen: screen, UID: uid})
+	p, err := New(Options{TPM: tr, Vault: v, Logind: connect(), Screen: screen, UID: uid})
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}

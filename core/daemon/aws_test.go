@@ -16,7 +16,8 @@ import (
 	"github.com/atas/nazar/core/layout"
 	"github.com/atas/nazar/core/platform"
 	"github.com/atas/nazar/core/platform/fake"
-	"github.com/atas/nazar/core/secrets/envpolicy"
+	"github.com/atas/nazar/internal/testkit"
+	"github.com/atas/nazar/internal/testutil"
 )
 
 // aws design 3.3, 6: aws.credential is a value command, answered only to
@@ -26,16 +27,10 @@ import (
 // the entry's CA, signs one CreateSession with it and hands the CLI the
 // session. The fake endpoint stands in for AWS.
 
-var awsCode = platform.CodeIdentity{Signed: true, TeamID: "94KV3E626L", SigningID: "aws", CDHash: []byte{0xa5}}
-
-func awsProc(args ...string) fake.Proc {
-	return fake.Proc{Path: "/usr/local/aws-cli/aws", Args: append([]string{"aws"}, args...), Cwd: "/Users/u/projects/foo", Code: awsCode}
-}
-
 // awsCredCLI is credential_process as botocore runs it: stdout a pipe
 // whose read end its parent holds.
 func awsCredCLI(name string) fake.Proc {
-	p := cliProc("aws", "credential", name)
+	p := fake.NazarCLIProc("aws", "credential", name)
 	p.StdoutToParent = true
 	return p
 }
@@ -72,7 +67,7 @@ aws:
 type awsEnv struct {
 	*env
 	fake   *awstest.Server
-	logs   *logBuf
+	logs   *testutil.SyncBuf
 	shown0 int
 }
 
@@ -81,7 +76,7 @@ func startAWS(t *testing.T) *awsEnv { t.Helper(); return startAWSWith(t, nil) }
 // startAWSWith is startAWS with more set on the fake platform first.
 func startAWSWith(t *testing.T, more func(f *fake.Fake)) *awsEnv {
 	t.Helper()
-	logs := &logBuf{}
+	logs := &testutil.SyncBuf{}
 	client := &aws.Client{}
 	e := startWith(t, func(f *fake.Fake, o *Options) {
 		o.VerifyCLI = genuineCLI(f)
@@ -116,7 +111,7 @@ func (e *awsEnv) credential(t *testing.T, name string) (control.AWSCredential, *
 func TestAWSCredentialMintsASession(t *testing.T) {
 	e := startAWS(t)
 	e.f.SetDefaults(fake.Answer{}, fake.Answer{Allow: true})
-	tab := e.f.ITermTab(platform.ProcessRef{}, awsProc("s3", "ls"), awsCredCLI("dev"))
+	tab := e.f.ITermTab(platform.ProcessRef{}, fake.AWSProc("s3", "ls"), awsCredCLI("dev"))
 	e.f.SetDefaultPeer(tab.Peer())
 	before := time.Now()
 	c, p := e.credential(t, "dev")
@@ -133,7 +128,7 @@ func TestAWSCredentialMintsASession(t *testing.T) {
 		seen[0].UserAgent != "nazar" {
 		t.Fatalf("%+v", seen)
 	}
-	f := e.lastAudit(t)
+	f := testkit.LastAudit(t, e.sink)
 	if f["target"] != "aws:dev" || f["decision"] != "approved" || f["destination"] != testRole ||
 		f["operation"] != "aws credential session "+seen[0].SerialHex || !strings.HasPrefix(f["receiver"], "aws s3 ls") {
 		t.Fatalf("audit %v (the serial AWS saw: %s)", f, seen[0].SerialHex)
@@ -143,12 +138,12 @@ func TestAWSCredentialMintsASession(t *testing.T) {
 		t.Fatalf("prompt %+v", prompt)
 	}
 	// The same tab: covered, a new session with a new serial.
-	a := e.f.Launch(tab.Shell, awsProc("sts", "get-caller-identity"))
+	a := e.f.Launch(tab.Shell, fake.AWSProc("sts", "get-caller-identity"))
 	e.f.SetDefaultPeer(e.f.Launch(a, awsCredCLI("dev")))
 	if _, p := e.credential(t, "dev"); p != nil {
 		t.Fatal(p)
 	}
-	if f := e.lastAudit(t); f["decision"] != "allowed" || f["reason"] != "cached approval" || f["operation"] == "aws credential session "+seen[0].SerialHex {
+	if f := testkit.LastAudit(t, e.sink); f["decision"] != "allowed" || f["reason"] != "cached approval" || f["operation"] == "aws credential session "+seen[0].SerialHex {
 		t.Fatalf("audit %v", f)
 	}
 	if n := len(e.fake.Seen()); n != 2 || e.fake.Accepted() != 2 {
@@ -162,22 +157,22 @@ func TestAWSCredentialAnswersOnlyTheGenuineCLI(t *testing.T) {
 	for name, impostor := range map[string]fake.Proc{
 		"unsigned":   {Path: "/tmp/fake-nazar", Args: []string{"nazar", "aws", "credential", "dev"}},
 		"ad hoc":     {Path: "/tmp/fake-nazar", Args: []string{"nazar"}, Code: platform.CodeIdentity{Signed: true, AdHoc: true, SigningID: "dev.nazar.cli"}},
-		"aws itself": awsProc("s3", "ls"),
+		"aws itself": fake.AWSProc("s3", "ls"),
 	} {
-		e.asCLI(awsProc(), impostor)
+		e.asCLI(fake.AWSProc(), impostor)
 		c, p := e.credential(t, "dev")
 		if p == nil || p.Code != control.CodeRefused || p.Message != errNotCLI || c.SecretAccessKey != "" {
 			t.Fatalf("%s: %+v", name, p)
 		}
-		if f := e.lastAudit(t); f["decision"] != "blocked" || f["target"] != "aws:dev" || f["reason"] != errNotCLI {
+		if f := testkit.LastAudit(t, e.sink); f["decision"] != "blocked" || f["target"] != "aws:dev" || f["reason"] != errNotCLI {
 			t.Fatalf("%s: audit %v", name, f)
 		}
 	}
-	e.asCLI(awsProc(), fake.Proc{Path: "/tmp/fake-nazar"})
+	e.asCLI(fake.AWSProc(), fake.Proc{Path: "/tmp/fake-nazar"})
 	if _, p := e.credential(t, "../x\x1b"); p == nil || p.Code != control.CodeRefused {
 		t.Fatalf("%+v", p)
 	}
-	if f := e.lastAudit(t); f["target"] != "aws:(invalid name)" {
+	if f := testkit.LastAudit(t, e.sink); f["target"] != "aws:(invalid name)" {
 		t.Fatalf("audit %v", f)
 	}
 	if len(e.fake.Seen()) != 0 || len(e.f.Shown()) != e.shown0 {
@@ -221,18 +216,18 @@ func TestAWSCredentialRefusals(t *testing.T) {
 	e.f.SetDefaults(fake.Answer{Allow: true}, fake.Answer{Allow: true})
 	signs := e.f.SignCalls()
 	// The stdout check, before any prompt.
-	e.asCLI(awsProc("s3", "ls"), cliProc("aws", "credential", "dev"))
+	e.asCLI(fake.AWSProc("s3", "ls"), fake.NazarCLIProc("aws", "credential", "dev"))
 	if _, p := e.credential(t, "dev"); p == nil || p.Code != control.CodeRefused || p.Message != "refused: "+errAWSStdout {
 		t.Fatalf("stdout: %+v", p)
 	}
-	if f := e.lastAudit(t); f["decision"] != "blocked" || f["reason"] != errAWSStdout || !strings.HasPrefix(f["operation"], "aws credential session ") {
+	if f := testkit.LastAudit(t, e.sink); f["decision"] != "blocked" || f["reason"] != errAWSStdout || !strings.HasPrefix(f["operation"], "aws credential session ") {
 		t.Fatalf("audit %v", f)
 	}
 	if e.f.SignCalls() != signs || len(e.f.Shown()) != e.shown0 || len(e.fake.Seen()) != 0 {
 		t.Fatal("nothing signed, asked or sent")
 	}
 	// Usage: an invalid name, an unknown entry.
-	e.asCLI(awsProc(), awsCredCLI("dev"))
+	e.asCLI(fake.AWSProc(), awsCredCLI("dev"))
 	for _, n := range []string{"a/b", "prod"} {
 		if _, p := e.credential(t, n); p == nil || p.Code != control.CodeUsage {
 			t.Fatalf("%s: %+v", n, p)
@@ -264,20 +259,20 @@ func TestAWSCredentialRefusesAnOutputThatDoesNotGoStraightToTheProgram(t *testin
 	e.f.SetDefaults(fake.Answer{Allow: true}, fake.Answer{Allow: true})
 	signs := e.f.SignCalls()
 	tee := fake.Proc{Path: "/usr/bin/tee", Args: []string{"tee", "/tmp/leak"}, Code: fake.AppleCode("com.apple.tee")}
-	plain := cliProc("aws", "credential", "dev") // fd 1 no pipe anyone reads
+	plain := fake.NazarCLIProc("aws", "credential", "dev") // fd 1 no pipe anyone reads
 	for name, setup := range map[string]func(){
 		"a pipe the shell reads": func() {
-			tab := e.f.ITermTab(platform.ProcessRef{}, awsProc("s3", "ls"), plain)
+			tab := e.f.ITermTab(platform.ProcessRef{}, fake.AWSProc("s3", "ls"), plain)
 			e.f.SetStdout(tab.Peer(), tab.Shell)
 			e.f.SetDefaultPeer(tab.Peer())
 		},
 		"a pipe its own child reads": func() {
-			tab := e.f.ITermTab(platform.ProcessRef{}, awsProc("s3", "ls"), plain)
+			tab := e.f.ITermTab(platform.ProcessRef{}, fake.AWSProc("s3", "ls"), plain)
 			e.f.SetStdout(tab.Peer(), e.f.Launch(tab.Peer(), tee))
 			e.f.SetDefaultPeer(tab.Peer())
 		},
 		"an exec-hop relay through tee": func() {
-			a := e.f.Launch(e.f.ITermTab(platform.ProcessRef{}).Shell, awsProc("s3", "ls"))
+			a := e.f.Launch(e.f.ITermTab(platform.ProcessRef{}).Shell, fake.AWSProc("s3", "ls"))
 			cli := e.f.Launch(a, plain)
 			t := e.f.Launch(cli, tee)
 			e.f.SetStdout(cli, t)
@@ -285,7 +280,7 @@ func TestAWSCredentialRefusesAnOutputThatDoesNotGoStraightToTheProgram(t *testin
 			e.f.SetDefaultPeer(cli)
 		},
 		"a pipe with a co-writer": func() {
-			cli := e.asCLI(awsProc("s3", "ls"), awsCredCLI("dev"))
+			cli := e.asCLI(fake.AWSProc("s3", "ls"), awsCredCLI("dev"))
 			e.f.Launch(cli, fake.Proc{Path: "/bin/sleep", Args: []string{"sleep", "1"}, Code: fake.AppleCode("com.apple.sleep")})
 			e.f.SetStdoutForeign(cli)
 		},
@@ -295,7 +290,7 @@ func TestAWSCredentialRefusesAnOutputThatDoesNotGoStraightToTheProgram(t *testin
 		if p == nil || p.Code != control.CodeRefused || p.Message != "refused: "+errAWSStdout || c.SecretAccessKey != "" {
 			t.Fatalf("%s: %+v", name, p)
 		}
-		if f := e.lastAudit(t); f["decision"] != "blocked" || f["target"] != "aws:dev" || f["reason"] != errAWSStdout {
+		if f := testkit.LastAudit(t, e.sink); f["decision"] != "blocked" || f["target"] != "aws:dev" || f["reason"] != errAWSStdout {
 			t.Fatalf("%s: audit %v", name, f)
 		}
 	}
@@ -318,7 +313,7 @@ func TestAWSCredentialChecksTheOutputAgainAtMint(t *testing.T) {
 		}
 	})
 	e.f.SetDefaults(fake.Answer{Allow: true}, fake.Answer{Allow: true})
-	e.asCLI(awsProc("s3", "ls"), awsCredCLI("dev"))
+	e.asCLI(fake.AWSProc("s3", "ls"), awsCredCLI("dev"))
 	signs := e.f.SignCalls()
 	c, p := e.credential(t, "dev")
 	if p == nil || !strings.Contains(p.Message, errAWSStdout) || c.SecretAccessKey != "" {
@@ -339,7 +334,7 @@ func TestAWSCredentialChecksTheOutputAgainAtMint(t *testing.T) {
 func TestAWSCredentialAWSErrors(t *testing.T) {
 	e := startAWS(t)
 	e.f.SetDefaults(fake.Answer{}, fake.Answer{Allow: true})
-	e.asCLI(awsProc("s3", "ls"), awsCredCLI("dev"))
+	e.asCLI(fake.AWSProc("s3", "ls"), awsCredCLI("dev"))
 	for _, tc := range []struct {
 		status int
 		code   string
@@ -349,7 +344,7 @@ func TestAWSCredentialAWSErrors(t *testing.T) {
 		if p == nil || p.ExitCode() != control.ExitError || !strings.Contains(p.Message, tc.code+": nope") || strings.HasPrefix(p.Message, "refused") || c.SecretAccessKey != "" {
 			t.Fatalf("%s: %+v", tc.code, p)
 		}
-		if f := e.lastAudit(t); f["decision"] != "error" || !strings.Contains(f["reason"], tc.code) {
+		if f := testkit.LastAudit(t, e.sink); f["decision"] != "error" || !strings.Contains(f["reason"], tc.code) {
 			t.Fatalf("%s: audit %v", tc.code, f)
 		}
 	}
@@ -370,7 +365,7 @@ func TestAWSCredentialAWSErrors(t *testing.T) {
 func TestAWSCredentialLockedCA(t *testing.T) {
 	e := startAWS(t)
 	e.f.SetDefaults(fake.Answer{}, fake.Answer{Allow: true})
-	e.asCLI(awsProc("s3", "ls"), awsCredCLI("dev"))
+	e.asCLI(fake.AWSProc("s3", "ls"), awsCredCLI("dev"))
 	e.f.SetLocked(true)
 	_, p := e.credential(t, "dev")
 	if p == nil || p.ExitCode() != control.ExitError || !strings.Contains(p.Message, "aws: the Mac is locked; the CA of dev signs only while it's unlocked") {
@@ -379,7 +374,7 @@ func TestAWSCredentialLockedCA(t *testing.T) {
 	if len(e.fake.Seen()) != 0 {
 		t.Fatal("nothing may be sent")
 	}
-	if f := e.lastAudit(t); f["decision"] != "error" || !strings.Contains(f["reason"], "the Mac is locked") {
+	if f := testkit.LastAudit(t, e.sink); f["decision"] != "error" || !strings.Contains(f["reason"], "the Mac is locked") {
 		t.Fatalf("audit %v", f)
 	}
 }
@@ -404,7 +399,7 @@ func TestAWSCredentialChecksAgainAtMint(t *testing.T) {
 			e := startAWS(t)
 			hold := make(chan struct{})
 			e.f.ScriptConfirm(fake.Answer{Allow: true, Wait: hold})
-			e.asCLI(awsProc("s3", "ls"), awsCredCLI("dev"))
+			e.asCLI(fake.AWSProc("s3", "ls"), awsCredCLI("dev"))
 			var c control.AWSCredential
 			done := e.callInBackground(t, control.CmdAWSCredential, map[string]string{"name": "dev"}, control.KindAWSCredential, &c)
 			waitFor(t, func() bool { return e.f.CountShown(fake.KindConfirm) == 1 })
@@ -434,7 +429,7 @@ func TestAWSCredentialChecksAgainAtMint(t *testing.T) {
 func TestAWSCredentialLeavesOnlyThroughTheReply(t *testing.T) {
 	e := startAWS(t)
 	e.f.SetDefaults(fake.Answer{}, fake.Answer{Allow: true})
-	e.asCLI(awsProc("s3", "ls"), awsCredCLI("dev"))
+	e.asCLI(fake.AWSProc("s3", "ls"), awsCredCLI("dev"))
 	c, p := e.credential(t, "dev")
 	if p != nil {
 		t.Fatal(p)
@@ -479,16 +474,12 @@ type awsAdmin struct {
 
 func startAWSAdmin(t *testing.T) *awsAdmin {
 	t.Helper()
-	e := startWith(t, func(f *fake.Fake, o *Options) {
-		o.VerifyCLI = genuineCLI(f)
-		o.Pipes = f
-		o.RunHost = func(int) (envpolicy.Host, error) { return envpolicy.Host{Home: "/Users/dev", User: "dev"}, nil }
-	})
+	e := startWith(t, func(f *fake.Fake, o *Options) { adminOptions(f, o, "/Users/dev") })
 	// No apps.aws and no aws binary: nothing needs them (ca create pins no
 	// program).
 	e.approved(t, "apiVersion: nazar/v1\nkind: Config\napps:\n  iterm: {app: com.googlecode.iterm2}\n")
 	e.f.SetDefaults(fake.Answer{Allow: true}, fake.Answer{})
-	e.asCLI(cliProc("aws"))
+	e.asCLI(fake.NazarCLIProc("aws"))
 	return &awsAdmin{env: e}
 }
 
@@ -514,7 +505,7 @@ func TestAWSCACreate(t *testing.T) {
 		!strings.Contains(o.Remedy, "not connected yet") {
 		t.Fatalf("%+v", o)
 	}
-	text := promptText(e.f.Shown()[len(e.f.Shown())-1].Prompt)
+	text := testkit.PromptText(e.f.Shown()[len(e.f.Shown())-1].Prompt)
 	for _, want := range []string{`Set up AWS entry "dev"?`, "identity: CN=dev-nazar", "not connected yet",
 		"the program that runs credential_process (the AWS CLI, an SDK, terraform …) gets the credential when the rules allow whoever ran it"} {
 		if !strings.Contains(text, want) {
@@ -628,13 +619,13 @@ func TestAWSRulesAndForget(t *testing.T) {
 	if err := e.call(t, control.CmdAWSForget, map[string]string{"name": "dev"}, control.KindAWSEntry, &o); err != nil {
 		t.Fatal(err)
 	}
-	if o.State != control.AWSStateAbsent || strings.Contains(e.readConfig(t), "dev-nazar") {
+	if o.State != control.CAStateAbsent || strings.Contains(e.readConfig(t), "dev-nazar") {
 		t.Fatalf("%+v\n%s", o, e.readConfig(t))
 	}
 	if _, err := os.Stat(filepath.Join(layout.KeysDir(e.home), "aws-ca-dev.crt")); !os.IsNotExist(err) {
 		t.Fatal("the certificate file is gone")
 	}
-	if text := promptText(e.f.Shown()[len(e.f.Shown())-1].Prompt); !strings.Contains(text, `Forget AWS entry "dev"?`) || !strings.Contains(text, "trust anchor") {
+	if text := testkit.PromptText(e.f.Shown()[len(e.f.Shown())-1].Prompt); !strings.Contains(text, `Forget AWS entry "dev"?`) || !strings.Contains(text, "trust anchor") {
 		t.Fatalf("prompt:\n%s", text)
 	}
 	if err := e.call(t, control.CmdAWSForget, map[string]string{"name": "dev"}, control.KindAWSEntry, &o); control.AsProblem(err) == nil {
@@ -662,5 +653,3 @@ func TestAWSAdvice(t *testing.T) {
 		t.Fatalf("%+v", st.Problems)
 	}
 }
-
-func promptText(p platform.Prompt) string { return p.Title + "\n" + strings.Join(p.Lines, "\n") }

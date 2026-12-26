@@ -214,20 +214,24 @@ public final class ProcessCLIRunner: CLIRunner, @unchecked Sendable {
         }
         if let requirement {
             if let why = checkRunning(child.pid, requirement) ?? checkStarted(child, args) {
-                child.kill()
-                _ = child.waitExit()
-                child.closeInput()
+                Self.discard(child)
                 return .failed(CLIResult(exitCode: Self.refusedSignature,
                                           stderr: "not running \(cli.path): it is not the nazar CLI this app trusts (\(why))"))
             }
             guard resumed(child) else {
-                child.kill()
-                _ = child.waitExit()
-                child.closeInput()
+                Self.discard(child)
                 return nil
             }
         }
         return .child(child)
+    }
+
+    /// Ends a child that must not run: killed, reaped, and its stdin closed
+    /// unwritten.
+    private static func discard(_ child: SpawnedChild) {
+        child.kill()
+        _ = child.waitExit()
+        child.closeInput()
     }
 
     /// Resumes the checked child and waits until it has run
@@ -283,51 +287,51 @@ public final class ProcessCLIRunner: CLIRunner, @unchecked Sendable {
     /// limits.drain after the CLI exited.
     public func run(_ args: [String], input: CLIInput?) async -> CLIResult {
         await withCheckedContinuation { (k: CheckedContinuation<CLIResult, Never>) in
-            DispatchQueue.global().async {
-                let child: SpawnedChild
-                switch self.start(args, input: input != nil) {
-                case .failed(let r):
-                    input?.wipe()
-                    k.resume(returning: r)
-                    return
-                case .child(let c): child = c
-                }
-                let group = DispatchGroup()
-                if let input {
-                    group.enter()
-                    DispatchQueue.global().async {
-                        child.writeInput(input)
-                        group.leave()
-                    }
-                }
-                let killAt = DispatchTime.now() + self.limits.run
-                let readUntil = Deadline(killAt + self.limits.drain)
-                // Weak: a finished run's child (and its pipes) is not kept
-                // until the deadline.
-                DispatchQueue.global().asyncAfter(deadline: killAt) { [weak child] in child?.kill() }
-                let stdout = Collected(), stderr = Collected()
-                group.enter()
-                DispatchQueue.global().async {
-                    stdout.data = Self.readAll(child.stdout, limit: Self.maxOutput, until: readUntil)
-                    group.leave()
-                }
-                group.enter()
-                DispatchQueue.global().async {
-                    stderr.data = Self.readAll(child.stderr, limit: 1 << 20, until: readUntil)
-                    group.leave()
-                }
-                let code = child.waitExit()
-                readUntil.tighten(.now() + self.limits.drain)
-                group.wait()
-                if child.wasKilled {
-                    k.resume(returning: CLIResult(exitCode: Self.timedOut,
-                                                  stderr: "nazar did not finish within \(Int(self.limits.run)) s; it was stopped"))
-                    return
-                }
-                k.resume(returning: CLIResult(exitCode: code, stdout: stdout.data,
-                                              stderr: String(decoding: stderr.data, as: UTF8.self)))
-            }
+            DispatchQueue.global().async { k.resume(returning: self.runAndWait(args, input: input)) }
         }
+    }
+
+    /// run, on the calling thread.
+    private func runAndWait(_ args: [String], input: CLIInput?) -> CLIResult {
+        let child: SpawnedChild
+        switch start(args, input: input != nil) {
+        case .failed(let r):
+            input?.wipe()
+            return r
+        case .child(let c): child = c
+        }
+        let group = DispatchGroup()
+        if let input {
+            DispatchQueue.global().async(group: group) { child.writeInput(input) }
+        }
+        let killAt = DispatchTime.now() + limits.run
+        let readUntil = Deadline(killAt + limits.drain)
+        // Weak: a finished run's child (and its pipes) is not kept
+        // until the deadline.
+        DispatchQueue.global().asyncAfter(deadline: killAt) { [weak child] in child?.kill() }
+        let (stdout, stderr) = Self.startReaders(child, until: readUntil, group)
+        let code = child.waitExit()
+        readUntil.tighten(.now() + limits.drain)
+        group.wait()
+        return result(child, code, stdout: stdout.data, stderr: stderr.data)
+    }
+
+    /// Starts reading the child's stdout and stderr, each on its own queue
+    /// and in group; what was read is there once the group is done.
+    private static func startReaders(_ child: SpawnedChild, until: Deadline, _ group: DispatchGroup) -> (stdout: Collected, stderr: Collected) {
+        let stdout = Collected(), stderr = Collected()
+        DispatchQueue.global().async(group: group) { stdout.data = readAll(child.stdout, limit: maxOutput, until: until) }
+        DispatchQueue.global().async(group: group) { stderr.data = readAll(child.stderr, limit: 1 << 20, until: until) }
+        return (stdout, stderr)
+    }
+
+    /// What a run that exited with code reports: timedOut, without its
+    /// output, when the CLI was killed.
+    private func result(_ child: SpawnedChild, _ code: Int32, stdout: Data, stderr: Data) -> CLIResult {
+        if child.wasKilled {
+            return CLIResult(exitCode: Self.timedOut, stderr: "nazar did not finish within \(Int(limits.run)) s; it was stopped")
+        }
+        return CLIResult(exitCode: code, stdout: stdout, stderr: String(decoding: stderr, as: UTF8.self))
     }
 
     /// Reads until EOF, keeping at most limit bytes (the rest is drained so
@@ -335,23 +339,19 @@ public final class ProcessCLIRunner: CLIRunner, @unchecked Sendable {
     /// it (a program the CLI started may keep the pipe open after the CLI
     /// exited).
     static func readAll(_ h: FileHandle, limit: Int, until deadline: Deadline? = nil) -> Data {
-        guard let deadline else {
-            var data = Data()
-            while true {
-                let chunk = h.availableData
-                if chunk.isEmpty { return data }
-                if data.count < limit { data.append(chunk.prefix(limit - data.count)) }
-            }
-        }
         let fd = h.fileDescriptor
         var data = Data()
         var buf = [UInt8](repeating: 0, count: 64 << 10)
         while true {
-            // Polled in slices, so a deadline moved earlier is seen.
-            let now = DispatchTime.now(), end = deadline.value
-            guard now < end else { return data }
+            // Without a deadline the wait has no end; with one it is polled
+            // in slices, so a deadline moved earlier is seen.
+            var ms: Int32 = -1
+            if let deadline {
+                let now = DispatchTime.now(), end = deadline.value
+                guard now < end else { return data }
+                ms = Int32(min(250, (end.uptimeNanoseconds - now.uptimeNanoseconds) / 1_000_000 + 1))
+            }
             var p = pollfd(fd: fd, events: Int16(POLLIN), revents: 0)
-            let ms = Int32(min(250, (end.uptimeNanoseconds - now.uptimeNanoseconds) / 1_000_000 + 1))
             let ready = poll(&p, 1, ms)
             if ready < 0 && errno != EINTR { return data }
             if ready <= 0 { continue }
@@ -374,28 +374,35 @@ public final class ProcessCLIRunner: CLIRunner, @unchecked Sendable {
             // stderr is not shown for a stream; drain it so the child never blocks.
             DispatchQueue.global().async { _ = Self.readAll(child.stderr, limit: 0) }
             s.attach(child)
-            var buf = Data()
-            // True while the rest of a line longer than maxLine is being
-            // thrown away: it is never delivered, not even in pieces.
-            var dropping = false
-            while true {
-                let chunk = child.stdout.availableData
-                if chunk.isEmpty { break }
-                buf.append(chunk)
-                while let nl = buf.firstIndex(of: 0x0A) {
-                    let line = buf[buf.startIndex..<nl]
-                    if !dropping && line.count <= Self.maxLine { onLine(Data(line)) }
-                    dropping = false
-                    buf.removeSubrange(buf.startIndex...nl)
-                }
-                if buf.count > Self.maxLine {
-                    buf.removeAll()
-                    dropping = true
-                }
-            }
+            var lines = LineSplitter()
+            while case let chunk = child.stdout.availableData, !chunk.isEmpty { lines.feed(chunk, onLine: onLine) }
             onExit(child.waitExit())
         }
         return s
+    }
+}
+
+/// Splits a stream's output into lines (without their newline). A line
+/// longer than maxLine is dropped whole: never delivered, not even in
+/// pieces. An unterminated last line is not a line.
+struct LineSplitter {
+    var maxLine = ProcessCLIRunner.maxLine
+    private var buffer = Data()
+    /// True while the rest of an overlong line is being thrown away.
+    private var dropping = false
+
+    mutating func feed(_ chunk: Data, onLine: (Data) -> Void) {
+        buffer.append(chunk)
+        while let nl = buffer.firstIndex(of: 0x0A) {
+            let line = buffer[buffer.startIndex..<nl]
+            if !dropping && line.count <= maxLine { onLine(Data(line)) }
+            dropping = false
+            buffer.removeSubrange(buffer.startIndex...nl)
+        }
+        if buffer.count > maxLine {
+            buffer.removeAll()
+            dropping = true
+        }
     }
 }
 
@@ -435,236 +442,5 @@ final class ProcessStream: CLIStream, @unchecked Sendable {
             return child
         }
         c?.terminate()
-    }
-}
-
-/// A child started with posix_spawn: stdin is /dev/null (or, with input, a
-/// pipe whose write end only the app holds), stdout and stderr are pipes,
-/// no other descriptor of the app is inherited
-/// (POSIX_SPAWN_CLOEXEC_DEFAULT), and every signal is at its default,
-/// unblocked (POSIX_SPAWN_SETSIGDEF, POSIX_SPAWN_SETSIGMASK). Started suspended
-/// (POSIX_SPAWN_START_SUSPENDED) it has not run an instruction until
-/// resume(). The pid is never signalled once the child is reaped: waitExit
-/// waits without reaping (waitid WNOWAIT), marks it exited under the lock,
-/// and only then reaps it, so a pid the system gave to another process is
-/// never signalled.
-final class SpawnedChild: @unchecked Sendable {
-    let pid: pid_t
-    let stdout: FileHandle
-    let stderr: FileHandle
-    private let lock = NSLock()
-    private var exited = false
-    private var status: Int32 = 0
-    /// The write end of the child's stdin pipe; -1 without input or once closed.
-    private var inputFD: Int32
-
-    private init(pid: pid_t, stdout: FileHandle, stderr: FileHandle, inputFD: Int32) {
-        self.pid = pid
-        self.stdout = stdout
-        self.stderr = stderr
-        self.inputFD = inputFD
-    }
-
-    struct SpawnError: Error, CustomStringConvertible {
-        let errno: Int32
-        var description: String { String(cString: strerror(errno)) }
-    }
-
-    /// With input, stdin is a pipe: both ends close-on-exec at once (no
-    /// other child of the app gets one), the write end never raises SIGPIPE
-    /// (a CLI that exits unread gives EPIPE), and the read end is closed here
-    /// after the spawn, so the CLI's exit ends any write.
-    static func spawn(_ path: String, args: [String], environment: [String: String], suspended: Bool, input: Bool = false) throws -> SpawnedChild {
-        var outFDs: [Int32] = [-1, -1], errFDs: [Int32] = [-1, -1], inFDs: [Int32] = [-1, -1]
-        guard pipe(&outFDs) == 0 else { throw SpawnError(errno: errno) }
-        guard pipe(&errFDs) == 0 else {
-            let e = errno
-            close(outFDs[0]); close(outFDs[1])
-            throw SpawnError(errno: e)
-        }
-        if input {
-            guard pipe(&inFDs) == 0 else {
-                let e = errno
-                close(outFDs[0]); close(outFDs[1]); close(errFDs[0]); close(errFDs[1])
-                throw SpawnError(errno: e)
-            }
-            _ = fcntl(inFDs[0], F_SETFD, FD_CLOEXEC)
-            _ = fcntl(inFDs[1], F_SETFD, FD_CLOEXEC)
-            guard fcntl(inFDs[1], F_SETNOSIGPIPE, 1) == 0 else {
-                let e = errno
-                [outFDs[0], outFDs[1], errFDs[0], errFDs[1], inFDs[0], inFDs[1]].forEach { close($0) }
-                throw SpawnError(errno: e)
-            }
-        }
-        var fa: posix_spawn_file_actions_t?
-        posix_spawn_file_actions_init(&fa)
-        defer { posix_spawn_file_actions_destroy(&fa) }
-        if input {
-            posix_spawn_file_actions_adddup2(&fa, inFDs[0], 0)
-        } else {
-            posix_spawn_file_actions_addopen(&fa, 0, "/dev/null", O_RDONLY, 0)
-        }
-        posix_spawn_file_actions_adddup2(&fa, outFDs[1], 1)
-        posix_spawn_file_actions_adddup2(&fa, errFDs[1], 2)
-        var attr: posix_spawnattr_t?
-        posix_spawnattr_init(&attr)
-        defer { posix_spawnattr_destroy(&attr) }
-        // Every signal at its default and none blocked: the child must not
-        // inherit an ignored SIGTERM (stop() relies on it) or a mask.
-        var none = sigset_t(), all = sigset_t()
-        sigemptyset(&none)
-        sigfillset(&all)
-        posix_spawnattr_setsigmask(&attr, &none)
-        posix_spawnattr_setsigdefault(&attr, &all)
-        var flags = Int32(POSIX_SPAWN_CLOEXEC_DEFAULT | POSIX_SPAWN_SETSIGMASK | POSIX_SPAWN_SETSIGDEF)
-        if suspended { flags |= Int32(POSIX_SPAWN_START_SUSPENDED) }
-        posix_spawnattr_setflags(&attr, Int16(flags))
-        let argv = ([path] + args).map { strdup($0) } + [nil]
-        let envp = environment.map { strdup("\($0.key)=\($0.value)") } + [nil]
-        defer {
-            argv.forEach { free($0) }
-            envp.forEach { free($0) }
-        }
-        var pid: pid_t = 0
-        let rc = posix_spawn(&pid, path, &fa, &attr, argv, envp)
-        close(outFDs[1])
-        close(errFDs[1])
-        if input { close(inFDs[0]) }
-        guard rc == 0 else {
-            close(outFDs[0]); close(errFDs[0])
-            if input { close(inFDs[1]) }
-            throw SpawnError(errno: rc)
-        }
-        return SpawnedChild(pid: pid, stdout: FileHandle(fileDescriptor: outFDs[0], closeOnDealloc: true),
-                            stderr: FileHandle(fileDescriptor: errFDs[0], closeOnDealloc: true), inputFD: inFDs[1])
-    }
-
-    /// Writes input to the child's stdin straight from its buffer, then
-    /// closes stdin; the input is wiped either way. A write error other than
-    /// EINTR (EPIPE: the CLI exited without reading) ends the write.
-    func writeInput(_ input: CLIInput) {
-        let fd = lock.withLock { inputFD }
-        guard fd >= 0 else {
-            input.wipe()
-            return
-        }
-        input.drain { buf in
-            guard let base = buf.baseAddress else { return }
-            var done = 0
-            while done < buf.count {
-                let n = Darwin.write(fd, base + done, buf.count - done)
-                if n > 0 {
-                    done += n
-                } else if n < 0 && errno == EINTR {
-                    continue
-                } else {
-                    break
-                }
-            }
-        }
-        closeInput()
-    }
-
-    /// Closes the write end of the child's stdin, once.
-    func closeInput() {
-        lock.withLock {
-            if inputFD >= 0 {
-                close(inputFD)
-                inputFD = -1
-            }
-        }
-    }
-
-    /// How the child was started, as the kernel recorded it
-    /// (KERN_PROCARGS2): the path of the program it executed and its argv;
-    /// nil once it was reaped (its pid may be another process's), or when it
-    /// can't be read or is not UTF-8. Read under the lock, so the child
-    /// can't be reaped meanwhile.
-    func startedAs() -> (path: String, argv: [String])? {
-        lock.withLock { exited ? nil : Self.processArguments(pid) }
-    }
-
-    static func processArguments(_ pid: pid_t) -> (path: String, argv: [String])? {
-        var argmax: Int32 = 0
-        var size = MemoryLayout<Int32>.size
-        var mib: [Int32] = [CTL_KERN, KERN_ARGMAX]
-        guard sysctl(&mib, 2, &argmax, &size, nil, 0) == 0, argmax > 0 else { return nil }
-        var buf = [UInt8](repeating: 0, count: Int(argmax))
-        size = buf.count
-        mib = [CTL_KERN, KERN_PROCARGS2, pid]
-        guard sysctl(&mib, 3, &buf, &size, nil, 0) == 0, size >= 4, size <= buf.count else { return nil }
-        // int argc, the exec path, NUL padding, then argc NUL-terminated strings.
-        let argc = buf.withUnsafeBytes { $0.loadUnaligned(as: Int32.self) }
-        var i = 4
-        func next() -> String? {
-            guard i < size, let end = buf[i..<size].firstIndex(of: 0) else { return nil }
-            defer { i = end + 1 }
-            return String(validating: buf[i..<end], as: UTF8.self)
-        }
-        guard argc >= 0, let path = next() else { return nil }
-        while i < size && buf[i] == 0 { i += 1 }
-        var argv: [String] = []
-        for _ in 0..<argc {
-            guard let a = next() else { return nil }
-            argv.append(a)
-        }
-        return (path, argv)
-    }
-
-    /// Lets a suspended child run (SIGCONT; see ProcessCLIRunner.resumed).
-    func resume() { signal(SIGCONT) }
-
-    /// Kills the child at once (SIGKILL), unless it already exited.
-    func kill() { signal(SIGKILL) }
-
-    /// Asks the child to end (SIGTERM, which the CLI treats as the user
-    /// leaving a stream), unless it already exited.
-    func terminate() { signal(SIGTERM) }
-
-    /// Whether kill() was sent before the child was reaped: set under the
-    /// lock before the signal, so it is seen by anyone waitExit returned to.
-    var wasKilled: Bool { lock.withLock { killed } }
-    private var killed = false
-
-    private func signal(_ sig: Int32) {
-        lock.withLock {
-            guard !exited else { return }
-            if sig == SIGKILL { killed = true }
-            _ = Darwin.kill(pid, sig)
-        }
-    }
-
-    /// Whether the child has run: made a system call (dyld makes dozens
-    /// before main; a child still suspended has made none) or exited. Read
-    /// under the lock, so a reaped pid is never read.
-    func hasRun() -> Bool {
-        lock.withLock {
-            if exited { return true }
-            var info = proc_taskinfo()
-            let size = Int32(MemoryLayout<proc_taskinfo>.size)
-            if proc_pidinfo(pid, PROC_PIDTASKINFO, 0, &info, size) == size {
-                return info.pti_syscalls_unix > 0 || info.pti_syscalls_mach > 0
-            }
-            // No task to read: a zombie (it exited), or not readable.
-            var si = siginfo_t()
-            return waitid(P_PID, id_t(pid), &si, WEXITED | WNOHANG | WNOWAIT) == 0 && si.si_pid == pid
-        }
-    }
-
-    /// Blocks until the child exits and returns its exit code (128 + n
-    /// for signal n). Safe to call more than once.
-    func waitExit() -> Int32 {
-        if let done = lock.withLock({ exited ? status : nil }) { return done }
-        var info = siginfo_t()
-        while waitid(P_PID, id_t(pid), &info, WEXITED | WNOWAIT) != 0 && errno == EINTR {}
-        return lock.withLock {
-            if exited { return status }
-            var st: Int32 = 0
-            while waitpid(pid, &st, 0) == -1 && errno == EINTR {}
-            let sig = st & 0x7f
-            status = sig == 0 ? (st >> 8) & 0xff : 128 + sig
-            exited = true
-            return status
-        }
     }
 }

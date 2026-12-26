@@ -3,12 +3,9 @@ package certs
 import (
 	"bytes"
 	"crypto/ecdsa"
-	"crypto/elliptic"
-	"crypto/rand"
 	"crypto/sha256"
 	"crypto/x509"
 	"encoding/hex"
-	"encoding/json"
 	"encoding/pem"
 	"errors"
 	"regexp"
@@ -46,109 +43,11 @@ func kinds(t *testing.T, f func(t *testing.T, k *Kind)) {
 	}
 }
 
-// spyVault is a fake vault whose Get can fail per item (a locked keychain,
-// another build's item) and which counts deletes.
-type spyVault struct {
-	*fake.Vault
-	mu        sync.Mutex
-	FailGetOf map[string]error
-	deletes   []string
-}
-
-func (v *spyVault) Get(name string) ([]byte, error) {
-	v.mu.Lock()
-	err := v.FailGetOf[name]
-	v.mu.Unlock()
-	if err != nil {
-		return nil, err
-	}
-	return v.Vault.Get(name)
-}
-
-func (v *spyVault) Delete(name string) error {
-	v.mu.Lock()
-	v.deletes = append(v.deletes, name)
-	v.mu.Unlock()
-	return v.Vault.Delete(name)
-}
-
-// spyPlatform records what reaches the enclave and can misbehave.
-type spyPlatform struct {
-	*fake.Fake
-	mu        sync.Mutex
-	refs      []platform.ApprovalRef
-	signed    [][]byte
-	deleted   [][]byte
-	wrongPub  bool // CreateKey returns another key's public key
-	wrongSig  bool // Sign signs with another key
-	otherPriv *ecdsa.PrivateKey
-}
-
-func newSpy(t *testing.T) *spyPlatform {
-	k, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return &spyPlatform{Fake: fake.New(t0), otherPriv: k}
-}
-
-func (p *spyPlatform) CreateKey(purpose platform.Purpose, auth platform.AuthPolicy, access platform.Access) ([]byte, []byte, error) {
-	h, pub, err := p.Fake.CreateKey(purpose, auth, access)
-	if err == nil && p.wrongPub {
-		pub, _ = p.otherPriv.PublicKey.Bytes()
-	}
-	return h, pub, err
-}
-
-func (p *spyPlatform) Sign(handle, data []byte, ref platform.ApprovalRef) ([]byte, error) {
-	p.mu.Lock()
-	p.refs = append(p.refs, ref)
-	p.signed = append(p.signed, append([]byte(nil), data...))
-	bad := p.wrongSig
-	p.mu.Unlock()
-	if bad {
-		sum := sha256.Sum256(data)
-		return ecdsa.SignASN1(rand.Reader, p.otherPriv, sum[:])
-	}
-	return p.Fake.Sign(handle, data, ref)
-}
-
-func (p *spyPlatform) DeleteKey(handle []byte) error {
-	p.mu.Lock()
-	p.deleted = append(p.deleted, append([]byte(nil), handle...))
-	p.mu.Unlock()
-	return p.Fake.DeleteKey(handle)
-}
-
-func newStore(t *testing.T, k *Kind) (*Store, *spyPlatform, *spyVault) {
+func newStore(t *testing.T, k *Kind) (*Store, *fake.Spy, *fake.SpyVault) {
 	t.Helper()
-	p := newSpy(t)
-	v := &spyVault{Vault: fake.NewVault()}
+	p := fake.NewSpy(t, t0)
+	v := fake.NewSpyVault()
 	return NewStore(k, p, v, func() time.Time { return t0 }), p, v
-}
-
-func record(t *testing.T, v *spyVault, item string) map[string]any {
-	t.Helper()
-	b, err := v.Vault.Get(item)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var m map[string]any
-	if err := json.Unmarshal(b, &m); err != nil {
-		t.Fatal(err)
-	}
-	return m
-}
-
-func put(t *testing.T, v *spyVault, item string, m map[string]any) {
-	t.Helper()
-	b, err := json.Marshal(m)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := v.Vault.Put(item, b); err != nil {
-		t.Fatal(err)
-	}
 }
 
 // leafFor is a 15-minute leaf for cn from now.
@@ -184,15 +83,15 @@ func TestKindErrorTexts(t *testing.T) {
 		testKind(): {"test: a CA of that name exists", "test: no CA of that name", "test: invalid entry name",
 			"test: the vault refused to return the CA record", "test: the CA record is unusable"},
 	} {
-		got := [5]string{k.ErrExists().Error(), k.ErrNotFound().Error(), k.ErrInvalidName().Error(), k.ErrUnreadable().Error(), k.ErrBroken().Error()}
+		got := [5]string{k.Errors().Exists.Error(), k.Errors().NotFound.Error(), k.Errors().InvalidName.Error(), k.Errors().Unreadable.Error(), k.Errors().Broken.Error()}
 		if got != want {
 			t.Errorf("%q, want %q", got, want)
 		}
-		if k.ErrNotFound() != k.ErrNotFound() {
+		if k.Errors().NotFound != k.Errors().NotFound {
 			t.Error("a kind's errors are values: errors.Is matches them")
 		}
 	}
-	if k8sKind().ErrNotFound() == k8sKind().ErrNotFound() {
+	if k8sKind().Errors().NotFound == k8sKind().Errors().NotFound {
 		t.Error("each kind has its own errors")
 	}
 }
@@ -210,8 +109,12 @@ func TestStoreCreateGetDelete(t *testing.T) {
 			t.Fatalf("CA profile: %+v", c)
 		}
 		ski := sha256.Sum256(ca.PublicKey)
-		if !bytes.Equal(c.SubjectKeyId, ski[:20]) || len(c.AuthorityKeyId) != 0 || c.SerialNumber.BitLen() != 127 {
-			t.Fatalf("SKI %x, AKI %x, serial %d bits", c.SubjectKeyId, c.AuthorityKeyId, c.SerialNumber.BitLen())
+		if !bytes.Equal(c.SubjectKeyId, ski[:20]) || len(c.AuthorityKeyId) != 0 || c.SerialNumber.Sign() <= 0 || c.SerialNumber.BitLen() != 127 {
+			t.Fatalf("SKI %x, AKI %x, serial %v (%d bits)", c.SubjectKeyId, c.AuthorityKeyId, c.SerialNumber, c.SerialNumber.BitLen())
+		}
+		pub, ok := c.PublicKey.(*ecdsa.PublicKey)
+		if raw, _ := pub.Bytes(); !ok || !bytes.Equal(raw, ca.PublicKey) {
+			t.Fatal("the certificate's key is the enclave key")
 		}
 		if !c.NotBefore.Equal(t0.Add(-time.Minute)) || !c.NotAfter.Equal(t0.AddDate(10, 0, 0)) {
 			t.Fatalf("validity %v – %v", c.NotBefore, c.NotAfter)
@@ -236,23 +139,23 @@ func TestStoreCreateGetDelete(t *testing.T) {
 			t.Fatalf("list %+v %v", list, err)
 		}
 		for _, again := range []string{"hydra", "HYDRA"} {
-			if _, err := s.Create(again, platform.AccessWhenUnlocked); !errors.Is(err, k.ErrExists()) && !errors.Is(err, k.ErrInvalidName()) {
+			if _, err := s.Create(again, platform.AccessWhenUnlocked); !errors.Is(err, k.Errors().Exists) && !errors.Is(err, k.Errors().InvalidName) {
 				t.Fatalf("create %s again: %v", again, err)
 			}
 		}
-		if _, err := s.Create("a/b", platform.AccessWhenUnlocked); !errors.Is(err, k.ErrInvalidName()) {
+		if _, err := s.Create("a/b", platform.AccessWhenUnlocked); !errors.Is(err, k.Errors().InvalidName) {
 			t.Fatalf("an invalid name: %v", err)
 		}
 		if err := s.Delete("hydra"); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := s.Get("hydra"); !errors.Is(err, k.ErrNotFound()) {
+		if _, err := s.Get("hydra"); !errors.Is(err, k.Errors().NotFound) {
 			t.Fatalf("after delete: %v", err)
 		}
 		if _, err := p.Fake.Sign(ca.Handle, []byte("x"), 0); !errors.Is(err, platform.ErrNotFound) {
 			t.Fatalf("the enclave key must be gone: %v", err)
 		}
-		if err := s.Delete("hydra"); !errors.Is(err, k.ErrNotFound()) {
+		if err := s.Delete("hydra"); !errors.Is(err, k.Errors().NotFound) {
 			t.Fatalf("a second delete: %v", err)
 		}
 	})
@@ -265,19 +168,22 @@ func TestStoreCreateRollsBack(t *testing.T) {
 		if _, err := s.Create("hydra", platform.AccessWhenUnlocked); err == nil {
 			t.Fatal("a failed vault write must fail the create")
 		}
+		if len(p.Deleted) != 1 {
+			t.Fatalf("the new key must be deleted: %d deletes", len(p.Deleted))
+		}
 		v.FailPut = nil
-		p.wrongPub = true
+		p.WrongPub = true
 		_, err := s.Create("hydra", platform.AccessWhenUnlocked)
 		if err == nil || !strings.HasPrefix(err.Error(), k.tag+": making the CA certificate: ") {
 			t.Fatalf("a platform whose public key is not its handle's: %v", err)
 		}
-		if len(p.deleted) != 2 {
-			t.Fatalf("the new keys must be deleted: %d deletes", len(p.deleted))
+		if len(p.Deleted) != 2 {
+			t.Fatalf("the new keys must be deleted: %d deletes", len(p.Deleted))
 		}
 		if names, _ := v.List(""); len(names) != 0 {
 			t.Fatalf("nothing stored: %v", names)
 		}
-		p.wrongPub = false
+		p.WrongPub = false
 		p.SetLocked(true)
 		if _, err := s.Create("hydra", platform.AccessWhenUnlocked); !errors.Is(err, platform.ErrLocked) ||
 			err.Error() != k.tag+": the Mac is locked; a CA that signs only while it's unlocked can't be made now" {
@@ -286,6 +192,9 @@ func TestStoreCreateRollsBack(t *testing.T) {
 		p.SetLocked(false)
 		if _, err := s.Create("hydra", platform.Access(3)); err == nil || err.Error() != k.tag+": unknown access access(3)" {
 			t.Fatalf("unknown access: %v", err)
+		}
+		if _, err := v.Get(k.prefix + "hydra"); !errors.Is(err, platform.ErrNotFound) || len(p.Deleted) != 2 {
+			t.Fatalf("a refused access left a record or made a key: %v, %d deletes", err, len(p.Deleted))
 		}
 		if _, err := s.Create("hydra", platform.AccessWhenUnlocked); err != nil {
 			t.Fatalf("the name stays free: %v", err)
@@ -303,14 +212,14 @@ func TestStoreBrokenAndUnreadableRecords(t *testing.T) {
 		if _, err := s.Create("other", platform.AccessWhenUnlocked); err != nil {
 			t.Fatal(err)
 		}
-		put(t, v, k.prefix+"copy", record(t, v, k.prefix+"hydra"))
-		swapped := record(t, v, k.prefix+"hydra")
+		v.Vault.PutRecord(t, k.prefix+"copy", v.Vault.Record(t, k.prefix+"hydra"))
+		swapped := v.Vault.Record(t, k.prefix+"hydra")
 		swapped["name"] = "swapped"
-		swapped["certDER"] = record(t, v, k.prefix+"other")["certDER"]
-		put(t, v, k.prefix+"swapped", swapped)
-		future := record(t, v, k.prefix+"hydra")
+		swapped["certDER"] = v.Vault.Record(t, k.prefix+"other")["certDER"]
+		v.Vault.PutRecord(t, k.prefix+"swapped", swapped)
+		future := v.Vault.Record(t, k.prefix+"hydra")
 		future["name"], future["version"] = "future", 2
-		put(t, v, k.prefix+"future", future)
+		v.Vault.PutRecord(t, k.prefix+"future", future)
 		if err := v.Vault.Put(k.prefix+"junk", []byte("{")); err != nil {
 			t.Fatal(err)
 		}
@@ -318,10 +227,10 @@ func TestStoreBrokenAndUnreadableRecords(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		lr := record(t, v, k.prefix+"hydra")
+		lr := v.Vault.Record(t, k.prefix+"hydra")
 		lr["name"] = "leaf"
 		lr["certDER"] = leaf.Cert.Raw
-		put(t, v, k.prefix+"leaf", lr)
+		v.Vault.PutRecord(t, k.prefix+"leaf", lr)
 		for name, why := range map[string]string{
 			"copy":    "names another " + k.noun,
 			"swapped": "holds a certificate of another key",
@@ -330,13 +239,13 @@ func TestStoreBrokenAndUnreadableRecords(t *testing.T) {
 			"leaf":    "holds a certificate that is not a CA",
 		} {
 			_, err := s.Get(name)
-			if want := k.tag + ": the CA record is unusable: " + k.prefix + name + " " + why; !errors.Is(err, k.ErrBroken()) || err.Error() != want {
+			if want := k.tag + ": the CA record is unusable: " + k.prefix + name + " " + why; !errors.Is(err, k.Errors().Broken) || err.Error() != want {
 				t.Errorf("%s: %v, want %q", name, err, want)
 			}
 		}
 		v.FailGetOf = map[string]error{k.prefix + "other": errors.New("errSecInteractionNotAllowed")}
 		_, err = s.Get("other")
-		if want := k.tag + ": the vault refused to return the CA record: " + k.prefix + "other: errSecInteractionNotAllowed"; !errors.Is(err, k.ErrUnreadable()) || err.Error() != want {
+		if want := k.tag + ": the vault refused to return the CA record: " + k.prefix + "other: errSecInteractionNotAllowed"; !errors.Is(err, k.Errors().Unreadable) || err.Error() != want {
 			t.Fatalf("unreadable: %v", err)
 		}
 		_ = v.Vault.Put(k.prefix+"a:b", []byte("{}"))
@@ -356,6 +265,9 @@ func TestStoreBrokenAndUnreadableRecords(t *testing.T) {
 			default:
 				states[i.Name] = "ok"
 			}
+			if strings.Contains(i.Problem, "PRIVATE") {
+				t.Fatal("problem text")
+			}
 			if i.Name == "a:b" && i.Problem != "not a CA nazar made: its name is not "+k.article()+" "+k.noun+" name" {
 				t.Errorf("foreign item: %q", i.Problem)
 			}
@@ -372,14 +284,17 @@ func TestStoreBrokenAndUnreadableRecords(t *testing.T) {
 				t.Errorf("%s: %s, want %s", n, states[n], st)
 			}
 		}
-		nd, nv := len(p.deleted), len(v.deletes)
-		if err := s.Delete("other"); !errors.Is(err, k.ErrUnreadable()) || len(p.deleted) != nd || len(v.deletes) != nv {
+		nd, nv := len(p.Deleted), v.Trace.Count("Delete ")
+		if err := s.Delete("other"); !errors.Is(err, k.Errors().Unreadable) || len(p.Deleted) != nd || v.Trace.Count("Delete ") != nv {
 			t.Fatalf("delete of unreadable: %v", err)
 		}
 		v.FailGetOf = nil
 		// The copy shares hydra's handle: its delete keeps hydra's key.
 		if err := s.Delete("copy"); err != nil {
 			t.Fatal(err)
+		}
+		if _, err := s.Get("hydra"); err != nil {
+			t.Fatalf("hydra must survive the copy's delete: %v", err)
 		}
 		if _, err := hydra.Issue(p, leafFor("x", t0), t0, 0); err != nil {
 			t.Fatalf("hydra's key must still sign: %v", err)
@@ -394,20 +309,43 @@ func TestStoreDeleteKeepsASharedKey(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		dup := record(t, v, k.prefix+"hydra")
+		dup := v.Vault.Record(t, k.prefix+"hydra")
 		dup["name"] = "dup"
-		put(t, v, k.prefix+"dup", dup)
+		v.Vault.PutRecord(t, k.prefix+"dup", dup)
 		if _, err := s.Get("dup"); err != nil {
 			t.Fatalf("precondition: the duplicate reads: %v", err)
 		}
 		if err := s.Delete("dup"); err != nil {
 			t.Fatal(err)
 		}
-		if len(p.deleted) != 0 {
+		if len(p.Deleted) != 0 {
 			t.Fatal("the key hydra uses must not be deleted")
 		}
 		if _, err := hydra.Issue(p, leafFor("x", t0), t0, 0); err != nil {
 			t.Fatalf("hydra must still sign: %v", err)
+		}
+	})
+}
+
+// Another record the Vault won't return may carry the handle: the key is
+// kept and the item removed.
+func TestStoreDeleteKeepsTheKeyBesideAnUnreadableRecord(t *testing.T) {
+	kinds(t, func(t *testing.T, k *Kind) {
+		s, p, v := newStore(t, k)
+		for _, n := range []string{"hydra", "other"} {
+			if _, err := s.Create(n, platform.AccessWhenUnlocked); err != nil {
+				t.Fatal(err)
+			}
+		}
+		v.FailGetOf = map[string]error{k.prefix + "other": errors.New("errSecInteractionNotAllowed")}
+		if err := s.Delete("hydra"); err != nil {
+			t.Fatal(err)
+		}
+		if len(p.Deleted) != 0 {
+			t.Fatal("a key another record may carry must not be deleted")
+		}
+		if _, err := s.Get("hydra"); !errors.Is(err, k.Errors().NotFound) {
+			t.Fatalf("the item goes: %v", err)
 		}
 	})
 }
@@ -427,24 +365,31 @@ func TestStoreKeepsAccess(t *testing.T) {
 				t.Fatalf("Get(%s) = %+v, %v; want access %v", name, ca, err, want)
 			}
 		}
-		if _, ok := record(t, v, k.prefix+"hydra")["access"]; ok {
+		if _, ok := v.Vault.Record(t, k.prefix+"hydra")["access"]; ok {
 			t.Fatal("a when-unlocked record carries no access field")
 		}
-		m := record(t, v, k.prefix+"hydra")
+		m := v.Vault.Record(t, k.prefix+"hydra")
 		m["access"] = 9
-		put(t, v, k.prefix+"hydra", m)
-		if _, err := s.Get("hydra"); !errors.Is(err, k.ErrBroken()) {
+		v.Vault.PutRecord(t, k.prefix+"hydra", m)
+		if _, err := s.Get("hydra"); !errors.Is(err, k.Errors().Broken) {
 			t.Fatalf("access 9: %v", err)
 		}
 	})
 }
 
+// Security review: two creates of one name (or, where the kind's names
+// allow it, of two names equal ignoring case) at once make one CA; the
+// other is refused.
 func TestStoreCreateIsSerialised(t *testing.T) {
 	kinds(t, func(t *testing.T, k *Kind) {
 		s, _, v := newStore(t, k)
 		var wg sync.WaitGroup
 		errs := make([]error, 2)
-		for i, n := range []string{"hydra", "hydra"} {
+		second := "hydra"
+		if k.valid("HYDRA") {
+			second = "HYDRA"
+		}
+		for i, n := range []string{"hydra", second} {
 			wg.Add(1)
 			go func() {
 				defer wg.Done()
@@ -457,7 +402,7 @@ func TestStoreCreateIsSerialised(t *testing.T) {
 			switch {
 			case err == nil:
 				ok++
-			case !errors.Is(err, k.ErrExists()):
+			case !errors.Is(err, k.Errors().Exists):
 				t.Fatal(err)
 			}
 		}
@@ -467,29 +412,62 @@ func TestStoreCreateIsSerialised(t *testing.T) {
 	})
 }
 
+// Spec review: an item under the prefix whose name the kind can't make is
+// listed as broken (main spec 9: listed, never used), in name order, and
+// never read.
+func TestStoreListsForeignItems(t *testing.T) {
+	kinds(t, func(t *testing.T, k *Kind) {
+		s, _, v := newStore(t, k)
+		if _, err := s.Create("zeta", platform.AccessWhenUnlocked); err != nil {
+			t.Fatal(err)
+		}
+		_ = v.Vault.Put(k.prefix+"a:b", []byte("{}"))
+		if _, err := s.Create("alpha", platform.AccessWhenUnlocked); err != nil {
+			t.Fatal(err)
+		}
+		list, err := s.List()
+		if err != nil {
+			t.Fatal(err)
+		}
+		var names []string
+		for _, i := range list {
+			names = append(names, i.Name)
+			if i.Name == "a:b" && !i.Broken {
+				t.Fatal("a foreign item is broken")
+			}
+		}
+		if strings.Join(names, ",") != "a:b,alpha,zeta" {
+			t.Fatalf("listed in order, foreign items included: %v", names)
+		}
+		if _, err := s.Get("a:b"); !errors.Is(err, k.Errors().InvalidName) {
+			t.Fatalf("Get of a foreign name: %v", err)
+		}
+	})
+}
+
 // Two kinds over one Vault: neither lists, reads, deletes nor counts the
 // other's records, and a name taken in one (ignoring case) is free in the
 // other.
 func TestKindsNeverCross(t *testing.T) {
-	p := newSpy(t)
-	v := &spyVault{Vault: fake.NewVault()}
+	p := fake.NewSpy(t, t0)
+	v := fake.NewSpyVault()
 	kk, tk := k8sKind(), testKind()
 	ks, ts := NewStore(kk, p, v, func() time.Time { return t0 }), NewStore(tk, p, v, func() time.Time { return t0 })
 	kc, err := ks.Create("hydra", platform.AccessWhenUnlocked)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := ts.Get("hydra"); !errors.Is(err, tk.ErrNotFound()) {
+	if _, err := ts.Get("hydra"); !errors.Is(err, tk.Errors().NotFound) {
 		t.Fatalf("the test kind reads k8s's record: %v", err)
 	}
-	if err := ts.Delete("hydra"); !errors.Is(err, tk.ErrNotFound()) {
+	if err := ts.Delete("hydra"); !errors.Is(err, tk.Errors().NotFound) {
 		t.Fatalf("the test kind deletes k8s's record: %v", err)
 	}
 	tc, err := ts.Create("hydra", platform.AccessWhenUnlocked)
 	if err != nil {
 		t.Fatalf("a name of another kind is free: %v", err)
 	}
-	if _, err := ks.Create("HYDRA", platform.AccessWhenUnlocked); !errors.Is(err, kk.ErrExists()) {
+	if _, err := ks.Create("HYDRA", platform.AccessWhenUnlocked); !errors.Is(err, kk.Errors().Exists) {
 		t.Fatalf("case-folded within a kind: %v", err)
 	}
 	if tc.Cert.Subject.CommonName != "nazar test CA hydra" || kc.Cert.Subject.CommonName != "nazar k8s CA hydra" || bytes.Equal(tc.Handle, kc.Handle) {

@@ -1,5 +1,5 @@
 /*
- * nazar_bridge.h — the C ABI between Nazar.app (Swift) and the Go core
+ * nazar_bridge.h: the C ABI between nazar-agent (Swift) and the Go core
  * (spec 4.7, spike S11). This header is the single source of truth: Go's
  * cgo preamble includes it (bridge/, -I macos/Sources/CNazarBridge/include)
  * and Swift imports it through the CNazarBridge module.
@@ -23,7 +23,7 @@
  *   - Structured values (ProcessInfo, AppInfo, AppBundle, Prompt, Warning,
  *     name lists) cross as UTF-8 JSON documents whose field names are part
  *     of the ABI: macos/Sources/NazarPlatform/Wire.swift and
- *     bridge/cbridge/wire.go spell them, and the golden strings of
+ *     bridge/cbridge/internal/wire/wire.go spell them, and the golden strings of
  *     WireTests.swift and wire_test.go hold both sides to the same bytes.
  *     Every field is always present (Swift's decoder requires them, so Go
  *     never sends null for a list); byte fields are base64. Go decodes them

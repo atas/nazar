@@ -21,55 +21,28 @@ struct K8sTab: View {
     }
 
     var body: some View {
-        HSplitView {
-            // Left: every context, and the actions that are about the list.
-            VStack(alignment: .leading, spacing: 8) {
-                Text("Contexts").font(.headline)
-                List(selection: $selection) {
-                    ForEach(model.contexts) { c in
-                        VStack(alignment: .leading) {
-                            plain(c.name).bold()
-                            let state = Presentation.k8sState(c)
-                            if !state.isEmpty { plain(state).font(.caption) }
-                        }
-                        .tag(c.name)
-                    }
-                }
-                Button("Refresh") { Task { await model.refresh() } }
-                if let e = model.error { plain(e).font(.caption).foregroundStyle(.red) }
+        ListDetailTab(heading: "Contexts", items: model.contexts, selection: $selection, error: model.error,
+                      title: { "Context: " + $0.name }) { c in
+            plain(c.name).bold()
+            Caption(Presentation.k8sState(c))
+        } actions: {
+            Button("Refresh") { Task { await model.refresh() } }
+        } detail: { c in
+            K8sDetail(context: c, model: model, editing: $editing, confirmForget: $confirmForget)
+        } empty: {
+            // No context at all: how to make one.
+            if model.contexts.isEmpty && model.error == nil {
+                K8sSetupSteps()
+            } else {
+                Text("Select a context on the left").foregroundStyle(.secondary)
             }
-            .padding(.trailing, 8)
-            .frame(minWidth: 180, idealWidth: 220, maxWidth: 280)
-            // Right: the selected context's page, or how to make one.
-            VStack(alignment: .leading, spacing: 8) {
-                if let c = model.contexts.first(where: { $0.name == selection }) {
-                    GroupBox {
-                        K8sDetail(context: c, model: model, editing: $editing, confirmForget: $confirmForget)
-                            .padding(6)
-                            .frame(maxWidth: .infinity, alignment: .topLeading)
-                    } label: {
-                        plain("Context: " + c.name).font(.headline)
-                    }
-                } else if model.contexts.isEmpty && model.error == nil {
-                    K8sSetupSteps()
-                } else {
-                    Text("Select a context on the left").foregroundStyle(.secondary)
-                }
-                Spacer()
-            }
-            .padding(.leading)
-            .frame(minWidth: 480, maxWidth: .infinity, alignment: .topLeading)
         }
         .task { await model.refresh() }
         .task(id: selection) { if let n = selection { await model.loadActivity(n) } }
-        .sheet(item: $editing) { e in RuleSheet(edit: e, namedApps: namedApps) }
-        .alert("Forget this context?", isPresented: Binding(get: { confirmForget != nil }, set: { if !$0 { confirmForget = nil } })) {
-            Button("Forget", role: .destructive) {
-                if let c = confirmForget { Task { await model.forget(c) } }
-            }
-            Button("Cancel", role: .cancel) {}
-        } message: {
-            plain(Presentation.forgetK8sMessage)
+        .ruleSheet($editing, namedApps)
+        .confirmDestructive("Forget this context?", item: $confirmForget, button: Text("Forget"),
+                            message: plain(Presentation.forgetK8sMessage)) { c in
+            Task { await model.forget(c) }
         }
     }
 }
@@ -88,23 +61,21 @@ struct K8sDetail: View {
             let problem = Presentation.k8sProblem(context)
             if !problem.isEmpty {
                 plain(problem).foregroundStyle(context.caBroken ? .red : .orange)
-                if let r = context.remedy, !r.isEmpty { plain("fix: " + r).font(.caption).textSelection(.enabled) }
+                if let r = context.remedy, !r.isEmpty { FixLine(r) }
             }
             if let cl = context.cluster { plain(Presentation.k8sCluster(cl)).textSelection(.enabled) }
             if let ca = context.ca { plain(Presentation.k8sCA(ca)).font(.system(.caption, design: .monospaced)).textSelection(.enabled) }
             if let id = context.identity { plain(Presentation.k8sIdentity(id, ttl: context.ttlCert)).font(.caption) }
-            ForEach(Array(context.warnings.enumerated()), id: \.offset) { _, w in plain(w).font(.caption).foregroundStyle(.orange) }
+            WarningLines(context.warnings)
             if let p = context.policy {
-                if Presentation.blocksEveryApp(p) { Text("Blocked for every app until you add a rule.").foregroundStyle(.orange) }
-                RuleRows(policy: p, setCommand: "nazar k8s rule set", editing: $editing,
-                         edit: { r in RuleEdit(kind: .change(r.index), draft: RuleDraft(r), receivers: false) { _ = await model.updateRule(of: context, index: r.index, $0) } },
-                         remove: { i in Task { await model.removeRule(of: context, index: i) } })
+                BlockedNote(p)
+                RuleRows(holder: context, model: model, editing: $editing)
             }
             HStack {
                 // A context config.yaml doesn't have takes no rule (the agent
                 // refuses one): the fix line says how to set it up.
                 if context.policy != nil {
-                    Button("Add rule…") { editing = RuleEdit(kind: .add, draft: RuleDraft(apps: []), receivers: false) { _ = await model.addRule(to: context, $0) } }
+                    Button("Add rule…") { editing = model.addEdit(to: context) }
                 }
                 Button("Forget…", role: .destructive) { confirmForget = context }
             }

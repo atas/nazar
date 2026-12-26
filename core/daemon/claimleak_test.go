@@ -67,7 +67,7 @@ func claimSites() []claimSite {
 	}
 	createX := func(t *testing.T, e *env) {
 		e.f.ScriptAuth(fake.Answer{Allow: true})
-		if err := e.call(t, control.CmdSSHKeyCreate, map[string]string{"name": "x"}, control.KindSSHKey, &control.SSHKey{}); err != nil {
+		if _, err := e.sshKeyCreate(t, "x"); err != nil {
 			t.Fatalf("ssh-key create after the failure: %v", err)
 		}
 	}
@@ -91,7 +91,7 @@ func claimSites() []claimSite {
 			after: func(t *testing.T, e *env) {
 				os.Chmod(layout.ConfigFile(e.home), 0o600)
 				e.f.ScriptAuth(fake.Answer{Allow: true})
-				if err := e.call(t, control.CmdSSHKeyCreate, map[string]string{"name": "k"}, control.KindSSHKey, &control.SSHKey{}); err != nil {
+				if _, err := e.sshKeyCreate(t, "k"); err != nil {
 					t.Fatalf("ssh-key create once the file is readable again: %v", err)
 				}
 			},
@@ -102,9 +102,7 @@ func claimSites() []claimSite {
 			name: "ssh-key delete", target: "ssh:github",
 			setup: func(t *testing.T, e *env) {
 				e.f.ScriptAuth(fake.Answer{Allow: true})
-				if err := e.call(t, control.CmdSSHKeyCreate, map[string]string{"name": "github"}, control.KindSSHKey, &control.SSHKey{}); err != nil {
-					t.Fatal(err)
-				}
+				e.mustCreateKey(t, "github")
 			},
 			start: func(t *testing.T, e *env) <-chan *control.Problem {
 				return e.callInBackground(t, control.CmdSSHKeyDelete, map[string]string{"name": "github"}, control.KindSSHKey, &control.SSHKey{})

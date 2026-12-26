@@ -34,8 +34,6 @@ package main
 
 import (
 	"context"
-	"crypto/rand"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -53,6 +51,7 @@ import (
 	"github.com/godbus/dbus/v5"
 	"github.com/google/go-tpm/tpm2/transport"
 
+	"github.com/atas/nazar/core/atomicfile"
 	"github.com/atas/nazar/core/audit"
 	"github.com/atas/nazar/core/aws"
 	"github.com/atas/nazar/core/daemon"
@@ -331,24 +330,7 @@ func knownHostsCopy(sys layout.System, hosts func() ([]byte, bool), logf func(st
 		if !ok {
 			return none
 		}
-		var rnd [8]byte
-		if _, err := rand.Read(rnd[:]); err != nil {
-			return none
-		}
-		tmp := filepath.Join(sys.Run, ".known_hosts.tmp-"+hex.EncodeToString(rnd[:]))
-		f, err := os.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL|syscall.O_NOFOLLOW, 0o600)
-		if err == nil {
-			_, err = f.Write(data)
-			if cerr := f.Close(); err == nil {
-				err = cerr
-			}
-			if err == nil {
-				err = os.Rename(tmp, sys.KnownHosts())
-			}
-			if err != nil {
-				os.Remove(tmp)
-			}
-		}
+		err := atomicfile.Write(sys.KnownHosts(), data, 0o600)
 		if err != nil {
 			logf("known_hosts: %v", err)
 			return none
@@ -388,25 +370,11 @@ func run(ctx context.Context, home string, uid int, sys layout.System, p parts, 
 	record := trustDir(sys)
 	procs := procfs.NewFor(uid)
 
-	// The session helper's socket. A helper is taken only from the served
-	// user and only when it runs the recorded nazar-agent.
-	helper := peertrust.HelperVerifier(record, procs, uid, logf)
-	screen := sessionlink.NewServer(func(c *net.UnixConn) error {
-		err := helper(c)
-		if err == nil {
-			logf("session: a helper connected")
-		}
-		return err
-	})
-	sl, err := unixsock.ListenShared(sys.SessionSocket())
+	screen, stopHelper, err := serveHelper(sys, peertrust.HelperVerifier(record, procs, uid, logf), logf)
 	if err != nil {
 		return err
 	}
-	go screen.Serve(sl)
-	defer func() {
-		sl.Close()
-		screen.Close()
-	}()
+	defer stopHelper()
 
 	plat, err := linux.New(linux.Options{
 		TPM:      p.TPM,
@@ -427,21 +395,58 @@ func run(ctx context.Context, home string, uid int, sys layout.System, p parts, 
 			logf("close: %v", err)
 		}
 	}()
+	o := daemonOptions(home, uid, sys, logf)
+	o.Platform, o.Vault, o.Exec, o.AWS = plat, v, plat, p.AWS
+	o.VerifyCLI = peertrust.CLIVerifier(record, procs, uid, logf)
+	o.KnownHostsPath = knownHostsCopy(sys, screen.KnownHosts, logf)
+	d, err := daemon.New(o)
+	if err != nil {
+		return err
+	}
+	// A screen lock ends every remembered approval (THREAT-MODEL 7.3):
+	// logind's Lock signal, a locked hint, or a lock state that became
+	// unknown.
+	plat.OnScreenLock(d.ScreenLocked)
+	logf("serving uid %d: state %s, sockets %s", uid, sys.State, sys.Run)
+	return d.Run(ctx)
+}
+
+// serveHelper listens on the session helper's socket and serves it until
+// stop. A helper is taken only when check passes it: only from the served
+// user and only when it runs the recorded nazar-agent.
+func serveHelper(sys layout.System, check func(*net.UnixConn) error, logf func(string, ...any)) (screen *sessionlink.Server, stop func(), err error) {
+	screen = sessionlink.NewServer(func(c *net.UnixConn) error {
+		err := check(c)
+		if err == nil {
+			logf("session: a helper connected")
+		}
+		return err
+	})
+	sl, err := unixsock.ListenShared(sys.SessionSocket())
+	if err != nil {
+		return nil, nil, err
+	}
+	go screen.Serve(sl)
+	return screen, func() {
+		sl.Close()
+		screen.Close()
+	}, nil
+}
+
+// daemonOptions are the daemon's options that come from the system layout
+// alone: the folders, the sockets, the file modes and nazar run's loaders.
+// The caller adds the platform, the vault and the peer checks.
+func daemonOptions(home string, uid int, sys layout.System, logf func(string, ...any)) daemon.Options {
 	loaderDir, err := filepath.EvalSymlinks(sys.LoaderDir())
 	if err != nil {
 		logf("nazar run is off: no loaders in %s: %v", sys.LoaderDir(), err)
 		loaderDir = ""
 	}
-	d, err := daemon.New(daemon.Options{
-		Platform:          plat,
-		Vault:             v,
+	return daemon.Options{
 		AuditSink:         &audit.FileSink{Path: sys.AuditLog(), MaxBytes: audit.DefaultFileMax, Mode: 0o640},
 		Home:              home,
 		Logf:              logf,
-		VerifyCLI:         peertrust.CLIVerifier(record, procs, uid, logf),
 		Pipes:             pipes.New(),
-		AWS:               p.AWS,
-		Exec:              plat,
 		Mounts:            mounts.New(),
 		LoaderDir:         loaderDir,
 		UID:               uid,
@@ -454,15 +459,5 @@ func run(ctx context.Context, home string, uid int, sys layout.System, p parts, 
 		PubKeyDir:         sys.KeysDir(),
 		ConfigFileMode:    0o640,
 		ConfigOverControl: true,
-		KnownHostsPath:    knownHostsCopy(sys, screen.KnownHosts, logf),
-	})
-	if err != nil {
-		return err
 	}
-	// A screen lock ends every remembered approval (THREAT-MODEL 7.3):
-	// logind's Lock signal, a locked hint, or a lock state that became
-	// unknown.
-	plat.OnScreenLock(d.ScreenLocked)
-	logf("serving uid %d: state %s, sockets %s", uid, sys.State, sys.Run)
-	return d.Run(ctx)
 }

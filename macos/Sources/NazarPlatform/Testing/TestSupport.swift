@@ -3,8 +3,8 @@ import Foundation
 
 // Stand-ins for the human-facing and persistent parts of SwiftPlatform.
 // Used by unit tests, NazarConformanceHost and NazarSmokeHost.
-// NazarApp never uses them; scripts/check-app.sh fails the build if its
-// sources mention any of these names.
+// NazarAgent never uses them; scripts/check-agent.sh fails the build if
+// its sources mention any of these names.
 
 /// An in-memory VaultStore with the fake Vault's semantics
 /// (core/platform/fake/vault.go): a missing name is .notFound on get and
@@ -14,21 +14,17 @@ public final class MemoryVault: VaultStore, @unchecked Sendable {
     private var items: [String: Data] = [:]
     public init() {}
     public func get(_ name: String) throws -> Data {
-        lock.lock(); defer { lock.unlock() }
-        guard let v = items[name] else { throw PlatformError.notFound }
+        guard let v = lock.withLock({ items[name] }) else { throw PlatformError.notFound }
         return v
     }
     public func put(_ name: String, _ value: Data) throws {
-        lock.lock(); defer { lock.unlock() }
-        items[name] = value
+        lock.withLock { items[name] = value }
     }
     public func delete(_ name: String) throws {
-        lock.lock(); defer { lock.unlock() }
-        guard items.removeValue(forKey: name) != nil else { throw PlatformError.notFound }
+        guard lock.withLock({ items.removeValue(forKey: name) }) != nil else { throw PlatformError.notFound }
     }
     public func list(prefix: String) throws -> [String] {
-        lock.lock(); defer { lock.unlock() }
-        return items.keys.filter { $0.hasPrefix(prefix) }.sorted()
+        lock.withLock { items.keys.filter { $0.hasPrefix(prefix) }.sorted() }
     }
 }
 
@@ -38,12 +34,10 @@ public final class MemoryAudit: AuditWriter, @unchecked Sendable {
     private var _lines: [String] = []
     public init() {}
     public var lines: [String] {
-        lock.lock(); defer { lock.unlock() }
-        return _lines
+        lock.withLock { _lines }
     }
     public func write(unixNanos: Int64, line: String) throws {
-        lock.lock(); defer { lock.unlock() }
-        _lines.append(line)
+        lock.withLock { _lines.append(line) }
     }
 }
 
@@ -53,27 +47,28 @@ public final class RecordedWarnings: WarningShower, @unchecked Sendable {
     private var _shown: [WarningSpec] = []
     public init() {}
     public var shown: [WarningSpec] {
-        lock.lock(); defer { lock.unlock() }
-        return _shown
+        lock.withLock { _shown }
     }
     public func show(_ w: WarningSpec) {
-        lock.lock(); defer { lock.unlock() }
-        _shown.append(w)
+        lock.withLock { _shown.append(w) }
     }
 }
 
 public extension SwiftPlatform {
-    /// Real callers, events and LaunchServices; the given enclave backend;
-    /// scripted login and dialog gates; recorded warnings. The screen-lock
-    /// watcher listens to a test notification name, never the system's.
-    static func testPlatform(backend: EnclaveBackend, login: ScriptedLoginEvaluator, confirm: ScriptedConfirmer,
-                             warnings: WarningShower = RecordedWarnings(),
+    /// Real callers, events and LaunchServices (unless others are given);
+    /// the given enclave backend; the given stand-ins for the login and
+    /// dialog gates; recorded warnings; no exec watcher unless one is given.
+    /// The screen-lock watcher listens to a test notification name, never
+    /// the system's.
+    static func testPlatform(backend: EnclaveBackend, login: LoginEvaluator, dialog: Confirmer,
+                             resolver: ProcessResolver = ProcessResolver(), installed: InstalledApps = InstalledApps(),
+                             execs: ExecWatcher? = nil, warnings: WarningShower = RecordedWarnings(),
                              screenLockName: String = "dev.nazar.test.screenIsLocked.\(UUID().uuidString)") -> SwiftPlatform {
         let approvals = ApprovalStore()
         return SwiftPlatform(enclave: EnclaveStore(backend: backend, approvals: approvals), approvals: approvals,
-                             login: LoginGate(evaluator: login, approvals: approvals), dialog: confirm,
-                             resolver: ProcessResolver(), installed: InstalledApps(), exits: ExitWatcher(),
-                             screenLocks: ScreenLockWatcher(name: screenLockName), warnings: warnings)
+                             login: LoginGate(evaluator: login, approvals: approvals), dialog: dialog,
+                             resolver: resolver, installed: installed, exits: ExitWatcher(),
+                             screenLocks: ScreenLockWatcher(name: screenLockName), warnings: warnings, execs: execs)
     }
 }
 

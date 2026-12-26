@@ -270,6 +270,17 @@ func section(t *testing.T, path, heading string) string {
 	return strings.Repeat("\n", before) + text
 }
 
+// fenced returns the body of the first fenced block of language lang in
+// text.
+func fenced(t *testing.T, text, lang string) string {
+	t.Helper()
+	m := regexp.MustCompile("(?s)```" + lang + "\n(.*?)```").FindStringSubmatch(text)
+	if m == nil {
+		t.Fatalf("no %s block", lang)
+	}
+	return m[1]
+}
+
 // agentDocs returns the files the agent docs consist of, name to text.
 func agentDocs(t *testing.T) map[string]string {
 	t.Helper()

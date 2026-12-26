@@ -1,14 +1,12 @@
 package audit
 
 import (
-	"fmt"
-	"io"
 	"sync"
 	"time"
 )
 
-// Sink receives formatted audit lines. The macOS implementation (Milestone 3)
-// writes os_log at .default level, subsystem Subsystem, category Category,
+// Sink receives formatted audit lines. The macOS implementation
+// writes os_log at .default level, subsystem dev.nazar, category audit,
 // with every field marked public. Lines are at most MaxLine bytes, below
 // what the unified log stores before truncating a message. Implementations
 // must be safe for concurrent use.
@@ -27,8 +25,8 @@ type Logger struct {
 }
 
 // SetObserver registers fn to see every event after it was written (nil
-// removes it). The daemon uses it to remember when each key was last used
-// (Milestone 5). fn runs on the logging goroutine and must not block or
+// removes it). The daemon uses it to remember when each key was last used.
+// fn runs on the logging goroutine and must not block or
 // call Log.
 func (l *Logger) SetObserver(fn func(Event)) {
 	l.mu.Lock()
@@ -81,19 +79,4 @@ func (m *MemorySink) Lines() []string {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	return append([]string(nil), m.lines...)
-}
-
-// WriterSink writes "<RFC3339 UTC> <line>\n" to W (the test daemon's audit
-// file). Writes are serialised so concurrent events never interleave.
-type WriterSink struct {
-	mu sync.Mutex
-	W  io.Writer
-}
-
-// WriteAudit implements Sink.
-func (w *WriterSink) WriteAudit(t time.Time, line string) error {
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	_, err := fmt.Fprintf(w.W, "%s %s\n", t.UTC().Format(time.RFC3339), line)
-	return err
 }

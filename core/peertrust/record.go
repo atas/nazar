@@ -25,7 +25,6 @@
 package peertrust
 
 import (
-	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -37,6 +36,9 @@ import (
 	"path/filepath"
 	"syscall"
 
+	"github.com/atas/nazar/core/atomicfile"
+	"github.com/atas/nazar/core/boundedio"
+	"github.com/atas/nazar/core/hexsum"
 	"github.com/atas/nazar/core/layout"
 )
 
@@ -96,130 +98,104 @@ func ownedBy(fi fs.FileInfo, owner int) string {
 // or the file does not hold two SHA-256 hashes and a uid.
 func Read(d Dir) (Record, error) {
 	path := File(d.Path)
-	di, err := os.Lstat(d.Path)
+	f, err := openRecord(d)
 	if err != nil {
-		if errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENOTDIR) {
-			return Record{}, ErrNotInstalled
-		}
-		return Record{}, fmt.Errorf("peertrust: %s: %w", d.Path, err)
-	}
-	if !di.IsDir() {
-		return Record{}, fmt.Errorf("peertrust: %s is not a folder", d.Path)
-	}
-	if why := ownedBy(di, d.Owner); why != "" {
-		return Record{}, fmt.Errorf("peertrust: %s %s", d.Path, why)
-	}
-	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
-	if err != nil {
-		if errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENOTDIR) {
-			return Record{}, ErrNotInstalled
-		}
-		return Record{}, fmt.Errorf("peertrust: %s: %w", path, err)
+		return Record{}, err
 	}
 	defer f.Close()
-	fi, err := f.Stat()
-	if err != nil {
-		return Record{}, fmt.Errorf("peertrust: %s: %w", path, err)
-	}
-	if !fi.Mode().IsRegular() {
-		return Record{}, fmt.Errorf("peertrust: %s is not a regular file", path)
-	}
-	if why := ownedBy(fi, d.Owner); why != "" {
-		return Record{}, fmt.Errorf("peertrust: %s %s", path, why)
-	}
-	data, err := io.ReadAll(io.LimitReader(f, maxRecord+1))
-	if err != nil {
-		return Record{}, fmt.Errorf("peertrust: %s: %w", path, err)
-	}
-	if len(data) > maxRecord {
+	data, err := boundedio.ReadAll(f, maxRecord)
+	if errors.Is(err, boundedio.ErrTooLarge) {
 		return Record{}, fmt.Errorf("peertrust: %s is larger than %d bytes", path, maxRecord)
+	}
+	if err != nil {
+		return Record{}, fmt.Errorf("peertrust: %s: %w", path, err)
 	}
 	var r Record
 	if err := json.Unmarshal(data, &r); err != nil {
 		return Record{}, fmt.Errorf("peertrust: %s: %v", path, err)
 	}
-	for _, b := range []struct{ what, hash string }{{"cli", r.CLI.SHA256}, {"agent", r.Agent.SHA256}} {
-		if !validHash(b.hash) {
-			return Record{}, fmt.Errorf("peertrust: %s: %s.sha256 is not a SHA-256 hash", path, b.what)
-		}
-	}
-	if r.AgentUID < 0 {
-		return Record{}, fmt.Errorf("peertrust: %s: agentUID %d is not a uid", path, r.AgentUID)
+	if err := r.check(); err != nil {
+		return Record{}, fmt.Errorf("peertrust: %s: %v", path, err)
 	}
 	return r, nil
 }
 
-// maxRecord bounds the file: two paths, two hashes and a uid fit in far less.
-const maxRecord = 64 << 10
-
-// validHash: 64 lower-case hex digits, what HashFile gives.
-func validHash(s string) bool {
-	if len(s) != sha256.Size*2 {
-		return false
+// openRecord opens the record of d for reading once its folder and the
+// file itself are d.Owner's alone to write: neither is a link, and the
+// file is a regular one.
+func openRecord(d Dir) (*os.File, error) {
+	path := File(d.Path)
+	di, err := os.Lstat(d.Path)
+	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENOTDIR) {
+			return nil, ErrNotInstalled
+		}
+		return nil, fmt.Errorf("peertrust: %s: %w", d.Path, err)
 	}
-	for i := 0; i < len(s); i++ {
-		c := s[i]
-		if (c < '0' || c > '9') && (c < 'a' || c > 'f') {
-			return false
+	if !di.IsDir() {
+		return nil, fmt.Errorf("peertrust: %s is not a folder", d.Path)
+	}
+	if why := ownedBy(di, d.Owner); why != "" {
+		return nil, fmt.Errorf("peertrust: %s %s", d.Path, why)
+	}
+	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENOTDIR) {
+			return nil, ErrNotInstalled
+		}
+		return nil, fmt.Errorf("peertrust: %s: %w", path, err)
+	}
+	fi, err := f.Stat()
+	switch {
+	case err != nil:
+		err = fmt.Errorf("peertrust: %s: %w", path, err)
+	case !fi.Mode().IsRegular():
+		err = fmt.Errorf("peertrust: %s is not a regular file", path)
+	case ownedBy(fi, d.Owner) != "":
+		err = fmt.Errorf("peertrust: %s %s", path, ownedBy(fi, d.Owner))
+	}
+	if err != nil {
+		f.Close()
+		return nil, err
+	}
+	return f, nil
+}
+
+// check reports what makes r no record: a hash that is not one HashFile
+// could have given, or a negative uid.
+func (r Record) check() error {
+	for _, b := range []struct{ what, hash string }{{"cli", r.CLI.SHA256}, {"agent", r.Agent.SHA256}} {
+		if !hexsum.Valid(b.hash) {
+			return fmt.Errorf("%s.sha256 is not a SHA-256 hash", b.what)
 		}
 	}
-	return true
+	if r.AgentUID < 0 {
+		return fmt.Errorf("agentUID %d is not a uid", r.AgentUID)
+	}
+	return nil
 }
+
+// maxRecord bounds the file: two paths, two hashes and a uid fit in far less.
+const maxRecord = 64 << 10
 
 // Write replaces the record in dir atomically: the file is written 0644
 // next to the record and renamed over it, so a reader sees the old record
 // or the new one and never a part. dir must exist. Both hashes must be
 // ones HashFile could have given, and the uid must not be negative.
 func Write(dir string, r Record) error {
-	for _, b := range []struct{ what, hash string }{{"cli", r.CLI.SHA256}, {"agent", r.Agent.SHA256}} {
-		if !validHash(b.hash) {
-			return fmt.Errorf("peertrust: %s.sha256 %q is not a SHA-256 hash", b.what, b.hash)
-		}
-	}
-	if r.AgentUID < 0 {
-		return fmt.Errorf("peertrust: agentUID %d is not a uid", r.AgentUID)
+	if err := r.check(); err != nil {
+		return fmt.Errorf("peertrust: %v", err)
 	}
 	data, err := json.MarshalIndent(r, "", "  ")
 	if err != nil {
 		return fmt.Errorf("peertrust: %w", err)
 	}
 	data = append(data, '\n')
-	var rnd [8]byte
-	if _, err := rand.Read(rnd[:]); err != nil {
-		return fmt.Errorf("peertrust: %w", err)
-	}
-	tmp := filepath.Join(dir, "."+fileName+".tmp-"+hex.EncodeToString(rnd[:]))
-	f, err := os.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL|syscall.O_NOFOLLOW, 0o644)
-	if err != nil {
-		return fmt.Errorf("peertrust: %w", err)
-	}
-	fail := func(err error) error {
-		f.Close()
-		os.Remove(tmp)
-		return fmt.Errorf("peertrust: %w", err)
-	}
 	// The mode is set, not left to the umask: every user reads the record.
-	if err := f.Chmod(0o644); err != nil {
-		return fail(err)
-	}
-	if _, err := f.Write(data); err != nil {
-		return fail(err)
-	}
-	if err := f.Sync(); err != nil {
-		return fail(err)
-	}
-	if err := f.Close(); err != nil {
-		os.Remove(tmp)
+	if err := atomicfile.Write(File(dir), data, 0o644); err != nil {
 		return fmt.Errorf("peertrust: %w", err)
 	}
-	if err := os.Rename(tmp, File(dir)); err != nil {
-		os.Remove(tmp)
-		return fmt.Errorf("peertrust: %w", err)
-	}
-	if d, err := os.Open(dir); err == nil {
-		d.Sync()
-		d.Close()
-	}
+	atomicfile.SyncDir(dir)
 	return nil
 }
 

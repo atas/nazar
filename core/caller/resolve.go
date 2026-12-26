@@ -59,29 +59,28 @@ func (r *Resolver) ResolveFD(fd int) *Chain {
 // closes, and is unknown even though the platform would answer it with the
 // PID's live occupant.
 func (r *Resolver) Resolve(peer platform.ProcessRef) *Chain {
-	c := &Chain{}
-	if peer.Generation == 0 {
-		c.Unknown, c.Truncated = true, true
-		return c
+	info, err := platform.ProcessInfo{}, platform.ErrNoProcess
+	if peer.Generation != 0 {
+		info, err = r.P.Process(peer)
 	}
-	info, err := r.P.Process(peer)
 	if err != nil || info.Ref != peer {
-		c.Unknown, c.Truncated = true, true
-		return c
+		return &Chain{Unknown: true, Truncated: true}
 	}
+	c := &Chain{}
 	c.Procs, c.Truncated = r.walk(info)
 
 	// Step 3: the app is the first GUI app bundle in the chain, peer first.
 	// The platform decides what an app is; the chain decides whether the
 	// answer is one of its own processes.
-	if app, ok := r.P.AppFor(c.Procs); ok && indexOf(c.Procs, app.Ref) >= 0 {
-		k := indexOf(c.Procs, app.Ref)
-		c.App, c.AppSource = app, AppFromChain
-		c.SessionRoot, c.Session = sessionRoot(c.Procs, k)
-		if k > 0 {
-			r.witness(c.Procs[k-1], app)
+	if app, ok := r.P.AppFor(c.Procs); ok {
+		if k := indexOf(c.Procs, app.Ref); k >= 0 {
+			c.App, c.AppSource = app, AppFromChain
+			c.SessionRoot, c.Session = sessionRoot(c.Procs, k)
+			if k > 0 {
+				r.witness(c.Procs[k-1], app)
+			}
+			return c
 		}
-		return c
 	}
 
 	// Step 3, orphaned helpers (Milestone 7): iTerm2 keeps a tab's processes
@@ -98,37 +97,58 @@ func (r *Resolver) Resolve(peer platform.ProcessRef) *Chain {
 		}
 	}
 
-	// Step 5: no app in the chain, so the chain is unknown (ssh ControlPersist
-	// masters, detached tools, a chain cut off before the app). The responsible
-	// process (spike S3) is looked up for display only: it must be a live GUI
-	// app other than the peer itself, and it never provides a session.
-	//
-	// It is deliberately not an identity. macOS responsibility is inherited
-	// across fork/exec, so every process a tab ever started stays "responsible
-	// to" the tab's app, whatever else was in its chain. If a responsible
-	// chain matched app:/signed: rules, any process could drop the stricter
-	// rules of its ancestors (a `apps: claude` rule, spec 4.2 "has Claude Code
-	// in its chain") by double-forking or nesting past the depth limit, and
-	// take the app's own rule, including a silent `gate: none`. So the chain
-	// stays Unknown: no app: rule matches it (signed: still matches the
-	// processes that are in it, never the responsible app), it is never
-	// remembered, and it is always prompted with the Unknown-app warning
-	// (spec 4.1 step 5, 4.2).
-	//
-	// On macOS the lookup returns a bare PID (a PID-only ref), so the app is
-	// resolved and checked like a parent: the record must be the live
-	// occupant of that PID with a full ref, and it must have started no later
-	// than the peer (responsibility is inherited at fork, so a younger
-	// process can only be a newer occupant of a recycled PID).
+	// Step 5: no app in the chain, so the chain is unknown. The responsible
+	// app is for display only (responsibleApp says why).
 	c.Unknown = true
-	if resp, ok := r.P.ResponsibleFor(peer); ok && !resp.IsZero() && resp.PID != peer.PID {
-		if rinfo, ok := r.lookup(resp, info); ok {
-			if app, ok := r.P.AppFor([]platform.ProcessInfo{rinfo}); ok && app.Ref == rinfo.Ref {
-				c.App, c.AppSource = app, AppFromResponsible
-			}
-		}
+	if app, ok := r.responsibleApp(info); ok {
+		c.App, c.AppSource = app, AppFromResponsible
 	}
 	return c
+}
+
+// responsibleApp is the app responsible for peer, the head of a chain with
+// no app in it. Such a chain is unknown (ssh ControlPersist
+// masters, detached tools, a chain cut off before the app). The responsible
+// process (spike S3) is looked up for display only: it must be a live GUI
+// app other than the peer itself, and it never provides a session.
+//
+// It is deliberately not an identity. macOS responsibility is inherited
+// across fork/exec, so every process a tab ever started stays "responsible
+// to" the tab's app, whatever else was in its chain. If a responsible
+// chain matched app:/signed: rules, any process could drop the stricter
+// rules of its ancestors (a `apps: claude` rule, spec 4.2 "has Claude Code
+// in its chain") by double-forking or nesting past the depth limit, and
+// take the app's own rule, including a silent `gate: none`. So the chain
+// stays Unknown: no app: rule matches it (signed: still matches the
+// processes that are in it, never the responsible app), it is never
+// remembered, and it is always prompted with the Unknown-app warning
+// (spec 4.1 step 5, 4.2).
+//
+// On macOS the lookup returns a bare PID (a PID-only ref), so the app is
+// resolved and checked like a parent: the record must be the live
+// occupant of that PID with a full ref, and it must have started no later
+// than the peer (responsibility is inherited at fork, so a younger
+// process can only be a newer occupant of a recycled PID).
+func (r *Resolver) responsibleApp(peer platform.ProcessInfo) (platform.AppInfo, bool) {
+	resp, ok := r.P.ResponsibleFor(peer.Ref)
+	if !ok || resp.IsZero() || resp.PID == peer.Ref.PID {
+		return platform.AppInfo{}, false
+	}
+	rinfo, ok := r.lookup(resp, peer)
+	if !ok {
+		return platform.AppInfo{}, false
+	}
+	return r.appOf(rinfo)
+}
+
+// appOf is the app info is, by its own record alone: what AppFor answers
+// for it must be that very process.
+func (r *Resolver) appOf(info platform.ProcessInfo) (platform.AppInfo, bool) {
+	app, ok := r.P.AppFor([]platform.ProcessInfo{info})
+	if !ok || app.Ref != info.Ref {
+		return platform.AppInfo{}, false
+	}
+	return app, true
 }
 
 // helperApp finds the app an orphaned helper stands for (spec 4.1 step 3,
@@ -186,8 +206,8 @@ func (r *Resolver) helperApp(top platform.ProcessInfo) (platform.AppInfo, bool) 
 		if err != nil || info.Ref != cand.Ref {
 			continue
 		}
-		app, ok := r.P.AppFor([]platform.ProcessInfo{info})
-		if !ok || app.Ref != info.Ref || app.BundleID != seen.bundleID || app.Code.Team() != seen.team || info.UID != top.UID || !info.StartTime.After(top.StartTime) {
+		app, ok := r.appOf(info)
+		if !ok || app.BundleID != seen.bundleID || app.Code.Team() != seen.team || info.UID != top.UID || !info.StartTime.After(top.StartTime) {
 			continue
 		}
 		found, n = app, n+1
@@ -208,7 +228,7 @@ func (r *Resolver) helperApp(top platform.ProcessInfo) (platform.AppInfo, bool) 
 // helper forgotten stays unknown once orphaned; it is never misattributed).
 func (r *Resolver) witness(h platform.ProcessInfo, app platform.AppInfo) {
 	team := h.Code.Team()
-	if team == "" || team == "apple" || team != app.Code.Team() || app.BundleID == "" || h.Ref.IsPIDOnly() {
+	if !platform.ThirdPartyTeam(team) || team != app.Code.Team() || app.BundleID == "" || h.Ref.IsPIDOnly() {
 		return
 	}
 	rec := seenHelper{team: team, bundleID: app.BundleID}
@@ -313,13 +333,13 @@ func sessionRoot(procs []platform.ProcessInfo, k int) (platform.ProcessRef, Sess
 	bundle := bundleDir(procs[k].Path)
 	for i := k - 1; i >= 0; i-- {
 		p := procs[i]
-		if t := p.Code.Team(); t != "" && t != "apple" {
+		if t := p.Code.Team(); platform.ThirdPartyTeam(t) {
 			continue
 		}
 		if bundle != "" && strings.HasPrefix(p.Path, bundle) {
 			continue // inside the app's own bundle: a helper, verified or not
 		}
-		if p.Path == "" && p.Code.Team() != "apple" {
+		if p.Path == "" && p.Code.Team() != platform.AppleTeam {
 			continue // its file is gone (deleted by an update): can't be told from a helper
 		}
 		if p.UID != appUID {

@@ -1,7 +1,6 @@
 package main
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -16,6 +15,7 @@ import (
 
 	"github.com/atas/nazar/core/audit"
 	"github.com/atas/nazar/core/control"
+	"github.com/atas/nazar/internal/testutil"
 )
 
 // logLine is one line of the audit file, written at.
@@ -29,7 +29,7 @@ func writeAuditFile(t *testing.T, p, body string) {
 	if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	writeFile(t, p, body)
+	testutil.WriteFile(t, p, body, 0o600)
 }
 
 // noMacLog fails the test if the Linux path reaches anything of the macOS
@@ -68,9 +68,7 @@ func TestLinuxLogReadsFile(t *testing.T) {
 			logLine(recent, `decision=blocked target=ssh:github chain="python3(9) > ssh(10)"`)+
 			logLine(recent.Add(time.Minute), "decision=approved target=ssh:hydra app=org.kde.konsole"))
 
-	if code := h.run("log"); code != 0 {
-		t.Fatalf("exit %d %s", code, h.errb)
-	}
+	h.mustRun(t, "log")
 	stamp := func(at time.Time) string { return at.Local().Format("2006-01-02 15:04:05") }
 	want := stamp(now.Add(-2*time.Hour)) + ` decision=allowed reason="cached approval" target=ssh:github app=org.kde.konsole` + "\n" +
 		stamp(recent) + ` decision=blocked target=ssh:github chain="python3(9) > ssh(10)"` + "\n" +
@@ -96,9 +94,7 @@ func TestLinuxLogReadsFile(t *testing.T) {
 	}
 
 	// --json, as on macOS.
-	if code := h.run("--json", "log", "--decision", "blocked"); code != 0 {
-		t.Fatalf("--json: exit %d", code)
-	}
+	h.mustRun(t, "--json", "log", "--decision", "blocked")
 	objs := jsonLines(t, h.out.String())
 	if len(objs) != 1 || objs[0]["kind"] != control.KindAuditEvent {
 		t.Fatalf("%s", h.out)
@@ -129,9 +125,7 @@ func TestLinuxLogReadsWhatTheSinkWrites(t *testing.T) {
 	for i := range 6 { // rotates once
 		l.Log(audit.Event{Time: time.Now(), Decision: audit.Blocked, Target: fmt.Sprintf("ssh:k%d", i)})
 	}
-	if code := h.run("log"); code != 0 {
-		t.Fatalf("exit %d %s", code, h.errb)
-	}
+	h.mustRun(t, "log")
 	lines := strings.Split(strings.TrimSuffix(h.out.String(), "\n"), "\n")
 	if len(lines) != 6 {
 		t.Fatalf("%d lines:\n%s", len(lines), h.out)
@@ -168,14 +162,11 @@ func TestLinuxLogRotationWhileReading(t *testing.T) {
 			if err := os.Rename(p, p+".1"); err != nil {
 				t.Fatal(err)
 			}
-			writeFile(t, p, logLine(now, "decision=allowed target=ssh:newest"))
+			testutil.WriteFile(t, p, logLine(now, "decision=allowed target=ssh:newest"), 0o600)
 		}
 		return data, fi, err
 	}
-	if code := h.run("log"); code != 0 {
-		t.Fatalf("exit %d %s", code, h.errb)
-	}
-	out := h.out.String()
+	out := h.mustRun(t, "log")
 	if strings.Count(out, "ssh:middle") != 1 || strings.Count(out, "ssh:newest") != 1 {
 		t.Fatalf("%s", out)
 	}
@@ -236,29 +227,11 @@ func TestLinuxLogSummaryCantFollow(t *testing.T) {
 	}
 }
 
-// lockedBuffer is stdout for a command that runs beside its test.
-type lockedBuffer struct {
-	mu sync.Mutex
-	b  bytes.Buffer
-}
-
-func (l *lockedBuffer) Write(p []byte) (int, error) {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	return l.b.Write(p)
-}
-
-func (l *lockedBuffer) String() string {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	return l.b.String()
-}
-
 // following runs `nazar log --follow` until the test ends it. Each read of
 // the file holds gate, so a test can make several changes between two polls.
 type following struct {
 	t       *testing.T
-	out     lockedBuffer
+	out     testutil.SyncBuf
 	gate    sync.Mutex
 	started chan struct{}
 	done    chan int
@@ -292,15 +265,17 @@ func follow(t *testing.T, h *harness, args ...string) *following {
 // waitFor waits until the output holds s, and returns all of it.
 func (f *following) waitFor(s string) string {
 	f.t.Helper()
-	deadline := time.Now().Add(10 * time.Second)
-	for time.Now().Before(deadline) {
-		if out := f.out.String(); strings.Contains(out, s) {
-			return out
+	var out string
+	defer func() {
+		if !strings.Contains(out, s) {
+			f.t.Logf("the output:\n%s", out)
 		}
-		time.Sleep(10 * time.Millisecond)
-	}
-	f.t.Fatalf("no %q in:\n%s", s, f.out.String())
-	return ""
+	}()
+	testutil.WaitFor(f.t, 10*time.Second, fmt.Sprintf("%q in the output", s), func() bool {
+		out = f.out.String()
+		return strings.Contains(out, s)
+	})
+	return out
 }
 
 // stop interrupts the command, as ^C does, and returns its exit code. The
@@ -434,7 +409,7 @@ func TestLinuxLogFollowFileCutOrRemoved(t *testing.T) {
 	writeAuditFile(t, p, logLine(now, "decision=allowed target=ssh:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"))
 	f := follow(t, h)
 	// Cut shorter than where the poll was, in place.
-	writeFile(t, p, logLine(now, "decision=allowed target=ssh:cut"))
+	testutil.WriteFile(t, p, logLine(now, "decision=allowed target=ssh:cut"), 0o600)
 	f.waitFor("ssh:cut")
 	// Removed, then made again. The .1 it did not come from is not printed.
 	writeAuditFile(t, p+".1", logLine(now, "decision=allowed target=ssh:stale"))
@@ -442,7 +417,7 @@ func TestLinuxLogFollowFileCutOrRemoved(t *testing.T) {
 		t.Fatal(err)
 	}
 	time.Sleep(2 * auditPoll)
-	writeFile(t, p, logLine(now, "decision=allowed target=ssh:again"))
+	testutil.WriteFile(t, p, logLine(now, "decision=allowed target=ssh:again"), 0o600)
 	out := f.waitFor("ssh:again")
 	if strings.Contains(out, "ssh:stale") {
 		t.Fatalf("%s", out)
@@ -488,10 +463,7 @@ func TestMacLogNeverReadsTheFile(t *testing.T) {
 // who wrote them: there is none.
 func TestLinuxLogHelp(t *testing.T) {
 	h := linuxHarness(t)
-	if code := h.run("log", "--help"); code != 0 {
-		t.Fatalf("exit %d %s", code, h.errb)
-	}
-	out := h.out.String()
+	out := h.mustRun(t, "log", "--help")
 	if strings.Contains(out, "macOS") || strings.Contains(out, "written by nazar-agent itself") || !strings.Contains(out, "~/.nazar/log/audit.log") {
 		t.Fatalf("%s", out)
 	}

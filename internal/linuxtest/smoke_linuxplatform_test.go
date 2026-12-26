@@ -14,9 +14,11 @@ import (
 
 	"github.com/godbus/dbus/v5"
 
+	"github.com/atas/nazar/core/platform/linux/polkit"
 	"github.com/atas/nazar/internal/linuxtest/answers"
 	"github.com/atas/nazar/internal/linuxtest/container"
 	"github.com/atas/nazar/internal/linuxtest/dbustest"
+	"github.com/atas/nazar/internal/linuxtest/polkitagent"
 	"github.com/atas/nazar/internal/linuxtest/swtpm"
 )
 
@@ -34,19 +36,6 @@ func TestSwtpmStarts(t *testing.T) {
 // polkit's ImplicitAuthorization: 1 is AuthenticationRequired (auth_self).
 const implicitAuthSelf = 1
 
-type polkitAction struct {
-	ActionID         string
-	Description      string
-	Message          string
-	VendorName       string
-	VendorURL        string
-	IconName         string
-	ImplicitAny      uint32
-	ImplicitInactive uint32
-	ImplicitActive   uint32
-	Annotations      map[string]string
-}
-
 func TestSystemBusHasPolkit(t *testing.T) {
 	conn, err := dbus.ConnectSystemBus()
 	if err != nil {
@@ -55,48 +44,30 @@ func TestSystemBusHasPolkit(t *testing.T) {
 	defer conn.Close()
 
 	var owner string
-	if err := conn.BusObject().Call("org.freedesktop.DBus.GetNameOwner", 0, "org.freedesktop.PolicyKit1").Store(&owner); err != nil {
-		t.Fatalf("org.freedesktop.PolicyKit1 has no owner: %v", err)
+	if err := conn.BusObject().Call("org.freedesktop.DBus.GetNameOwner", 0, polkit.BusName).Store(&owner); err != nil {
+		t.Fatalf("%s has no owner: %v", polkit.BusName, err)
 	}
 	if owner == "" {
-		t.Fatal("org.freedesktop.PolicyKit1: empty owner")
+		t.Fatalf("%s: empty owner", polkit.BusName)
 	}
 
-	var actions []polkitAction
-	authority := conn.Object("org.freedesktop.PolicyKit1", "/org/freedesktop/PolicyKit1/Authority")
-	if err := authority.Call("org.freedesktop.PolicyKit1.Authority.EnumerateActions", 0, "").Store(&actions); err != nil {
-		t.Fatalf("EnumerateActions: %v", err)
+	a, err := polkitagent.FindAction(conn, "dev.nazar.authenticate")
+	if err != nil {
+		t.Fatal(err)
 	}
-	for _, a := range actions {
-		if a.ActionID != "dev.nazar.authenticate" {
-			continue
-		}
-		if a.ImplicitAny != implicitAuthSelf || a.ImplicitInactive != implicitAuthSelf || a.ImplicitActive != implicitAuthSelf {
-			t.Fatalf("dev.nazar.authenticate defaults = %d/%d/%d, want auth_self (1) for all", a.ImplicitAny, a.ImplicitInactive, a.ImplicitActive)
-		}
-		if a.Message != "$(nazar.prompt)" {
-			t.Fatalf("dev.nazar.authenticate message = %q, want $(nazar.prompt)", a.Message)
-		}
-		return
+	if a.ImplicitAny != implicitAuthSelf || a.ImplicitInactive != implicitAuthSelf || a.ImplicitActive != implicitAuthSelf {
+		t.Fatalf("dev.nazar.authenticate defaults = %d/%d/%d, want auth_self (1) for all", a.ImplicitAny, a.ImplicitInactive, a.ImplicitActive)
 	}
-	t.Fatalf("polkit lists %d actions, none is dev.nazar.authenticate", len(actions))
+	if a.Message != "$(nazar.prompt)" {
+		t.Fatalf("dev.nazar.authenticate message = %q, want $(nazar.prompt)", a.Message)
+	}
 }
 
 func TestPrivateBus(t *testing.T) {
 	address := dbustest.Start(t)
-	conn, err := dbus.Connect(address)
-	if err != nil {
-		t.Fatalf("connect %s: %v", address, err)
-	}
-	defer conn.Close()
+	conn := dbustest.Connect(t, address)
 	for _, name := range []string{"org.freedesktop.login1", "org.freedesktop.Notifications"} {
-		reply, err := conn.RequestName(name, dbus.NameFlagDoNotQueue)
-		if err != nil {
-			t.Fatalf("RequestName %s: %v", name, err)
-		}
-		if reply != dbus.RequestNameReplyPrimaryOwner {
-			t.Fatalf("RequestName %s = %v, want primary owner", name, reply)
-		}
+		dbustest.OwnName(t, conn, name)
 	}
 }
 

@@ -103,7 +103,7 @@ func TestProcessRefGenerationIsDocumented(t *testing.T) {
 }
 
 // M11 resolved the TODO about the log sender: `nazar log` keeps only
-// entries whose process image and sender image are the trusted Nazar.app
+// entries whose process image and sender image are the trusted nazar-agent
 // (compared by LC_UUID, fromSender; since Milestone 5 also any earlier
 // build at the installed path, fromNazar), so entries another process
 // forges under dev.nazar/audit are dropped. The TODO is gone and the check
@@ -120,7 +120,7 @@ func TestLogSenderIsChecked(t *testing.T) {
 	mustMatch(t, "logcmd.go", string(src),
 		`fromNazar\(e, sender\)`,
 		`fromSender\(e, s\.UUID\)`,
-		`Nazar\.app`,
+		`nazar-agent's main executable`,
 		`(?is)(forged|forge)`,
 	)
 }

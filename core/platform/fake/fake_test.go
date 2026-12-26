@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/atas/nazar/core/platform"
+	"github.com/atas/nazar/internal/testutil"
 )
 
 // The fake must satisfy the interfaces the core consumes (spec 4.7).
@@ -27,18 +28,6 @@ var (
 )
 
 var t0 = time.Date(2026, 10, 4, 0, 0, 0, 0, time.UTC)
-
-// waitFor polls cond until it holds or two seconds pass.
-func waitFor(t *testing.T, what string, cond func() bool) {
-	t.Helper()
-	deadline := time.Now().Add(2 * time.Second)
-	for !cond() {
-		if time.Now().After(deadline) {
-			t.Fatalf("timed out waiting for %s", what)
-		}
-		time.Sleep(time.Millisecond)
-	}
-}
 
 // within fails the test if fn does not return within two seconds (a deadlock
 // in the fake would otherwise hang the whole test binary).
@@ -523,7 +512,7 @@ func TestExitWatcherRunsExactlyOnceUnderRaces(t *testing.T) {
 		go func() { defer wg.Done(); f.Exit(p) }()
 	}
 	wg.Wait()
-	waitFor(t, "every watcher to run", func() bool {
+	testutil.WaitFor(t, 10*time.Second, "every watcher to run", func() bool {
 		for i := range n {
 			if fired[i].Load() == 0 {
 				return false
@@ -1036,7 +1025,7 @@ func TestBlockedPromptIsVisibleAndDoesNotStallTheFake(t *testing.T) {
 		r, err := f.Authenticate(platform.AuthUserPresence, platform.Prompt{Title: "slow"})
 		got <- result{r, err}
 	}()
-	waitFor(t, "the blocked prompt to be recorded", func() bool { return f.CountShown(KindAuthenticate) == 1 })
+	testutil.WaitFor(t, 10*time.Second, "the blocked prompt to be recorded", func() bool { return f.CountShown(KindAuthenticate) == 1 })
 	within(t, "other fake calls while a prompt is blocked", func() {
 		f.ScriptConfirm(Answer{Allow: true})
 		if ok, _ := f.Confirm(platform.Prompt{}); !ok {

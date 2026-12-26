@@ -6,6 +6,8 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/atas/nazar/internal/testutil"
 )
 
 // The agent's own check of a launcher's socket peer, the loader's
@@ -13,7 +15,7 @@ import (
 // bin of the target package, installed as the first node_modules of its
 // path, with no node_modules after it, and its package.json names it.
 func TestIsBinOf(t *testing.T) {
-	root, _ := filepath.EvalSymlinks(t.TempDir())
+	root := testutil.RealDir(t)
 	cache := filepath.Join(root, "_npx/abc")
 	pkg := filepath.Join(cache, "node_modules/@brave/brave-search-mcp-server")
 	bin := write(t, filepath.Join(pkg, "dist/index.js"), "x", 0o644)
@@ -52,7 +54,7 @@ func TestIsBinOf(t *testing.T) {
 // FIFO or a symlink as package.json must never block or be followed, and
 // look-alike names and odd bin maps are not the target.
 func TestIsBinOfReview(t *testing.T) {
-	root, _ := filepath.EvalSymlinks(t.TempDir())
+	root := testutil.RealDir(t)
 	const target = "@brave/brave-search-mcp-server"
 	pkg := filepath.Join(root, "node_modules", target)
 	bin := write(t, filepath.Join(pkg, "dist/index.js"), "x", 0o644)

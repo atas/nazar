@@ -15,16 +15,13 @@ import (
 	"github.com/atas/nazar/core/control"
 	"github.com/atas/nazar/core/layout"
 	"github.com/atas/nazar/core/platform/fake"
+	"github.com/atas/nazar/internal/testutil"
 )
 
 // The archive's entry points run the real daemon over a callbacks table:
 // here cfake's, so no Swift is needed.
 func TestStartRunsTheCoreAndStopEndsIt(t *testing.T) {
-	home, err := os.MkdirTemp("/tmp", "nzbr") // short: sun_path is 104 bytes
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer os.RemoveAll(home)
+	home := testutil.ShortDir(t)
 	cb := cfake.Install(fake.New(time.Now()), fake.NewVault(), &audit.MemorySink{})
 	if st := start(cb, "relative/home"); st != 7 {
 		t.Fatalf("relative home: status %d, want NZ_INVALID", st)
@@ -49,13 +46,7 @@ func TestStartRunsTheCoreAndStopEndsIt(t *testing.T) {
 
 func waitFor(t *testing.T, cond func() bool) {
 	t.Helper()
-	end := time.Now().Add(10 * time.Second)
-	for !cond() {
-		if time.Now().After(end) {
-			t.Fatal("timed out")
-		}
-		time.Sleep(20 * time.Millisecond)
-	}
+	testutil.WaitFor(t, 10*time.Second, "the condition", cond)
 }
 
 // Milestone 6: the agent has no window. Nothing about one crosses the C
@@ -74,18 +65,13 @@ func TestNoWindowCrossesTheBridge(t *testing.T) {
 		}
 	}
 	// No other file of the archive keeps the hook either (a leftover
-	// window.go would still export NazarSetShowWindow), and the Swift side
-	// registers no window opener while MenuBar.swift exists (Milestone 6
-	// deleted it).
+	// window.go would still export NazarSetShowWindow).
 	srcs, err := filepath.Glob("*.go")
 	if err != nil || len(srcs) == 0 {
 		t.Fatal(srcs, err)
 	}
 	more, _ := filepath.Glob("cbridge/*.go")
 	srcs = append(srcs, more...)
-	if _, err := os.Stat("../macos/Sources/NazarApp/MenuBar.swift"); err == nil {
-		srcs = append(srcs, "../macos/Sources/NazarApp/MenuBar.swift")
-	}
 	for _, f := range srcs {
 		if strings.HasSuffix(f, "_test.go") {
 			continue
@@ -100,11 +86,7 @@ func TestNoWindowCrossesTheBridge(t *testing.T) {
 			}
 		}
 	}
-	home, err := os.MkdirTemp("/tmp", "nzbr")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer os.RemoveAll(home)
+	home := testutil.ShortDir(t)
 	cb := cfake.Install(fake.New(time.Now()), fake.NewVault(), &audit.MemorySink{})
 	if st := start(cb, home); st != 0 {
 		t.Fatalf("start: status %d", st)
@@ -152,10 +134,7 @@ func TestCoreOptionsWireExecAndLoaders(t *testing.T) {
 }
 
 func TestLoaderDir(t *testing.T) {
-	root, err := filepath.EvalSymlinks(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
+	root := testutil.RealDir(t)
 	mk := func(p string) string {
 		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
 			t.Fatal(err)

@@ -51,10 +51,11 @@ func TestIssueProfile(t *testing.T) {
 			!slices.Equal(cert.ExtKeyUsage, []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth}) || len(cert.UnknownExtKeyUsage) != 0 {
 			t.Fatalf("usages: CA=%v ku=%v eku=%v", cert.IsCA, cert.KeyUsage, cert.ExtKeyUsage)
 		}
-		if len(cert.DNSNames)+len(cert.IPAddresses)+len(cert.URIs)+len(cert.EmailAddresses) != 0 || len(cert.SubjectKeyId) != 0 {
-			t.Fatal("no names, no key id of its own")
+		if len(cert.DNSNames)+len(cert.IPAddresses)+len(cert.URIs)+len(cert.EmailAddresses) != 0 || len(cert.SubjectKeyId) != 0 ||
+			len(cert.CRLDistributionPoints) != 0 || len(cert.OCSPServer) != 0 {
+			t.Fatal("no names, no key id of its own, no CRL or OCSP")
 		}
-		if cert.SerialNumber.BitLen() != 127 || cert.SignatureAlgorithm != x509.ECDSAWithSHA256 || cert.CheckSignatureFrom(ca.Cert) != nil {
+		if cert.SerialNumber.Sign() <= 0 || cert.SerialNumber.BitLen() != 127 || cert.SignatureAlgorithm != x509.ECDSAWithSHA256 || cert.CheckSignatureFrom(ca.Cert) != nil {
 			t.Fatal("a 127-bit serial, signed by the CA with ecdsa-with-SHA256")
 		}
 		roots := x509.NewCertPool()
@@ -62,11 +63,14 @@ func TestIssueProfile(t *testing.T) {
 		if _, err := cert.Verify(x509.VerifyOptions{Roots: roots, CurrentTime: now, KeyUsages: []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth}}); err != nil {
 			t.Fatalf("a client chain to the CA: %v", err)
 		}
+		if _, err := cert.Verify(x509.VerifyOptions{Roots: roots, CurrentTime: now, KeyUsages: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}}); err == nil {
+			t.Fatal("not a server certificate")
+		}
 		pub, _ := cert.PublicKey.(*ecdsa.PublicKey)
 		if pub == nil || !pub.Equal(&key.PublicKey) || key.Curve != elliptic.P256() {
 			t.Fatal("the key is the certificate's P-256 key")
 		}
-		if len(p.signed) == 0 || !bytes.Equal(p.signed[len(p.signed)-1], cert.RawTBSCertificate) {
+		if len(p.Signed) == 0 || !bytes.Equal(p.Signed[len(p.Signed)-1], cert.RawTBSCertificate) {
 			t.Fatal("Platform.Sign must receive the TBS bytes")
 		}
 		// No O=, as for AWS: the subject is the CN alone.
@@ -97,8 +101,8 @@ func TestIssueTakesTheCallersSerial(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if leaf.Cert.SerialNumber.String() != sn.Decimal() || leaf.Cert.SerialNumber.Text(16) != strings.TrimLeft(sn.Hex(), "0") {
-		t.Fatalf("serial %v, want %s", leaf.Cert.SerialNumber, sn.Decimal())
+	if leaf.Cert.SerialNumber.Text(16) != strings.TrimLeft(sn.Hex(), "0") {
+		t.Fatalf("serial %v, want %s", leaf.Cert.SerialNumber.Text(16), sn.Hex())
 	}
 }
 
@@ -168,13 +172,13 @@ func TestIssueRefusesABadSignature(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	p.wrongSig = true
+	p.WrongSig = true
 	if leaf, err := ca.Issue(p, leafFor("a", t0), t0, 0); err == nil || leaf.Cert != nil || leaf.Key != nil {
 		t.Fatal("a signature that does not verify against the CA key mints nothing")
 	}
-	p.wrongSig = false
-	if _, err := ca.Issue(p, leafFor("a", t0), t0, 42); err != nil || p.refs[len(p.refs)-1] != 42 {
-		t.Fatalf("the approval ref reaches Platform.Sign: %v %v", err, p.refs)
+	p.WrongSig = false
+	if _, err := ca.Issue(p, leafFor("a", t0), t0, 42); err != nil || p.Refs[len(p.Refs)-1] != 42 {
+		t.Fatalf("the approval ref reaches Platform.Sign: %v %v", err, p.Refs)
 	}
 	if err := p.Fake.DeleteKey(ca.Handle); err != nil {
 		t.Fatal(err)
@@ -205,13 +209,13 @@ func TestSerial(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		h, d := sn.Hex(), sn.Decimal()
-		n, ok := new(big.Int).SetString(d, 10)
+		h := sn.Hex()
+		n, ok := new(big.Int).SetString(h, 16)
 		if !ok || n.Sign() <= 0 || n.BitLen() != 127 {
-			t.Fatalf("serial %s: positive, 127 bits", d)
+			t.Fatalf("serial %s: positive, 127 bits", h)
 		}
-		if len(h) != 32 || len(h)%2 != 0 || strings.ToLower(h) != h || n.Text(16) != strings.TrimLeft(h, "0") {
-			t.Fatalf("hex %q of %s", h, d)
+		if len(h) != 32 || len(h)%2 != 0 || strings.ToLower(h) != h {
+			t.Fatalf("hex %q", h)
 		}
 		if seen[h] {
 			t.Fatal("a repeated serial")
@@ -219,7 +223,7 @@ func TestSerial(t *testing.T) {
 		seen[h] = true
 	}
 	var zero Serial
-	if zero.Hex() != "" || zero.Decimal() != "" {
+	if zero.Hex() != "" {
 		t.Fatal("the zero serial has no text")
 	}
 }
@@ -249,7 +253,7 @@ func TestSignerSignsOnlyMessages(t *testing.T) {
 		if !ecdsa.VerifyASN1(pub, sum[:], sig) {
 			t.Fatal("the signature verifies with the CA key over SHA-256(msg)")
 		}
-		if p.refs[len(p.refs)-1] != 7 {
+		if p.Refs[len(p.Refs)-1] != 7 {
 			t.Fatal("the approval ref reaches Platform.Sign")
 		}
 	})

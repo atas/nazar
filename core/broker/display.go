@@ -13,6 +13,7 @@ import (
 	"github.com/atas/nazar/core/audit"
 	"github.com/atas/nazar/core/caller"
 	"github.com/atas/nazar/core/config"
+	"github.com/atas/nazar/core/display"
 	"github.com/atas/nazar/core/layout"
 	"github.com/atas/nazar/core/platform"
 	"github.com/atas/nazar/core/policy"
@@ -36,36 +37,12 @@ const (
 // ellipsis. Nothing a caller chooses can add a line, move the cursor or
 // reverse the reading direction of a prompt.
 func clean(s string, max int) string {
-	var b strings.Builder
-	n := 0
-	for _, r := range s {
-		if n == max {
-			b.WriteString("…")
-			break
-		}
+	return display.Cut(strings.Map(func(r rune) rune {
 		if !unicode.IsPrint(r) {
-			r = '?'
+			return '?'
 		}
-		b.WriteRune(r)
-		n++
-	}
-	return b.String()
-}
-
-// tilde shortens p with ~ when it is Home or lies under it. A sibling that
-// merely shares Home as a string prefix (/Users/uevil) is left alone.
-func (b *Broker) tilde(p string) string {
-	home := strings.TrimRight(b.o.Home, "/")
-	if home == "" {
-		return p
-	}
-	if p == home {
-		return "~"
-	}
-	if strings.HasPrefix(p, home+"/") {
-		return "~" + p[len(home):]
-	}
-	return p
+		return r
+	}, s), max)
 }
 
 // appName is the chain's app name, cut and cleaned for a headline.
@@ -89,7 +66,7 @@ func (b *Broker) commandLine(c *caller.Chain) string {
 		p, _ := c.Peer()
 		parts := audit.RedactArgs(p.Args)
 		if len(parts) > 0 {
-			parts[0] = clean(b.tilde(p.Path), maxFolder)
+			parts[0] = clean(layout.Tilde(b.o.Home, p.Path), maxFolder)
 		}
 		return clean(strings.Join(parts, " "), maxCommand) + "    in " + clean(p.Cwd, maxFolder)
 	}
@@ -103,7 +80,7 @@ func (b *Broker) commandLine(c *caller.Chain) string {
 	}
 	line := clean(strings.Join(parts, " "), maxCommand)
 	if cmd.Cwd != "" {
-		line += "    in " + clean(b.tilde(cmd.Cwd), maxFolder)
+		line += "    in " + clean(layout.Tilde(b.o.Home, cmd.Cwd), maxFolder)
 	}
 	return line
 }
@@ -193,7 +170,7 @@ func programText(prog string) string {
 }
 
 // scopeNoun names what an approval would be remembered for: the run of the
-// tool that satisfied the rule ("this claude run", Milestone 7), the tab,
+// tool that satisfied the rule ("this claude run"), the tab,
 // the app, or nothing. The tool's name is rendered like a program name.
 func scopeNoun(out policy.Outcome, c *caller.Chain) string {
 	switch out.Policy.Scope {
@@ -210,7 +187,7 @@ func scopeNoun(out policy.Outcome, c *caller.Chain) string {
 }
 
 // scopeText says what an approval would cover (the "Scope:" line): the
-// scope, and within it only what this request does (spec 4.3, Milestone 7:
+// scope, and within it only what this request does (spec 4.3:
 // "this terminal session, for github.com only").
 func scopeText(out policy.Outcome, c *caller.Chain, covers string) string {
 	if out.OneShot {
@@ -227,7 +204,7 @@ func scopeText(out policy.Outcome, c *caller.Chain, covers string) string {
 }
 
 // alsoCovered lists what the same scope already holds under this rule and
-// receiver for other ops (Milestone 7), oldest first, so that a prompt in
+// receiver for other ops, oldest first, so that a prompt in
 // an approved tab says it is for a new destination or kind of signature.
 // Nothing for a one-shot request.
 func (b *Broker) alsoCovered(req Request, out policy.Outcome) []string {
@@ -246,21 +223,37 @@ func (b *Broker) alsoCovered(req Request, out policy.Outcome) []string {
 	return also
 }
 
+// requestLines opens the dialog and the block warning alike: what is asked
+// for, the command that would receive it, the chain, and the matched
+// process when the chain line does not show it.
+func (b *Broker) requestLines(req Request, out policy.Outcome) []string {
+	lines := []string{
+		clean(req.Summary, maxSummary),
+		b.commandLine(req.receiverChain()),
+		"chain: " + clean(req.Chain.Summary(), maxChain),
+	}
+	if m := matchedLine(out, req.Chain); m != "" {
+		lines = append(lines, m)
+	}
+	return lines
+}
+
+// cleanLines is lines, each cleaned as a whole line (a new slice).
+func cleanLines(lines []string) []string {
+	out := make([]string, len(lines))
+	for i, l := range lines {
+		out[i] = clean(l, maxLine)
+	}
+	return out
+}
+
 // prompt builds the dialog of spec 4.4. Every line is cleaned as a whole,
 // so exactly one line starts with "Scope:" whatever a caller names its
 // app, command, folder, matched process or destination, and the "Already
 // approved" line is one line whatever the scope's approvals are named.
 func (b *Broker) prompt(req Request, out policy.Outcome, timeout time.Duration) platform.Prompt {
 	c := req.Chain
-	lines := []string{
-		clean(req.Summary, maxSummary),
-		b.commandLine(req.receiverChain()),
-		"chain: " + clean(c.Summary(), maxChain),
-	}
-	if m := matchedLine(out, c); m != "" {
-		lines = append(lines, m)
-	}
-	lines = append(lines, "Scope: "+scopeText(out, c, req.Op.Text))
+	lines := append(b.requestLines(req, out), "Scope: "+scopeText(out, c, req.Op.Text))
 	if also := b.alsoCovered(req, out); len(also) > 0 {
 		lines = append(lines, "Already approved for "+scopeNoun(out, c)+": "+strings.Join(also, ", "))
 	}
@@ -269,12 +262,9 @@ func (b *Broker) prompt(req Request, out policy.Outcome, timeout time.Duration) 
 		lines = append([]string{"Unknown app: nazar could not tell which app started this."}, lines...)
 		command++
 	}
-	for i, l := range lines {
-		lines[i] = clean(l, maxLine)
-	}
 	return platform.Prompt{
 		Title:       clean(fmt.Sprintf("%s wants to use %s", appName(c), req.noun()), maxLine),
-		Lines:       lines,
+		Lines:       cleanLines(lines),
 		CommandLine: command,
 		Unknown:     c.Unknown,
 		Reason:      clean(fmt.Sprintf("use %s for %s (%s)", req.noun(), clean(req.Summary, maxFolder), appName(c)), maxLine),
@@ -285,7 +275,7 @@ func (b *Broker) prompt(req Request, out policy.Outcome, timeout time.Duration) 
 // The audit `rule` field (spec 4.6) when no rule of the key matched: the
 // key's own scope/gate/expire (a key without rules, like `hydra`, or a
 // caller none of its rules match) is RuleKeyGate, and defaults.fallback is
-// RuleFallback. Before Milestone 5 both were "fallback".
+// RuleFallback.
 const (
 	RuleKeyGate  = "key-gate"
 	RuleFallback = "fallback"
@@ -328,7 +318,7 @@ func (b *Broker) callerEvent(req Request, target string) audit.Event {
 		Target: target, Destination: req.Destination, Operation: req.Operation,
 		Session: c.Session.String(),
 	}
-	if req.Secret != "" {
+	if req.Entry.IsSecret() {
 		e.Delivery = string(req.Delivery)
 		e.EnvPassed = req.EnvPassed
 	}
@@ -368,7 +358,7 @@ func (b *Broker) callerEvent(req Request, target string) audit.Event {
 func AuditProc(p platform.ProcessInfo) audit.Proc {
 	name, deleted := caller.ProcName(p)
 	ap := audit.Proc{Name: name, PID: p.Ref.PID, Deleted: deleted}
-	if t := p.Code.Team(); t != "" && t != "apple" {
+	if t := p.Code.Team(); platform.ThirdPartyTeam(t) {
 		ap.Identity = t + ":" + p.Code.SigningID
 	}
 	return ap
@@ -376,7 +366,7 @@ func AuditProc(p platform.ProcessInfo) audit.Proc {
 
 // AuditChain is the audit chain field for c (spec 4.6): what the user
 // thinks of as the command (Below, outermost first), preceded by the helper
-// standing for the app when there is one (Milestone 7), so the line says
+// standing for the app when there is one, so the line says
 // the chain reached its app through an orphaned helper, and which, as the
 // dialog's chain line does with "(via …)".
 func AuditChain(c *caller.Chain) []audit.Proc {
@@ -391,7 +381,7 @@ func AuditChain(c *caller.Chain) []audit.Proc {
 }
 
 // warn shows the block warning (no allow button). The same caller hitting
-// the same target within WarnWindow updates one window with a counter; a
+// the same target within warnWindow updates one window with a counter; a
 // later attempt starts a new window with its own ID.
 func (b *Broker) warn(req Request, out policy.Outcome) {
 	c := req.Chain
@@ -399,63 +389,78 @@ func (b *Broker) warn(req Request, out policy.Outcome) {
 	if who == "" {
 		who = c.Summary()
 	}
-	now := b.o.Now()
-	b.mu.Lock()
-	for k, st := range b.warns {
-		if now.Sub(st.first) >= b.o.WarnWindow {
-			delete(b.warns, k)
-		}
-	}
-	dedup := out.Target + "|" + who
-	st := b.warns[dedup]
-	if st == nil {
-		st = &warnState{first: now}
-		b.warns[dedup] = st
-	}
-	st.count++
-	count := st.count
-	id := fmt.Sprintf("%s|%d", dedup, st.first.UnixNano())
-	b.mu.Unlock()
+	id, count := b.countBlock(out.Target + "|" + who)
 
-	why := blockedWhy(out, c)
-	lines := []string{
-		clean(req.Summary, maxSummary),
-		b.commandLine(req.receiverChain()),
-		"chain: " + clean(c.Summary(), maxChain),
+	// No rule allows a method deliver: does not list, nor a k8s or aws check
+	// (the program that ran nazar, the cluster, the entry): no rule is
+	// drafted for those.
+	why, suggest := credentialWhy(out, c), ""
+	check := why != ""
+	if !check {
+		why = blockedWhy(out, c)
 	}
-	if m := matchedLine(out, c); m != "" {
-		lines = append(lines, m)
-	}
-	lines = append(lines, why)
-	// No rule allows a method deliver: does not list. A secret's asker is
-	// always the nazar CLI, so a rule is drafted from the chain above it: a
-	// rule for the CLI would match every secret request from any script.
-	// A k8s or aws check (the program that ran nazar, the cluster, the
-	// entry) is no rule's to allow either. Their rules are judged above that
-	// program, so a rule is drafted from there.
-	suggest := ""
-	if out.Reason != policy.ReasonDelivery && !(req.K8s != "" && k8sCheck(out.Reason)) && !(req.AWS != "" && awsCheck(out.Reason)) {
+	lines := append(b.requestLines(req, out), why)
+	if !check && out.Reason != policy.ReasonDelivery {
 		lines = append(lines, "To allow it, add a rule to "+layout.ConfigFileTilde+".")
-		switch {
-		case req.K8s != "" || req.AWS != "":
-			suggest = SuggestRule(c.Callers())
-		case req.Secret != "":
-			suggest = SuggestRule(c.Parent())
-		default:
-			suggest = SuggestRule(c)
-		}
-	}
-	for i, l := range lines {
-		lines[i] = clean(l, maxLine)
+		suggest = suggestion(req)
 	}
 	b.o.Platform.ShowWarning(platform.Warning{
 		ID:            id,
 		Title:         clean(fmt.Sprintf("Blocked: %s tried to use %s", appName(c), req.noun()), maxLine),
-		Lines:         lines,
+		Lines:         cleanLines(lines),
 		CommandLine:   2, // after the summary
 		Count:         count,
 		SuggestedRule: suggest,
 	})
+}
+
+// countBlock counts one more block of key (the target and who asked) and
+// returns its warning's ID and how many times it has happened within
+// warnWindow.
+func (b *Broker) countBlock(key string) (id string, count int) {
+	now := b.o.Now()
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	for k, st := range b.warns {
+		if now.Sub(st.first) >= warnWindow {
+			delete(b.warns, k)
+		}
+	}
+	st := b.warns[key]
+	if st == nil {
+		st = &warnState{first: now}
+		b.warns[key] = st
+	}
+	st.count++
+	return fmt.Sprintf("%s|%d", key, st.first.UnixNano()), st.count
+}
+
+// suggestion is the rule the block warning drafts for req. A secret's asker
+// is always the nazar CLI, so a rule is drafted from the chain above it: a
+// rule for the CLI would match every secret request from any script. The
+// rules of a k8s or aws credential are judged above the program that ran
+// nazar, so a rule is drafted from there.
+func suggestion(req Request) string {
+	c := req.Chain
+	switch e := req.Entry; {
+	case e.IsK8s() || e.IsAWS():
+		return SuggestRule(c.Callers())
+	case e.IsSecret():
+		return SuggestRule(c.Parent())
+	}
+	return SuggestRule(c)
+}
+
+// credentialWhy is the block warning's line for a k8s or aws check that no
+// rule can allow (k8sWhy, awsWhy); "" for any other outcome.
+func credentialWhy(out policy.Outcome, c *caller.Chain) string {
+	switch {
+	case strings.HasPrefix(out.Target, "k8s:"):
+		return k8sWhy(out, c)
+	case strings.HasPrefix(out.Target, "aws:"):
+		return awsWhy(out)
+	}
+	return ""
 }
 
 // yamlPlainRE is the only shape a caller-derived value takes unquoted in a
@@ -509,7 +514,7 @@ func SuggestRule(c *caller.Chain) string {
 	below := c.Below()
 	for i := len(below) - 1; i >= 0; i-- { // innermost first: the program that asked
 		p := below[i]
-		if t := p.Code.Team(); t != "" && t != "apple" && p.Code.SigningID != "" {
+		if t := p.Code.Team(); platform.ThirdPartyTeam(t) && p.Code.SigningID != "" {
 			return fmt.Sprintf("- apps:\n    - signed:\n        team: %s\n        id: %s%s", yamlScalar(t), yamlScalar(p.Code.SigningID), tail)
 		}
 	}
@@ -529,10 +534,10 @@ func unsignedProgram(c *caller.Chain) (string, bool) {
 	}
 	for _, p := range c.Procs { // peer first: the program that asked
 		switch p.Code.Team() {
-		case "apple":
+		case platform.AppleTeam:
 			continue
 		case "":
-			if filepath.IsAbs(p.Path) && filepath.Clean(p.Path) == p.Path && !config.SystemPath(p.Path) && !config.Interpreter(filepath.Base(p.Path)) {
+			if layout.CleanAbs(p.Path) && !config.SystemPath(p.Path) && !config.Interpreter(filepath.Base(p.Path)) {
 				return p.Path, true
 			}
 		}
@@ -561,21 +566,12 @@ func HomebrewOptPath(p string) string {
 	return opt
 }
 
-// blockedWhy is the block warning's reason line. An app whose running code
+// blockedWhy is the block warning's reason line for anything but a k8s or
+// aws check (credentialWhy). An app whose running code
 // no longer verifies (it updated itself on disk and was not restarted)
 // matches no app: rule and gets no session; the fix is a restart, not a
 // new rule, so the warning says so.
 func blockedWhy(out policy.Outcome, c *caller.Chain) string {
-	if strings.HasPrefix(out.Target, "k8s:") {
-		if why := k8sWhy(out, c); why != "" {
-			return why
-		}
-	}
-	if strings.HasPrefix(out.Target, "aws:") {
-		if why := awsWhy(out); why != "" {
-			return why
-		}
-	}
 	switch {
 	case out.Reason == policy.ReasonDelivery:
 		return "This secret's deliver: does not allow this method."

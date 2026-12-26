@@ -8,11 +8,6 @@ import (
 	"github.com/atas/nazar/core/platform/fake"
 )
 
-// linuxFake is the fake platform describing itself as Linux.
-type linuxFake struct{ *fake.Fake }
-
-func (linuxFake) Traits() platform.Traits { return platform.LinuxTraits }
-
 // A user-presence key that refuses its approval names who enforces it: the
 // Secure Enclave on macOS, nazar on Linux. Portable: runs on every OS.
 func TestAuthRequiredNamesTheEnforcer(t *testing.T) {
@@ -26,7 +21,7 @@ func TestAuthRequiredNamesTheEnforcer(t *testing.T) {
 		e := newEnv(t)
 		if tc.linux {
 			o := e.b.o
-			o.Platform = linuxFake{e.f}
+			o.Platform = fake.Linux{Platform: e.f}
 			e.b = New(o)
 		}
 		tab := e.f.ITermTab(platform.ProcessRef{}, fake.SSHProc("h"))

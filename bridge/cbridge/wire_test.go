@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/atas/nazar/bridge/cbridge/internal/wire"
 	"github.com/atas/nazar/core/platform"
 )
 
@@ -17,11 +18,11 @@ const (
 )
 
 func TestSwiftGoldenDocumentsDecode(t *testing.T) {
-	var p wireProcess
-	if err := decodeStrict([]byte(goldenProcess), &p); err != nil {
+	var p wire.Process
+	if err := wire.DecodeStrict([]byte(goldenProcess), &p); err != nil {
 		t.Fatal(err)
 	}
-	info := p.info()
+	info := p.Info()
 	want := platform.ProcessInfo{Ref: platform.ProcessRef{PID: 42, Generation: 1700000000000001}, Parent: platform.ProcessRef{PID: 1},
 		UID: 501, StartTime: time.UnixMicro(1700000000000001), Path: "/bin/zsh", Args: []string{"-zsh", `a"b`}, Cwd: "/tmp",
 		Code: platform.CodeIdentity{Signed: true, Apple: true, SigningID: "com.apple.zsh", CDHash: []byte{0xab, 0xcd}}}
@@ -29,23 +30,23 @@ func TestSwiftGoldenDocumentsDecode(t *testing.T) {
 		len(info.Args) != 2 || info.Args[1] != `a"b` || info.Code.Team() != "apple" || string(info.Code.CDHash) != "\xab\xcd" {
 		t.Fatalf("decoded %+v", info)
 	}
-	var b wireBundle
-	if err := decodeStrict([]byte(goldenBundle), &b); err != nil || b.BundleID != "com.apple.TextEdit" {
+	var b wire.Bundle
+	if err := wire.DecodeStrict([]byte(goldenBundle), &b); err != nil || b.BundleID != "com.apple.TextEdit" {
 		t.Fatalf("%+v %v", b, err)
 	}
 }
 
 // Swift's decoder needs every field, so Go never sends null for a list.
 func TestGoDocumentsAlwaysCarryEveryField(t *testing.T) {
-	js, _ := json.Marshal(toWirePrompt(platform.Prompt{Title: "t", Timeout: 1500 * time.Millisecond}))
+	js, _ := json.Marshal(wire.PromptOf(platform.Prompt{Title: "t", Timeout: 1500 * time.Millisecond}))
 	if string(js) != `{"title":"t","lines":[],"commandLine":0,"unknown":false,"reason":"","timeoutMillis":1500}` {
 		t.Fatalf("prompt %s", js)
 	}
-	js, _ = json.Marshal(toWireWarning(platform.Warning{ID: "w"}))
+	js, _ = json.Marshal(wire.WarningOf(platform.Warning{ID: "w"}))
 	if string(js) != `{"id":"w","title":"","lines":[],"commandLine":0,"count":0,"suggestedRule":""}` {
 		t.Fatalf("warning %s", js)
 	}
-	js, _ = json.Marshal([]wireProcess{toWireProcess(platform.ProcessInfo{})})
+	js, _ = json.Marshal([]wire.Process{wire.ProcessOf(platform.ProcessInfo{})})
 	var back []map[string]any
 	json.Unmarshal(js, &back)
 	if back[0]["args"] == nil || back[0]["code"].(map[string]any)["cdhash"] != "" {
@@ -54,14 +55,14 @@ func TestGoDocumentsAlwaysCarryEveryField(t *testing.T) {
 }
 
 func TestDecodeStrictRefusesWhatIsNotExactlyOneDocument(t *testing.T) {
-	var v wirePrompt
+	var v wire.Prompt
 	for _, bad := range []string{``, `{`, `{"title":"t","extra":1}`, `{"title":"t"} {"title":"u"}`, `[]`, `null x`} {
-		if err := decodeStrict([]byte(bad), &v); err == nil {
-			t.Errorf("decodeStrict(%q) succeeded", bad)
+		if err := wire.DecodeStrict([]byte(bad), &v); err == nil {
+			t.Errorf("wire.DecodeStrict(%q) succeeded", bad)
 		}
 	}
-	big := make([]byte, maxDocument+1)
-	if err := decodeStrict(big, &v); err == nil {
+	big := make([]byte, wire.MaxDocument+1)
+	if err := wire.DecodeStrict(big, &v); err == nil {
 		t.Error("oversized document accepted")
 	}
 }
@@ -70,7 +71,7 @@ func TestDecodeStrictRefusesWhatIsNotExactlyOneDocument(t *testing.T) {
 // always present (Swift's decoder needs every field).
 func TestProcessCommCrossesTheWire(t *testing.T) {
 	for _, comm := range []string{"", "zsh", "2.1.299", "a\"b\n‮→ssh", "0123456789abcdef"} {
-		js, err := json.Marshal(toWireProcess(platform.ProcessInfo{Path: "", Comm: comm}))
+		js, err := json.Marshal(wire.ProcessOf(platform.ProcessInfo{Path: "", Comm: comm}))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -81,11 +82,11 @@ func TestProcessCommCrossesTheWire(t *testing.T) {
 		if got, ok := top["comm"].(string); !ok || got != comm {
 			t.Errorf("encoded comm = %#v (present %v), want %q: %s", top["comm"], ok, comm, js)
 		}
-		var back wireProcess
-		if err := decodeStrict(js, &back); err != nil {
+		var back wire.Process
+		if err := wire.DecodeStrict(js, &back); err != nil {
 			t.Fatal(err)
 		}
-		if info := back.info(); info.Comm != comm || info.Path != "" {
+		if info := back.Info(); info.Comm != comm || info.Path != "" {
 			t.Errorf("round trip: Comm %q Path %q, want %q and \"\"", info.Comm, info.Path, comm)
 		}
 	}
@@ -171,10 +172,10 @@ func TestDialogDeniedIsADenial(t *testing.T) {
 // platform would index past them.
 func TestCommandLineNumberStaysInsideTheLines(t *testing.T) {
 	for _, tc := range []struct{ n, want int }{{0, 0}, {1, 1}, {2, 2}, {3, 0}, {-1, 0}} {
-		if got := toWirePrompt(platform.Prompt{Lines: []string{"a", "b"}, CommandLine: tc.n}).CommandLine; got != tc.want {
+		if got := wire.PromptOf(platform.Prompt{Lines: []string{"a", "b"}, CommandLine: tc.n}).CommandLine; got != tc.want {
 			t.Errorf("prompt CommandLine %d -> %d, want %d", tc.n, got, tc.want)
 		}
-		if got := toWireWarning(platform.Warning{Lines: []string{"a", "b"}, CommandLine: tc.n}).CommandLine; got != tc.want {
+		if got := wire.WarningOf(platform.Warning{Lines: []string{"a", "b"}, CommandLine: tc.n}).CommandLine; got != tc.want {
 			t.Errorf("warning CommandLine %d -> %d, want %d", tc.n, got, tc.want)
 		}
 	}

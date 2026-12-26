@@ -27,6 +27,9 @@ import (
 	"github.com/atas/nazar/core/control"
 	"github.com/atas/nazar/core/platform"
 	"github.com/atas/nazar/core/platform/linux/polkit"
+	"github.com/atas/nazar/internal/linuxtest/container"
+	"github.com/atas/nazar/internal/rune2e"
+	"github.com/atas/nazar/internal/testutil"
 )
 
 // owner is who owns path and its permission bits (setgid included).
@@ -47,11 +50,18 @@ func owner(t *testing.T, path string) (uid, gid int, mode uint32) {
 func TestVaultIsClosedToTheUser(t *testing.T) {
 	w := newWorld(t)
 	pub := w.createKey("github")
-	w.q.Push(true)
-	if out, code := w.run("nazar-e2e-vault-value", nil, filepath.Join(bin, "nazar"), "secret", "add", "API"); code != 0 {
-		t.Fatalf("secret add: exit %d\n%s", code, out)
-	}
+	w.addSecret("API", "nazar-e2e-vault-value")
 
+	w.wantVaultClosed()
+	w.wantFolderModes()
+	w.wantReadOnlyForUser(pub)
+}
+
+// wantVaultClosed checks that the vault holds the items, that the agent's
+// user lists them, and that the test user can't.
+func (w *world) wantVaultClosed() {
+	t := w.t
+	t.Helper()
 	// The vault holds the items: the agent's user lists them.
 	vault := w.sys.Vault()
 	ls, code := asNazar(t, "/bin/ls", "-A", vault)
@@ -88,7 +98,13 @@ func TestVaultIsClosedToTheUser(t *testing.T) {
 	if out, _ := asNazar(t, "/usr/bin/stat", "-c", "%u %a", filepath.Join(vault, items[0])); strings.TrimSpace(out) != strconv.Itoa(agentUID)+" 600" {
 		t.Fatalf("an item: %q, want the nazar user's and 0600", out)
 	}
+}
 
+// wantFolderModes checks the owners and modes of the folders of design
+// 15.2.
+func (w *world) wantFolderModes() {
+	t := w.t
+	t.Helper()
 	// The folders of design 15.2. The user's group reads the config, the
 	// keys and the log; only the agent writes them.
 	gid := os.Getgid()
@@ -107,6 +123,15 @@ func TestVaultIsClosedToTheUser(t *testing.T) {
 	if u, _, mode := owner(t, w.sys.Run); u != agentUID || mode != 0o711 {
 		t.Errorf("%s: uid %d mode %o, want nazar's 0711", w.sys.Run, u, mode)
 	}
+}
+
+// wantReadOnlyForUser checks that the test user reads its config, its log
+// and the public key pub and can write none of them, nor anything in the
+// state, run and lib folders, and that the install record and the programs
+// are root's.
+func (w *world) wantReadOnlyForUser(pub string) {
+	t := w.t
+	t.Helper()
 	for _, p := range []string{w.sys.ConfigFile(), w.sys.AuditLog(), pub} {
 		if _, err := os.ReadFile(p); err != nil {
 			t.Errorf("the user can't read %s: %v", p, err)
@@ -311,31 +336,18 @@ func TestDialogNeedsTheHelper(t *testing.T) {
 	s := w.startSSHD(pub)
 
 	w.q.Push(true) // an Allow is waiting, should any window ask
-	if out, code := w.ssh(s, pub, "echo nazar-ok"); code == 0 || strings.Contains(out, "nazar-ok") {
-		t.Fatalf("ssh with no helper logged in: exit %d\n%s", code, out)
-	}
-	if allow, ok := w.q.Pop(0); !ok || !allow {
-		t.Fatal("the queued Allow was taken: a window was shown with no helper")
-	}
-	if n := w.dialogs(); n != 0 {
-		t.Fatalf("%d dialogs shown with no helper", n)
-	}
-	errLines := w.log("--decision", "error")
-	if !strings.Contains(errLines, "target=ssh:github") || !strings.Contains(errLines, "no session helper") {
-		t.Fatalf("the log does not say the helper is missing:\n%s\nall:\n%s", errLines, w.log())
-	}
+	w.wantRefused(s, pub)
+	w.wantNoPrompt("ssh with no helper")
+	w.wantDialogs(0)
+	w.wantLog([]string{"--decision", "error"}, "target=ssh:github", "no session helper")
 	if got := useDecisions(w, "github"); got != "error" {
 		t.Fatalf("the request with no helper was logged as %q, want one error:\n%s", got, w.log())
 	}
 
 	w.startHelper()
 	w.q.Push(true)
-	if out, code := w.ssh(s, pub, "echo nazar-ok"); code != 0 || !strings.Contains(out, "nazar-ok") {
-		t.Fatalf("ssh with the helper and an Allow: exit %d\n%s", code, out)
-	}
-	if n := w.dialogs(); n != 1 {
-		t.Fatalf("%d dialogs shown, want 1", n)
-	}
+	w.wantLogin(s, pub)
+	w.wantDialogs(1)
 	// The window named the host from the user's known_hosts, which only
 	// the helper can read: the agent has its copy, 0600, in the run folder.
 	if u, _, mode := owner(t, w.sys.KnownHosts()); u != agentUID || mode != 0o600 {
@@ -362,7 +374,7 @@ func TestHelperKilledWithThePromptOpen(t *testing.T) {
 	}()
 	w.waitFor("the window", func() bool { return w.dialogs() == 1 })
 	killed := time.Now()
-	if err := w.helper.Process.Signal(syscall.SIGKILL); err != nil {
+	if err := w.helper.Cmd.Process.Signal(syscall.SIGKILL); err != nil {
 		t.Fatal(err)
 	}
 	select {
@@ -377,10 +389,7 @@ func TestHelperKilledWithThePromptOpen(t *testing.T) {
 	if took := time.Since(killed); took > 5*time.Second {
 		t.Errorf("the request ended %v after the helper died", took)
 	}
-	errLines := w.log("--decision", "error")
-	if !strings.Contains(errLines, "target=ssh:github") || !strings.Contains(errLines, "went away") {
-		t.Fatalf("the log does not say the helper went away:\n%s\nall:\n%s", errLines, w.log())
-	}
+	w.wantLog([]string{"--decision", "error"}, "target=ssh:github", "went away")
 	if got := useDecisions(w, "github"); got != "error" {
 		t.Fatalf("the request was logged as %q, want one error:\n%s", got, w.log())
 	}
@@ -399,43 +408,28 @@ func TestHelperComesBackAfterTheAgentRestarts(t *testing.T) {
 	w.approveConfig(keyConfig("github", "dialog", "use", sshPath))
 	s := w.startSSHD(pub)
 
-	first, firstDone := w.helper, w.helperDone
+	first := w.helper
 	w.stopAgent()
-	select {
-	case <-firstDone:
-	case <-time.After(10 * time.Second):
+	if !first.ExitedWithin(10 * time.Second) {
 		t.Fatal("the helper was still running 10 s after the agent went away")
 	}
-	if code := first.ProcessState.ExitCode(); code != 1 {
+	if code := first.Cmd.ProcessState.ExitCode(); code != 1 {
 		t.Fatalf("the helper that lost its link ended with exit %d, want 1 so that its unit starts it again\n%s", code, w.read(w.helperLog))
 	}
 
 	// The helper's unit starts it again. The agent is not back yet.
 	before := w.helperConnections()
 	w.spawnHelper()
-	second, secondDone := w.helper, w.helperDone
-	select {
-	case <-secondDone:
-		t.Fatalf("the helper started with no agent ended (exit %d) and did not wait for it\n%s", second.ProcessState.ExitCode(), w.read(w.helperLog))
-	case <-time.After(3 * time.Second): // longer than either unit's RestartSec
+	second := w.helper
+	if second.ExitedWithin(3 * time.Second) { // longer than either unit's RestartSec
+		t.Fatalf("the helper started with no agent ended (exit %d) and did not wait for it\n%s", second.Cmd.ProcessState.ExitCode(), w.read(w.helperLog))
 	}
 
 	w.startAgent()
-	w.waitFor("the helper to connect to the new agent", func() bool {
-		select {
-		case <-secondDone:
-			t.Fatalf("the helper ended (exit %d) when the agent came back\n%s", second.ProcessState.ExitCode(), w.read(w.helperLog))
-		default:
-		}
-		return w.helperConnections() > before
-	})
+	w.waitForHelper(before) // the helper is still there, and the new agent takes it
 	w.q.Push(true)
-	if out, code := w.ssh(s, pub, "echo nazar-ok"); code != 0 || !strings.Contains(out, "nazar-ok") {
-		t.Fatalf("ssh with a dialog rule after the agent restarted: exit %d\n%s", code, out)
-	}
-	if n := w.dialogs(); n != 1 {
-		t.Fatalf("%d dialogs shown, want 1", n)
-	}
+	w.wantLogin(s, pub)
+	w.wantDialogs(1)
 }
 
 // TestLoginGateWithNazarAsTheOnlyOwner: the polkit action has one owner,
@@ -449,7 +443,7 @@ func TestLoginGateWithNazarAsTheOnlyOwner(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := `<annotate key="` + polkit.OwnerAnnotation + `">unix-user:` + agentUser + `</annotate>`; !strings.Contains(string(policy), want) || strings.Contains(string(policy), testUser) {
+	if want := `<annotate key="` + polkit.OwnerAnnotation + `">unix-user:` + agentUser + `</annotate>`; !strings.Contains(string(policy), want) || strings.Contains(string(policy), container.TestUser) {
 		t.Fatalf("the installed action is not owned by nazar alone:\n%s", policy)
 	}
 	if got, err := actionOwners(); err != nil || got != "unix-user:"+agentUser {
@@ -460,25 +454,17 @@ func TestLoginGateWithNazarAsTheOnlyOwner(t *testing.T) {
 	pub := w.createKey("work")
 	w.approveConfig(keyConfig("work", "login", "use", sshPath))
 	s := w.startSSHD(pub)
-	before := len(w.pk.Messages())
+	before := w.loginPrompts()
 	w.q.Push(true)
-	if out, code := w.ssh(s, pub, "echo nazar-ok"); code != 0 || !strings.Contains(out, "nazar-ok") {
-		t.Fatalf("ssh after the password: exit %d\n%s", code, out)
-	}
-	msgs := w.pk.Messages()
-	if len(msgs)-before != 1 || !strings.Contains(msgs[len(msgs)-1], `"work"`) {
-		t.Fatalf("the login prompt and its text: %q", msgs[before:])
+	w.wantLogin(s, pub)
+	w.wantLoginPrompts(before, 1)
+	if msgs := w.pk.Messages(); !strings.Contains(msgs[len(msgs)-1], `"work"`) {
+		t.Fatalf("the login prompt's text: %q", msgs[before:])
 	}
 	w.q.Push(false)
-	if out, code := w.ssh(s, pub, "echo nazar-ok"); code == 0 || strings.Contains(out, "nazar-ok") {
-		t.Fatalf("ssh after a refused password prompt logged in: exit %d\n%s", code, out)
-	}
-	if denied := w.log("--decision", "denied"); !strings.Contains(denied, "target=ssh:work") {
-		t.Fatalf("the refusal is not in the log:\n%s", w.log())
-	}
-	if n := w.dialogs(); n != 0 {
-		t.Fatalf("%d dialogs shown, want none", n)
-	}
+	w.wantRefused(s, pub)
+	w.wantLog([]string{"--decision", "denied"}, "target=ssh:work")
+	w.wantDialogs(0)
 
 	// The test user asks polkit for nazar's action with a text of its
 	// own, about the same subject: polkitd takes the text only from an
@@ -489,75 +475,50 @@ func TestLoginGateWithNazarAsTheOnlyOwner(t *testing.T) {
 	}
 	defer system.Close()
 	subject := w.subject
-	shown := len(w.pk.Messages())
+	shown := w.loginPrompts()
 	w.q.Push(true)
 	err = polkit.New(system, os.Getuid(), func() (polkit.Subject, error) { return subject, nil }).Check(platform.Prompt{
 		Title: "a prompt nazar never wrote", Lines: []string{"type your password"}, Timeout: 5 * time.Second})
 	if err == nil {
 		t.Fatal("polkit authenticated a prompt whose text came from the test user")
 	}
-	if n := len(w.pk.Messages()); n != shown {
-		t.Fatalf("a prompt was raised for the test user's text: %q", w.pk.Messages()[shown:])
-	}
-	if allow, ok := w.q.Pop(0); !ok || !allow {
-		t.Fatal("the queued answer was taken: a prompt was shown")
-	}
+	w.wantLoginPrompts(shown, 0) // none for the test user's text
+	w.wantNoPrompt("the test user's text")
 }
 
 // TestRunRefusesAProgramTheAgentCannotReach: the agent pins the files a
 // run starts as the nazar user. A script in a folder that user can't enter
 // is refused, the message names the path, and nothing runs (design 15.5).
 func TestRunRefusesAProgramTheAgentCannotReach(t *testing.T) {
-	const value = "nazar-e2e-run-value-0d4e"
-	w, probeFile, report := runWorld(t, value)
-	private, err := os.MkdirTemp("/tmp", "nzpriv")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { os.RemoveAll(private) })
-	if private, err = filepath.EvalSymlinks(private); err != nil {
-		t.Fatal(err)
-	}
+	w, _, report := runWorld(t)
 	// 0700, as a home is: the nazar user can't enter it.
+	private := testutil.RealShortDir(t)
 	script := filepath.Join(private, "probe.py")
-	body, err := os.ReadFile(probeFile)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(script, body, 0o644); err != nil {
-		t.Fatal(err)
-	}
-	w.approveConfig("apiVersion: nazar/v1\nkind: Config\napps:\n  probe: {command: [python3, " + strconv.Quote(script) + "]}\n" +
-		"defaults:\n  trustedPath: [/usr/bin, /bin]\n" +
-		"secrets:\n  API_KEY:\n    deliver: [late-env]\n    envAllow: [E2E_REPORT]\n    rules:\n" +
-		"      - apps: [any]\n        to: [probe]\n        gate: dialog\n        scope: use\n")
+	testutil.WriteFile(t, script, probeScript, 0o644)
+	w.approveConfig(probeConfig(script))
 	w.q.Push(true)
-	out, code := w.run("", []string{"E2E_REPORT=" + report}, filepath.Join(bin, "nazar"), "run", "--secret", "API_KEY", "--", "python3", script)
+	out, code := runProbe(w, report, script)
 	if code == 0 {
 		t.Fatalf("nazar run of a script the agent can't reach: exit 0\n%s", out)
 	}
 	if _, ran := readRunReport(t, report); ran {
 		t.Fatal("the program ran")
 	}
-	if strings.Contains(out, value) {
+	if strings.Contains(out, rune2e.Value) {
 		t.Fatal("nazar run printed the value")
 	}
-	said := out + w.log("--target", "secret:API_KEY")
+	said := out + w.log("--target", "secret:"+rune2e.Secret)
 	if want := "nazar run: " + script + ": nazar-agent can't read it (it runs as its own user, not as you)"; !strings.Contains(out, want) || !strings.Contains(said, "decision=blocked reason=\""+want) {
 		t.Fatalf("neither the CLI nor the log names the path the agent can't enter:\n%s", said)
 	}
-	if allow, ok := w.q.Pop(0); !ok || !allow {
-		t.Fatal("the refused run consumed the queued answer: a prompt was shown")
-	}
-	if n := w.dialogs(); n != 0 {
-		t.Fatalf("%d dialogs shown, want none", n)
-	}
+	w.wantNoPrompt("the refused run")
+	w.wantDialogs(0)
 	// Once the user lets the nazar user pass through, the same run works.
 	if err := os.Chmod(private, 0o711); err != nil {
 		t.Fatal(err)
 	}
 	w.q.Push(true)
-	out, code = w.run("", []string{"E2E_REPORT=" + report}, filepath.Join(bin, "nazar"), "run", "--secret", "API_KEY", "--", "python3", script)
+	out, code = runProbe(w, report, script)
 	if rep, ran := readRunReport(t, report); code != 0 || !ran || rep.Hash == nil {
 		t.Fatalf("the same run with the folder open to pass through: exit %d, ran %v\n%s", code, ran, out)
 	}
@@ -571,7 +532,22 @@ func TestConfigEdit(t *testing.T) {
 	w := newWorld(t)
 	pub := w.createKey("github")
 	s := w.startSSHD(pub)
+	checkEditRefusals(w)
+	checkLooseningEdit(w, s, pub)
+	checkTighteningEdit(w, s, pub)
+	// The edits are in the log as the CLI's.
+	w.wantLog([]string{"--target", "config"}, "nazar config edit")
+	// The copies the editor worked on are gone.
+	if left, _ := filepath.Glob(filepath.Join(w.home, "nazar-config-*")); len(left) != 0 {
+		t.Fatalf("editor copies left behind: %v", left)
+	}
+}
 
+// checkEditRefusals: the file can't be written directly, and without a
+// terminal there is no editor.
+func checkEditRefusals(w *world) {
+	t := w.t
+	t.Helper()
 	// The file can't be saved by an editor on the file itself.
 	if err := os.WriteFile(w.sys.ConfigFile(), []byte("apiVersion: nazar/v1\nkind: Config\n"), 0o640); !errors.Is(err, os.ErrPermission) {
 		t.Fatalf("the user wrote config.yaml directly: %v", err)
@@ -580,11 +556,16 @@ func TestConfigEdit(t *testing.T) {
 	if out, code := w.nazar("config", "edit"); code != control.ExitError || !strings.Contains(out, "terminal") {
 		t.Fatalf("config edit without a terminal: exit %d\n%s", code, out)
 	}
+}
 
-	// A loosening: the key gets a rule that lets every program use it with no gate.
+// checkLooseningEdit: the key gets a rule that lets every program use it
+// with no gate. It is staged, and in force once approved at the prompt.
+func checkLooseningEdit(w *world, s *sshd, pub string) {
+	t := w.t
+	t.Helper()
 	loose := "apiVersion: nazar/v1\nkind: Config\nssh_agent:\n  keys:\n    github:\n      rules:\n        - apps: [any]\n          gate: none\n"
 	active := w.configCheck().ActiveHash
-	prompts := len(w.pk.Messages())
+	prompts := w.loginPrompts()
 	out, code := w.editConfig(loose)
 	if code != control.ExitStaged || !strings.Contains(out, "staged") {
 		t.Fatalf("config edit of a loosening: exit %d, want %d (staged)\n%s", code, control.ExitStaged, out)
@@ -598,48 +579,33 @@ func TestConfigEdit(t *testing.T) {
 	if c := w.configCheck(); c.Staged == nil || c.ActiveHash != active {
 		t.Fatalf("after a loosening edit: staged %v, active %s (was %s)", c.Staged, c.ActiveHash, active)
 	}
-	if out, code := w.ssh(s, pub, "echo nazar-ok"); code == 0 || strings.Contains(out, "nazar-ok") {
-		t.Fatalf("the staged rule is in force: ssh logged in: exit %d\n%s", code, out)
-	}
+	w.wantRefused(s, pub)
 	// The user approves it at the prompt the agent opened for the change.
 	w.q.Push(true)
 	w.waitFor("the approved change in force", func() bool {
 		c := w.configCheck()
 		return c.Staged == nil && c.ActiveHash != active
 	})
-	if n := len(w.pk.Messages()) - prompts; n != 1 {
-		t.Fatalf("%d login prompts for the loosening, want 1", n)
-	}
-	if out, code := w.ssh(s, pub, "echo nazar-ok"); code != 0 || !strings.Contains(out, "nazar-ok") {
-		t.Fatalf("ssh under the approved rule: exit %d\n%s", code, out)
-	}
+	w.wantLoginPrompts(prompts, 1)
+	w.wantLogin(s, pub)
+}
 
-	// A tightening: the same rule now asks. In force at once, no prompt.
-	active = w.configCheck().ActiveHash
-	prompts = len(w.pk.Messages())
-	out, code = w.editConfig(keyConfig("github", "dialog", "use", sshPath))
+// checkTighteningEdit: the rule of checkLooseningEdit now asks. In force
+// at once, no prompt.
+func checkTighteningEdit(w *world, s *sshd, pub string) {
+	t := w.t
+	t.Helper()
+	active := w.configCheck().ActiveHash
+	prompts := w.loginPrompts()
+	out, code := w.editConfig(keyConfig("github", "dialog", "use", sshPath))
 	if code != control.ExitOK {
 		t.Fatalf("config edit of a tightening: exit %d\n%s", code, out)
 	}
 	if c := w.configCheck(); c.Staged != nil || c.ActiveHash == active {
 		t.Fatalf("after a tightening edit: staged %v, active %s (was %s)", c.Staged, c.ActiveHash, active)
 	}
-	if n := len(w.pk.Messages()) - prompts; n != 0 {
-		t.Fatalf("%d login prompts for a tightening, want none", n)
-	}
+	w.wantLoginPrompts(prompts, 0)
 	w.q.Push(false)
-	if out, code := w.ssh(s, pub, "echo nazar-ok"); code == 0 || strings.Contains(out, "nazar-ok") {
-		t.Fatalf("ssh after the tightening and a Deny logged in: exit %d\n%s", code, out)
-	}
-	if n := w.dialogs(); n != 1 {
-		t.Fatalf("%d dialogs shown after the tightening, want 1", n)
-	}
-	// The edits are in the log as the CLI's.
-	if all := w.log("--target", "config"); !strings.Contains(all, "nazar config edit") {
-		t.Fatalf("the edits are not in the log:\n%s", w.log())
-	}
-	// The copies the editor worked on are gone.
-	if left, _ := filepath.Glob(filepath.Join(w.home, "nazar-config-*")); len(left) != 0 {
-		t.Fatalf("editor copies left behind: %v", left)
-	}
+	w.wantRefused(s, pub)
+	w.wantDialogs(1)
 }

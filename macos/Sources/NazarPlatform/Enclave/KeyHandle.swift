@@ -12,7 +12,7 @@ public enum KeyPurpose: UInt8, Sendable {
 ///
 ///     "NZK1" | purpose (1 byte) | userPresence (1 byte: 0 or 1) | key blob
 ///
-/// Handles live only in the Vault (a Keychain item only Nazar.app can read),
+/// Handles live only in the Vault (a Keychain item only nazar-agent can read),
 /// so the prefix is a record of how the key was made, not a security
 /// boundary: a key made with user presence still needs it, whatever a
 /// tampered prefix says, because the Secure Enclave enforces its own access

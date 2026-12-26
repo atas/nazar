@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"path/filepath"
 
+	"github.com/atas/nazar/core/display"
 	"github.com/atas/nazar/core/k8s/cluster"
 )
 
@@ -76,7 +77,7 @@ func (s *Set) ClusterByServer(server string) (*Cluster, error) {
 				continue
 			}
 			if !sameWire(found, c) {
-				return nil, fmt.Errorf("%w: %s and %s", ErrAmbiguous, cluster.Display(found.Name), cluster.Display(c.Name))
+				return nil, fmt.Errorf("%w: %s and %s", ErrAmbiguous, display.Quote(found.Name), display.Quote(c.Name))
 			}
 		}
 	}
@@ -101,7 +102,7 @@ func readCluster(cl named) *Cluster {
 	case scalar(b, "certificate-authority-data") != "":
 		pem, err := base64.StdEncoding.DecodeString(scalar(b, "certificate-authority-data"))
 		if err != nil {
-			c.CAErr = fmt.Errorf("the certificate-authority-data of cluster %s is not base64", cluster.Display(c.Name))
+			c.CAErr = fmt.Errorf("the certificate-authority-data of cluster %s is not base64", display.Quote(c.Name))
 		} else {
 			c.CAPEM = pem
 		}
@@ -112,12 +113,12 @@ func readCluster(cl named) *Cluster {
 		}
 		pem, err := readFile(p)
 		if err != nil {
-			c.CAErr = fmt.Errorf("the certificate-authority %s of cluster %s can't be read", cluster.Display(p), cluster.Display(c.Name))
+			c.CAErr = fmt.Errorf("the certificate-authority %s of cluster %s can't be read", display.Quote(p), display.Quote(c.Name))
 		} else {
 			c.CAPEM = pem
 		}
 	default:
-		c.CAErr = fmt.Errorf("cluster %s has no certificate-authority(-data)", cluster.Display(c.Name))
+		c.CAErr = fmt.Errorf("cluster %s has no certificate-authority(-data)", display.Quote(c.Name))
 	}
 	return c
 }

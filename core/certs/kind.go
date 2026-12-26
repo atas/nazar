@@ -23,7 +23,26 @@ type Kind struct {
 	subject string // the CA's CN before the name: "nazar k8s CA "
 	valid   func(string) bool
 
-	errExists, errNotFound, errInvalidName, errUnreadable, errBroken error
+	errs Errors
+}
+
+// Errors are a kind's errors, each with the kind's tag: no other kind's
+// store returns them.
+type Errors struct {
+	// Exists: a CA of that name, ignoring letter case, exists or can't be
+	// read.
+	Exists error
+	// NotFound: no CA of that name.
+	NotFound error
+	// InvalidName: a name the kind never makes.
+	InvalidName error
+	// Unreadable: the Vault refused to return the record (an item of
+	// another signature of the agent, a locked keychain; main spec 9). Such
+	// a record is never deleted by the store.
+	Unreadable error
+	// Broken: the record reads but can't be used (it names another entry,
+	// its certificate does not parse, is not a CA, or is not its key's).
+	Broken error
 }
 
 // NewKind makes a kind and its errors. tag starts every message ("k8s: …"),
@@ -36,34 +55,18 @@ func NewKind(tag, prefix, noun, subject string, valid func(string) bool) *Kind {
 	}
 	return &Kind{
 		tag: tag, prefix: prefix, noun: noun, subject: subject, valid: valid,
-		errExists:      errors.New(tag + ": a CA of that name exists"),
-		errNotFound:    errors.New(tag + ": no CA of that name"),
-		errInvalidName: errors.New(tag + ": invalid " + noun + " name"),
-		// The Vault refused to return the record (an item of another
-		// signature of the agent, a locked keychain; main spec 9). Such a
-		// record is never deleted by the store.
-		errUnreadable: errors.New(tag + ": the vault refused to return the CA record"),
-		// The record reads but can't be used (it names another entry, its
-		// certificate does not parse, is not a CA, or is not its key's).
-		errBroken: errors.New(tag + ": the CA record is unusable"),
+		errs: Errors{
+			Exists:      errors.New(tag + ": a CA of that name exists"),
+			NotFound:    errors.New(tag + ": no CA of that name"),
+			InvalidName: errors.New(tag + ": invalid " + noun + " name"),
+			Unreadable:  errors.New(tag + ": the vault refused to return the CA record"),
+			Broken:      errors.New(tag + ": the CA record is unusable"),
+		},
 	}
 }
 
-// ErrExists: a CA of that name, ignoring letter case, exists or can't be
-// read.
-func (k *Kind) ErrExists() error { return k.errExists }
-
-// ErrNotFound: no CA of that name.
-func (k *Kind) ErrNotFound() error { return k.errNotFound }
-
-// ErrInvalidName: a name the kind never makes.
-func (k *Kind) ErrInvalidName() error { return k.errInvalidName }
-
-// ErrUnreadable: the Vault refused to return the record.
-func (k *Kind) ErrUnreadable() error { return k.errUnreadable }
-
-// ErrBroken: the record reads but can't be used.
-func (k *Kind) ErrBroken() error { return k.errBroken }
+// Errors returns the kind's errors.
+func (k *Kind) Errors() Errors { return k.errs }
 
 // article is "a" or "an" before the kind's noun.
 func (k *Kind) article() string {
@@ -93,13 +96,4 @@ func (s Serial) Hex() string {
 	}
 	b := make([]byte, 16)
 	return hex.EncodeToString(s.n.FillBytes(b))
-}
-
-// Decimal is the serial in decimal: the Credential= of an X509 SigV4
-// header. The zero Serial's is empty.
-func (s Serial) Decimal() string {
-	if s.n == nil {
-		return ""
-	}
-	return s.n.String()
 }

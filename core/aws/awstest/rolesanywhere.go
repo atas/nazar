@@ -24,6 +24,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -111,14 +112,6 @@ func (s *Server) SetClock(now func() time.Time) {
 	s.mu.Unlock()
 }
 
-// SetProfileDuration sets the profile's durationSeconds: the session lasts
-// the smaller of it and the request's.
-func (s *Server) SetProfileDuration(d time.Duration) {
-	s.mu.Lock()
-	s.profile = d
-	s.mu.Unlock()
-}
-
 // SetReply makes the fake answer an accepted request with fn instead of
 // its credentials, when fn returns true (an error shape, a slow or odd
 // reply). nil restores the default.
@@ -189,6 +182,13 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 	if reply != nil && reply(w, seen) {
 		return
 	}
+	sessionReply(w, seen, now, profile, region)
+}
+
+// sessionReply answers an accepted request as CreateSession does: the fake
+// credentials for the role, expiring after the shorter of the profile's
+// duration and the request's.
+func sessionReply(w http.ResponseWriter, seen Seen, now time.Time, profile time.Duration, region string) {
 	d := profile
 	if rd := time.Duration(seen.Params.DurationSeconds) * time.Second; rd > 0 && rd < d {
 		d = rd
@@ -234,100 +234,27 @@ func verify(r *http.Request, body []byte, anchors *x509.CertPool, now time.Time,
 	if r.Method != http.MethodPost || r.URL.Path != "/sessions" {
 		return fmt.Errorf("not POST /sessions: %s %s", r.Method, r.URL.Path)
 	}
-	// The Authorization header: algorithm, Credential, SignedHeaders, Signature.
-	auth := r.Header.Get("Authorization")
-	alg, rest, ok := strings.Cut(auth, " ")
-	if !ok || alg != algorithm {
-		return fmt.Errorf("algorithm %q, want %s", alg, algorithm)
-	}
-	fields := map[string]string{}
-	for _, f := range strings.Split(rest, ",") {
-		k, v, ok := strings.Cut(strings.TrimSpace(f), "=")
-		if !ok {
-			return fmt.Errorf("malformed Authorization field %q", f)
-		}
-		if _, dup := fields[k]; dup {
-			return fmt.Errorf("Authorization repeats %s", k)
-		}
-		fields[k] = v
-	}
-	cred, signedList, sigHex := fields["Credential"], fields["SignedHeaders"], fields["Signature"]
-	if cred == "" || signedList == "" || sigHex == "" || len(fields) != 3 {
-		return errors.New("Authorization needs exactly Credential, SignedHeaders and Signature")
-	}
-	signed := strings.Split(signedList, ";")
-	seen.Signed = signed
-	if !sort.StringsAreSorted(signed) {
-		return errors.New("SignedHeaders is not sorted")
-	}
-	for _, h := range required {
-		if !contains(signed, h) {
-			return fmt.Errorf("header %s is not signed", h)
-		}
-	}
-	// The certificate, from X-Amz-X509.
-	der, err := base64.StdEncoding.DecodeString(r.Header.Get("X-Amz-X509"))
+	auth, err := parseAuthorization(r.Header.Get("Authorization"), seen)
 	if err != nil {
-		return fmt.Errorf("X-Amz-X509 is not base64: %v", err)
+		return err
 	}
-	cert, err := x509.ParseCertificate(der)
+	cert, err := certificate(r, seen)
 	if err != nil {
-		return fmt.Errorf("X-Amz-X509 is not a certificate: %v", err)
-	}
-	seen.Serial = cert.SerialNumber.String()
-	seen.SerialHex = fmt.Sprintf("%032x", cert.SerialNumber)
-	seen.CN, seen.Issuer = cert.Subject.CommonName, cert.Issuer.CommonName
-	if r.Header.Get("X-Amz-X509-Chain") != "" {
-		return errors.New("a chain was sent, and the fake's anchors are the issuers themselves")
-	}
-	// The credential scope: <serial>/<date>/<region>/rolesanywhere/aws4_request.
-	scope := strings.Split(cred, "/")
-	if len(scope) != 5 {
-		return fmt.Errorf("Credential %q is not serial/date/region/service/aws4_request", cred)
-	}
-	if scope[0] != seen.Serial {
-		return fmt.Errorf("Credential names serial %s, the certificate has %s", scope[0], seen.Serial)
+		return err
 	}
 	amzDate := r.Header.Get("X-Amz-Date")
-	t, err := time.Parse("20060102T150405Z", amzDate)
+	scope, err := checkScope(auth.credential, seen.Serial, amzDate, now, region)
 	if err != nil {
-		return fmt.Errorf("X-Amz-Date %q: %v", amzDate, err)
+		return err
 	}
-	if d := now.Sub(t); d > 5*time.Minute || d < -5*time.Minute {
-		return fmt.Errorf("X-Amz-Date %s is %s from the server's clock", amzDate, d)
+	canon, err := canonicalRequest(r, body, auth)
+	if err != nil {
+		return err
 	}
-	if scope[1] != t.Format("20060102") || scope[2] != region || scope[3] != "rolesanywhere" || scope[4] != "aws4_request" {
-		return fmt.Errorf("credential scope %s does not match %s/%s/rolesanywhere/aws4_request", strings.Join(scope[1:], "/"), t.Format("20060102"), region)
-	}
-	// The canonical request, rebuilt from what arrived.
-	var canon strings.Builder
-	canon.WriteString(r.Method + "\n")
-	canon.WriteString(r.URL.EscapedPath() + "\n")
-	canon.WriteString(canonicalQuery(r.URL.Query()) + "\n")
-	for _, h := range signed {
-		var v string
-		if h == "host" {
-			v = r.Host
-		} else {
-			vs := r.Header.Values(h)
-			if len(vs) == 0 {
-				return fmt.Errorf("signed header %s is missing", h)
-			}
-			trimmed := make([]string, len(vs))
-			for i, x := range vs {
-				trimmed[i] = strings.Join(strings.Fields(x), " ")
-			}
-			v = strings.Join(trimmed, ",")
-		}
-		canon.WriteString(h + ":" + v + "\n")
-	}
-	canon.WriteString("\n" + signedList + "\n")
-	sum := sha256.Sum256(body)
-	canon.WriteString(hex.EncodeToString(sum[:]))
-	creq := sha256.Sum256([]byte(canon.String()))
-	sts := algorithm + "\n" + amzDate + "\n" + strings.Join(scope[1:], "/") + "\n" + hex.EncodeToString(creq[:])
+	creq := sha256.Sum256([]byte(canon))
+	sts := algorithm + "\n" + amzDate + "\n" + scope + "\n" + hex.EncodeToString(creq[:])
 	// The signature: ECDSA over SHA-256 of the string to sign, DER, hex.
-	sig, err := hex.DecodeString(sigHex)
+	sig, err := hex.DecodeString(auth.signature)
 	if err != nil {
 		return errors.New("Signature is not hex")
 	}
@@ -339,7 +266,134 @@ func verify(r *http.Request, body []byte, anchors *x509.CertPool, now time.Time,
 	if !ecdsa.VerifyASN1(pub, digest[:], sig) {
 		return errors.New("the signature does not verify")
 	}
-	// The certificate, against the trust anchor at the fake's clock.
+	if err := checkCertificate(cert, anchors, now); err != nil {
+		return err
+	}
+	return readParams(r, body, seen)
+}
+
+// authorization is a request's Authorization header: Credential, the
+// SignedHeaders as sent and split, and Signature.
+type authorization struct {
+	credential, signedList, signature string
+	signed                            []string
+}
+
+// parseAuthorization reads the Authorization header: the algorithm, then
+// exactly Credential, SignedHeaders (sorted, with every required header)
+// and Signature. It fills seen.Signed.
+func parseAuthorization(header string, seen *Seen) (authorization, error) {
+	var a authorization
+	alg, rest, ok := strings.Cut(header, " ")
+	if !ok || alg != algorithm {
+		return a, fmt.Errorf("algorithm %q, want %s", alg, algorithm)
+	}
+	fields := map[string]string{}
+	for _, f := range strings.Split(rest, ",") {
+		k, v, ok := strings.Cut(strings.TrimSpace(f), "=")
+		if !ok {
+			return a, fmt.Errorf("malformed Authorization field %q", f)
+		}
+		if _, dup := fields[k]; dup {
+			return a, fmt.Errorf("Authorization repeats %s", k)
+		}
+		fields[k] = v
+	}
+	a.credential, a.signedList, a.signature = fields["Credential"], fields["SignedHeaders"], fields["Signature"]
+	if a.credential == "" || a.signedList == "" || a.signature == "" || len(fields) != 3 {
+		return a, errors.New("Authorization needs exactly Credential, SignedHeaders and Signature")
+	}
+	a.signed = strings.Split(a.signedList, ";")
+	seen.Signed = a.signed
+	if !sort.StringsAreSorted(a.signed) {
+		return a, errors.New("SignedHeaders is not sorted")
+	}
+	for _, h := range required {
+		if !slices.Contains(a.signed, h) {
+			return a, fmt.Errorf("header %s is not signed", h)
+		}
+	}
+	return a, nil
+}
+
+// certificate is the certificate of X-Amz-X509, sent without a chain. It
+// fills seen's serial, CN and issuer.
+func certificate(r *http.Request, seen *Seen) (*x509.Certificate, error) {
+	der, err := base64.StdEncoding.DecodeString(r.Header.Get("X-Amz-X509"))
+	if err != nil {
+		return nil, fmt.Errorf("X-Amz-X509 is not base64: %v", err)
+	}
+	cert, err := x509.ParseCertificate(der)
+	if err != nil {
+		return nil, fmt.Errorf("X-Amz-X509 is not a certificate: %v", err)
+	}
+	seen.Serial = cert.SerialNumber.String()
+	seen.SerialHex = fmt.Sprintf("%032x", cert.SerialNumber)
+	seen.CN, seen.Issuer = cert.Subject.CommonName, cert.Issuer.CommonName
+	if r.Header.Get("X-Amz-X509-Chain") != "" {
+		return nil, errors.New("a chain was sent, and the fake's anchors are the issuers themselves")
+	}
+	return cert, nil
+}
+
+// checkScope checks the credential scope,
+// <serial>/<date>/<region>/rolesanywhere/aws4_request, against the
+// certificate's serial, X-Amz-Date (within five minutes of now) and region.
+// It returns the scope without the serial, as the string to sign has it.
+func checkScope(cred, serial, amzDate string, now time.Time, region string) (string, error) {
+	scope := strings.Split(cred, "/")
+	if len(scope) != 5 {
+		return "", fmt.Errorf("Credential %q is not serial/date/region/service/aws4_request", cred)
+	}
+	if scope[0] != serial {
+		return "", fmt.Errorf("Credential names serial %s, the certificate has %s", scope[0], serial)
+	}
+	t, err := time.Parse("20060102T150405Z", amzDate)
+	if err != nil {
+		return "", fmt.Errorf("X-Amz-Date %q: %v", amzDate, err)
+	}
+	if d := now.Sub(t); d > 5*time.Minute || d < -5*time.Minute {
+		return "", fmt.Errorf("X-Amz-Date %s is %s from the server's clock", amzDate, d)
+	}
+	rest := strings.Join(scope[1:], "/")
+	if scope[1] != t.Format("20060102") || scope[2] != region || scope[3] != "rolesanywhere" || scope[4] != "aws4_request" {
+		return "", fmt.Errorf("credential scope %s does not match %s/%s/rolesanywhere/aws4_request", rest, t.Format("20060102"), region)
+	}
+	return rest, nil
+}
+
+// canonicalRequest is SigV4's canonical request, rebuilt from what arrived.
+func canonicalRequest(r *http.Request, body []byte, a authorization) (string, error) {
+	var canon strings.Builder
+	canon.WriteString(r.Method + "\n")
+	canon.WriteString(r.URL.EscapedPath() + "\n")
+	canon.WriteString(canonicalQuery(r.URL.Query()) + "\n")
+	for _, h := range a.signed {
+		var v string
+		if h == "host" {
+			v = r.Host
+		} else {
+			vs := r.Header.Values(h)
+			if len(vs) == 0 {
+				return "", fmt.Errorf("signed header %s is missing", h)
+			}
+			trimmed := make([]string, len(vs))
+			for i, x := range vs {
+				trimmed[i] = strings.Join(strings.Fields(x), " ")
+			}
+			v = strings.Join(trimmed, ",")
+		}
+		canon.WriteString(h + ":" + v + "\n")
+	}
+	canon.WriteString("\n" + a.signedList + "\n")
+	sum := sha256.Sum256(body)
+	canon.WriteString(hex.EncodeToString(sum[:]))
+	return canon.String(), nil
+}
+
+// checkCertificate checks cert against the trust anchors at the fake's
+// clock.
+func checkCertificate(cert *x509.Certificate, anchors *x509.CertPool, now time.Time) error {
 	if cert.SignatureAlgorithm != x509.ECDSAWithSHA256 && cert.SignatureAlgorithm != x509.ECDSAWithSHA384 &&
 		cert.SignatureAlgorithm != x509.SHA256WithRSA && cert.SignatureAlgorithm != x509.SHA384WithRSA {
 		return fmt.Errorf("the certificate is signed with %s", cert.SignatureAlgorithm)
@@ -356,7 +410,12 @@ func verify(r *http.Request, body []byte, anchors *x509.CertPool, now time.Time,
 	if _, err := cert.Verify(x509.VerifyOptions{Roots: anchors, CurrentTime: now, KeyUsages: []x509.ExtKeyUsage{x509.ExtKeyUsageAny}}); err != nil {
 		return fmt.Errorf("the certificate does not chain to the trust anchor: %v", err)
 	}
-	// The parameters: in the body or in the query.
+	return nil
+}
+
+// readParams reads the parameters into seen, from the body or from the
+// query, and checks them.
+func readParams(r *http.Request, body []byte, seen *Seen) error {
 	if len(body) > 0 {
 		seen.InBody = true
 		dec := json.NewDecoder(bytes.NewReader(body))
@@ -371,6 +430,7 @@ func verify(r *http.Request, body []byte, anchors *x509.CertPool, now time.Time,
 		q := r.URL.Query()
 		seen.Params = Params{ProfileArn: q.Get("profileArn"), RoleArn: q.Get("roleArn"), TrustAnchorArn: q.Get("trustAnchorArn"), RoleSessionName: q.Get("roleSessionName")}
 		if v := q.Get("durationSeconds"); v != "" {
+			var err error
 			if seen.Params.DurationSeconds, err = strconv.Atoi(v); err != nil {
 				return fmt.Errorf("ValidationException: durationSeconds %q", v)
 			}
@@ -411,15 +471,6 @@ func uriEncode(s string) string {
 		}
 	}
 	return b.String()
-}
-
-func contains(list []string, s string) bool {
-	for _, x := range list {
-		if x == s {
-			return true
-		}
-	}
-	return false
 }
 
 // CertPEM is der as PEM, for tests that build a bundle.

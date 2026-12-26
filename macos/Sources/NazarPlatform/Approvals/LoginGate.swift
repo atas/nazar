@@ -8,23 +8,13 @@ public protocol LoginEvaluator: AnyObject {
     func evaluate(reason: String, timeout: TimeInterval) throws -> AuthContext
 }
 
-/// How the real evaluator authenticates. `.devicePolicy` is the spec's
-/// `LAContext.evaluatePolicy(.deviceOwnerAuthentication)` (spec 4.4).
-/// `.accessControl` evaluates the user-presence access control for
-/// `.useKeySign`, the mode spike S1 measured reusing one context for six
-/// minutes of signatures. Which one a user-presence key accepts without a
-/// second prompt needs a person to check: on a real Mac `.devicePolicy`
-/// gave one prompt per login. Switching is this one value in NazarApp.
-public enum LoginEvaluation: Sendable {
-    case devicePolicy
-    case accessControl
-}
-
 /// The real login gate (needs a person; never run in automated tests).
 public final class LAEvaluator: LoginEvaluator, @unchecked Sendable {
-    let mode: LoginEvaluation
+    /// What every evaluation asks for (spec 4.4): Touch ID, Apple Watch or
+    /// the Mac password. On a real Mac it gave one prompt per login.
+    static let policy = LAPolicy.deviceOwnerAuthentication
 
-    public init(mode: LoginEvaluation = .devicePolicy) { self.mode = mode }
+    public init() {}
 
     /// The reply of one evaluation, written by LocalAuthentication's reply
     /// block and read once the semaphore fires.
@@ -34,16 +24,12 @@ public final class LAEvaluator: LoginEvaluator, @unchecked Sendable {
         let done = DispatchSemaphore(value: 0)
 
         func finish(_ ok: Bool, _ err: Error?) {
-            lock.lock()
-            outcome = ok ? .success(()) : .failure(err ?? PlatformError.denied)
-            lock.unlock()
+            lock.withLock { outcome = ok ? .success(()) : .failure(err ?? PlatformError.denied) }
             done.signal()
         }
 
         var result: Result<Void, Error> {
-            lock.lock()
-            defer { lock.unlock() }
-            return outcome
+            lock.withLock { outcome }
         }
     }
 
@@ -51,16 +37,8 @@ public final class LAEvaluator: LoginEvaluator, @unchecked Sendable {
         let ctx = LAContext()
         ctx.localizedCancelTitle = "Deny"
         let reply = Reply()
-        switch mode {
-        case .devicePolicy:
-            ctx.evaluatePolicy(.deviceOwnerAuthentication, localizedReason: reason) { ok, err in
-                reply.finish(ok, err)
-            }
-        case .accessControl:
-            let ac = try SecureEnclaveBackend.accessControl(userPresence: true, whileLocked: false)
-            ctx.evaluateAccessControl(ac, operation: .useKeySign, localizedReason: reason) { ok, err in
-                reply.finish(ok, err)
-            }
+        ctx.evaluatePolicy(Self.policy, localizedReason: reason) { ok, err in
+            reply.finish(ok, err)
         }
         if reply.done.wait(timeout: .now() + timeout) == .timedOut {
             ctx.invalidate() // dismisses the prompt; the reply then reports appCancel
@@ -106,7 +84,7 @@ public final class LAEvaluator: LoginEvaluator, @unchecked Sendable {
 public final class LoginGate: @unchecked Sendable {
     private let evaluator: LoginEvaluator
     private let approvals: ApprovalStore
-    private let turn = DispatchSemaphore(value: 1)
+    private let turn = PromptTurn()
 
     public static let defaultReason = "nazar needs your approval"
     /// The longest reason LocalAuthentication is given, in characters.
@@ -121,17 +99,17 @@ public final class LoginGate: @unchecked Sendable {
     /// prompt, the value only has to be one the contract defines.
     public func authenticate(policy: Int32, prompt: PromptSpec) throws -> UInt64 {
         guard policy == 0 || policy == 1 else { throw PlatformError.invalid("auth policy \(policy)") }
-        let deadline = Date().addingTimeInterval(prompt.timeout)
-        guard turn.wait(timeout: .now() + prompt.timeout) == .success else { throw PlatformError.denied }
-        defer { turn.signal() }
-        let left = deadline.timeIntervalSinceNow
-        guard left > 0 else { throw PlatformError.denied }
-        let ctx = try evaluator.evaluate(reason: Self.reasonText(prompt), timeout: left)
-        guard let ref = approvals.issue(ctx) else {
-            ctx.invalidate() // an authenticated context is never left alive unowned
-            throw PlatformError.failed("approval refs exhausted")
+        let issued: UInt64? = try turn.run(timeout: prompt.timeout) { left in
+            let ctx = try evaluator.evaluate(reason: Self.reasonText(prompt), timeout: left)
+            guard let ref = approvals.issue(ctx) else {
+                ctx.invalidate() // an authenticated context is never left alive unowned
+                throw PlatformError.failed("approval refs exhausted")
+            }
+            return ref
         }
-        return ref
+        // nil: still waiting for its turn when its own timeout passed.
+        guard let issued else { throw PlatformError.denied }
+        return issued
     }
 
     /// The text LocalAuthentication shows: the prompt's reason, else its

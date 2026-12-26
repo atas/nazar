@@ -9,6 +9,8 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+
+	"github.com/atas/nazar/internal/testutil"
 )
 
 func TestBundleOf(t *testing.T) {
@@ -74,9 +76,7 @@ func TestLocateAppRefusesWhatIsNotANazarBundle(t *testing.T) {
 	}
 	// A bundle path that is a symlink resolves to the real bundle.
 	link := filepath.Join(h.home, "Link.app")
-	if err := os.Symlink(h.app.Bundle, link); err != nil {
-		t.Fatal(err)
-	}
+	testutil.Symlink(t, h.app.Bundle, link)
 	h.a.plistProgram = func(string) (string, error) { return filepath.Join(link, "Contents/MacOS/nazar-agent"), nil }
 	if loc, err := h.a.locateApp(); err != nil || loc != h.app {
 		t.Fatalf("symlinked bundle: %+v, %v", loc, err)
@@ -101,10 +101,7 @@ func TestLogKeepsOnlyEntriesFromNazarsOwnImage(t *testing.T) {
 		}
 		return nil
 	}
-	if code := h.run("--json", "log"); code != 0 {
-		t.Fatalf("exit %d %s", code, h.errb)
-	}
-	out := h.out.String()
+	out := h.mustRun(t, "--json", "log")
 	if strings.Contains(out, "com.evil") || len(jsonLines(t, out)) != 3 {
 		t.Fatalf("forged entries shown or genuine ones lost: %q", out)
 	}
@@ -127,10 +124,7 @@ func TestMachoUUIDOfThisTestBinary(t *testing.T) {
 	if runtime.GOOS != "darwin" {
 		t.Skip("the test binary is Mach-O only on macOS")
 	}
-	exe, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
+	exe := testExe(t)
 	u, err := machoUUID(exe)
 	if err != nil || len(u) != 36 || strings.ToUpper(u) != u || strings.Count(u, "-") != 4 {
 		t.Fatalf("machoUUID = %q, %v", u, err)
@@ -193,16 +187,12 @@ func TestLogDropsForgedEntriesInEveryView(t *testing.T) {
 		{"--json", "log", "summary"},
 		{"--json", "log", "--caller", "evil"},
 	} {
-		if code := h.run(args...); code != 0 {
-			t.Fatalf("%v: exit %d %s", args, code, h.errb)
-		}
+		h.mustRun(t, args...)
 		if out := h.out.String(); strings.Contains(out, "com.evil") {
 			t.Errorf("%v shows a forged entry:\n%s", args, out)
 		}
 	}
-	if code := h.run("--json", "log", "summary"); code != 0 {
-		t.Fatal(code)
-	}
+	h.mustRun(t, "--json", "log", "summary")
 	if !strings.Contains(h.out.String(), `"target":"ssh:github","total":2`) {
 		t.Fatalf("summary counts forged entries: %s", h.out)
 	}
@@ -216,9 +206,7 @@ func TestLogAsksForTheAppsIdentityNotTheCLIs(t *testing.T) {
 	h.a.imageUUID = func(p string) (string, error) { asked = append(asked, p); return testAppUUID, nil }
 	ranBefore := -1
 	h.a.runLog = func(context.Context, []string, func([]byte)) error { ranBefore = len(asked); return nil }
-	if code := h.run("log"); code != 0 {
-		t.Fatalf("exit %d %s", code, h.errb)
-	}
+	h.mustRun(t, "log")
 	if len(asked) != 1 || asked[0] != h.app.MainExe {
 		t.Fatalf("imageUUID asked for %q, want only %q", asked, h.app.MainExe)
 	}
@@ -256,9 +244,7 @@ func TestLocateAppRefusesIncompleteBundles(t *testing.T) {
 	if err := os.MkdirAll(noMain, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(noMain, cliExeName), []byte("#!/bin/sh\n"), 0o755); err != nil {
-		t.Fatal(err)
-	}
+	testutil.Script(t, filepath.Join(noMain, cliExeName))
 	h.a.executable = func() (string, error) { return filepath.Join(noMain, cliExeName), nil }
 	if loc, err := h.a.locateApp(); err == nil {
 		t.Errorf("bundle without %s: locateApp = %+v", appExeName, loc)
@@ -281,9 +267,7 @@ func TestLocateAppRefusesIncompleteBundles(t *testing.T) {
 	// The launch agent's program must be the app itself, not some other
 	// file in a Nazar bundle.
 	other := filepath.Join(filepath.Dir(h.app.MainExe), "Helper")
-	if err := os.WriteFile(other, []byte("#!/bin/sh\n"), 0o755); err != nil {
-		t.Fatal(err)
-	}
+	testutil.Script(t, other)
 	h.a.plistProgram = func(string) (string, error) { return other, nil }
 	if loc, err := h.a.locateApp(); err == nil {
 		t.Errorf("plist program %s: locateApp = %+v", other, loc)
@@ -327,9 +311,7 @@ func TestPlistProgram(t *testing.T) {
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict><key>Label</key><string>dev.nazar.test</string>` + args + `</dict></plist>
 `
-		if err := os.WriteFile(p, []byte(body), 0o600); err != nil {
-			t.Fatal(err)
-		}
+		testutil.WriteFile(t, p, body, 0o600)
 		return p
 	}
 	good := write("good.plist", `<key>ProgramArguments</key><array><string>/Applications/Nazar.app/Contents/MacOS/nazar-agent</string><string>--flag</string></array>`)
@@ -354,9 +336,7 @@ func TestPlistProgram(t *testing.T) {
 func TestIsFile(t *testing.T) {
 	dir := t.TempDir()
 	f := filepath.Join(dir, "f")
-	if err := os.WriteFile(f, nil, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.WriteFile(t, f, "", 0o600)
 	if !isFile(f) || isFile(dir) || isFile(filepath.Join(dir, "missing")) {
 		t.Fatal("isFile: a regular file only")
 	}

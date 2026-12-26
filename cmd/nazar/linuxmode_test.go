@@ -13,6 +13,7 @@ import (
 	"github.com/atas/nazar/core/layout"
 	"github.com/atas/nazar/core/peertrust"
 	"github.com/atas/nazar/core/platform"
+	"github.com/atas/nazar/internal/testutil"
 )
 
 // These tests drive the CLI's Linux behaviour through a.linux, so they run
@@ -35,7 +36,7 @@ func linuxSystemIn(h *harness) {
 	sys := layout.System{State: filepath.Join(h.home, "state"), Run: filepath.Join(h.home, "run"), Lib: filepath.Join(h.home, "lib")}
 	h.a.linuxSystem = func() layout.System { return sys }
 	h.a.trustDir = peertrust.Dir{Path: sys.Lib, Owner: os.Getuid()}
-	h.a.ownUID = func() int { return os.Getuid() + 1 }
+	h.a.uid = func() int { return os.Getuid() + 1 }
 }
 
 func TestLinuxTraits(t *testing.T) {
@@ -97,9 +98,7 @@ func TestLinuxVersionSaysPreview(t *testing.T) {
 	if code := h.run("version"); code != 0 || h.out.String() != "nazar 1.2.3 (Linux preview)\n" {
 		t.Fatalf("exit %d, %q", code, h.out)
 	}
-	if code := h.run("--json", "version"); code != 0 {
-		t.Fatalf("--json: exit %d", code)
-	}
+	h.mustRun(t, "--json", "version")
 	objs := jsonLines(t, h.out.String())
 	if len(objs) != 1 || objs[0]["kind"] != "Version" || objs[0]["version"] != "1.2.3" || objs[0]["preview"] != "linux" {
 		t.Fatalf("%s", h.out)
@@ -145,9 +144,7 @@ func TestLinuxConfigCheckRefusesSigned(t *testing.T) {
 
 func TestLinuxHelpWording(t *testing.T) {
 	h := linuxHarness(t)
-	if code := h.run("ssh-key", "create", "--help"); code != 0 {
-		t.Fatalf("exit %d %s", code, h.errb)
-	}
+	h.mustRun(t, "ssh-key", "create", "--help")
 	var line string
 	for _, l := range strings.Split(h.out.String(), "\n") {
 		if strings.Contains(l, "--always-ask") && strings.HasPrefix(strings.TrimSpace(l), "--always-ask") {
@@ -164,9 +161,7 @@ func TestLinuxHelpWording(t *testing.T) {
 		t.Errorf("ssh-key create --help does not say %q:\n%s", "Both are "+linuxLockedBy+".", h.out)
 	}
 	for _, cmd := range [][]string{{"k8s", "ca", "create", "--help"}, {"aws", "ca", "create", "--help"}} {
-		if code := h.run(cmd...); code != 0 {
-			t.Fatalf("%v: exit %d %s", cmd, code, h.errb)
-		}
+		h.mustRun(t, cmd...)
 		if want := "refuse the CA while the screen is locked (" + linuxLockedBy + ")."; !strings.Contains(h.out.String(), want) {
 			t.Errorf("%v does not say %q:\n%s", cmd, want, h.out)
 		}
@@ -174,9 +169,7 @@ func TestLinuxHelpWording(t *testing.T) {
 	// No help text, usage line or completion value names what Linux
 	// doesn't have, or claims a chip's protection.
 	texts := helpTexts(t, h.a)
-	if code := h.run("help"); code != 0 {
-		t.Fatal(code)
-	}
+	h.mustRun(t, "help")
 	texts[h.out.String()] = "nazar help"
 	h.a.json = false
 	if code := h.a.run([]string{"bogus"}); code != control.ExitUsage {
@@ -192,6 +185,49 @@ func TestLinuxHelpWording(t *testing.T) {
 				t.Errorf("%s says %q on Linux:\n%s", where, mac, text)
 			}
 		}
+	}
+}
+
+// Linux has the hidden prompt too (tty_unix.go): its help offers it, in
+// Linux's words, in the usage as in the command tree.
+func TestLinuxHelpHasTheHiddenPrompt(t *testing.T) {
+	h := linuxHarness(t)
+	h.mustRun(t, "secret", "add", "--help")
+	for _, want := range []string{
+		"The value is read from stdin, or typed at a hidden prompt; it is never an argument",
+		"The prompt takes one line of at most about 1000 bytes",
+		"nazar secret add NOTES                  # typed at a hidden prompt",
+	} {
+		if !strings.Contains(h.out.String(), want) {
+			t.Errorf("secret add --help lacks %q:\n%s", want, h.out.String())
+		}
+	}
+	for _, bad := range []string{"no hidden prompt", "refuses and reads nothing", "Touch ID"} {
+		if strings.Contains(h.out.String(), bad) {
+			t.Errorf("secret add --help has %q:\n%s", bad, h.out.String())
+		}
+	}
+
+	h = linuxHarness(t)
+	if code := h.run(); code != control.ExitUsage {
+		t.Fatalf("no command: exit %d", code)
+	}
+	if !strings.Contains(h.errb.String(), "(the value on stdin, or typed at a hidden prompt; never an argument)") {
+		t.Errorf("the usage on stderr lost the hidden prompt:\n%s", h.errb.String())
+	}
+	if !strings.Contains(h.errb.String(), "("+uiOnLinux+")") {
+		t.Errorf("the usage on stderr lost its Linux words:\n%s", h.errb.String())
+	}
+	if strings.Contains(h.errb.String(), "not available on Linux") {
+		t.Errorf("the usage on stderr says a command is not available on Linux:\n%s", h.errb.String())
+	}
+	if strings.Contains(h.errb.String(), "Touch ID") {
+		t.Errorf("the usage on stderr says Touch ID:\n%s", h.errb.String())
+	}
+
+	h = linuxHarness(t)
+	if c, _ := find(h.a.commands(false), []string{"secret", "add"}); c.Short != "Store a secret, read from stdin or a hidden prompt (your password once)" {
+		t.Errorf("secret add's summary: %q", c.Short)
 	}
 }
 
@@ -253,10 +289,8 @@ func TestLinuxCLIMessages(t *testing.T) {
 
 func TestLinuxSSHKeyCreateOutput(t *testing.T) {
 	h := linuxHarness(t)
-	h.serve(t, func(_ context.Context, req control.Request, out control.Emitter) { replyFor(req, out) })
-	if code := h.run("ssh-key", "create", "hydra", "--always-ask"); code != 0 {
-		t.Fatalf("exit %d %s", code, h.errb)
-	}
+	h.serve(t, replyFor)
+	h.mustRun(t, "ssh-key", "create", "hydra", "--always-ask")
 	for _, want := range []string{"asks every time (nazar): your password on every use, enforced by nazar\n", "only when unlocked: nazar refuses it while the screen is locked (enforced by nazar from the key's record)\n"} {
 		if !strings.Contains(h.out.String(), want) {
 			t.Errorf("output lacks %q:\n%s", want, h.out)
@@ -278,19 +312,12 @@ func TestInvokedPath(t *testing.T) {
 	link := filepath.Join(binDir, "nazar")
 	other := filepath.Join(root, "other", "nazar")
 	for _, p := range []string{versioned, other} {
-		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(p, []byte("#!/bin/sh\n"), 0o755); err != nil {
-			t.Fatal(err)
-		}
+		testutil.Script(t, p)
 	}
 	if err := os.MkdirAll(binDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Symlink(versioned, link); err != nil {
-		t.Fatal(err)
-	}
+	testutil.Symlink(t, versioned, link)
 	usrBin := filepath.Join(root, "usr", "bin")
 	if err := os.MkdirAll(usrBin, 0o755); err != nil {
 		t.Fatal(err)
@@ -338,9 +365,7 @@ func TestLinuxTrustOutput(t *testing.T) {
 	h.serve(t, func(_ context.Context, req control.Request, out control.Emitter) {
 		out.Emit(control.AppPin{TypeMeta: control.Meta(control.KindAppPin), BundleID: req.Args["app"], Team: "sha256:ab12", OldTeam: "sha256:cd34", Path: "/usr/bin/konsole", Changed: true})
 	})
-	if code := h.run("trust", "--app", "org.kde.konsole"); code != 0 {
-		t.Fatalf("exit %d %s", code, h.errb)
-	}
+	h.mustRun(t, "trust", "--app", "org.kde.konsole")
 	const want = "pinned app org.kde.konsole to executable hash sha256:ab12, replacing sha256:cd34 (installed at /usr/bin/konsole)\napp: matchers for this app now match that executable\n"
 	if h.out.String() != want {
 		t.Fatalf("%q", h.out)
@@ -349,13 +374,13 @@ func TestLinuxTrustOutput(t *testing.T) {
 
 func TestLinuxApprovalHints(t *testing.T) {
 	h := linuxHarness(t)
-	h.serve(t, func(_ context.Context, req control.Request, out control.Emitter) {
+	h.serve(t, func(ctx context.Context, req control.Request, out control.Emitter) {
 		switch req.Command {
 		case control.CmdStatus:
 			out.Emit(control.Status{TypeMeta: control.Meta(control.KindStatus), Approvals: []control.Approval{},
 				Staged: &control.ConfigDiff{TypeMeta: control.Meta(control.KindConfigDiff), Hash: strings.Repeat("a", 64), Changes: []string{"ssh:github: added rule 1"}}})
 		default:
-			replyFor(req, out)
+			replyFor(ctx, req, out)
 		}
 	})
 	h.run("config", "apply")

@@ -1,21 +1,16 @@
 package policy
 
 import (
-	"crypto/ecdsa"
-	"crypto/elliptic"
-	"crypto/rand"
-	"crypto/x509"
-	"crypto/x509/pkix"
-	"encoding/pem"
-	"math/big"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/atas/nazar/core/config"
 	"github.com/atas/nazar/core/k8s/cluster"
+	"github.com/atas/nazar/core/k8s/k8stest"
 	"github.com/atas/nazar/core/platform"
 	"github.com/atas/nazar/core/platform/fake"
+	"github.com/atas/nazar/internal/testkit"
+	"github.com/atas/nazar/internal/testutil"
 )
 
 // K8s design 2: a request for a context's credential is decided
@@ -41,22 +36,7 @@ func helmProc() fake.Proc {
 	return fake.Proc{Path: "/opt/homebrew/bin/helm", Args: []string{"helm", "list"}, Code: platform.CodeIdentity{Signed: true, AdHoc: true, CDHash: []byte{0x4e, 0x1e}}}
 }
 
-func credProc(ctx string) fake.Proc { return cliProc("nazar", "k8s", "credential", ctx) }
-
-func caPEM(t *testing.T, cn string) []byte {
-	t.Helper()
-	k, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	if err != nil {
-		t.Fatal(err)
-	}
-	tmpl := &x509.Certificate{SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: cn},
-		NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(time.Hour), IsCA: true, BasicConstraintsValid: true}
-	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &k.PublicKey, k)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})
-}
+func credProc(ctx string) fake.Proc { return fake.NazarCLIProc("k8s", "credential", ctx) }
 
 type k8sEnv struct {
 	*env
@@ -110,9 +90,9 @@ k8s:
 
 func newK8sEnv(t *testing.T) *k8sEnv {
 	t.Helper()
-	ca := caPEM(t, "hydra cluster CA")
+	ca := testutil.CertPEM(t, "hydra cluster CA", nil, true)
 	info := cluster.Info{Server: "https://hydra.example:16443", CAData: ca}
-	pin, err := cluster.PinOf(info)
+	pin, err := k8stest.PinOf(info)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -151,7 +131,7 @@ func TestEvaluateK8sCheckOrder(t *testing.T) {
 	// A parent that can't be identified AND the wrong cluster: check 1
 	// speaks first.
 	tab := en.f.ITermTab(platform.ProcessRef{}, kubectlProc(), credProc("hydra"))
-	other := cluster.Info{Server: "https://10.0.0.9:16443", CAData: caPEM(t, "evil")}
+	other := cluster.Info{Server: "https://10.0.0.9:16443", CAData: testutil.CertPEM(t, "evil", nil, true)}
 	pidOnly := *en.r.Resolve(tab.Peer())
 	pidOnly.Procs = append(pidOnly.Procs[:0:0], pidOnly.Procs...)
 	pidOnly.Procs[1].Ref.Generation = 0
@@ -263,7 +243,7 @@ func TestEvaluateK8sCluster(t *testing.T) {
 	}
 	for name, got := range map[string]cluster.Info{
 		"server":   {Server: "https://10.0.0.9:16443", CAData: en.ca},
-		"ca":       {Server: en.info.Server, CAData: caPEM(t, "look-alike")},
+		"ca":       {Server: en.info.Server, CAData: testutil.CertPEM(t, "look-alike", nil, true)},
 		"no ca":    {Server: en.info.Server},
 		"tls name": {Server: en.info.Server, CAData: en.ca, TLSServerName: "hydra"},
 		"proxy":    {Server: en.info.Server, CAData: en.ca, ProxyURL: "http://proxy:3128"},
@@ -369,15 +349,15 @@ func TestLiveRuleIDsCoverK8s(t *testing.T) {
 			t.Fatalf("rule %d of hydra is not live: %v", r.Index, live)
 		}
 	}
-	if !live["k8s:hydra|"+k8sRuleID(FallbackRuleID("k8s:hydra", en.e.Config().K8sFallback("hydra")), hydra)] {
+	if !live["k8s:hydra|"+k8sRuleID(FallbackRuleID("k8s:hydra", en.e.Config().EntryPolicy(config.K8sEntry("hydra")).Fallback), hydra)] {
 		t.Fatal("the fallback of hydra is not live")
 	}
-	if !live["k8s:blocked|"+k8sRuleID(FallbackRuleID("k8s:blocked", en.e.Config().K8sFallback("blocked")), en.e.Config().K8s["blocked"])] {
+	if !live["k8s:blocked|"+k8sRuleID(FallbackRuleID("k8s:blocked", en.e.Config().EntryPolicy(config.K8sEntry("blocked")).Fallback), en.e.Config().K8s["blocked"])] {
 		t.Fatal("the own policy of blocked is not live")
 	}
 	// An edited rule gets a new id: the old approvals are dropped.
 	edited := strings.Replace(k8sSrc(hydra.Cluster.CASHA256), "          expire: 8h\n", "          expire: 9h\n", 1)
-	live2 := LiveRuleIDs(parse(t, edited))
+	live2 := LiveRuleIDs(testkit.ParseConfig(t, edited))
 	if live2["k8s:hydra|"+k8sRuleID(hydra.Rules[1].ID(), hydra)] || !live2["k8s:hydra|"+k8sRuleID(hydra.Rules[0].ID(), hydra)] {
 		t.Fatal("only the edited rule loses its approvals")
 	}
@@ -389,7 +369,7 @@ func TestLiveRuleIDsCoverK8s(t *testing.T) {
 func TestEvaluateK8sRulesNeverSeeTheCLIOrTheClient(t *testing.T) {
 	en := newK8sEnv(t)
 	hydra := en.e.Config().K8s["hydra"]
-	cliRule := config.Rule{Index: 1, Apps: []config.Matcher{{Kind: config.MatchSigned, Team: nazarCLI.TeamID, ID: nazarCLI.SigningID}},
+	cliRule := config.Rule{Index: 1, Apps: []config.Matcher{{Kind: config.MatchSigned, Team: fake.NazarCLICode.TeamID, ID: fake.NazarCLICode.SigningID}},
 		Policy: config.Policy{Scope: config.ScopeUse, Gate: config.GateDialog}}
 	clientRule := config.Rule{Index: 2, Apps: []config.Matcher{{Kind: config.MatchSigned, Team: k9sCode.TeamID, ID: "k9s"}},
 		Policy: config.Policy{Scope: config.ScopeUse, Gate: config.GateDialog}}
@@ -438,14 +418,14 @@ func TestK8sRuleIDsTrackTheContext(t *testing.T) {
 		"ttl_cert": strings.Replace(src, "      identity: {user: admin, groups: [system:masters]}\n", "      identity: {user: admin, groups: [system:masters]}\n      ttl_cert: 30m\n", 1),
 		"cluster":  strings.Replace(src, "https://hydra.example:16443", "https://hydra.example:6443", 1),
 	} {
-		live := LiveRuleIDs(parse(t, edited))
+		live := LiveRuleIDs(testkit.ParseConfig(t, edited))
 		if live["k8s:hydra|"+before.RuleID] {
 			t.Errorf("%s changed: the old approvals must not stay live", name)
 		}
 	}
 	// An unrelated context's edit keeps hydra's ids.
 	other := strings.Replace(src, "identity: {user: viewer}", "identity: {user: viewer2}", 1)
-	if !LiveRuleIDs(parse(t, other))["k8s:hydra|"+before.RuleID] {
+	if !LiveRuleIDs(testkit.ParseConfig(t, other))["k8s:hydra|"+before.RuleID] {
 		t.Fatal("another context's change must not drop hydra's approvals")
 	}
 }
@@ -457,7 +437,7 @@ func TestEvaluateK8sLeftoverClientsLineIsOff(t *testing.T) {
 	en := newK8sEnv(t)
 	src := strings.Replace(k8sSrc(en.e.Config().K8s["hydra"].Cluster.CASHA256),
 		"      identity: {user: admin}\n      cluster:", "      identity: {user: admin}\n      clients: [kubectl, helm, k9s]\n      cluster:", 1)
-	en.e = New(parse(t, src), en.e.m)
+	en.e = New(testkit.ParseConfig(t, src), en.e.m)
 	tab := en.f.ITermTab(platform.ProcessRef{}, kubectlProc(), credProc("staging"))
 	out := en.ok("staging", tab.Peer())
 	if out.Policy.Gate != config.GateBlock || out.Reason != ReasonK8sLeftoverClients || out.RuleIndex != 0 || out.ScopeID != "" {

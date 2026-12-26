@@ -11,6 +11,8 @@ import (
 	"github.com/atas/nazar/core/control"
 	"github.com/atas/nazar/core/platform"
 	"github.com/atas/nazar/core/platform/fake"
+	"github.com/atas/nazar/internal/testkit"
+	"github.com/atas/nazar/internal/testutil"
 )
 
 // brewTool lays out a Homebrew-style install under a fresh directory:
@@ -19,10 +21,7 @@ import (
 // reports for the running program.
 func brewTool(t *testing.T) (opt, cellar string) {
 	t.Helper()
-	d, err := filepath.EvalSymlinks(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
+	d := testutil.RealDir(t)
 	cellar = filepath.Join(d, "Cellar/mytool/1.0/bin/mytool")
 	if err := os.MkdirAll(filepath.Dir(cellar), 0o755); err != nil {
 		t.Fatal(err)
@@ -69,7 +68,7 @@ func TestK8sPathRuleForALaunchdDaemon(t *testing.T) {
 	if len(e.f.Shown()) != shown {
 		t.Fatal("gate none: nothing may be shown")
 	}
-	if f := e.lastAudit(t); f["decision"] != "allowed" || f["target"] != "k8s:hydra" {
+	if f := testkit.LastAudit(t, e.sink); f["decision"] != "allowed" || f["target"] != "k8s:hydra" {
 		t.Fatalf("audit %v", f)
 	}
 
@@ -150,10 +149,8 @@ func TestConfigCheckWarnsAboutWritablePath(t *testing.T) {
 func TestPathRuleApprovedWhileItMatchedNothingWaitsForApproval(t *testing.T) {
 	e := startWith(t, withClock)
 	e.f.SetDefaults(fake.Answer{Allow: true}, fake.Answer{Allow: true})
-	e.asCLI(cliProc("ssh-key", "create"))
-	if err := e.call(t, control.CmdSSHKeyCreate, map[string]string{"name": "github"}, control.KindSSHKey, &control.SSHKey{}); err != nil {
-		t.Fatal(err)
-	}
+	e.asCLI(fake.NazarCLIProc("ssh-key", "create"))
+	e.mustCreateKey(t, "github")
 	opt, cellar := brewTool(t)
 	body := "apiVersion: nazar/v1\nkind: Config\napps:\n  mytool: {path: " + opt + "}\nssh_agent:\n  keys:\n    github:\n      gate: block\n      rules:\n" +
 		"        - apps: [mytool]\n          gate: none\n" +
@@ -186,7 +183,7 @@ func TestPathRuleApprovedWhileItMatchedNothingWaitsForApproval(t *testing.T) {
 	// The owner approves: the path: rule matches, with no prompt.
 	e.f.Advance(2 * time.Minute) // past the cooldown of the prompt refused at start
 	e.f.SetDefaults(fake.Answer{Allow: true}, fake.Answer{})
-	e.asCLI(cliProc("config", "apply"))
+	e.asCLI(fake.NazarCLIProc("config", "apply"))
 	if _, p := e.apply(t); p != nil && !strings.Contains(p.Message, "prompt is already open") {
 		t.Fatalf("apply: %+v", p)
 	}

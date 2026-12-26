@@ -16,21 +16,17 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"runtime"
-	"sync"
 	"testing"
-	"time"
 
 	"github.com/godbus/dbus/v5"
 	"github.com/google/go-tpm/tpm2/transport/linuxudstpm"
 	"golang.org/x/sys/unix"
 
-	"github.com/atas/nazar/core/platform"
 	"github.com/atas/nazar/core/platform/conformance"
 	"github.com/atas/nazar/core/platform/linux"
 	"github.com/atas/nazar/core/platform/linux/dialog"
 	"github.com/atas/nazar/core/platform/linux/polkit"
-	"github.com/atas/nazar/core/platform/linux/procfs"
+	"github.com/atas/nazar/core/platform/linux/session"
 	"github.com/atas/nazar/core/platform/linux/vault"
 	"github.com/atas/nazar/core/platform/pipes"
 	"github.com/atas/nazar/internal/linuxtest/answers"
@@ -41,13 +37,8 @@ import (
 	"github.com/atas/nazar/internal/linuxtest/polkitagent"
 	"github.com/atas/nazar/internal/linuxtest/stdoutcase"
 	"github.com/atas/nazar/internal/linuxtest/swtpm"
-)
-
-// The image's test user (test/linux/Dockerfile), whose password the test
-// agent gives PAM on an allow.
-const (
-	testUser     = "nazartest"
-	testPassword = "nazar-test-password"
+	"github.com/atas/nazar/internal/proctest"
+	"github.com/atas/nazar/internal/testutil"
 )
 
 // childEnv names the socket the test binary, re-executed as the Peer
@@ -99,29 +90,15 @@ func TestMain(m *testing.M) {
 		fmt.Fprintln(os.Stderr, "FAIL:", err)
 		os.Exit(1)
 	}
-	dir, err := os.MkdirTemp("", "nzconf")
+	path, remove, err := answers.BuildFakeDialog()
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
-	fakePath = filepath.Join(dir, "fakedialog")
-	build := exec.Command(goTool(), "build", "-o", fakePath, "github.com/atas/nazar/internal/linuxtest/fakedialog")
-	build.Stderr = os.Stderr
-	if err := build.Run(); err != nil {
-		fmt.Fprintln(os.Stderr, "build fakedialog:", err)
-		os.RemoveAll(dir)
-		os.Exit(1)
-	}
+	fakePath = path
 	code := container.Require(m)
-	os.RemoveAll(dir)
+	remove()
 	os.Exit(code)
-}
-
-func goTool() string {
-	if p, err := exec.LookPath("go"); err == nil {
-		return p
-	}
-	return filepath.Join(runtime.GOROOT(), "bin", "go")
 }
 
 func TestLinuxConforms(t *testing.T) {
@@ -153,25 +130,27 @@ func newEnv(t *testing.T) conformance.Env {
 		t.Fatalf("system bus: %v", err)
 	}
 	t.Cleanup(func() { system.Close() })
-	self := fullRef(t, os.Getpid())
+	self := stdoutcase.Ref(t, os.Getpid())
 	subject := polkit.ProcessSubject(self.PID, self.Generation-1, os.Getuid())
-	polkitagent.Register(t, system, subject, testUser, testPassword, q)
+	polkitagent.Register(t, system, subject, container.TestUser, container.TestPassword, q)
 
-	// logind and the notification server: fakes on one private bus, each
-	// part of the platform on its own connection, as on the real buses.
+	// logind and the notification server: fakes on one private bus, the
+	// platform and the screen's notifier each on its own connection, as on
+	// the real buses.
 	address := dbustest.Start(t)
 	uid := os.Getuid()
-	fakelogind.Serve(t, connect(t, address), uid)
-	fakenotify.Serve(t, connect(t, address))
+	fakelogind.Serve(t, dbustest.Connect(t, address), uid)
+	fakenotify.Serve(t, dbustest.Connect(t, address))
 
+	notifier := session.NewNotifier(dbustest.Connect(t, address))
+	t.Cleanup(notifier.Close)
 	p, err := linux.New(linux.Options{
 		TPM:     tr,
 		Vault:   v,
 		Polkit:  system,
-		Logind:  connect(t, address),
-		Notify:  connect(t, address),
+		Logind:  dbustest.Connect(t, address),
 		Subject: func() (polkit.Subject, error) { return subject, nil },
-		Dialog:  fakeDialog(t, q),
+		Screen:  screen{fakeDialog(t, q), notifier},
 		UID:     uid,
 	})
 	if err != nil {
@@ -179,16 +158,15 @@ func newEnv(t *testing.T) conformance.Env {
 	}
 	t.Cleanup(func() { p.Close() })
 
-	procs := &children{t: t}
-	t.Cleanup(procs.killAll)
+	procs := &children{stdoutcase.Children(t)}
 	return conformance.Env{
 		P:      p,
 		Answer: q.Push,
-		Spawn:  procs.spawn,
-		Exit:   procs.exit,
+		Spawn:  procs.Spawn,
+		Exit:   procs.Exit,
 		Peer:   procs.peer,
 		Pipes:  pipes.New(),
-		Stdout: stdoutcase.Start,
+		Stdout: procs.Stdout,
 		Exec:   p,
 		Execer: procs.execer,
 	}
@@ -199,61 +177,48 @@ func newEnv(t *testing.T) conformance.Env {
 func (c *children) execer(env []string) conformance.Execer {
 	exe, err := os.Executable()
 	if err != nil {
-		c.t.Fatal(err)
+		c.T.Fatal(err)
 	}
 	if exe, err = filepath.EvalSymlinks(exe); err != nil {
-		c.t.Fatal(err)
+		c.T.Fatal(err)
 	}
 	sleep, err := filepath.EvalSymlinks("/bin/sleep")
 	if err != nil {
-		c.t.Fatal(err)
+		c.T.Fatal(err)
 	}
 	cmd := exec.Command(exe, execerArg, "1")
 	cmd.Env, cmd.Dir, cmd.Stderr = env, "/", os.Stderr
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
-		c.t.Fatal(err)
+		c.T.Fatal(err)
 	}
-	c.start(cmd)
-	c.mu.Lock()
-	c.close = append(c.close, stdin)
-	c.mu.Unlock()
+	c.Start(cmd)
+	c.Keep(func() { stdin.Close() })
 	// The child is the test binary only once its own exec is done.
-	for end := time.Now().Add(10 * time.Second); ; time.Sleep(time.Millisecond) {
-		if got, _ := os.Readlink(fmt.Sprintf("/proc/%d/exe", cmd.Process.Pid)); got == exe {
-			break
-		}
-		if time.Now().After(end) {
-			c.t.Fatalf("the Execer %d never became %s", cmd.Process.Pid, exe)
-		}
-	}
+	testutil.WaitExe(c.T, cmd.Process.Pid, exe)
 	images := []conformance.Image{
 		{Path: exe, Args: []string{exe, execerArg, "2"}},
 		{Path: exe, Args: []string{exe, execerArg, "3"}},
 		{Path: sleep, Args: []string{"/bin/sleep", "3600"}, Hidden: true},
 	}
 	n := 0
-	return conformance.Execer{Ref: fullRef(c.t, cmd.Process.Pid), Next: func() conformance.Image {
+	return conformance.Execer{Ref: stdoutcase.Ref(c.T, cmd.Process.Pid), Next: func() conformance.Image {
 		if n >= len(images) {
-			c.t.Fatal("the Execer has three execs")
+			c.T.Fatal("the Execer has three execs")
 		}
 		if _, err := stdin.Write([]byte{'x'}); err != nil {
-			c.t.Fatal(err)
+			c.T.Fatal(err)
 		}
 		n++
 		return images[n-1]
 	}}
 }
 
-// connect opens one connection to the private bus at address, closed at cleanup.
-func connect(t *testing.T, address string) *dbus.Conn {
-	t.Helper()
-	conn, err := dbus.Connect(address)
-	if err != nil {
-		t.Fatalf("connect %s: %v", address, err)
-	}
-	t.Cleanup(func() { conn.Close() })
-	return conn
+// screen is the Screen the session helper is in production: the dialog
+// program and a notifier, here in this process.
+type screen struct {
+	dialog.Dialog
+	*session.Notifier
 }
 
 // fakeDialog is a zenity stand-in: a wrapper that gives fakedialog the
@@ -273,54 +238,9 @@ func fakeDialog(t *testing.T, q *answers.Queue) dialog.Dialog {
 	}
 }
 
-// fullRef is pid's full ref as the Linux platform forms it.
-func fullRef(t *testing.T, pid int) platform.ProcessRef {
-	t.Helper()
-	st, err := procfs.ReadStat(pid)
-	if err != nil {
-		t.Fatalf("stat %d: %v", pid, err)
-	}
-	return platform.ProcessRef{PID: pid, Generation: procfs.Generation(st.StartTicks)}
-}
-
 // children starts and ends real processes for the suite: /bin/sleep for
 // Spawn, this test binary connected to a socket of ours for Peer.
-type children struct {
-	t     *testing.T
-	mu    sync.Mutex
-	cmds  map[int]*exec.Cmd
-	close []io.Closer
-}
-
-func (c *children) start(cmd *exec.Cmd) *exec.Cmd {
-	if err := cmd.Start(); err != nil {
-		c.t.Fatalf("start %s: %v", cmd.Path, err)
-	}
-	c.mu.Lock()
-	if c.cmds == nil {
-		c.cmds = map[int]*exec.Cmd{}
-	}
-	c.cmds[cmd.Process.Pid] = cmd
-	c.mu.Unlock()
-	return cmd
-}
-
-func (c *children) spawn() platform.ProcessRef {
-	cmd := c.start(exec.Command("/bin/sleep", "3600"))
-	return fullRef(c.t, cmd.Process.Pid)
-}
-
-func (c *children) exit(ref platform.ProcessRef) {
-	c.mu.Lock()
-	cmd := c.cmds[ref.PID]
-	delete(c.cmds, ref.PID)
-	c.mu.Unlock()
-	if cmd == nil {
-		c.t.Fatalf("Exit of %v, which the suite did not spawn", ref)
-	}
-	cmd.Process.Kill()
-	cmd.Wait() // reaped: gone for the platform too
-}
+type children struct{ *proctest.Children }
 
 // peer listens on a socket, starts a child that connects to it and holds
 // the connection, and returns our end of that connection with the child's
@@ -328,69 +248,45 @@ func (c *children) exit(ref platform.ProcessRef) {
 // of our end names the child (a socketpair would name this process, which
 // made both ends).
 func (c *children) peer() (int, int) {
-	dir, err := os.MkdirTemp("/tmp", "nzcf") // short: sun_path is 108 bytes
-	if err != nil {
-		c.t.Fatal(err)
-	}
-	c.t.Cleanup(func() { os.RemoveAll(dir) })
-	sock := filepath.Join(dir, "s")
+	sock := filepath.Join(testutil.ShortDir(c.T), "s") // short: sun_path is 108 bytes
 	l, err := net.Listen("unix", sock)
 	if err != nil {
-		c.t.Fatal(err)
+		c.T.Fatal(err)
 	}
 	defer l.Close()
 
 	exe, err := os.Executable()
 	if err != nil {
-		c.t.Fatal(err)
+		c.T.Fatal(err)
 	}
 	cmd := exec.Command(exe)
 	cmd.Env = append(os.Environ(), childEnv+"="+sock)
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
-		c.t.Fatal(err)
+		c.T.Fatal(err)
 	}
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
-		c.t.Fatal(err)
+		c.T.Fatal(err)
 	}
 	cmd.Stderr = os.Stderr
-	c.start(cmd)
-	c.mu.Lock()
-	c.close = append(c.close, stdin)
-	c.mu.Unlock()
+	c.Start(cmd)
+	c.Keep(func() { stdin.Close() })
 
 	conn, err := l.Accept()
 	if err != nil {
-		c.t.Fatalf("accept the child's connection: %v", err)
+		c.T.Fatalf("accept the child's connection: %v", err)
 	}
 	// The child says ok once connected, so the connection is its own and
 	// it is holding it.
 	if _, err := io.ReadFull(stdout, make([]byte, 3)); err != nil {
-		c.t.Fatalf("child did not report its connection: %v", err)
+		c.T.Fatalf("child did not report its connection: %v", err)
 	}
 	f, err := conn.(*net.UnixConn).File()
 	if err != nil {
-		c.t.Fatal(err)
+		c.T.Fatal(err)
 	}
 	conn.Close()
-	c.t.Cleanup(func() { f.Close() })
+	c.T.Cleanup(func() { f.Close() })
 	return int(f.Fd()), cmd.Process.Pid
-}
-
-// killAll ends every child still running when the subtest ends.
-func (c *children) killAll() {
-	c.mu.Lock()
-	cmds := c.cmds
-	c.cmds = nil
-	closers := c.close
-	c.close = nil
-	c.mu.Unlock()
-	for _, cl := range closers {
-		cl.Close()
-	}
-	for _, cmd := range cmds {
-		cmd.Process.Kill()
-		cmd.Wait()
-	}
 }

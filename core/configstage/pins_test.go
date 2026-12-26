@@ -73,13 +73,21 @@ type pinEnv struct {
 	store *trust.Store
 }
 
+// openTrust opens the trust store kept in v.
+func openTrust(t *testing.T, v *fake.Vault) *trust.Store {
+	t.Helper()
+	st, err := trust.Open(v)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return st
+}
+
 func openPinning(t *testing.T) *pinEnv {
 	t.Helper()
 	pe := &pinEnv{f: fake.New(t0), v: fake.NewVault(), tv: fake.NewVault()}
+	pe.store = openTrust(t, pe.tv)
 	var err error
-	if pe.store, err = trust.Open(pe.tv); err != nil {
-		t.Fatal(err)
-	}
 	if pe.s, err = OpenWithTrust(env, pe.v, pe.store, pe.f, nil); err != nil {
 		t.Fatal(err)
 	}
@@ -447,13 +455,8 @@ func TestOpenWithoutTrustNeverPins(t *testing.T) {
 
 func trustEnv(t *testing.T) (*fake.Fake, *fake.Vault, *trust.Store) {
 	t.Helper()
-	f := fake.New(t0)
 	v := fake.NewVault()
-	st, err := trust.Open(v)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return f, v, st
+	return fake.New(t0), v, openTrust(t, v)
 }
 
 func TestTrustAppPinsTheInstalledAppBehindTheGate(t *testing.T) {

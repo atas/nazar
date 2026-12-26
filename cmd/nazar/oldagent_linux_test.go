@@ -7,6 +7,8 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+
+	"github.com/atas/nazar/internal/testutil"
 )
 
 // socketAnswers reaches the old agent's socket from the open ~/.nazar and
@@ -17,11 +19,7 @@ import (
 // user's, a socket nobody listens on, a file and a missing name do not.
 func TestSocketAnswersFollowsNoLink(t *testing.T) {
 	// Short paths: a socket's name is at most 107 bytes.
-	base, err := os.MkdirTemp("/tmp", "nzo")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { os.RemoveAll(base) })
+	base := testutil.ShortDir(t)
 	uid := os.Getuid()
 	listen := func(path string) {
 		t.Helper()
@@ -72,9 +70,7 @@ func TestSocketAnswersFollowsNoLink(t *testing.T) {
 	if socketAnswers(f, uid) {
 		t.Error("no run folder answers")
 	}
-	if err := os.Symlink(elsewhere, filepath.Join(dir, "run")); err != nil {
-		t.Fatal(err)
-	}
+	testutil.Symlink(t, elsewhere, filepath.Join(dir, "run"))
 	if socketAnswers(f, uid) {
 		t.Error("a run folder that is a link was followed")
 	}
@@ -83,17 +79,13 @@ func TestSocketAnswersFollowsNoLink(t *testing.T) {
 	if socketAnswers(f, uid) {
 		t.Error("no control.sock answers")
 	}
-	if err := os.Symlink(filepath.Join(elsewhere, "control.sock"), filepath.Join(dir, "run", "control.sock")); err != nil {
-		t.Fatal(err)
-	}
+	testutil.Symlink(t, filepath.Join(elsewhere, "control.sock"), filepath.Join(dir, "run", "control.sock"))
 	if socketAnswers(f, uid) {
 		t.Error("a control.sock that is a link was followed")
 	}
 
 	dir, f = old(true)
-	if err := os.WriteFile(filepath.Join(dir, "run", "control.sock"), nil, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.WriteFile(t, filepath.Join(dir, "run", "control.sock"), "", 0o600)
 	if socketAnswers(f, uid) {
 		t.Error("a regular file answers")
 	}

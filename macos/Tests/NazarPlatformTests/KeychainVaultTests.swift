@@ -3,7 +3,7 @@ import Security
 import Testing
 @testable import NazarPlatform
 
-// platform.Vault on a Keychain item whose access list trusts only Nazar.app
+// platform.Vault on a Keychain item whose access list trusts only nazar-agent
 // (spec 4.5 "Handle storage", 4.8, spike S5).
 //
 // Two kinds of test, and a hard line between them (AGENTS.md, hard rules;
@@ -102,7 +102,7 @@ func ownItem(_ v: KeychainVault, _ account: String) throws -> AnyObject {
 }
 
 /// The access list of an item the vault created, read through the real store.
-func ownAccessList(_ v: KeychainVault, _ account: String) throws -> [KeychainVault.Entry] {
+func ownAccessList(_ v: KeychainVault, _ account: String) throws -> [AccessRules.Entry] {
     try v.store.accessList(of: try ownItem(v, account))
 }
 
@@ -123,23 +123,43 @@ let changeACLAuth = kSecACLAuthorizationChangeACL as String
 let integrityAuth = kSecACLAuthorizationIntegrity as String
 let partitionAuth = kSecACLAuthorizationPartitionID as String
 
+/// The message of the vault's refusal when securityd refuses call on the
+/// item name (KeychainVault.accessError).
+func partitionRefusal(_ name: String, _ call: String) -> String {
+    "vault \(name): item was not created by this program (securityd partition check) or the keychain is locked (\(call))"
+}
+
+/// Expects body to throw PlatformError.failed with a message that starts
+/// with prefix and contains part.
+func expectFailed<T>(prefix: String = "", containing part: String, _ what: String,
+                     sourceLocation: SourceLocation = #_sourceLocation, _ body: () throws -> T) {
+    do {
+        _ = try body()
+        Issue.record("\(what): no error", sourceLocation: sourceLocation)
+    } catch PlatformError.failed(let msg) {
+        #expect(msg.hasPrefix(prefix) && msg.contains(part), "\(what): \(msg)", sourceLocation: sourceLocation)
+    } catch {
+        Issue.record("\(what): \(error)", sourceLocation: sourceLocation)
+    }
+}
+
 /// The vault's guarantee for one item: every entry except the bare ChangeACL
 /// entry trusts exactly `trusted` (never "any application", never an extra
 /// app), the ChangeACL entry trusts no application outside `trusted`, and a
 /// Decrypt entry and an Encrypt entry are present (SecAccessCreate leaves
 /// Encrypt open to any application). securityd's managed entries are skipped.
-func expectOnlyTrusted(_ entries: [KeychainVault.Entry], _ trusted: Set<AppIdentity>,
+func expectOnlyTrusted(_ entries: [AccessRules.Entry], _ trusted: Set<AppIdentity>,
                        sourceLocation: SourceLocation = #_sourceLocation) {
     var sawEncrypt = false
     var sawDecrypt = false
     var sawChange = false
     for e in entries {
-        if KeychainVault.isManaged(e.auths) { continue }
+        if AccessRules.isManaged(e.auths) { continue }
         guard let apps = e.apps else {
             Issue.record("ACL \(e.auths) is open to any application", sourceLocation: sourceLocation)
             continue
         }
-        if KeychainVault.isChangeACLOnly(e.auths) {
+        if AccessRules.isChangeACLOnly(e.auths) {
             #expect(apps.allSatisfy(trusted.contains), "ChangeACL trusts a foreign application", sourceLocation: sourceLocation)
             sawChange = true
             continue
@@ -152,7 +172,7 @@ func expectOnlyTrusted(_ entries: [KeychainVault.Entry], _ trusted: Set<AppIdent
     #expect(sawEncrypt, "no Encrypt entry", sourceLocation: sourceLocation)
     #expect(sawDecrypt, "no Decrypt entry", sourceLocation: sourceLocation)
     #expect(sawChange, "no bare ChangeACL entry", sourceLocation: sourceLocation)
-    #expect(KeychainVault.refusal(of: entries, trusted: trusted) == nil, sourceLocation: sourceLocation)
+    #expect(AccessRules.refusal(of: entries, trusted: trusted) == nil, sourceLocation: sourceLocation)
 }
 
 // MARK: - Helpers (in-memory)
@@ -169,7 +189,7 @@ let evilID = fakeID("Evil")
 /// (SecTrustedApplicationCreateFromRequirement puts any requirement under any path).
 let forgedID = AppIdentity(path: nazarID.path, requirement: Data("requirement-of-Evil".utf8))
 
-typealias Entry = KeychainVault.Entry
+typealias Entry = AccessRules.Entry
 
 /// A KeychainStore in memory, modelled on what the real store reads back
 /// (`ownItemsReadBackAsTheFakeModelsThem` pins the match): items with an
@@ -324,31 +344,29 @@ struct HostileShape: CustomStringConvertible {
     static let openAny = "item is open to any application"
     static let another = "item trusts another application"
 
+    /// Nazar's three entries (the Decrypt group, Encrypt, ChangeACL) with
+    /// these applications on each (nil = any application); the defaults are
+    /// Nazar's own.
+    static func shape(_ name: String, decrypt: [AppIdentity]? = [me], encrypt: [AppIdentity]? = [me],
+                      change: [AppIdentity]? = [], reason: String) -> HostileShape {
+        .init(name: name, entries: [Entry(auths: group, apps: decrypt), Entry(auths: [encryptAuth], apps: encrypt),
+                                    Entry(auths: [changeACLAuth], apps: change)], reason: reason)
+    }
+
     static let all: [HostileShape] = [
         // What SecAccessCreate gives when a planter does not narrow it: Encrypt open to any application.
-        .init(name: "openEncrypt", entries: [Entry(auths: group, apps: [me]), Entry(auths: [encryptAuth], apps: nil),
-                                            Entry(auths: [changeACLAuth], apps: [])], reason: openAny),
-        .init(name: "openDecrypt", entries: [Entry(auths: group, apps: nil), Entry(auths: [encryptAuth], apps: [me]),
-                                            Entry(auths: [changeACLAuth], apps: [])], reason: openAny),
-        .init(name: "openChangeACL", entries: [Entry(auths: group, apps: [me]), Entry(auths: [encryptAuth], apps: [me]),
-                                              Entry(auths: [changeACLAuth], apps: nil)], reason: openAny),
-        .init(name: "extraApp", entries: [Entry(auths: group, apps: [me, other]), Entry(auths: [encryptAuth], apps: [me, other]),
-                                         Entry(auths: [changeACLAuth], apps: [])], reason: another),
-        .init(name: "extraAppOnEncryptOnly", entries: [Entry(auths: group, apps: [me]), Entry(auths: [encryptAuth], apps: [me, other]),
-                                                      Entry(auths: [changeACLAuth], apps: [])], reason: another),
-        .init(name: "duplicateApp", entries: [Entry(auths: group, apps: [me, me]), Entry(auths: [encryptAuth], apps: [me]),
-                                             Entry(auths: [changeACLAuth], apps: [])], reason: another),
-        .init(name: "foreignChangeACL", entries: [Entry(auths: group, apps: [me]), Entry(auths: [encryptAuth], apps: [me]),
-                                                 Entry(auths: [changeACLAuth], apps: [other])], reason: another),
-        .init(name: "foreignAndSelfChangeACL", entries: [Entry(auths: group, apps: [me]), Entry(auths: [encryptAuth], apps: [me]),
-                                                        Entry(auths: [changeACLAuth], apps: [me, other])], reason: another),
+        shape("openEncrypt", encrypt: nil, reason: openAny),
+        shape("openDecrypt", decrypt: nil, reason: openAny),
+        shape("openChangeACL", change: nil, reason: openAny),
+        shape("extraApp", decrypt: [me, other], encrypt: [me, other], reason: another),
+        shape("extraAppOnEncryptOnly", encrypt: [me, other], reason: another),
+        shape("duplicateApp", decrypt: [me, me], reason: another),
+        shape("foreignChangeACL", change: [other], reason: another),
+        shape("foreignAndSelfChangeACL", change: [me, other], reason: another),
         // Nazar's path with another program's code requirement: the path-only comparison's bypass.
-        .init(name: "forgedChangeACL", entries: [Entry(auths: group, apps: [me]), Entry(auths: [encryptAuth], apps: [me]),
-                                                Entry(auths: [changeACLAuth], apps: [forgedID])], reason: another),
-        .init(name: "forgedDecryptEncrypt", entries: [Entry(auths: group, apps: [forgedID]), Entry(auths: [encryptAuth], apps: [forgedID]),
-                                                     Entry(auths: [changeACLAuth], apps: [])], reason: another),
-        .init(name: "foreignDecryptEncrypt", entries: [Entry(auths: group, apps: [other]), Entry(auths: [encryptAuth], apps: [other]),
-                                                      Entry(auths: [changeACLAuth], apps: [])], reason: another),
+        shape("forgedChangeACL", change: [forgedID], reason: another),
+        shape("forgedDecryptEncrypt", decrypt: [forgedID], encrypt: [forgedID], reason: another),
+        shape("foreignDecryptEncrypt", decrypt: [other], encrypt: [other], reason: another),
         // A grant dressed as securityd's own entry (SecACLUpdateAuthorizations can make one).
         .init(name: "mixedManaged", entries: own + [Entry(auths: [partitionAuth, decryptAuth], apps: nil)], reason: openAny),
         .init(name: "mixedManagedEncrypt", entries: own + [Entry(auths: [integrityAuth, encryptAuth], apps: nil)], reason: openAny),
@@ -412,15 +430,6 @@ struct EmptyHome {
     }
 
     func destroy() { try? FileManager.default.removeItem(at: base) }
-}
-
-/// Values collected from concurrent work (the shared `Box` is in DialogGateTests).
-final class VaultTestErrors: @unchecked Sendable {
-    private let lock = NSLock()
-    private var v: [String]
-    init(_ v: [String]) { self.v = v }
-    var value: [String] { lock.lock(); defer { lock.unlock() }; return v }
-    func mutate(_ f: (inout [String]) -> Void) { lock.lock(); defer { lock.unlock() }; f(&v) }
 }
 
 // MARK: - Real keychain: the vault's own items only
@@ -633,16 +642,16 @@ final class VaultTestErrors: @unchecked Sendable {
                 "real: \(real.map(\.auths)) modelled: \(modelled.map(\.auths))")
         #expect(real.count == modelled.count)
         for e in real {
-            if KeychainVault.isChangeACLOnly(e.auths) {
+            if AccessRules.isChangeACLOnly(e.auths) {
                 #expect(e.apps == [], "the owner entry trusts \(e.apps.map { "\($0.count) apps" } ?? "ANY")")
             } else {
                 #expect(e.apps == [me], "ACL \(e.auths)")
             }
         }
-        #expect(!real.contains { KeychainVault.isManaged($0.auths) })
-        #expect(KeychainVault.refusal(of: real, trusted: [me]) == nil)
-        #expect(KeychainVault.refusal(of: modelled, trusted: [me]) == nil)
-        #expect(real.map { KeychainVault.classify(auths: $0.auths, apps: $0.apps, trusted: [me]) }
+        #expect(!real.contains { AccessRules.isManaged($0.auths) })
+        #expect(AccessRules.refusal(of: real, trusted: [me]) == nil)
+        #expect(AccessRules.refusal(of: modelled, trusted: [me]) == nil)
+        #expect(real.map { AccessRules.classify(auths: $0.auths, apps: $0.apps, trusted: [me]) }
                     .allSatisfy { $0 == .trusted })
         // And the real store's own-item read goes through the same calls the
         // fake logs: a reference, the access list, then the content.
@@ -688,7 +697,7 @@ final class VaultTestErrors: @unchecked Sendable {
 
     // Keychain Services dialogs are off for the whole process from the first
     // vault on (spec 4.5: no prompt out of context). The alternative is a
-    // "NazarApp wants to use your confidential information" Allow/Deny dialog
+    // "nazar-agent wants to use your confidential information" Allow/Deny dialog
     // from Nazar's own process at login, which is the one click a planted
     // config/approved or state/trust needs. The switch is observed through
     // the seam: this test never turns dialogs on to "prove" the vault turns
@@ -696,7 +705,7 @@ final class VaultTestErrors: @unchecked Sendable {
     // parallel could prompt).
     @Test func vaultTurnsKeychainDialogsOff() throws {
         try requireKeychainDialogsOff()
-        let calls = VaultTestErrors([])
+        let calls = Box<[String]>([])
         let real = KeychainVault.setUserInteractionAllowed
         try withDialogSwitch({ allowed in calls.mutate { $0.append("\(allowed)") }; return real(false) }) {
             let tk = try TemporaryKeychain()
@@ -720,7 +729,7 @@ final class VaultTestErrors: @unchecked Sendable {
             calls.mutate { $0.removeAll() }
             let eh = try EmptyHome()
             defer { eh.destroy() }
-            let opened = VaultTestErrors([])
+            let opened = Box<[String]>([])
             let lv = try KeychainVault.login(service: "dev.nazar.test.login.\(UUID().uuidString)", home: eh.home.path,
                                              defaultKeychainPath: eh.loginPath) { path in
                 #expect(calls.value == ["false"], "login() opened the keychain before turning dialogs off")
@@ -750,7 +759,7 @@ final class VaultTestErrors: @unchecked Sendable {
             #expect(throws: expected) { try fakeVault() }
             let eh = try EmptyHome()
             defer { eh.destroy() }
-            let opened = VaultTestErrors([])
+            let opened = Box<[String]>([])
             #expect(throws: expected) {
                 try KeychainVault.login(service: "dev.nazar.test.off", home: eh.home.path, defaultKeychainPath: eh.loginPath) { path in
                     opened.mutate { $0.append(path) }
@@ -782,7 +791,7 @@ final class VaultTestErrors: @unchecked Sendable {
 
         let store = try TemporaryKeychain()
         defer { store.destroy() }
-        let opened = VaultTestErrors([])
+        let opened = Box<[String]>([])
         func open(_ path: String) -> SecKeychain {
             opened.mutate { $0.append(path) }
             return store.keychain
@@ -798,13 +807,9 @@ final class VaultTestErrors: @unchecked Sendable {
             #expect(throws: PlatformError.self, "\(swapped)") {
                 try KeychainVault.checkedLoginKeychainPath(home: home.path, defaultKeychainPath: swapped)
             }
-            do {
-                _ = try KeychainVault.login(service: "dev.nazar.test.login", home: home.path, defaultKeychainPath: swapped,
-                                            open: open)
-                Issue.record("login accepted a default keychain that is not the login keychain: \(swapped)")
-            } catch let e as PlatformError {
-                guard case .failed(let msg) = e else { Issue.record("\(swapped): \(e)"); continue }
-                #expect(msg.contains("not the login keychain"), "\(msg)")
+            expectFailed(containing: "not the login keychain", "login with the default keychain \(swapped)") {
+                try KeychainVault.login(service: "dev.nazar.test.login", home: home.path, defaultKeychainPath: swapped,
+                                        open: open)
             }
         }
         #expect(opened.value == [], "a swapped default was opened")
@@ -851,7 +856,7 @@ final class VaultTestErrors: @unchecked Sendable {
     @Test func concurrentPutsLeaveOneItem() throws {
         let (v, tk) = try vault()
         defer { tk.destroy() }
-        let errors = VaultTestErrors([])
+        let errors = Box<[String]>([])
         let values = (0..<16).map { Data("v\($0)".utf8) }
         DispatchQueue.concurrentPerform(iterations: values.count) { i in
             do { try v.put("config/prompts", values[i]) } catch { errors.mutate { $0.append("\(error)") } }
@@ -920,15 +925,11 @@ final class VaultTestErrors: @unchecked Sendable {
             let entries = shape.entries + (loginShaped ? FakeKeychainStore.managedEntries : [])
             let planted = s.plant(service: v.service, account: name, value: forged, entries: entries)
             // The shape is really hostile to the pure rule (else this test proves nothing).
-            #expect(KeychainVault.refusal(of: entries, trusted: [nazarID]) != nil, "\(shape) is Nazar's shape")
+            #expect(AccessRules.refusal(of: entries, trusted: [nazarID]) != nil, "\(shape) is Nazar's shape")
 
             s.clearLog()
-            do {
-                let d = try v.get(name)
-                Issue.record("\(shape): get returned \(d == forged ? "the forged value" : "a value") from a planted item")
-            } catch let e as PlatformError {
-                guard case .failed(let msg) = e else { Issue.record("\(shape): \(e)"); continue }
-                #expect(msg.hasPrefix("vault \(name): ") && msg.contains(shape.reason), "\(shape): \(msg)")
+            expectFailed(prefix: "vault \(name): ", containing: shape.reason, "\(shape): get of a planted item") {
+                try v.get(name)
             }
             #expect(s.calls == ["find", "accessList"], "\(shape): get touched more than the access list: \(s.calls)")
 
@@ -961,14 +962,11 @@ final class VaultTestErrors: @unchecked Sendable {
         let (v, s) = try fakeVault()
         for shape in HostileShape.all {
             let item = s.plant(service: v.service, account: "x/\(shape.name)", value: Data(), entries: shape.entries)
-            let reason = try #require(KeychainVault.refusal(of: shape.entries, trusted: [nazarID]), "\(shape)")
-            do {
+            let reason = try #require(AccessRules.refusal(of: shape.entries, trusted: [nazarID]), "\(shape)")
+            #expect(throws: PlatformError.failed("vault x/\(shape.name): \(reason)"), "\(shape)") {
                 try v.checkAccess(of: item, "x/\(shape.name)")
-                Issue.record("\(shape): accepted")
-            } catch let e as PlatformError {
-                #expect(e == .failed("vault x/\(shape.name): \(reason)"), "\(shape): \(e)")
-                #expect(reason.contains(shape.reason), "\(shape): \(reason)")
             }
+            #expect(reason.contains(shape.reason), "\(shape): \(reason)")
         }
         let own = s.plant(service: v.service, account: "own", value: Data(), entries: FakeKeychainStore.ownShape(trusted: [nazarID]))
         try v.checkAccess(of: own, "own")
@@ -1011,7 +1009,7 @@ final class VaultTestErrors: @unchecked Sendable {
     // the login keychain securityd's partition check refuses the read from any
     // identity but the creator's with errSecAuthFailed (-25293), silently with
     // dialogs off (verified with two separately ad-hoc-signed helpers;
-    // the partition securityd derives for Nazar.app is left to a check by
+    // the partition securityd derives for nazar-agent is left to a check by
     // hand), and the vault reports it as a `.failed` that `nazar status` shows,
     // never as a dialog the user could mis-click.
     @Test func nazarShapedPlantIsAcceptedUnlessSecuritydRefusesIt() throws {
@@ -1021,7 +1019,7 @@ final class VaultTestErrors: @unchecked Sendable {
         // Outside Library/Keychains: byte-for-byte Nazar's shape, no creator to compare: read.
         let (v1, s1) = try fakeVault()
         s1.plant(service: v1.service, account: name, value: forged, entries: own, creator: "evil")
-        #expect(KeychainVault.refusal(of: own, trusted: [nazarID]) == nil)
+        #expect(AccessRules.refusal(of: own, trusted: [nazarID]) == nil)
         #expect(try v1.get(name) == forged) // documented, not a bug here
         // The login keychain: securityd's partition check, dialogs off.
         let (v2, s2) = try fakeVault()
@@ -1030,20 +1028,13 @@ final class VaultTestErrors: @unchecked Sendable {
         let planted = s2.plant(service: v2.service, account: name, value: forged,
                                entries: own + FakeKeychainStore.managedEntries, creator: "evil")
         s2.clearLog()
-        do {
-            _ = try v2.get(name)
-            Issue.record("get read an item securityd refuses")
-        } catch let e as PlatformError {
-            #expect(e == .failed("vault \(name): item was not created by this program (securityd partition check) "
-                                 + "or the keychain is locked (get: SecKeychainItemCopyContent \(errSecAuthFailed))"), "\(e)")
+        #expect(throws: PlatformError.failed(partitionRefusal(name, "get: SecKeychainItemCopyContent \(errSecAuthFailed)"))) {
+            try v2.get(name)
         }
         #expect(s2.calls == ["find", "accessList", "content"])
-        do {
+        #expect(throws: PlatformError.failed(
+            partitionRefusal(name, "update: SecKeychainItemModifyAttributesAndData \(errSecAuthFailed)"))) {
             try v2.put(name, Data("mine".utf8))
-            Issue.record("put rewrote an item securityd refuses")
-        } catch let e as PlatformError {
-            #expect(e == .failed("vault \(name): item was not created by this program (securityd partition check) "
-                                 + "or the keychain is locked (update: SecKeychainItemModifyAttributesAndData \(errSecAuthFailed))"), "\(e)")
         }
         #expect(planted.value == forged && s2.allItems.count == 1)
         // Nazar's own items on the same keychain are fine.
@@ -1064,8 +1055,8 @@ final class VaultTestErrors: @unchecked Sendable {
         s.partitionCheck = true
         try v.put("ssh-key/a", Data("h".utf8))
         let entries = try #require(s.item(v.service, "ssh-key/a")).entries
-        #expect(entries.filter { KeychainVault.isManaged($0.auths) }.map(\.auths) == [[integrityAuth], [partitionAuth]])
-        #expect(entries.filter { KeychainVault.isManaged($0.auths) }.allSatisfy { $0.apps == nil })
+        #expect(entries.filter { AccessRules.isManaged($0.auths) }.map(\.auths) == [[integrityAuth], [partitionAuth]])
+        #expect(entries.filter { AccessRules.isManaged($0.auths) }.allSatisfy { $0.apps == nil })
         expectOnlyTrusted(entries, [nazarID])
         #expect(try v.get("ssh-key/a") == Data("h".utf8))
         try v.put("ssh-key/a", Data("h2".utf8))
@@ -1086,24 +1077,17 @@ final class VaultTestErrors: @unchecked Sendable {
         try v.put("ssh-key/a", Data("h".utf8))
         s.locked = true
         s.clearLog()
-        do {
-            _ = try v.get("ssh-key/a")
-            Issue.record("get read a locked keychain")
-        } catch let e as PlatformError {
-            #expect(e == .failed("vault ssh-key/a: item was not created by this program (securityd partition check) "
-                                 + "or the keychain is locked (access list: SecKeychainItemCopyAccess \(errSecAuthFailed))"), "\(e)")
+        #expect(throws: PlatformError.failed(
+            partitionRefusal("ssh-key/a", "access list: SecKeychainItemCopyAccess \(errSecAuthFailed)"))) {
+            try v.get("ssh-key/a")
         }
         #expect(s.calls == ["find", "accessList"])
         s.clearLog()
         #expect(throws: PlatformError.self) { try v.put("ssh-key/a", Data("x".utf8)) }
         #expect(s.calls == ["find", "accessList"])
         #expect(try #require(s.item(v.service, "ssh-key/a")).value == Data("h".utf8))
-        do {
+        #expect(throws: PlatformError.failed(partitionRefusal("ssh-key/new", "add: SecItemAdd \(errSecInteractionNotAllowed)"))) {
             try v.put("ssh-key/new", Data("x".utf8))
-            Issue.record("put added to a locked keychain")
-        } catch let e as PlatformError {
-            #expect(e == .failed("vault ssh-key/new: item was not created by this program (securityd partition check) "
-                                 + "or the keychain is locked (add: SecItemAdd \(errSecInteractionNotAllowed))"), "\(e)")
         }
         #expect(s.allItems.count == 1)
         #expect(try v.list(prefix: "") == ["ssh-key/a"]) // attributes are readable on a locked keychain
@@ -1161,110 +1145,143 @@ final class VaultTestErrors: @unchecked Sendable {
                     == .failed("vault add x: SecItemAdd \(errSecDuplicateItem)"))
     }
 
-    // The per-entry and whole-item rules on made-up entries: securityd's
-    // managed entries are skipped, a grant dressed as one is a grant to any
-    // application, the ChangeACL subset rule is confined to the bare
-    // ChangeACL entry, every other entry must trust exactly `trusted`, and
-    // the item needs a Decrypt and an Encrypt entry of that kind.
-    @Test func managedEntriesAreSkippedAndGrantsAreJudged() throws {
-        typealias V = KeychainVault
-        let (integrity, partition) = (integrityAuth, partitionAuth)
-        let (decrypt, encrypt, change) = (decryptAuth, encryptAuth, changeACLAuth)
-        let (me, other) = (nazarID, evilID)
-        let trusted: Set<AppIdentity> = [me]
-        // securityd's own entries, in the shape they read back (any application).
-        #expect(V.classify(auths: [integrity], apps: nil, trusted: trusted) == .managed)
-        #expect(V.classify(auths: [partition], apps: nil, trusted: trusted) == .managed)
-        #expect(V.classify(auths: [integrity, partition], apps: nil, trusted: trusted) == .managed)
-        #expect(V.isManaged([integrity]) && V.isManaged([partition]))
-        // A grant dressed as a managed entry is a grant to any application (mixedManaged).
-        #expect(V.classify(auths: [partition, decrypt], apps: nil, trusted: trusted)
-                    == .refused("item is open to any application ([\"\(partition)\", \"\(decrypt)\"])"))
-        #expect(V.classify(auths: [integrity, encrypt], apps: nil, trusted: trusted)
-                    == .refused("item is open to any application ([\"\(integrity)\", \"\(encrypt)\"])"))
-        #expect(!V.isManaged([partition, decrypt]))
+    // The per-entry rule on made-up entries: securityd's managed entries
+    // are skipped, a grant dressed as one is a grant to any application,
+    // the bare ChangeACL entry may trust any subset of `trusted`, and every
+    // other entry must trust exactly `trusted`.
+    @Test(arguments: VaultRules.entries)
+    func managedEntriesAreSkippedAndGrantsAreJudged(row: VaultRules.Verdict) {
+        #expect(AccessRules.classify(auths: row.auths, apps: row.apps, trusted: row.trusted) == row.verdict)
+    }
+
+    // The subset rule belongs to the BARE ChangeACL entry only. An entry
+    // bundling ChangeACL with a grant is a grant: with no applications it
+    // is answered by a password prompt, not by this process, and must trust
+    // exactly `trusted` like any grant.
+    @Test(arguments: VaultRules.bundled)
+    func theSubsetRuleIsTheBareChangeACLEntrysOnly(row: VaultRules.Verdict) {
+        #expect(AccessRules.classify(auths: row.auths, apps: row.apps, trusted: row.trusted) == row.verdict)
+    }
+
+    // What the two rules above stand on: which entries are securityd's own,
+    // which one is the bare ChangeACL entry, and that the forged identity
+    // differs from Nazar's by its requirement alone.
+    @Test func managedAndBareChangeACLEntriesAreToldApart() {
+        typealias V = AccessRules
+        let (decrypt, change) = (decryptAuth, changeACLAuth)
+        #expect(V.isManaged([integrityAuth]) && V.isManaged([partitionAuth]))
+        #expect(!V.isManaged([partitionAuth, decrypt]))
         // An entry with no authorizations at all is not managed either.
         #expect(!V.isManaged([]))
-        #expect(V.classify(auths: [], apps: nil, trusted: trusted) == .refused("item is open to any application ([])"))
-        #expect(V.classify(auths: [], apps: [other], trusted: trusted) == .refused("item trusts another application ([])"))
-        // Nazar's own shape.
-        #expect(V.classify(auths: [decrypt], apps: [me], trusted: trusted) == .trusted)
-        #expect(V.classify(auths: [encrypt], apps: [me], trusted: trusted) == .trusted)
-        #expect(V.classify(auths: [change], apps: [], trusted: trusted) == .trusted) // ChangeACL: ask (never answered)
-        #expect(V.classify(auths: [change], apps: [me], trusted: trusted) == .trusted)
-        // Everything else.
-        #expect(V.classify(auths: [decrypt], apps: nil, trusted: trusted) == .refused("item is open to any application ([\"\(decrypt)\"])"))
-        #expect(V.classify(auths: [encrypt], apps: nil, trusted: trusted) == .refused("item is open to any application ([\"\(encrypt)\"])"))
-        #expect(V.classify(auths: [decrypt], apps: [other], trusted: trusted) == .refused("item trusts another application ([\"\(decrypt)\"])"))
-        #expect(V.classify(auths: [decrypt], apps: [me, other], trusted: trusted) == .refused("item trusts another application ([\"\(decrypt)\"])"))
-        #expect(V.classify(auths: [decrypt], apps: [me, me], trusted: trusted) == .refused("item trusts another application ([\"\(decrypt)\"])"))
-        #expect(V.classify(auths: [decrypt], apps: [], trusted: trusted) == .refused("item trusts another application ([\"\(decrypt)\"])"))
-        #expect(V.classify(auths: [change], apps: nil, trusted: trusted) == .refused("item is open to any application ([\"\(change)\"])"))
-        #expect(V.classify(auths: [change], apps: [other], trusted: trusted) == .refused("item trusts another application ([\"\(change)\"])"))
-        #expect(V.classify(auths: [change], apps: [me, other], trusted: trusted) == .refused("item trusts another application ([\"\(change)\"])"))
-        // Same path, another requirement, is another application (forgedChangeACL / forgedDecryptEncrypt).
-        #expect(forgedID != me && forgedID.path == me.path)
-        #expect(V.classify(auths: [decrypt], apps: [forgedID], trusted: trusted) == .refused("item trusts another application ([\"\(decrypt)\"])"))
-        #expect(V.classify(auths: [change], apps: [forgedID], trusted: trusted) == .refused("item trusts another application ([\"\(change)\"])"))
-        // Two trusted applications: exactly both, in any order.
-        let two: Set<AppIdentity> = [me, other]
-        #expect(V.classify(auths: [decrypt], apps: [other, me], trusted: two) == .trusted)
-        #expect(V.classify(auths: [decrypt], apps: [me], trusted: two) == .refused("item trusts another application ([\"\(decrypt)\"])"))
-        #expect(V.classify(auths: [change], apps: [other], trusted: two) == .trusted)
-
-        // The subset rule belongs to the BARE ChangeACL entry only. An entry
-        // bundling ChangeACL with a grant is a grant: with no applications it
-        // is answered by a password prompt, not by this process, and must trust
-        // exactly `trusted` like any grant.
         #expect(V.isChangeACLOnly([change]) && V.isChangeACLOnly([change, change]))
         #expect(!V.isChangeACLOnly([change, decrypt]) && !V.isChangeACLOnly([]) && !V.isChangeACLOnly([decrypt]))
-        #expect(V.classify(auths: [change, decrypt], apps: [], trusted: trusted)
-                    == .refused("item trusts another application ([\"\(change)\", \"\(decrypt)\"])"))
-        #expect(V.classify(auths: [change, decrypt, encrypt], apps: [], trusted: trusted)
-                    == .refused("item trusts another application ([\"\(change)\", \"\(decrypt)\", \"\(encrypt)\"])"))
-        #expect(V.classify(auths: [change, encrypt], apps: [], trusted: trusted)
-                    == .refused("item trusts another application ([\"\(change)\", \"\(encrypt)\"])"))
-        #expect(V.classify(auths: [change, decrypt], apps: [other], trusted: trusted)
-                    == .refused("item trusts another application ([\"\(change)\", \"\(decrypt)\"])"))
-        #expect(V.classify(auths: [change, decrypt], apps: [me, other], trusted: trusted)
-                    == .refused("item trusts another application ([\"\(change)\", \"\(decrypt)\"])"))
-        #expect(V.classify(auths: [change, decrypt], apps: [me], trusted: two)
-                    == .refused("item trusts another application ([\"\(change)\", \"\(decrypt)\"])"))
-        // A bundled entry trusting exactly `trusted` grants nobody else anything...
-        #expect(V.classify(auths: [change, encrypt], apps: [me], trusted: trusted) == .trusted)
-        // ...but alone it is not Nazar's shape: the item needs a Decrypt AND an
-        // Encrypt entry trusting exactly `trusted` (refusal, the whole-item rule).
-        let own = [Entry(auths: [decrypt, "ACLAuthorizationSign"], apps: [me]), Entry(auths: [encrypt], apps: [me]),
-                   Entry(auths: [change], apps: [])]
-        #expect(V.refusal(of: own, trusted: trusted) == nil)
-        #expect(V.refusal(of: own + FakeKeychainStore.managedEntries, trusted: trusted) == nil)
-        #expect(V.refusal(of: [Entry(auths: [decrypt], apps: [me]), Entry(auths: [encrypt], apps: [me])], trusted: trusted) == nil)
-        #expect(V.refusal(of: [Entry(auths: [decrypt, encrypt], apps: [me])], trusted: trusted) == nil)
-        #expect(V.refusal(of: [Entry(auths: [change, encrypt], apps: [me])], trusted: trusted)
-                    == "item has no Decrypt entry trusting this program")
-        #expect(V.refusal(of: [Entry(auths: [change], apps: [])], trusted: trusted) == "item has no Decrypt entry trusting this program")
-        #expect(V.refusal(of: [], trusted: trusted) == "item has no Decrypt entry trusting this program")
-        #expect(V.refusal(of: [Entry(auths: [integrity], apps: nil)], trusted: trusted) == "item has no Decrypt entry trusting this program")
-        #expect(V.refusal(of: [Entry(auths: [encrypt], apps: [me]), Entry(auths: [change], apps: [])], trusted: trusted)
-                    == "item has no Decrypt entry trusting this program")
-        #expect(V.refusal(of: [Entry(auths: [decrypt], apps: [me]), Entry(auths: [change], apps: [])], trusted: trusted)
-                    == "item has no Encrypt entry trusting this program")
-        // A planted entry: one prompt-only entry bundling everything.
-        #expect(V.refusal(of: [Entry(auths: [change, decrypt, encrypt], apps: [])], trusted: trusted)
-                    == "item trusts another application ([\"\(change)\", \"\(decrypt)\", \"\(encrypt)\"])")
-        // Next to Nazar's own grants it is still refused (the first bad entry wins).
-        #expect(V.refusal(of: own + [Entry(auths: [change, decrypt, encrypt], apps: [])], trusted: trusted)
-                    == "item trusts another application ([\"\(change)\", \"\(decrypt)\", \"\(encrypt)\"])")
-        // A grant to another application anywhere refuses the item.
-        #expect(V.refusal(of: own + [Entry(auths: [decrypt], apps: [other])], trusted: trusted)
-                    == "item trusts another application ([\"\(decrypt)\"])")
-        #expect(V.refusal(of: own + [Entry(auths: [encrypt], apps: nil)], trusted: trusted)
-                    == "item is open to any application ([\"\(encrypt)\"])")
-        // Every hostile shape of the table is refused for the reason it says.
-        for shape in HostileShape.all {
-            #expect(V.refusal(of: shape.entries, trusted: trusted)?.contains(shape.reason) == true, "\(shape)")
-        }
+        #expect(forgedID != nazarID && forgedID.path == nazarID.path)
     }
+
+    // The whole-item rule: every entry passes the per-entry rule, and the
+    // item needs a Decrypt and an Encrypt entry trusting exactly `trusted`.
+    @Test(arguments: VaultRules.items)
+    func anItemNeedsADecryptAndAnEncryptEntryOfItsOwn(row: VaultRules.Refusal) {
+        #expect(AccessRules.refusal(of: row.entries, trusted: [nazarID]) == row.refusal)
+    }
+
+    // Every hostile shape of the table is refused for the reason it says.
+    @Test(arguments: HostileShape.all)
+    func everyHostileShapeIsRefusedForItsReason(shape: HostileShape) {
+        #expect(AccessRules.refusal(of: shape.entries, trusted: [nazarID])?.contains(shape.reason) == true)
+    }
+}
+
+/// The rows of the vault's two pure rules: an entry's verdict
+/// (AccessRules.classify) and an item's refusal (AccessRules.refusal).
+enum VaultRules {
+    typealias Verdict = (auths: [String], apps: [AppIdentity]?, trusted: Set<AppIdentity>, verdict: AccessRules.Verdict)
+    typealias Refusal = (entries: [Entry], refusal: String?)
+
+    static let (integrity, partition) = (integrityAuth, partitionAuth)
+    static let (decrypt, encrypt, change) = (decryptAuth, encryptAuth, changeACLAuth)
+    static let (me, other) = (nazarID, evilID)
+    static let trusted: Set<AppIdentity> = [me]
+    static let two: Set<AppIdentity> = [me, other]
+
+    /// The refusal of an entry that any application may use, as the vault words it.
+    static func open(_ auths: [String]) -> String { "item is open to any application (\(list(auths)))" }
+    /// The refusal of an entry that trusts anything but exactly `trusted`.
+    static func another(_ auths: [String]) -> String { "item trusts another application (\(list(auths)))" }
+    static func list(_ auths: [String]) -> String { "[" + auths.map { "\"\($0)\"" }.joined(separator: ", ") + "]" }
+
+    static let noDecrypt = "item has no Decrypt entry trusting this program"
+    static let noEncrypt = "item has no Encrypt entry trusting this program"
+
+    static let entries: [Verdict] = [
+        // securityd's own entries, in the shape they read back (any application).
+        ([integrity], nil, trusted, .managed),
+        ([partition], nil, trusted, .managed),
+        ([integrity, partition], nil, trusted, .managed),
+        // A grant dressed as a managed entry is a grant to any application (mixedManaged).
+        ([partition, decrypt], nil, trusted, .refused(open([partition, decrypt]))),
+        ([integrity, encrypt], nil, trusted, .refused(open([integrity, encrypt]))),
+        // An entry with no authorizations at all is not managed either.
+        ([], nil, trusted, .refused(open([]))),
+        ([], [other], trusted, .refused(another([]))),
+        // Nazar's own shape.
+        ([decrypt], [me], trusted, .trusted),
+        ([encrypt], [me], trusted, .trusted),
+        ([change], [], trusted, .trusted), // ChangeACL: ask (never answered)
+        ([change], [me], trusted, .trusted),
+        // Everything else.
+        ([decrypt], nil, trusted, .refused(open([decrypt]))),
+        ([encrypt], nil, trusted, .refused(open([encrypt]))),
+        ([decrypt], [other], trusted, .refused(another([decrypt]))),
+        ([decrypt], [me, other], trusted, .refused(another([decrypt]))),
+        ([decrypt], [me, me], trusted, .refused(another([decrypt]))),
+        ([decrypt], [], trusted, .refused(another([decrypt]))),
+        ([change], nil, trusted, .refused(open([change]))),
+        ([change], [other], trusted, .refused(another([change]))),
+        ([change], [me, other], trusted, .refused(another([change]))),
+        // Same path, another requirement, is another application (forgedChangeACL / forgedDecryptEncrypt).
+        ([decrypt], [forgedID], trusted, .refused(another([decrypt]))),
+        ([change], [forgedID], trusted, .refused(another([change]))),
+        // Two trusted applications: exactly both, in any order.
+        ([decrypt], [other, me], two, .trusted),
+        ([decrypt], [me], two, .refused(another([decrypt]))),
+        ([change], [other], two, .trusted),
+    ]
+
+    static let bundled: [Verdict] = [
+        ([change, decrypt], [], trusted, .refused(another([change, decrypt]))),
+        ([change, decrypt, encrypt], [], trusted, .refused(another([change, decrypt, encrypt]))),
+        ([change, encrypt], [], trusted, .refused(another([change, encrypt]))),
+        ([change, decrypt], [other], trusted, .refused(another([change, decrypt]))),
+        ([change, decrypt], [me, other], trusted, .refused(another([change, decrypt]))),
+        ([change, decrypt], [me], two, .refused(another([change, decrypt]))),
+        // A bundled entry trusting exactly `trusted` grants nobody else anything,
+        // but alone it is not Nazar's shape (items: the whole-item rule).
+        ([change, encrypt], [me], trusted, .trusted),
+    ]
+
+    static let own = [Entry(auths: [decrypt, "ACLAuthorizationSign"], apps: [me]), Entry(auths: [encrypt], apps: [me]),
+                      Entry(auths: [change], apps: [])]
+
+    static let items: [Refusal] = [
+        (own, nil),
+        (own + FakeKeychainStore.managedEntries, nil),
+        ([Entry(auths: [decrypt], apps: [me]), Entry(auths: [encrypt], apps: [me])], nil),
+        ([Entry(auths: [decrypt, encrypt], apps: [me])], nil),
+        ([Entry(auths: [change, encrypt], apps: [me])], noDecrypt),
+        ([Entry(auths: [change], apps: [])], noDecrypt),
+        ([], noDecrypt),
+        ([Entry(auths: [integrity], apps: nil)], noDecrypt),
+        ([Entry(auths: [encrypt], apps: [me]), Entry(auths: [change], apps: [])], noDecrypt),
+        ([Entry(auths: [decrypt], apps: [me]), Entry(auths: [change], apps: [])], noEncrypt),
+        // A planted entry: one prompt-only entry bundling everything.
+        ([Entry(auths: [change, decrypt, encrypt], apps: [])], another([change, decrypt, encrypt])),
+        // Next to Nazar's own grants it is still refused (the first bad entry wins).
+        (own + [Entry(auths: [change, decrypt, encrypt], apps: [])], another([change, decrypt, encrypt])),
+        // A grant to another application anywhere refuses the item.
+        (own + [Entry(auths: [decrypt], apps: [other])], another([decrypt])),
+        (own + [Entry(auths: [encrypt], apps: nil)], open([encrypt])),
+    ]
 }
 
 // MARK: - TemporaryKeychain

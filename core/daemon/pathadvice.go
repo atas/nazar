@@ -38,8 +38,7 @@ func (d *Daemon) pathAdvice(c *config.Config) []control.ConfigProblem {
 		if q := strconv.QuoteToASCII(u.Path); q != `"`+u.Path+`"` {
 			shown = q
 		}
-		out = append(out, control.ConfigProblem{Severity: string(config.SevWarning), Path: u.Where,
-			Message: "path:" + shown + " is writable by your user; any program of yours can replace it and get this rule's access"})
+		out = append(out, warning(u.Where, "path:"+shown+" is writable by your user; any program of yours can replace it and get this rule's access"))
 	}
 	return out
 }

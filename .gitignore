@@ -3,3 +3,5 @@ docs/superpowers/
 *.test
 testdata/fuzz/
 .build/
+/conformancehost
+/cmd/nazar/nazar

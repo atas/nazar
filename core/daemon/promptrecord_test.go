@@ -22,7 +22,7 @@ import (
 // its claim B in the moment A's memory state says "not open", and B writes
 // its own record (cooldown, and for a config prompt the suppression). If
 // A's Delete reaches the vault after B's Put (Keychain writes are XPC calls
-// of unknown latency), B is on screen with no record: kill Nazar.app and
+// of unknown latency), B is on screen with no record: kill nazar-agent and
 // let launchd relaunch it, and the new process has no cooldown and no
 // suppression, the exact state the record exists to prevent. The fix
 // writes each record under the throttle's lock, in the step that changes

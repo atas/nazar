@@ -65,10 +65,7 @@ func (f *Fake) Launch(parent platform.ProcessRef, p Proc) platform.ProcessRef {
 	}
 	comm := p.Comm
 	if comm == "" && p.Path != "" {
-		comm = filepath.Base(p.Path)
-		if len(comm) > 16 {
-			comm = comm[:16]
-		}
+		comm = commOf(p.Path)
 	}
 	f.procs[ref] = platform.ProcessInfo{
 		Ref: ref, Parent: parent, UID: uid, StartTime: f.now, Path: p.Path,
@@ -78,7 +75,7 @@ func (f *Fake) Launch(parent platform.ProcessRef, p Proc) platform.ProcessRef {
 		f.apps[ref] = platform.AppInfo{Ref: ref, BundleID: p.App.BundleID, Name: p.App.Name, Code: p.Code}
 	}
 	if p.StdoutToParent {
-		f.stdout[ref] = parent
+		f.stdout[ref] = stdoutPipe{reader: parent}
 	}
 	resp := ref
 	if parent != f.Launchd {
@@ -110,7 +107,6 @@ func (f *Fake) Exit(ref platform.ProcessRef) {
 	delete(f.apps, ref)
 	delete(f.responsible, ref)
 	delete(f.stdout, ref)
-	delete(f.foreign, ref)
 	for r, p := range f.procs {
 		if p.Parent == ref {
 			p.Parent = f.Launchd
@@ -279,4 +275,14 @@ func (f *Fake) CodeHash(path string) ([]byte, error) {
 		return fn(path)
 	}
 	return nil, platform.ErrNotFound
+}
+
+// commOf is the kernel's short name of a process that runs the file at
+// path: the first 16 bytes of its base name.
+func commOf(path string) string {
+	comm := filepath.Base(path)
+	if len(comm) > 16 {
+		comm = comm[:16]
+	}
+	return comm
 }

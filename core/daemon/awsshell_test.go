@@ -7,6 +7,7 @@ import (
 	"github.com/atas/nazar/core/control"
 	"github.com/atas/nazar/core/platform"
 	"github.com/atas/nazar/core/platform/fake"
+	"github.com/atas/nazar/internal/testkit"
 )
 
 // aws design 3.4 on a /bin/sh that does not exec its command (dash, the
@@ -24,7 +25,7 @@ func TestAWSCredentialThroughAShellThatStays(t *testing.T) {
 	// identity check 1 accepts (on Linux every file has its hash).
 	sdk := fake.Proc{Path: "/usr/local/bin/terraform", Args: []string{"terraform", "plan"}, Cwd: "/home/u/infra",
 		Code: platform.CodeIdentity{Signed: true, AdHoc: true, CDHash: []byte{0x7f, 0x01}}}
-	cli := cliProc("aws", "credential", "dev")
+	cli := fake.NazarCLIProc("aws", "credential", "dev")
 	shell := func(path string, args ...string) fake.Proc {
 		return fake.Proc{Path: path, Args: args, Cwd: "/home/u/infra", Code: platform.CodeIdentity{Signed: true, AdHoc: true, CDHash: []byte{0x5a, 0x02}}}
 	}
@@ -48,7 +49,7 @@ func TestAWSCredentialThroughAShellThatStays(t *testing.T) {
 	if len(e.fake.Seen()) != sent+1 || len(e.f.Shown()) != e.shown0+1 {
 		t.Fatal("one prompt, one CreateSession")
 	}
-	if f := e.lastAudit(t); f["decision"] != "approved" || f["target"] != "aws:dev" {
+	if f := testkit.LastAudit(t, e.sink); f["decision"] != "approved" || f["target"] != "aws:dev" {
 		t.Fatalf("audit %v", f)
 	}
 	// bash as /bin/sh (Fedora, Arch) execs a lone command, so it is not
@@ -87,7 +88,7 @@ func TestAWSCredentialThroughAShellThatStays(t *testing.T) {
 		if p == nil || p.Code != control.CodeRefused || p.Message != "refused: "+errAWSStdout || cred.SecretAccessKey != "" {
 			t.Fatalf("%s: %+v", name, p)
 		}
-		if f := e.lastAudit(t); f["decision"] != "blocked" || f["reason"] != errAWSStdout {
+		if f := testkit.LastAudit(t, e.sink); f["decision"] != "blocked" || f["reason"] != errAWSStdout {
 			t.Fatalf("%s: audit %v", name, f)
 		}
 	}

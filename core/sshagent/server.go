@@ -20,6 +20,8 @@ import (
 	"github.com/atas/nazar/core/approval"
 	"github.com/atas/nazar/core/broker"
 	"github.com/atas/nazar/core/caller"
+	"github.com/atas/nazar/core/config"
+	"github.com/atas/nazar/core/display"
 	"github.com/atas/nazar/core/keys"
 	"github.com/atas/nazar/core/platform"
 	"github.com/atas/nazar/core/ssh/agentproto"
@@ -29,15 +31,6 @@ import (
 
 // MaxBinds bounds session-bind requests per connection (as OpenSSH does).
 const MaxBinds = 16
-
-const (
-	// acceptRetryMin and acceptRetryMax bound the back-off between retries
-	// of a failed accept (fd exhaustion, an aborted connection, ...), as in
-	// net/http and core/control. The listener stays bound, so giving up
-	// would leave every later ssh and git hanging instead of being answered.
-	acceptRetryMin = 5 * time.Millisecond
-	acceptRetryMax = time.Second
-)
 
 // Server is the agent. All fields are required except Logf and CheckPeer.
 type Server struct {
@@ -52,10 +45,6 @@ type Server struct {
 	// than its own sets it to a check of that user's uid
 	// (unixsock.RequireUID).
 	CheckPeer func(c *net.UnixConn) error
-
-	// peerCheck, when set, replaces CheckPeer. Tests swap it to prove the gate is
-	// wired and fails closed (as core/control does).
-	peerCheck func(c *net.UnixConn) error
 }
 
 func (s *Server) logf(format string, args ...any) {
@@ -69,50 +58,28 @@ func (s *Server) logf(format string, args ...any) {
 // one), so the text is reduced to printable runes and bounded before it is
 // interpolated: a client never gets to write its own log lines.
 func errText(err error) string {
-	return agentproto.Printable(err.Error(), 200)
+	return display.Printable(err.Error(), 200)
 }
 
-// checkPeer runs the UID gate: peerCheck or CheckPeer when set, else
+// checkPeer runs the UID gate: CheckPeer when set, else
 // unixsock.RequireSameUser, which refuses a peer whose UID cannot be read.
 func (s *Server) checkPeer(c *net.UnixConn) error {
-	if s.peerCheck != nil {
-		return s.peerCheck(c)
-	}
-	if s.CheckPeer != nil {
-		return s.CheckPeer(c)
-	}
-	return unixsock.RequireSameUser(c)
+	return unixsock.CheckPeer(c, s.CheckPeer)
 }
 
 // Serve accepts connections until l is closed, each on its own goroutine;
 // that is the only way it returns, and it then returns nil. Any other
 // accept error (EMFILE, ECONNABORTED, ...) is logged and retried with
-// back-off, as core/control does: the socket stays bound while Serve is
-// not accepting, so giving up would leave every later ssh and git hanging
-// on REQUEST_IDENTITIES instead of failing, and the daemon (which runs
-// Serve on a goroutine and discards its result) would never notice. The
-// trigger is reachable from a forwarded peer, which can open as many agent
-// channels, hence local connections, as it likes.
+// back-off (unixsock.AcceptLoop), as core/control does: the socket stays
+// bound while Serve is not accepting, so giving up would leave every later
+// ssh and git hanging on REQUEST_IDENTITIES instead of failing, and the
+// daemon (which runs Serve on a goroutine and discards its result) would
+// never notice. The trigger is reachable from a forwarded peer, which can
+// open as many agent channels, hence local connections, as it likes.
 func (s *Server) Serve(l *net.UnixListener) error {
-	var delay time.Duration
-	for {
-		c, err := l.AcceptUnix()
-		if err != nil {
-			if errors.Is(err, net.ErrClosed) {
-				return nil
-			}
-			if delay == 0 {
-				delay = acceptRetryMin
-			} else {
-				delay = min(delay*2, acceptRetryMax)
-			}
-			s.logf("agent: accept: %s; retrying in %v", errText(err), delay)
-			time.Sleep(delay)
-			continue
-		}
-		delay = 0
-		go s.handle(c)
-	}
+	return unixsock.AcceptLoop(l, func(err error, delay time.Duration) {
+		s.logf("agent: accept: %s; retrying in %v", errText(err), delay)
+	}, func(c *net.UnixConn) { go s.handle(c) })
 }
 
 // handle serves one accepted connection: peers of another UID are dropped
@@ -125,17 +92,21 @@ func (s *Server) handle(c *net.UnixConn) {
 		s.logf("agent: refusing connection: %s", errText(err))
 		return
 	}
-	chain := &caller.Chain{Unknown: true, Truncated: true}
+	chain := unknownChain()
 	err := unixsock.WithFD(c, func(fd int) error {
 		chain = s.Resolver.ResolveFD(fd)
 		return nil
 	})
 	if err != nil {
 		s.logf("agent: cannot identify peer: %s", errText(err))
-		chain = &caller.Chain{Unknown: true, Truncated: true}
+		chain = unknownChain()
 	}
 	s.ServeConn(c, chain)
 }
+
+// unknownChain is the chain of a peer that could not be identified at all,
+// as caller.Resolver.ResolveFD gives one.
+func unknownChain() *caller.Chain { return &caller.Chain{Unknown: true, Truncated: true} }
 
 // conn is per-connection protocol state.
 type conn struct {
@@ -170,7 +141,7 @@ func (c *conn) forwarded() bool {
 // or sends a malformed frame (empty or over agentproto.MaxMessageLen).
 func (s *Server) ServeConn(rw io.ReadWriter, chain *caller.Chain) {
 	if chain == nil {
-		chain = &caller.Chain{Unknown: true, Truncated: true}
+		chain = unknownChain()
 	}
 	st := &conn{}
 	for {
@@ -215,16 +186,17 @@ func (s *Server) extension(body []byte, st *conn) []byte {
 	if err != nil || ext.Name != agentproto.SessionBindName {
 		return agentproto.Failure()
 	}
-	if len(st.binds) >= MaxBinds {
+	refuse := func(format string, args ...any) []byte {
 		st.bindFailed = true
-		s.logf("agent: refusing session-bind beyond %d per connection", MaxBinds)
+		s.logf(format, args...)
 		return agentproto.Failure()
+	}
+	if len(st.binds) >= MaxBinds {
+		return refuse("agent: refusing session-bind beyond %d per connection", MaxBinds)
 	}
 	b, err := agentproto.ParseSessionBind(ext.Contents)
 	if err != nil {
-		st.bindFailed = true
-		s.logf("agent: refusing session-bind: %s", errText(err))
-		return agentproto.Failure()
+		return refuse("agent: refusing session-bind: %s", errText(err))
 	}
 	// The same rules as OpenSSH's process_ext_session_bind, checked against
 	// every recorded bind. An authentication bind (is_forwarding false) is
@@ -237,14 +209,10 @@ func (s *Server) extension(body []byte, st *conn) []byte {
 	// as a no-op); no ssh sends it, and refusing keeps the rule simple.
 	for _, prev := range st.binds {
 		if !prev.Forwarding {
-			st.bindFailed = true
-			s.logf("agent: refusing session-bind: the connection is already bound for authentication")
-			return agentproto.Failure()
+			return refuse("agent: refusing session-bind: the connection is already bound for authentication")
 		}
 		if bytes.Equal(prev.SessionID, b.SessionID) {
-			st.bindFailed = true
-			s.logf("agent: refusing session-bind: session ID already recorded on this connection")
-			return agentproto.Failure()
+			return refuse("agent: refusing session-bind: session ID already recorded on this connection")
 		}
 	}
 	st.binds = append(st.binds, b)
@@ -307,9 +275,9 @@ func (s *Server) sign(body []byte, chain *caller.Chain, st *conn) []byte {
 	}
 	p := agentproto.ParsePayload(req.Data)
 	refuse := func(why error) []byte {
-		s.logf("agent: refusing to sign with %s: %s", agentproto.Printable(key.Name, 64), why.Error())
+		s.logf("agent: refusing to sign with %s: %s", display.Printable(key.Name, 64), why.Error())
 		s.Broker.Refuse(broker.Request{
-			Key: key.Name, Chain: chain, Operation: operation(p), Forwarded: st.forwarded(),
+			Entry: config.KeyEntry(key.Name), Chain: chain, Operation: operation(p), Forwarded: st.forwarded(),
 		}, why.Error())
 		return agentproto.Failure()
 	}
@@ -322,7 +290,7 @@ func (s *Server) sign(body []byte, chain *caller.Chain, st *conn) []byte {
 	}
 	var sig *ssh.Signature
 	res := s.Broker.Handle(broker.Request{
-		Key: key.Name, Chain: chain, Summary: agentproto.Describe(p, dest),
+		Entry: config.KeyEntry(key.Name), Chain: chain, Summary: agentproto.Describe(p, dest),
 		Destination: dest, Operation: operation(p), Op: covers(p, bound, dest), Forwarded: st.forwarded(),
 		Do: func(ref platform.ApprovalRef) error {
 			var err error
@@ -345,7 +313,7 @@ func operation(p agentproto.Payload) string {
 		if p.SSHSig.Namespace == "git" {
 			return "sign git commit"
 		}
-		return fmt.Sprintf("sign data namespace=%s", agentproto.Printable(p.SSHSig.Namespace, 64))
+		return fmt.Sprintf("sign data namespace=%s", display.Printable(p.SSHSig.Namespace, 64))
 	case agentproto.PayloadUnknown:
 		return "sign unrecognized data"
 	}
@@ -353,7 +321,7 @@ func operation(p agentproto.Payload) string {
 }
 
 // covers is what an approval for this request would cover, as the approval
-// cache keys and shows it (spec 4.3, Milestone 7): a login by the host key
+// cache keys and shows it (spec 4.3): a login by the host key
 // the session-bind proved, never by the name known_hosts gives it (a file
 // anything running as the user can edit); a login nothing proved, as one
 // kind of its own; a signature by its exact namespace, under a prefix of its
@@ -375,7 +343,7 @@ func covers(p agentproto.Payload, bound ssh.PublicKey, dest string) approval.Op 
 			return approval.Op{ID: "sign:git", Text: "git commits and tags"}
 		}
 		ns := p.SSHSig.Namespace
-		shown := agentproto.Printable(ns, 64)
+		shown := display.Printable(ns, 64)
 		id := "sign:ns:" + ns
 		if shown != ns {
 			sum := sha256.Sum256([]byte(ns))
@@ -429,7 +397,7 @@ func (s *Server) destination(p agentproto.Payload, keyBlob []byte, chain *caller
 		// itself carries (publickey-hostbound) is the client's own word, so
 		// it names nothing either: a client in an approved tab could put
 		// github.com's host key into a userauth for a session with any
-		// server that skips the hostbound check (Milestone 7, THREAT-MODEL
+		// server that skips the hostbound check (THREAT-MODEL
 		// 4.11). Real ssh always binds before its first signature.
 		return "", nil, nil
 	}

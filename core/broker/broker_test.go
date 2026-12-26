@@ -23,7 +23,8 @@ import (
 	"github.com/atas/nazar/core/platform"
 	"github.com/atas/nazar/core/platform/fake"
 	"github.com/atas/nazar/core/policy"
-	"github.com/atas/nazar/core/trust"
+	"github.com/atas/nazar/internal/testkit"
+	"github.com/atas/nazar/internal/testutil"
 )
 
 var t0 = time.Date(2026, 10, 4, 0, 0, 0, 0, time.UTC)
@@ -71,31 +72,14 @@ func newEnv(t *testing.T) *env {
 	return newEnvWith(t, cfgSrc, 200*time.Millisecond)
 }
 
-func mustParse(t *testing.T, src string) *config.Config {
-	t.Helper()
-	cfg, probs := config.Parse([]byte(src), config.Env{Home: "/Users/u"})
-	if probs.HasErrors() {
-		t.Fatal(probs.Error())
-	}
-	return cfg
-}
-
 // newEnvWith builds a broker over src. timeout 0 leaves Options.Timeout nil,
 // so the config's defaults.timeout applies.
 func newEnvWith(t *testing.T, src string, timeout time.Duration) *env {
 	t.Helper()
-	cfg := mustParse(t, src)
+	cfg := testkit.ParseConfig(t, src)
 	f := fake.New(t0)
-	st, err := trust.Open(fake.NewVault())
-	if err != nil {
-		t.Fatal(err)
-	}
-	// As config approval does (spec 4.2): iTerm2's team is pinned from
-	// the installed app when the config is approved, never while matching.
-	if _, err := st.Pin("com.googlecode.iterm2", fake.ITermCode.Team()); err != nil {
-		t.Fatal(err)
-	}
-	e := &env{f: f, sink: &audit.MemorySink{}, r: &caller.Resolver{P: f}, m: &match.Evaluator{Trust: st}}
+	m, _ := testkit.PinnedEvaluator(t)
+	e := &env{f: f, sink: &audit.MemorySink{}, r: &caller.Resolver{P: f}, m: m}
 	e.eng.Store(policy.New(cfg, e.m))
 	e.cache = approval.New(f.Now, f.ReleaseApproval)
 	o := Options{
@@ -112,28 +96,15 @@ func newEnvWith(t *testing.T, src string, timeout time.Duration) *env {
 // reload swaps the active policy, as the daemon does on a config change.
 func (e *env) reload(t *testing.T, src string) {
 	t.Helper()
-	e.eng.Store(policy.New(mustParse(t, src), e.m))
+	e.eng.Store(policy.New(testkit.ParseConfig(t, src), e.m))
 }
 
 func (e *env) req(key string, peer platform.ProcessRef) Request {
 	return Request{
-		Key: key, Chain: e.r.Resolve(peer), Summary: "login to github.com as git", Destination: "github.com",
+		Entry: config.KeyEntry(key), Chain: e.r.Resolve(peer), Summary: "login to github.com as git", Destination: "github.com",
 		Op: approval.Op{ID: "login:SHA256:gh", Text: "github.com"},
 		Do: func(platform.ApprovalRef) error { e.calls.Add(1); return nil },
 	}
-}
-
-func (e *env) lastLine(t *testing.T) map[string]string {
-	t.Helper()
-	lines := e.sink.Lines()
-	if len(lines) == 0 {
-		t.Fatal("no audit line")
-	}
-	f, err := audit.ParseLine(lines[len(lines)-1])
-	if err != nil {
-		t.Fatal(err)
-	}
-	return f
 }
 
 func TestSessionApprovalIsRememberedPerTab(t *testing.T) {
@@ -158,7 +129,7 @@ func TestSessionApprovalIsRememberedPerTab(t *testing.T) {
 	if e.calls.Load() != 3 {
 		t.Fatalf("Do ran %d times", e.calls.Load())
 	}
-	f := e.lastLine(t)
+	f := testkit.LastAudit(t, e.sink)
 	if f["decision"] != "approved" || f["rule"] != "1" || f["scope"] != "session" || f["gate"] != "dialog" || f["destination"] != "github.com" {
 		t.Fatalf("audit %v", f)
 	}
@@ -273,14 +244,10 @@ func TestTimeoutDeniesAndReleasesLateApproval(t *testing.T) {
 		t.Fatalf("%+v", r)
 	}
 	close(release)
-	deadline := time.Now().Add(time.Second)
-	for e.f.LiveApprovals() != 0 || len(e.f.Released()) != 1 {
-		if time.Now().After(deadline) {
-			t.Fatal("late approval was not released")
-		}
-		time.Sleep(5 * time.Millisecond)
+	if !testutil.Poll(time.Second, 5*time.Millisecond, func() bool { return e.f.LiveApprovals() == 0 && len(e.f.Released()) == 1 }) {
+		t.Fatal("late approval was not released")
 	}
-	if e.lastLine(t)["decision"] != "timeout" {
+	if testkit.LastAudit(t, e.sink)["decision"] != "timeout" {
 		t.Fatal("timeout not audited")
 	}
 }
@@ -310,7 +277,7 @@ func TestBlockedWarnsWithoutPromptAndDedupes(t *testing.T) {
 	if w := e.f.Warnings(); w[len(w)-1].Count != 1 {
 		t.Fatal("after the window a new warning starts")
 	}
-	if f := e.lastLine(t); f["decision"] != "blocked" || f["rule"] != "fallback" || strings.Contains(e.sink.Lines()[0], "ghp_abc") {
+	if f := testkit.LastAudit(t, e.sink); f["decision"] != "blocked" || f["rule"] != "fallback" || strings.Contains(e.sink.Lines()[0], "ghp_abc") {
 		t.Fatalf("audit %v", e.sink.Lines()[0])
 	}
 }
@@ -516,21 +483,6 @@ func noControl(t *testing.T, what, s string) {
 	}
 }
 
-func promptText(p platform.Prompt) string {
-	return p.Title + "\n" + strings.Join(p.Lines, "\n")
-}
-
-func waitFor(t *testing.T, what string, cond func() bool) {
-	t.Helper()
-	deadline := time.Now().Add(2 * time.Second)
-	for !cond() {
-		if time.Now().After(deadline) {
-			t.Fatal(what)
-		}
-		time.Sleep(5 * time.Millisecond)
-	}
-}
-
 // Spec 4.6: every request writes exactly one audit line, whatever happens to
 // it, and the line's decision is the request's decision.
 func TestExactlyOneAuditLinePerRequest(t *testing.T) {
@@ -617,7 +569,7 @@ func TestAuditFieldsAndRedaction(t *testing.T) {
 			t.Fatalf("audit line leaks %q: %s", secret, line)
 		}
 	}
-	f := e.lastLine(t)
+	f := testkit.LastAudit(t, e.sink)
 	chain := e.r.Resolve(tab.Peer())
 	checks := map[string]string{
 		"target": "ssh:github", "rule": "2", "scope": "session", "gate": "login",
@@ -704,7 +656,7 @@ func TestOneShotLoginIsReleased(t *testing.T) {
 		t.Fatalf("one-shot approvals must be released (live %d)", e.f.LiveApprovals())
 	}
 	// userkey has no rules: its own gate applied.
-	if f := e.lastLine(t); f["rule"] != RuleKeyGate || f["scope"] != "use" || f["gate"] != "login" {
+	if f := testkit.LastAudit(t, e.sink); f["rule"] != RuleKeyGate || f["scope"] != "use" || f["gate"] != "login" {
 		t.Fatalf("audit %v", f)
 	}
 }
@@ -815,7 +767,7 @@ func TestSharedPromptTimeout(t *testing.T) {
 		t.Fatalf("timeouts %d calls %d cache %d", timeouts, e.calls.Load(), len(e.cache.List()))
 	}
 	close(release)
-	waitFor(t, "late approval was not released", func() bool { return e.f.LiveApprovals() == 0 })
+	testutil.WaitFor(t, 10*time.Second, "late approval was not released", func() bool { return e.f.LiveApprovals() == 0 })
 	if len(e.cache.List()) != 0 {
 		t.Fatal("a late answer must never be remembered")
 	}
@@ -932,7 +884,7 @@ func TestSessionEndsDuringPrompt(t *testing.T) {
 		return fake.Answer{Allow: true}
 	}, nil)
 	e.b.Handle(e.req("github", tab.Peer()))
-	waitFor(t, "an approval for a session that already ended was kept", func() bool {
+	testutil.WaitFor(t, 10*time.Second, "an approval for a session that already ended was kept", func() bool {
 		return len(e.cache.List()) == 0 && e.f.LiveApprovals() == 0
 	})
 }
@@ -1003,7 +955,7 @@ func TestExplicitBlockRule(t *testing.T) {
 	if !strings.HasPrefix(e.f.Warnings()[0].Title, "Blocked") {
 		t.Fatalf("warning title %q", e.f.Warnings()[0].Title)
 	}
-	if f := e.lastLine(t); f["decision"] != "blocked" || f["rule"] != "1" || f["gate"] != "block" {
+	if f := testkit.LastAudit(t, e.sink); f["decision"] != "blocked" || f["rule"] != "1" || f["gate"] != "block" {
 		t.Fatalf("audit %v", f)
 	}
 }
@@ -1061,7 +1013,7 @@ func TestPromptSanitizesCallerText(t *testing.T) {
 	for i, l := range p.Lines {
 		noControl(t, fmt.Sprintf("line %d", i), l)
 	}
-	if text := promptText(p); strings.Contains(text, "secretsecret") {
+	if text := testkit.PromptText(p); strings.Contains(text, "secretsecret") {
 		t.Fatalf("prompt leaks a token:\n%s", text)
 	}
 	// A caller cannot forge the approval line: exactly one line starts with
@@ -1199,7 +1151,7 @@ func TestPromptAndWarningQuoteProgramName(t *testing.T) {
 			}
 		}
 		// The audit line renders the program the same way.
-		if f := e.lastLine(t); tc.audit != "" && !strings.Contains(f["receiver"], tc.audit) {
+		if f := testkit.LastAudit(t, e.sink); tc.audit != "" && !strings.Contains(f["receiver"], tc.audit) {
 			t.Errorf("%v: audit receiver %q lacks %q", tc.argv, f["receiver"], tc.audit)
 		}
 	}
@@ -1245,10 +1197,10 @@ func TestPromptReasonAndUnknownHeader(t *testing.T) {
 	mux := e.f.Launch(platform.ProcessRef{}, fake.SSHProc("[mux]"))
 	e.b.Handle(e.req("unk", mux))
 	u := e.f.Shown()[1].Prompt
-	if !u.Unknown || !strings.Contains(promptText(u), "Unknown app") || !strings.Contains(promptText(u), "this request only") {
+	if !u.Unknown || !strings.Contains(testkit.PromptText(u), "Unknown app") || !strings.Contains(testkit.PromptText(u), "this request only") {
 		t.Fatalf("unknown prompt %+v", u)
 	}
-	if f := e.lastLine(t); f["scope"] != "use" {
+	if f := testkit.LastAudit(t, e.sink); f["scope"] != "use" {
 		t.Fatalf("an unknown chain's approval is one-time, audit scope %q", f["scope"])
 	}
 }
@@ -1269,7 +1221,7 @@ func TestForwardedLoginIsOneShot(t *testing.T) {
 	if len(e.cache.List()) != 0 || e.f.LiveApprovals() != 0 {
 		t.Fatal("a forwarded approval must not be remembered or kept")
 	}
-	if f := e.lastLine(t); f["scope"] != "use" {
+	if f := testkit.LastAudit(t, e.sink); f["scope"] != "use" {
 		t.Fatalf("forwarded audit scope %q, want use", f["scope"])
 	}
 	if r := e.b.Handle(e.req("github", tab.Peer())); r.Decision != audit.Approved {
@@ -1303,7 +1255,7 @@ func TestLoginTimeoutAndErrors(t *testing.T) {
 		t.Fatalf("got %v, want timeout", d)
 	}
 	close(release)
-	waitFor(t, "late control approval not released", func() bool { return e.f.LiveApprovals() == 0 && len(e.f.Released()) == 1 })
+	testutil.WaitFor(t, 10*time.Second, "late control approval not released", func() bool { return e.f.LiveApprovals() == 0 && len(e.f.Released()) == 1 })
 	if d, r := e.b.Login(platform.Prompt{Title: "x", Timeout: 150 * time.Millisecond}); d != audit.Error || !strings.Contains(r, "biometry lockout") {
 		t.Fatalf("got %v %q", d, r)
 	}
@@ -1462,10 +1414,7 @@ func TestSuggestRuleInjection(t *testing.T) {
 // Apple programs keep the apps: unknown suggestion.
 func TestSuggestRulePath(t *testing.T) {
 	e := newEnv(t)
-	d, err := filepath.EvalSymlinks(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
+	d := testutil.RealDir(t)
 	cellar := filepath.Join(d, "Cellar/mytool/1.2/bin/mytool")
 	if err := os.MkdirAll(filepath.Dir(cellar), 0o755); err != nil {
 		t.Fatal(err)
@@ -1738,7 +1687,7 @@ func TestLoginWithoutApprovalFailsClosed(t *testing.T) {
 		if got := zp.calls.Load(); got != int32(i) {
 			t.Fatalf("request %d: login gate shown %d times", i, got)
 		}
-		if f := e.lastLine(t); f["decision"] != "error" || f["gate"] != "login" {
+		if f := testkit.LastAudit(t, e.sink); f["decision"] != "error" || f["gate"] != "login" {
 			t.Fatalf("audit %v", f)
 		}
 	}
@@ -1783,7 +1732,7 @@ func TestAnyUnderGateNoneAllowsUnknownSilently(t *testing.T) {
 	if len(e.f.Shown()) != 0 || e.calls.Load() != 1 {
 		t.Fatalf("want a silent sign: shown %d, signs %d", len(e.f.Shown()), e.calls.Load())
 	}
-	if e.lastLine(t)["decision"] != "allowed" {
+	if testkit.LastAudit(t, e.sink)["decision"] != "allowed" {
 		t.Fatal("not audited")
 	}
 }

@@ -3,11 +3,13 @@ package configstage
 import (
 	"errors"
 	"fmt"
-	"sort"
+	"maps"
+	"slices"
 	"strconv"
 	"strings"
 
 	"github.com/atas/nazar/core/config"
+	"github.com/atas/nazar/core/display"
 	"github.com/atas/nazar/core/platform"
 )
 
@@ -81,75 +83,93 @@ func appTarget(bundleID string) string { return "app:" + q(bundleID) }
 // quote in it closed, backslash-escaped and reopened. (Also the CLI's, for
 // the command line it suggests for a refused loosening.)
 func ShellWord(s string) string {
-	plain := s != ""
-	for _, r := range s {
-		if !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '.' || r == '_' || r == '-') {
-			plain = false
-			break
-		}
-	}
-	if plain {
+	if s != "" && display.Plain(s, "._-") {
 		return s
 	}
 	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 }
 
 // appIDs lists, sorted and without duplicates, the bundle IDs of the app:
-// matchers without an explicit team: in the rules of c's keys and secrets
-// (apps: and to:).
+// matchers without an explicit team: in the rules of c's entries (apps:
+// and to:).
 // Those are the matchers in force, so those are the ones that need a pin.
 func appIDs(c *config.Config) []string {
 	seen := map[string]bool{}
-	add := func(ms []config.Matcher) {
-		for _, m := range ms {
-			if m.Kind == config.MatchApp && m.Team == "" && m.ID != "" {
-				seen[m.ID] = true
-			}
+	c.EachMatcher(func(_, _ string, _ config.Rule, m config.Matcher) {
+		if m.Kind == config.MatchApp && m.Team == "" && m.ID != "" {
+			seen[m.ID] = true
 		}
-	}
-	for _, k := range c.SSHAgent.Keys {
-		for _, r := range k.Rules {
-			add(r.Apps)
-			add(r.To)
-		}
-	}
-	for _, s := range c.Secrets {
-		for _, r := range s.Rules {
-			add(r.Apps)
-			add(r.To)
-		}
-	}
-	for _, k := range c.K8s {
-		for _, r := range k.Rules {
-			add(r.Apps)
-		}
-	}
-	for _, e := range c.AWS {
-		for _, r := range e.Rules {
-			add(r.Apps)
-		}
-	}
-	ids := make([]string, 0, len(seen))
-	for id := range seen {
-		ids = append(ids, id)
-	}
-	sort.Strings(ids)
-	return ids
+	})
+	return slices.Sorted(maps.Keys(seen))
 }
 
 // pinWords words the pin texts for what a pin records: the signing team
-// on macOS (hash false), the executable's hash on a platform without code
-// signatures (Linux, spec "app: on Linux"), where an update of the app
+// on macOS (macWords), the executable's hash on a platform without code
+// signatures (linuxWords; spec "app: on Linux"), where an update of the app
 // changes the hash and `nazar trust --app` pins the new one.
-type pinWords struct{ hash bool }
+type pinWords struct {
+	what                    string                                 // what a pin is
+	notInstalled, ambiguous string                                 // resolve's reasons
+	noPin                   func(path string) string               // the installed app has nothing to pin
+	staged                  func(c PinChange) (change, why string) // a pin an approval records
+	mismatch                func(path, got, pinned string) string  // the installed app is not the pinned one
+	unpinned                func(got, path string) string          // no pin yet
+	cantPin                 func(path string) string               // TrustApp's refusal of an app with nothing to pin
+}
+
+var macWords = pinWords{
+	what:         "team",
+	notInstalled: "no app with this bundle id is installed",
+	ambiguous:    "several installed apps have this bundle id and they are signed by different teams",
+	noPin: func(path string) string {
+		return fmt.Sprintf("the installed app at %s is not validly signed, so it has no team to pin", q(path))
+	},
+	staged: func(c PinChange) (string, string) {
+		return fmt.Sprintf("team %s pinned from %s", q(c.Team), q(c.Path)),
+			fmt.Sprintf("trusts team %s, the signer of the installed app at %s, as this app from now on", q(c.Team), q(c.Path))
+	},
+	mismatch: func(path, got, pinned string) string {
+		return fmt.Sprintf("the installed app at %s is signed by team %s but %s is pinned, so it does not match", q(path), q(got), q(pinned))
+	},
+	unpinned: func(got, path string) string {
+		return fmt.Sprintf("team %s of the installed app at %s is not pinned yet, so the matcher matches nothing", q(got), q(path))
+	},
+	cantPin: func(path string) string {
+		return fmt.Sprintf("the bundle at %s is not validly signed", q(path))
+	},
+}
+
+var linuxWords = pinWords{
+	what:         "executable hash",
+	notInstalled: "no app with this app id is installed",
+	ambiguous:    "several installed apps have this app id, with different executables",
+	noPin: func(path string) string {
+		return fmt.Sprintf("the installed app at %s has no executable hash to pin", q(path))
+	},
+	staged: func(c PinChange) (string, string) {
+		return fmt.Sprintf("executable hash %s pinned from %s", q(c.Team), q(c.Path)), fmt.Sprintf(
+			"trusts the executable at %s (hash %s) as this app from now on; an update of the app changes the hash, and then `%s` pins the new one",
+			q(c.Path), q(c.Team), FixTrustApp(c.BundleID))
+	},
+	mismatch: func(path, got, pinned string) string {
+		return fmt.Sprintf("the installed app's executable at %s has hash %s but %s is pinned, so it does not match (an update of the app replaces its executable; find out why it changed before you run the fix)",
+			q(path), q(got), q(pinned))
+	},
+	unpinned: func(got, path string) string {
+		return fmt.Sprintf("executable hash %s of the installed app at %s is not pinned yet, so the matcher matches nothing", q(got), q(path))
+	},
+	cantPin: func(path string) string {
+		return fmt.Sprintf("the executable at %s has no hash to pin", q(path))
+	},
+}
 
 // wordsOf is the pinWords of the platform apps is: a platform.Describer
 // whose PinWord is not macOS's pins hashes; anything else is macOS.
 func wordsOf(apps AppResolver) pinWords {
-	if d, ok := apps.(platform.Describer); ok {
-		return pinWords{hash: d.Traits().PinWord != platform.MacTraits.PinWord}
+	if d, ok := apps.(platform.Describer); ok && !d.Traits().Mac() {
+		return linuxWords
 	}
-	return pinWords{}
+	return macWords
 }
 
 // resolve returns the installed bundle for id when it is validly signed, or
@@ -168,20 +188,14 @@ func resolve(apps AppResolver, id string) (b platform.AppBundle, why string, unp
 		// The platform knows why nothing can match this id; "not
 		// installed" would be false.
 		return b, nf.Reason, true
-	case errors.Is(err, platform.ErrNotFound) && w.hash:
-		return b, "no app with this app id is installed", false
 	case errors.Is(err, platform.ErrNotFound):
-		return b, "no app with this bundle id is installed", false
-	case errors.Is(err, platform.ErrAmbiguous) && w.hash:
-		return b, "several installed apps have this app id, with different executables", false
+		return b, w.notInstalled, false
 	case errors.Is(err, platform.ErrAmbiguous):
-		return b, "several installed apps have this bundle id and they are signed by different teams", false
+		return b, w.ambiguous, false
 	case err != nil:
 		return b, "the installed app could not be checked: " + q(err.Error()), false
-	case b.Code.Team() == "" && w.hash:
-		return b, fmt.Sprintf("the installed app at %s has no executable hash to pin", q(b.Path)), false
 	case b.Code.Team() == "":
-		return b, fmt.Sprintf("the installed app at %s is not validly signed, so it has no team to pin", q(b.Path)), false
+		return b, w.noPin(b.Path), false
 	}
 	return b, "", false
 }
@@ -220,16 +234,8 @@ func stagePins(pins PinStore, apps AppResolver, old, nw *config.Config, d *Diff)
 	w := wordsOf(apps)
 	for _, c := range cands {
 		d.Pins = append(d.Pins, c)
-		if w.hash {
-			d.Changes = append(d.Changes, fmt.Sprintf("%s: executable hash %s pinned from %s", appTarget(c.BundleID), q(c.Team), q(c.Path)))
-			d.Loosening = append(d.Loosening, Finding{Target: appTarget(c.BundleID), Why: fmt.Sprintf(
-				"trusts the executable at %s (hash %s) as this app from now on; an update of the app changes the hash, and then `%s` pins the new one",
-				q(c.Path), q(c.Team), FixTrustApp(c.BundleID))})
-			continue
-		}
-		d.Changes = append(d.Changes, fmt.Sprintf("%s: team %s pinned from %s", appTarget(c.BundleID), q(c.Team), q(c.Path)))
-		d.Loosening = append(d.Loosening, Finding{Target: appTarget(c.BundleID), Why: fmt.Sprintf(
-			"trusts team %s, the signer of the installed app at %s, as this app from now on", q(c.Team), q(c.Path))})
+		change, why := w.staged(c)
+		d.loosen(appTarget(c.BundleID), change, why)
 	}
 }
 
@@ -237,17 +243,13 @@ func stagePins(pins PinStore, apps AppResolver, old, nw *config.Config, d *Diff)
 // that appeared meanwhile is kept, and reported when it is not the team the
 // user approved.
 func recordPins(pins PinStore, w pinWords, changes []PinChange) error {
-	what := "team"
-	if w.hash {
-		what = "executable hash"
-	}
 	for _, c := range changes {
 		got, err := pins.Pin(c.BundleID, c.Team)
 		if err != nil {
 			return err
 		}
 		if got != c.Team {
-			return fmt.Errorf("%w: app %s is now pinned to %s %s, not the %s that was approved", ErrStale, q(c.BundleID), what, q(got), q(c.Team))
+			return fmt.Errorf("%w: app %s is now pinned to %s %s, not the %s that was approved", ErrStale, q(c.BundleID), w.what, q(got), q(c.Team))
 		}
 	}
 	return nil
@@ -272,17 +274,12 @@ func AppProblems(c *config.Config, pins PinStore, apps AppResolver) []AppProblem
 		case unpinnable:
 			out = append(out, AppProblem{BundleID: id, Reason: why + "; the matcher matches nothing"})
 			continue
-		case ok && why == "" && b.Code.Team() != pinned && w.hash:
-			why = fmt.Sprintf("the installed app's executable at %s has hash %s but %s is pinned, so it does not match (an update of the app replaces its executable; find out why it changed before you run the fix)",
-				q(b.Path), q(b.Code.Team()), q(pinned))
 		case ok && why == "" && b.Code.Team() != pinned:
-			why = fmt.Sprintf("the installed app at %s is signed by team %s but %s is pinned, so it does not match", q(b.Path), q(b.Code.Team()), q(pinned))
+			why = w.mismatch(b.Path, b.Code.Team(), pinned)
 		case ok:
 			continue
-		case why == "" && w.hash:
-			why = fmt.Sprintf("executable hash %s of the installed app at %s is not pinned yet, so the matcher matches nothing", q(b.Code.Team()), q(b.Path))
 		case why == "":
-			why = fmt.Sprintf("team %s of the installed app at %s is not pinned yet, so the matcher matches nothing", q(b.Code.Team()), q(b.Path))
+			why = w.unpinned(b.Code.Team(), b.Path)
 		default:
 			why += "; the matcher matches nothing"
 		}
@@ -312,11 +309,8 @@ func TrustApp(bundleID string, pins PinStore, apps AppResolver, approve func(Pin
 		return PinChange{}, fmt.Errorf("configstage: app %s can't be pinned: %w", q(bundleID), err)
 	}
 	team := b.Code.Team()
-	if team == "" && wordsOf(apps).hash {
-		return PinChange{}, fmt.Errorf("configstage: app %s can't be pinned: the executable at %s has no hash to pin", q(bundleID), q(b.Path))
-	}
 	if team == "" {
-		return PinChange{}, fmt.Errorf("configstage: app %s can't be pinned: the bundle at %s is not validly signed", q(bundleID), q(b.Path))
+		return PinChange{}, fmt.Errorf("configstage: app %s can't be pinned: %s", q(bundleID), wordsOf(apps).cantPin(b.Path))
 	}
 	c := PinChange{BundleID: bundleID, Team: team, Path: b.Path}
 	c.Old, _ = pins.PinnedTeam(bundleID)

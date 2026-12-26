@@ -9,6 +9,9 @@ import (
 )
 
 func TestProcessRef(t *testing.T) {
+	if (ProcessRef{}).IsFull() || (ProcessRef{PID: 42}).IsFull() || (ProcessRef{Generation: 7}).IsFull() || (ProcessRef{PID: -1, Generation: 7}).IsFull() || !(ProcessRef{PID: 42, Generation: 7}).IsFull() {
+		t.Fatal("unexpected IsFull() output")
+	}
 	if !(ProcessRef{}).IsZero() {
 		t.Fatal("zero ref must be zero")
 	}
@@ -104,6 +107,9 @@ func TestStrings(t *testing.T) {
 	}
 	if !AccessWhenUnlocked.Valid() || !AccessAfterFirstUnlock.Valid() || Access(2).Valid() || Access(-1).Valid() {
 		t.Fatal("unexpected Access Valid() output")
+	}
+	if !AuthNone.Valid() || !AuthUserPresence.Valid() || AuthPolicy(2).Valid() || AuthPolicy(-1).Valid() {
+		t.Fatal("unexpected AuthPolicy Valid() output")
 	}
 }
 

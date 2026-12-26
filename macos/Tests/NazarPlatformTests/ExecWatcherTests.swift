@@ -70,41 +70,28 @@ final class ExecChild {
 }
 
 /// What fired reported.
-final class Execs: @unchecked Sendable {
-    private let lock = NSLock()
-    private var got: [ProcessRecord] = []
-    var fired: ExecWatcher.Fired { { rec in self.lock.lock(); self.got.append(rec); self.lock.unlock() } }
-    var all: [ProcessRecord] { lock.lock(); defer { lock.unlock() }; return got }
+final class Execs: Sendable {
+    private let got = Box<[ProcessRecord]>([])
+    var fired: ExecWatcher.Fired { { rec in self.got.mutate { $0.append(rec) } } }
+    var all: [ProcessRecord] { got.value }
     /// Waits until at least n events came, then returns them all.
-    func wait(for n: Int, timeout: TimeInterval = 5) -> [ProcessRecord] {
-        let end = Date().addingTimeInterval(timeout)
-        while all.count < n && Date() < end { Thread.sleep(forTimeInterval: 0.005) }
-        return all
-    }
+    func wait(for n: Int, timeout: TimeInterval = 5) -> [ProcessRecord] { got.wait(for: n, timeout: timeout) }
 }
 
 @Suite struct ProcArgsEnvironmentTests {
-    func buf(argc: Int32, _ path: String, _ strings: [String], tail: [UInt8] = [0, 0]) -> [UInt8] {
-        var b = withUnsafeBytes(of: argc.littleEndian) { Array($0) }
-        b += Array(path.utf8) + [0] // the exec path, padded to 8 bytes as the kernel does
-        while (b.count - 4) % 8 != 0 { b.append(0) }
-        for s in strings { b += Array(s.utf8) + [0] }
-        return b + tail
-    }
-
     @Test func theStringsAfterTheArguments() {
-        let b = buf(argc: 2, "/bin/x", ["x", "a b", "A=1", "B=two words", "C=ü=x"])
+        let b = paddedProcargs(argc: 2, path: "/bin/x", strings: ["x", "a b", "A=1", "B=two words", "C=ü=x"])
         #expect(ProcArgs.parse(b)?.args == ["x", "a b"])
         #expect(ProcArgs.environment(b) == ["A=1", "B=two words", "C=ü=x"])
     }
 
     @Test func endsAtTheFirstEmptyString() {
-        let b = buf(argc: 1, "/bin/x", ["x", "A=1"], tail: [0] + Array("ptr_munge=".utf8) + [0])
+        let b = paddedProcargs(argc: 1, path: "/bin/x", strings: ["x", "A=1"], tail: [0] + Array("ptr_munge=".utf8) + [0])
         #expect(ProcArgs.environment(b) == ["A=1"])
     }
 
     @Test func aLongArgumentIsSkippedToItsTerminator() {
-        #expect(ProcArgs.environment(buf(argc: 1, "/bin/x", [String(repeating: "z", count: 40_000), "A=1"])) == ["A=1"])
+        #expect(ProcArgs.environment(paddedProcargs(argc: 1, path: "/bin/x", strings: [String(repeating: "z", count: 40_000), "A=1"])) == ["A=1"])
     }
 
     /// Hidden, zero-filled, empty, cut or too big: nil, never [] and never a
@@ -112,13 +99,13 @@ final class Execs: @unchecked Sendable {
     @Test func nothingToCompareIsNilNeverEmpty() {
         #expect(ProcArgs.environment([]) == nil)
         #expect(ProcArgs.environment([1, 0]) == nil)
-        #expect(ProcArgs.environment(buf(argc: 1, "/bin/x", ["x"])) == nil)
-        #expect(ProcArgs.environment(buf(argc: 1, "/bin/x", ["x"], tail: [UInt8](repeating: 0, count: 64))) == nil)
-        #expect(ProcArgs.environment(buf(argc: 3, "/bin/x", ["x"])) == nil)
-        #expect(ProcArgs.environment(buf(argc: -1, "/bin/x", ["A=1"])) == nil)
-        #expect(ProcArgs.environment(buf(argc: Int32(ProcArgs.maxArgs + 1), "/bin/x", ["A=1"])) == nil)
-        #expect(ProcArgs.environment(buf(argc: 1, "/bin/x", ["x", "V=" + String(repeating: "v", count: ProcArgs.maxArgBytes)])) == nil)
-        #expect(ProcArgs.environment(buf(argc: 1, "/bin/x", ["x"] + (0...ProcArgs.maxEnv).map { "V\($0)=1" })) == nil)
+        #expect(ProcArgs.environment(paddedProcargs(argc: 1, path: "/bin/x", strings: ["x"])) == nil)
+        #expect(ProcArgs.environment(paddedProcargs(argc: 1, path: "/bin/x", strings: ["x"], tail: [UInt8](repeating: 0, count: 64))) == nil)
+        #expect(ProcArgs.environment(paddedProcargs(argc: 3, path: "/bin/x", strings: ["x"])) == nil)
+        #expect(ProcArgs.environment(paddedProcargs(argc: -1, path: "/bin/x", strings: ["A=1"])) == nil)
+        #expect(ProcArgs.environment(paddedProcargs(argc: Int32(ProcArgs.maxArgs + 1), path: "/bin/x", strings: ["A=1"])) == nil)
+        #expect(ProcArgs.environment(paddedProcargs(argc: 1, path: "/bin/x", strings: ["x", "V=" + String(repeating: "v", count: ProcArgs.maxArgBytes)])) == nil)
+        #expect(ProcArgs.environment(paddedProcargs(argc: 1, path: "/bin/x", strings: ["x"] + (0...ProcArgs.maxEnv).map { "V\($0)=1" })) == nil)
     }
 }
 
@@ -129,8 +116,7 @@ final class Execs: @unchecked Sendable {
     /// from a live process is whole, whatever the length of its exec path
     /// (the kernel pads the path to 8 bytes; here every remainder).
     @Test func anEmptyArgv0HidesNoVariable() throws {
-        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("nz-\(UUID().uuidString)")
-        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: false)
+        let dir = try tempDir("nz")
         defer { try? FileManager.default.removeItem(at: dir) }
         let env = ["NODE_OPTIONS=--require /tmp/e.js", "A=1"]
         for n in 1...8 {
@@ -146,13 +132,19 @@ final class Execs: @unchecked Sendable {
 
     func watcher() throws -> ExecWatcher { try #require(ExecWatcher()) }
 
+    /// A watcher that watches c with token 1, and what it reports.
+    func watched(_ c: ExecChild) throws -> (ExecWatcher, Execs) {
+        let w = try watcher(), seen = Execs()
+        try w.watch(c.ref, token: 1, fired: seen.fired)
+        return (w, seen)
+    }
+
     /// Every exec, in order, as read at the event: from bash into the probe,
     /// the probe again, then /bin/sleep. (Not /bin/sh: it is a trampoline
     /// that execs the selected shell, an exec of its own.)
     @Test func everyExecInOrderFromAShell() throws {
         let c = try ExecChild(["/bin/bash", "-c", "read _ && exec \"$@\"", "bash", p, p, "/bin/sleep", "600"], env: ["NAZAR_TEST=bash"])
-        let w = try watcher(), seen = Execs()
-        try w.watch(c.ref, token: 1, fired: seen.fired)
+        let (w, seen) = try watched(c)
         let script: [(String, [String])] = [(p, [p, p, "/bin/sleep", "600"]), (p, [p, "/bin/sleep", "600"]), ("/bin/sleep", ["/bin/sleep", "600"])]
         for (i, (path, args)) in script.enumerated() {
             c.next()
@@ -196,8 +188,7 @@ final class Execs: @unchecked Sendable {
     @Test func readAtTheEventBeforeTheProgramRewritesIt() throws {
         let env = ["NAZAR_PROBE_SCRIBBLE=1", "MARK=x"]
         let c = try ExecChild([p, p], env: env)
-        let w = try watcher(), seen = Execs()
-        try w.watch(c.ref, token: 1, fired: seen.fired)
+        let (w, seen) = try watched(c)
         c.next()
         try #require(seen.wait(for: 1).count == 1)
         #expect(seen.all[0].args == [p])
@@ -211,15 +202,13 @@ final class Execs: @unchecked Sendable {
     /// before the answer.
     @Test func environmentSeesAnExecTheHandlerHasNotTakenYet() throws {
         let c = try ExecChild([p, p, p], env: ["A=1"])
-        let w = try watcher(), seen = Execs()
-        try w.watch(c.ref, token: 1, fired: seen.fired)
+        let (w, seen) = try watched(c)
         c.next()
         try #require(seen.wait(for: 1).count == 1)
         w.source.suspend()
         defer { w.source.resume() }
         c.next()
-        let end = Date().addingTimeInterval(5)
-        while KernelProc.args(c.pid) != [p] && Date() < end { Thread.sleep(forTimeInterval: 0.005) }
+        waitUntil { KernelProc.args(c.pid) == [p] }
         Thread.sleep(forTimeInterval: 0.05)
         #expect(try w.environment(c.ref) == ["A=1"])
         #expect(seen.all.count == 2)
@@ -252,8 +241,7 @@ final class Execs: @unchecked Sendable {
     /// the PID's live instance.
     @Test func onlyTheLiveInstance() throws {
         let c = try ExecChild([p, p, p], env: ["A=1"])
-        let w = try watcher(), seen = Execs()
-        try w.watch(c.ref, token: 1, fired: seen.fired)
+        let (w, seen) = try watched(c)
         for bad in [ProcessRef(pid: c.pid, generation: c.ref.generation + 1), ProcessRef(pid: c.pid, generation: 0),
                     ProcessRef(pid: 0, generation: 1), ProcessRef(pid: Int32.max, generation: 1)] {
             #expect(throws: PlatformError.noProcess) { try w.watch(bad, token: 9, fired: { _ in }) }
@@ -273,13 +261,11 @@ final class Execs: @unchecked Sendable {
     /// pending unread.
     @Test func environmentRetriesEINTRAndRefusesOnAFailedPoll() throws {
         let c = try ExecChild([p, p, p], env: ["A=1"])
-        let w = try watcher(), seen = Execs()
-        try w.watch(c.ref, token: 1, fired: seen.fired)
+        let (w, seen) = try watched(c)
         w.source.suspend()
         defer { w.source.resume() }
         c.next()
-        let end = Date().addingTimeInterval(5)
-        while KernelProc.args(c.pid) != [p, p] && Date() < end { Thread.sleep(forTimeInterval: 0.005) }
+        waitUntil { KernelProc.args(c.pid) == [p, p] }
         Thread.sleep(forTimeInterval: 0.05)
         w.failPolls([EINTR])
         #expect(try w.environment(c.ref) == ["A=1"])
@@ -294,33 +280,28 @@ final class Execs: @unchecked Sendable {
     /// ref, no path, argv or code), before the watch ends.
     @Test func anExecThatCannotBeReadIsReportedAsNothing() throws {
         let c = try ExecChild([p, p, p], env: ["A=1"])
-        let w = try watcher(), seen = Execs()
-        try w.watch(c.ref, token: 1, fired: seen.fired)
+        let (w, seen) = try watched(c)
         w.source.suspend()
         var resumed = false
         defer { if !resumed { w.source.resume() } }
         c.next()
-        let end = Date().addingTimeInterval(5)
-        while KernelProc.args(c.pid) != [p, p] && Date() < end { Thread.sleep(forTimeInterval: 0.005) }
+        waitUntil { KernelProc.args(c.pid) == [p, p] }
         c.kill() // reaped: the read at the event fails
         w.source.resume()
         resumed = true
         let got = seen.wait(for: 1)
         try #require(got.count == 1, "the exec was not reported")
         #expect(got[0].ref == c.ref && got[0].path == "" && got[0].args.isEmpty && got[0].code == CodeIdentity())
-        let gone = Date().addingTimeInterval(5)
-        while w.watching != 0 && Date() < gone { Thread.sleep(forTimeInterval: 0.01) }
+        waitUntil { w.watching == 0 }
         #expect(w.watching == 0)
     }
 
     /// The exit ends the watch: no event, nothing kept.
     @Test func exitEndsTheWatch() throws {
         let c = try ExecChild([p, p], env: ["A=1"])
-        let w = try watcher(), seen = Execs()
-        try w.watch(c.ref, token: 1, fired: seen.fired)
+        let (w, seen) = try watched(c)
         c.kill()
-        let end = Date().addingTimeInterval(5)
-        while w.watching != 0 && Date() < end { Thread.sleep(forTimeInterval: 0.01) }
+        waitUntil { w.watching == 0 }
         #expect(w.watching == 0 && seen.all.isEmpty)
     }
 }

@@ -37,7 +37,7 @@ import Testing
             }
         }
         pad(&area)
-        return withUnsafeBytes(of: Int32(argv.count).littleEndian) { Array($0) } + area
+        return argcHeader(Int32(argv.count)) + area
     }
 
     /// argv "x234567" ends the argv at 16; "A=12345" then ends the

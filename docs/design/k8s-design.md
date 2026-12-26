@@ -975,7 +975,7 @@ written. Only `import --write` is the loosening command of main spec 6.
      and staging (…:6443); split it with kubectl config set-credentials first`. One credential
      for two servers is exactly what check 2 cannot reason about.
 7. **One approval, then store and apply together** (`--write` only). This follows the
-   existing `ssh-key create` handler (`core/daemon/handlers.go`, `sshKeyCreate`) and Phase 2's
+   existing `ssh-key create` handler (`core/daemon/sshkeys.go`, `sshKeyCreate`) and Phase 2's
    `secret add`, where the blob and its config entry ride on one approval:
    1. Before any prompt the CLI renders the rewritten kubeconfig into its `0600` temp file
       (section 8), so an unwritable kubeconfig fails before anything is stored. Nazar.app

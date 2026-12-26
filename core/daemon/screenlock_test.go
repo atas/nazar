@@ -11,6 +11,8 @@ import (
 	"github.com/atas/nazar/core/audit"
 	"github.com/atas/nazar/core/control"
 	"github.com/atas/nazar/core/platform/fake"
+	"github.com/atas/nazar/internal/testkit"
+	"github.com/atas/nazar/internal/testutil"
 )
 
 // ScreenLocked ends every remembered approval, as a host that wants
@@ -22,7 +24,7 @@ import (
 func TestScreenLockedEndsApprovals(t *testing.T) {
 	e := start(t)
 	e.f.SetDefaults(fake.Answer{Allow: true}, fake.Answer{Allow: true})
-	e.call(t, control.CmdSSHKeyCreate, map[string]string{"name": "github"}, control.KindSSHKey, &control.SSHKey{})
+	e.sshKeyCreate(t, "github")
 	e.writeConfig(t, "apiVersion: nazar/v1\nkind: Config\nssh_agent:\n  keys:\n    github:\n      gate: dialog\n      rules:\n        - apps: [{app: com.googlecode.iterm2}]\n          scope: session\n          gate: dialog\n")
 	e.call(t, control.CmdConfigApply, nil, control.KindConfigDiff, &control.ConfigDiff{})
 	waitFor(t, func() bool { k := e.d.stager.Active().SSHAgent.Keys["github"]; return k != nil && len(k.Rules) == 1 })
@@ -40,7 +42,7 @@ func TestScreenLockedEndsApprovals(t *testing.T) {
 	pub, _ := ssh.ParsePublicKey(ks[0].Blob)
 	sign := func() {
 		t.Helper()
-		if _, err := ag.Sign(pub, sshsig()); err != nil {
+		if _, err := ag.Sign(pub, testutil.SSHSIG("git")); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -88,11 +90,11 @@ func TestScreenLockedEndsApprovals(t *testing.T) {
 	// The third signature was remembered again; a lock with nothing left to
 	// end is still written down.
 	e.d.ScreenLocked()
-	if last := e.lastAudit(t); last["target"] != "approvals" || last["reason"] != "screen locked: 1 approval ended" {
+	if last := testkit.LastAudit(t, e.sink); last["target"] != "approvals" || last["reason"] != "screen locked: 1 approval ended" {
 		t.Fatalf("audit %v", last)
 	}
 	e.d.ScreenLocked()
-	if last := e.lastAudit(t); last["target"] != "approvals" || last["reason"] != "screen locked: 0 approvals ended" {
+	if last := testkit.LastAudit(t, e.sink); last["target"] != "approvals" || last["reason"] != "screen locked: 0 approvals ended" {
 		t.Fatalf("audit %v", last)
 	}
 }

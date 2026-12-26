@@ -25,13 +25,7 @@ func TestClassifyHelperGit(t *testing.T) {
 			"secrets:\n  GH_TOKEN:\n    deliver: [helper]\n    gate: block\n    helper:\n      git: {host: github.com}\n", false},
 	} {
 		d := Classify(cfg(t, base+tc.from), cfg(t, base+tc.to))
-		if d.Loosens() != tc.loosens || d.Empty() {
-			t.Errorf("%s: loosens=%v empty=%v, want loosens=%v and a listed change:\n%s\n%q", tc.name, d.Loosens(), d.Empty(), tc.loosens, findingsText(d), d.Changes)
-			continue
-		}
-		if tc.loosens && (!hasTarget(d, target) || !strings.Contains(findingsText(d), "can now answer git for https://")) {
-			t.Errorf("%s: findings %s", tc.name, findingsText(d))
-		}
+		checkDiff(t, tc.name, d, tc.loosens, target, "can now answer git for https://")
 	}
 	if d := Classify(old, old); !d.Empty() {
 		t.Fatalf("self-diff: %+v", d)

@@ -1,6 +1,7 @@
 package broker
 
 import (
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -8,6 +9,7 @@ import (
 	"github.com/atas/nazar/core/audit"
 	"github.com/atas/nazar/core/platform"
 	"github.com/atas/nazar/core/platform/fake"
+	"github.com/atas/nazar/internal/testkit"
 )
 
 // A tab whose iTermServer was orphaned before nazar-agent saw it
@@ -22,10 +24,10 @@ func TestUnwitnessedOrphanedTabGetsTheToolRule(t *testing.T) {
 	for i := 0; i < 2; i++ {
 		p, f := e.handleShown(t, e.req("github", tab.Peer()))
 		if !p.Unknown || !strings.HasPrefix(p.Lines[0], "Unknown app:") || !strings.HasPrefix(p.Title, "Unknown app wants") {
-			t.Fatalf("request %d: the dialog must stay an Unknown app's:\n%s", i, promptText(p))
+			t.Fatalf("request %d: the dialog must stay an Unknown app's:\n%s", i, testkit.PromptText(p))
 		}
-		if want := "matched: claude (rule 1, in the chain)"; !containsLine(p.Lines, want) {
-			t.Fatalf("request %d: no %q line:\n%s", i, want, promptText(p))
+		if want := "matched: claude (rule 1, in the chain)"; !slices.Contains(p.Lines, want) {
+			t.Fatalf("request %d: no %q line:\n%s", i, want, testkit.PromptText(p))
 		}
 		if f["rule"] != "1" || f["app"] != "" || f["scope"] != "use" || f["session"] != "" || f["decision"] != "approved" {
 			t.Fatalf("request %d: audit rule=%q app=%q scope=%q session=%q decision=%q", i, f["rule"], f["app"], f["scope"], f["session"], f["decision"])
@@ -59,7 +61,7 @@ func TestOrphanedTabKeepsItsAppRules(t *testing.T) {
 	if prompt.Unknown || prompt.Title != `iTerm2 wants to use key "github"` {
 		t.Fatalf("prompt %+v", prompt)
 	}
-	if want := "chain: iTerm2 (via iTermServer-3.6) → bash → claude → ssh"; !containsLine(prompt.Lines, want) {
+	if want := "chain: iTerm2 (via iTermServer-3.6) → bash → claude → ssh"; !slices.Contains(prompt.Lines, want) {
 		t.Fatalf("lines %q, want %q", prompt.Lines, want)
 	}
 	for _, l := range prompt.Lines {
@@ -88,7 +90,7 @@ func TestOrphanedTabKeepsItsAppRules(t *testing.T) {
 	if r := e.b.Handle(e.req("deploy", tabA.Peer())); r.Decision != audit.Allowed {
 		t.Fatalf("gate none through the orphaned helper: %+v", r)
 	}
-	if l := e.lastLine(t); l["app"] != "com.googlecode.iterm2" || l["gate"] != "none" || l["decision"] != "allowed" {
+	if l := testkit.LastAudit(t, e.sink); l["app"] != "com.googlecode.iterm2" || l["gate"] != "none" || l["decision"] != "allowed" {
 		t.Fatalf("audit %+v", l)
 	}
 }

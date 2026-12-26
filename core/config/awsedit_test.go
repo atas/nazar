@@ -95,7 +95,7 @@ func TestAWSRuleEdits(t *testing.T) {
 	if probs.HasErrors() || len(c.AWS["dev"].Rules) != 1 || c.AWS["dev"].RoleArn != awsRole {
 		t.Fatalf("%v\n%s", probs, out)
 	}
-	if out, err = SetRule(out, e, 1, RulePatch{Gate: ptr(GateDialog)}); err != nil {
+	if out, err = SetRule(out, e, 1, RulePatch{PolicyPatch: PolicyPatch{Gate: ptr(GateDialog)}}); err != nil {
 		t.Fatal(err)
 	}
 	if c, _ := Parse(out, env); c.AWS["dev"].Rules[0].Policy.Gate != GateDialog {

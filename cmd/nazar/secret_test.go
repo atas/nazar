@@ -61,9 +61,7 @@ func TestSecretAddReadsTheValueFromStdin(t *testing.T) {
 		{"\x00\xff bytes\n", "\x00\xff bytes"}, // bytes, not text
 	} {
 		h.pipeIn(c.in)
-		if code := h.run("secret", "add", "GH_TOKEN"); code != 0 {
-			t.Fatalf("exit %d: %s", code, h.errb.String())
-		}
+		h.mustRun(t, "secret", "add", "GH_TOKEN")
 		reqs := h.requests()
 		got, err := base64.StdEncoding.DecodeString(reqs[len(reqs)-1].Args["valueBase64"])
 		if err != nil || string(got) != c.want || reqs[len(reqs)-1].Args["name"] != "GH_TOKEN" {
@@ -97,9 +95,7 @@ func TestSecretAddPromptsHiddenOnATerminal(t *testing.T) {
 	h.a.stdinTerminal = func() bool { return true }
 	asked := 0
 	h.a.readHidden = func() ([]byte, error) { asked++; return []byte(cliValue), nil }
-	if code := h.run("secret", "add", "GH_TOKEN"); code != 0 {
-		t.Fatalf("exit %d: %s", code, h.errb.String())
-	}
+	h.mustRun(t, "secret", "add", "GH_TOKEN")
 	reqs := h.requests()
 	if asked != 1 || reqs[0].Args["valueBase64"] != base64.StdEncoding.EncodeToString([]byte(cliValue)) {
 		t.Fatalf("asked %d times", asked)
@@ -109,7 +105,7 @@ func TestSecretAddPromptsHiddenOnATerminal(t *testing.T) {
 	}
 }
 
-// A build with no hidden prompt (neither macOS nor Linux) refuses at a
+// With no hidden prompt (a nil readHidden) `secret add` refuses at a
 // terminal: it never says typing is hidden, reads nothing and sends
 // nothing, and names the piped form, never a file holding the value.
 func TestSecretAddAtATerminalWithNoHiddenPrompt(t *testing.T) {
@@ -168,18 +164,13 @@ func TestSecretAddRefusals(t *testing.T) {
 	}
 	// 32 KiB exactly is accepted.
 	h.pipeIn(strings.Repeat("v", 32<<10))
-	if code := h.run("secret", "add", "BIG"); code != 0 {
-		t.Fatalf("32 KiB: exit %d %s", code, h.errb.String())
-	}
+	h.mustRun(t, "secret", "add", "BIG")
 }
 
 func TestSecretListAndRm(t *testing.T) {
 	h := newHarness(t)
 	h.secretServer(t)
-	if code := h.run("secret", "list"); code != 0 {
-		t.Fatalf("list exit %d %s", code, h.errb.String())
-	}
-	out := h.out.String()
+	out := h.mustRun(t, "secret", "list")
 	for _, want := range []string{"NAME", "CREATED", "RULES", "GH_TOKEN", "2026-10-18", "OLD", "broken", "fix: security delete-generic-password -s dev.nazar -a secret/OLD, then nazar secret add OLD"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("list lacks %q:\n%s", want, out)
@@ -261,9 +252,7 @@ func TestSecretRuleCommands(t *testing.T) {
 			map[string]string{"op": "rule.set", "secret": "GH_TOKEN", "index": "2", "to": "", "gate": "dialog", "expire": ""}},
 		{[]string{"secret", "rule", "remove", "GH_TOKEN", "1"}, map[string]string{"op": "rule.remove", "secret": "GH_TOKEN", "index": "1"}},
 	} {
-		if code := h.run(append([]string{"--json"}, c.argv...)...); code != 0 {
-			t.Fatalf("%q: exit %d %s", c.argv, code, h.errb)
-		}
+		h.mustRun(t, append([]string{"--json"}, c.argv...)...)
 		r := h.requests()
 		if got := r[len(r)-1]; got.Command != control.CmdConfigEdit || !maps.Equal(got.Args, c.want) {
 			t.Fatalf("%q sent %s %v", c.argv, got.Command, got.Args)

@@ -1,14 +1,7 @@
 package kubeconfig
 
 import (
-	"crypto/ecdsa"
-	"crypto/elliptic"
-	"crypto/rand"
-	"crypto/x509"
-	"crypto/x509/pkix"
 	"encoding/base64"
-	"encoding/pem"
-	"math/big"
 	"os"
 	"path/filepath"
 	"slices"
@@ -16,26 +9,13 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/atas/nazar/internal/testutil"
 )
 
 // The k8s design: reading the kubeconfig set, and
 // the atomic, symlink-safe write with its one backup. entries_test.go has
 // the defaults and nazar's three entries.
-
-func pemCert(t *testing.T, cn string, orgs []string, isCA bool) []byte {
-	t.Helper()
-	k, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	if err != nil {
-		t.Fatal(err)
-	}
-	tmpl := &x509.Certificate{SerialNumber: big.NewInt(7), Subject: pkix.Name{CommonName: cn, Organization: orgs},
-		NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(time.Hour), IsCA: isCA, BasicConstraintsValid: true}
-	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &k.PublicKey, k)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})
-}
 
 func b64(b []byte) string { return base64.StdEncoding.EncodeToString(b) }
 
@@ -74,13 +54,10 @@ func newCorpus(t *testing.T) *corpus {
 	t.Helper()
 	// Resolved: on macOS t.TempDir() is under /var, a link to /private/var,
 	// and Prepare works in the resolved directory.
-	dir, err := filepath.EvalSymlinks(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
+	dir := testutil.RealDir(t)
 	c := &corpus{dir: dir}
-	c.clusterCA = pemCert(t, "microk8s CA", nil, true)
-	c.hydraCert = pemCert(t, "admin", []string{"system:masters"}, false)
+	c.clusterCA = testutil.CertPEM(t, "microk8s CA", nil, true)
+	c.hydraCert = testutil.CertPEM(t, "admin", []string{"system:masters"}, false)
 	c.body = `# kubeconfig written by microk8s config
 apiVersion: v1
 kind: Config
@@ -413,8 +390,8 @@ func TestCommitLockAndMode(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := p.Commit([]byte(c.body), time.Now()); err != nil || p.Tightened() {
-		t.Fatalf("%v %v", err, p.Tightened())
+	if _, err := p.Commit([]byte(c.body), time.Now()); err != nil {
+		t.Fatal(err)
 	}
 	if fi, _ := os.Stat(c.path); fi.Mode().Perm() != 0o400 {
 		t.Fatalf("a stricter mode is kept: %v", fi.Mode())
@@ -424,8 +401,11 @@ func TestCommitLockAndMode(t *testing.T) {
 	}
 	_ = os.Chmod(c.path, 0o644)
 	p, _ = Prepare(c.path, []byte("again\n"))
-	if _, err := p.Commit([]byte("new\n"), time.Now()); err != nil || !p.Tightened() {
-		t.Fatalf("a world-readable kubeconfig is made 0600 and says so: %v", err)
+	if _, err := p.Commit([]byte("new\n"), time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if fi, _ := os.Stat(c.path); fi.Mode().Perm() != 0o600 {
+		t.Fatalf("a world-readable kubeconfig is made 0600: %v", fi.Mode())
 	}
 }
 

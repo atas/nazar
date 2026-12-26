@@ -25,6 +25,7 @@ import (
 
 	"github.com/atas/nazar/internal/linuxtest/container"
 	"github.com/atas/nazar/internal/linuxtest/swtpm"
+	"github.com/atas/nazar/internal/testutil"
 )
 
 func TestMain(m *testing.M) { os.Exit(container.Require(m)) }
@@ -38,23 +39,10 @@ func TestAgentWithoutTPMExplains(t *testing.T) {
 	if _, err := os.Stat(tpmDevice); !errors.Is(err, fs.ErrNotExist) {
 		t.Fatalf("%s is present (%v): this test runs only where there is no TPM device", tpmDevice, err)
 	}
-	dir, err := os.MkdirTemp("/tmp", "nzag")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { os.RemoveAll(dir) })
-	dir, err = filepath.EvalSymlinks(dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	// The nazar user runs the binary from here.
-	if err := os.Chmod(dir, 0o755); err != nil {
-		t.Fatal(err)
-	}
+	dir := testutil.OpenDir(t) // the nazar user runs the binary from here
 	agent := filepath.Join(dir, "nazar-agent")
-	build := exec.Command("go", "build", "-o", agent, ".")
-	if out, err := build.CombinedOutput(); err != nil {
-		t.Fatalf("build the release nazar-agent: %v\n%s", err, out)
+	if err := testutil.BuildBinaries(testutil.RepoRoot(), dir, testutil.Binary{Name: "nazar-agent", Pkg: "./cmd/nazar-agent"}); err != nil {
+		t.Fatalf("the release nazar-agent: %v", err)
 	}
 
 	// A folder any user can write, offered as the state, run and lib
@@ -77,7 +65,7 @@ func TestAgentWithoutTPMExplains(t *testing.T) {
 		agent, strconv.Itoa(os.Getuid()))
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
-	err = cmd.Run()
+	err := cmd.Run()
 	var ee *exec.ExitError
 	if !errors.As(err, &ee) || ee.ExitCode() != 1 {
 		t.Fatalf("nazar-agent: %v, want exit 1\nstdout: %s\nstderr: %s", err, stdout.String(), stderr.String())

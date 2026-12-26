@@ -125,14 +125,9 @@ final class WarningPanel: NSObject {
         self.onCopy = onCopy
         self.onOpen = onOpen
         self.onDismiss = onDismiss
-        panel = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 560, height: 260), styleMask: [.titled, .closable],
-                        backing: .buffered, defer: true)
+        panel = PanelLayout.panel(size: NSSize(width: 560, height: 260), style: [.titled, .closable], level: .floating,
+                                  title: "nazar 🧿 blocked a request")
         super.init()
-        panel.title = "nazar 🧿 blocked a request"
-        panel.level = .floating
-        panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
-        panel.hidesOnDeactivate = false
-        panel.isReleasedWhenClosed = false
         titleLabel.font = .boldSystemFont(ofSize: 14)
         countLabel.textColor = .secondaryLabelColor
         body.orientation = .vertical
@@ -145,11 +140,7 @@ final class WarningPanel: NSObject {
         buttons.orientation = .horizontal
         // Every line comes from the core (the reason differs per warning);
         // the panel adds none of its own.
-        let stack = NSStackView(views: [titleLabel, body, countLabel, buttons])
-        stack.orientation = .vertical
-        stack.alignment = .leading
-        stack.edgeInsets = NSEdgeInsets(top: 16, left: 20, bottom: 16, right: 20)
-        panel.contentView = stack
+        panel.contentView = PanelLayout.stack([titleLabel, body, countLabel, buttons])
         update(w)
         panel.center()
     }

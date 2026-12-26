@@ -3,7 +3,6 @@
 package integration
 
 import (
-	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
@@ -11,12 +10,14 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"syscall"
 	"testing"
 	"time"
 
 	"github.com/atas/nazar/core/layout"
+	"github.com/atas/nazar/internal/testutil"
 )
 
 // These tests run the real Go core on the real Swift platform
@@ -79,65 +80,32 @@ func newSwiftWorld(t *testing.T) (*world, string) {
 	t.Helper()
 	host := smokeHost(t)
 	searchBefore := userSearchList(t)
-	home, err := os.MkdirTemp("/tmp", "nzsw") // short: sun_path is 104 bytes
-	if err != nil {
-		t.Fatal(err)
-	}
-	trackDir(home)
+	w := newHome(t, "nzsw")
 	var n [6]byte
 	rand.Read(n[:])
 	sub := "dev.nazar.test." + hex.EncodeToString(n[:])
-	w := &world{t: t, home: home, kh: filepath.Join(home, "known_hosts"),
-		sock: layout.AgentSocket(home), ctlSock: layout.ControlSocket(home)}
-	os.WriteFile(w.kh, nil, 0o600)
-	w.daemon = exec.Command(host, "--home", home, "--keychain-dir", filepath.Join(home, "kc"), "--log-subsystem", sub)
-	w.daemon.Env = w.env()
-	logf, _ := os.Create(filepath.Join(home, "host.log"))
-	w.daemon.Stdout, w.daemon.Stderr = logf, logf
-	if err := w.daemon.Start(); err != nil {
-		t.Fatal(err)
-	}
-	track(w.daemon)
-	t.Cleanup(func() {
-		w.daemon.Process.Signal(os.Interrupt)
-		done := make(chan struct{})
-		go func() { w.daemon.Wait(); close(done) }()
-		select {
-		case <-done:
-		case <-time.After(5 * time.Second):
-			w.daemon.Process.Kill()
-			<-done
-		}
-		logf.Close()
-		if _, err := os.Stat(filepath.Join(home, "kc")); !os.IsNotExist(err) {
+	kc := filepath.Join(w.home, "kc")
+	w.startDaemon(exec.Command(host, "--home", w.home, "--keychain-dir", kc, "--log-subsystem", sub), "host.log", 5*time.Second, func() {
+		if _, err := os.Stat(kc); !os.IsNotExist(err) {
 			t.Errorf("the smoke host left its temporary keychain behind")
 		}
 		if after := userSearchList(t); after != searchBefore {
 			t.Errorf("the user's keychain search list changed:\nbefore %s\nafter  %s", searchBefore, after)
 		}
-		if t.Failed() {
-			b, _ := os.ReadFile(filepath.Join(home, "host.log"))
-			t.Logf("smoke host log:\n%s", b)
-		}
-		os.RemoveAll(home)
 	})
-	w.waitFor(func() bool { _, err := os.Stat(w.sock); return err == nil })
-	w.waitFor(func() bool { _, err := os.Stat(w.ctlSock); return err == nil })
 	return w, sub
 }
 
 // logShow returns the messages of the last 5 min matching predicate.
 func logShow(t *testing.T, predicate string) []string {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
-	defer cancel()
-	out, err := exec.CommandContext(ctx, "/usr/bin/log", "show", "--last", "5m", "--style", "ndjson",
-		"--predicate", predicate).Output()
-	if err != nil {
-		t.Fatalf("log show: %v", err)
+	out, errb, code := testutil.RunCmd(t, exec.Command("/usr/bin/log", "show", "--last", "5m", "--style", "ndjson",
+		"--predicate", predicate), 60*time.Second)
+	if code != 0 {
+		t.Fatalf("log show: exit %d %s", code, errb)
 	}
 	var msgs []string
-	for _, l := range strings.Split(string(out), "\n") {
+	for _, l := range strings.Split(out, "\n") {
 		var e struct {
 			EventMessage string `json:"eventMessage"`
 		}
@@ -156,18 +124,12 @@ func unifiedLog(t *testing.T, subsystem string) []string {
 
 func waitForLog(t *testing.T, subsystem string, parts ...string) {
 	t.Helper()
-	deadline := time.Now().Add(30 * time.Second)
-	for {
-		msgs := unifiedLog(t, subsystem)
-		for _, m := range msgs {
-			if lineHas(m, parts) {
-				return
-			}
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("no audit entry with %q in the unified log; have:\n%s", parts, strings.Join(msgs, "\n"))
-		}
-		time.Sleep(time.Second)
+	var msgs []string
+	if !testutil.Poll(30*time.Second, time.Second, func() bool {
+		msgs = unifiedLog(t, subsystem)
+		return slices.ContainsFunc(msgs, func(m string) bool { return lineHas(m, parts) })
+	}) {
+		t.Fatalf("no audit entry with %q in the unified log; have:\n%s", parts, strings.Join(msgs, "\n"))
 	}
 }
 
@@ -200,6 +162,11 @@ func keyListed(w *world, name string) (listed bool, userPresence bool) {
 	return false, false
 }
 
+// gateConfig is a config with one key and its scope and gate.
+func gateConfig(key, scope, gate string) string {
+	return "apiVersion: nazar/v1\nkind: Config\nssh_agent:\n  keys:\n    " + key + ":\n      scope: " + scope + "\n      gate: " + gate + "\n"
+}
+
 // TestSwiftPlatformEndToEnd: a Secure Enclave key made through the CLI,
 // an ssh login and a signed git commit, all through Nazar's real stack.
 func TestSwiftPlatformEndToEnd(t *testing.T) {
@@ -209,7 +176,7 @@ func TestSwiftPlatformEndToEnd(t *testing.T) {
 	// The entry first, then the key under it (create takes no gate;
 	// the test's own process chain is no terminal, so the entry create
 	// would write blocks every caller). The login gate is scripted to allow.
-	w.approveConfig("apiVersion: nazar/v1\nkind: Config\nssh_agent:\n  keys:\n    work:\n      scope: session\n      gate: dialog\n")
+	w.approveConfig(gateConfig("work", "session", "dialog"))
 	pub := w.createKey("work")
 	if out, code := w.nazar("--json", "ssh-key", "list"); code != 0 || !strings.Contains(out, `"name":"work"`) || strings.Contains(out, `"broken":true`) {
 		t.Fatalf("key list: %d %s", code, out)
@@ -222,44 +189,24 @@ func TestSwiftPlatformEndToEnd(t *testing.T) {
 		t.Fatalf("public key %s: %v %q", pub, err, b)
 	}
 	s := w.startSSHD(pub)
-	out, code := w.ssh(s, pub, "echo nazar-swift-ok")
-	if code != 0 || !strings.Contains(out, "nazar-swift-ok") {
-		t.Fatalf("ssh through the Secure Enclave key: exit %d\n%s", code, out)
-	}
+	w.wantLogin(s, pub)
 	waitForLog(t, sub, "decision=approved", "target=ssh:work", "gate=dialog")
 
 	// git commit signing through nazar-sign-git with the same key.
-	repo := filepath.Join(w.home, "repo")
-	if out, code := w.run(nil, "git", "init", "-q", repo); code != 0 {
-		t.Fatalf("git init: %s", out)
-	}
-	git := func(args ...string) (string, int) {
-		base := []string{"-C", repo, "-c", "user.name=nazar test", "-c", "user.email=test@example.invalid",
-			"-c", "gpg.format=ssh", "-c", "user.signingkey=" + pub, "-c", "gpg.ssh.program=" + filepath.Join(bin, "nazar-sign-git")}
-		return w.run(nil, "git", append(base, args...)...)
-	}
-	if out, code := git("commit", "-q", "-S", "--allow-empty", "-m", "signed in the Secure Enclave"); code != 0 {
+	g := w.gitRepo(pub)
+	if out, code := g.git(nil, "commit", "-q", "-S", "--allow-empty", "-m", "signed in the Secure Enclave"); code != 0 {
 		t.Fatalf("signed commit: %d %s", code, out)
 	}
-	key, _ := os.ReadFile(pub)
-	allowed := filepath.Join(w.home, "allowed_signers")
-	os.WriteFile(allowed, []byte("test@example.invalid "+string(key)), 0o600)
-	if out, code := git("-c", "gpg.ssh.allowedSignersFile="+allowed, "verify-commit", "HEAD"); code != 0 || !strings.Contains(out, `Good "git" signature`) {
-		t.Fatalf("verify-commit: %d %s", code, out)
-	}
+	g.wantGoodSignature("verify-commit", "HEAD")
 	waitForLog(t, sub, "decision=approved", "target=ssh:work", `operation="sign git commit"`)
 
 	// Deleting the key removes it from the Vault (the temporary keychain).
-	if out, code := w.nazar("--json", "ssh-key", "delete", "work"); code != 0 {
-		t.Fatalf("delete: %d %s", code, out)
-	}
+	w.mustNazar(0, nil, "--json", "ssh-key", "delete", "work")
 	if out, _ := w.nazar("--json", "ssh-key", "list"); strings.Contains(out, `"name":"work"`) {
 		t.Fatalf("key still listed after delete: %s", out)
 	}
 	// ...and the agent no longer offers or signs with it.
-	if out, code := w.ssh(s, pub, "echo nazar-swift-after-delete"); code == 0 || strings.Contains(out, "nazar-swift-after-delete") {
-		t.Fatalf("ssh still works with a deleted key: exit %d\n%s", code, out)
-	}
+	w.wantRefused(s, pub)
 
 	// The smoke host never writes under the real dev.nazar subsystem.
 	if msgs := logShow(t, `subsystem == "dev.nazar" AND process == "NazarSmokeHost"`); len(msgs) != 0 {
@@ -274,19 +221,13 @@ func TestSwiftPlatformLoginGateSessionKey(t *testing.T) {
 	smokeHost(t)
 	skipIfScreenLocked(t)
 	w, sub := newSwiftWorld(t)
-	w.approveConfig("apiVersion: nazar/v1\nkind: Config\nssh_agent:\n  keys:\n    sess:\n      scope: session\n      gate: login\n")
-	out, code := w.nazar("--json", "ssh-key", "create", "sess")
-	if code != 0 {
-		t.Fatalf("create login/session key: exit %d %s", code, out)
-	}
-	pub := filepath.Join(layout.KeysDir(w.home), "sess.pub")
+	w.approveConfig(gateConfig("sess", "session", "login"))
+	pub := w.createKey("sess")
 	if listed, presence := keyListed(w, "sess"); !listed || presence {
 		t.Fatalf("key sess: listed %v, userPresence %v (want listed, no user presence)", listed, presence)
 	}
 	s := w.startSSHD(pub)
-	if out, code := w.ssh(s, pub, "echo nazar-swift-login"); code != 0 || !strings.Contains(out, "nazar-swift-login") {
-		t.Fatalf("ssh through the login-gated Secure Enclave key: exit %d\n%s", code, out)
-	}
+	w.wantLogin(s, pub)
 	waitForLog(t, sub, "decision=approved", "target=ssh:sess", "gate=login")
 }
 
@@ -294,7 +235,7 @@ func TestSwiftPlatformLoginGateSessionKey(t *testing.T) {
 // refuses it, so nothing can ever prompt.
 func TestSwiftPlatformRefusesUserPresenceKeys(t *testing.T) {
 	w, _ := newSwiftWorld(t)
-	w.approveConfig("apiVersion: nazar/v1\nkind: Config\nssh_agent:\n  keys:\n    strict:\n      scope: use\n      gate: login\n")
+	w.approveConfig(gateConfig("strict", "use", "login"))
 	if out, code := w.nazar("--json", "ssh-key", "create", "strict"); code == 0 {
 		t.Fatalf("a user-presence key was created in an automated run: %s", out)
 	}
@@ -315,9 +256,7 @@ func TestSwiftPlatformRefusesUserPresenceKeys(t *testing.T) {
 	if b, err := os.ReadFile(layout.ConfigFile(w.home)); err != nil || strings.Contains(string(b), "prod") {
 		t.Fatalf("the refused always-ask key left an entry (%v):\n%s", err, b)
 	}
-	if out, code := w.nazar("--json", "status"); code != 0 {
-		t.Fatalf("status after the refusal: exit %d %s", code, out)
-	}
+	w.mustNazar(0, nil, "--json", "status")
 	if err := w.daemon.Process.Signal(syscall.Signal(0)); err != nil {
 		t.Fatalf("the smoke host is gone after the refusal: %v", err)
 	}
@@ -352,19 +291,14 @@ func TestSwiftPlatformSmokeHostRefusesUnsafeArguments(t *testing.T) {
 	}
 	for name, args := range cases {
 		t.Run(name, func(t *testing.T) {
-			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-			defer cancel()
-			cmd := exec.CommandContext(ctx, host, args...)
+			cmd := exec.Command(host, args...)
 			cmd.Dir = home // a relative path would land here
 			cmd.Env = []string{"HOME=" + home, "PATH=/usr/bin:/bin"}
-			out, err := cmd.CombinedOutput()
-			if ctx.Err() != nil {
-				t.Fatalf("the smoke host kept running with %q: %s", args, out)
-			}
+			// A host that kept running fails the test here.
+			out, code := testutil.RunCombined(t, cmd, 10*time.Second)
 			// A refusal is a normal non-zero exit, not a crash or a signal.
-			ee, ok := err.(*exec.ExitError)
-			if !ok || ee.ExitCode() <= 0 {
-				t.Fatalf("the smoke host did not refuse %q with an exit status (%v): %s", args, err, out)
+			if code <= 0 {
+				t.Fatalf("the smoke host did not refuse %q with an exit status (%d): %s", args, code, out)
 			}
 			for _, p := range []string{kc, layout.Root(home), filepath.Join(home, "nzsa-rel")} {
 				if _, err := os.Lstat(p); !os.IsNotExist(err) {

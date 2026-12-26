@@ -190,7 +190,7 @@ func TestPinCertificateProfiles(t *testing.T) {
 		t.Fatalf("CA validity %v – %v", c.NotBefore, c.NotAfter)
 	}
 	now := t0.Add(90*time.Minute + 700*time.Millisecond)
-	cred, err := ca.Issue(p, identity("admin", "system:masters"), 15*time.Minute, now, 0)
+	cred, err := Issue(ca, p, identity("admin", "system:masters"), 15*time.Minute, now, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -210,22 +210,6 @@ func TestPinCertificateProfiles(t *testing.T) {
 	if !bytes.HasPrefix(cred.KeyPEM, []byte("-----BEGIN EC PRIVATE KEY-----\n")) || !bytes.HasPrefix(cred.CertPEM, []byte("-----BEGIN CERTIFICATE-----\n")) {
 		t.Fatal("PEM block types")
 	}
-}
-
-// listFailVault fails every List.
-type listFailVault struct{ *fake.Vault }
-
-func (listFailVault) List(string) ([]string, error) { return nil, errors.New("boom") }
-
-// pubPlatform returns pub from CreateKey in place of the key's.
-type pubPlatform struct {
-	*fake.Fake
-	pub []byte
-}
-
-func (p *pubPlatform) CreateKey(purpose platform.Purpose, auth platform.AuthPolicy, access platform.Access) ([]byte, []byte, error) {
-	h, _, err := p.Fake.CreateKey(purpose, auth, access)
-	return h, p.pub, err
 }
 
 // Every error text core/k8s's CA code returns, by the path that returns it.
@@ -265,14 +249,16 @@ func TestPinErrorTexts(t *testing.T) {
 	add(err, "k8s: unknown access access(3)", nil)
 	_, err = s.Create("Hydra", platform.AccessWhenUnlocked)
 	add(err, "k8s: a CA of that name exists", ErrExists)
-	_, err = NewCAStore(p, listFailVault{fake.NewVault()}, nil).Create("x", platform.AccessWhenUnlocked)
+	_, err = NewCAStore(p, &fake.SpyVault{Vault: fake.NewVault(), FailList: errors.New("boom")}, nil).Create("x", platform.AccessWhenUnlocked)
 	add(err, "k8s: listing CA records: boom", nil)
-	_, err = NewCAStore(&pubPlatform{Fake: fake.New(t0), pub: []byte{4, 1, 2}}, fake.NewVault(), nil).Create("x", platform.AccessWhenUnlocked)
+	badPub := fake.NewSpy(t, t0)
+	badPub.PubFunc = func([]byte) []byte { return []byte{4, 1, 2} }
+	_, err = NewCAStore(badPub, fake.NewVault(), nil).Create("x", platform.AccessWhenUnlocked)
 	addPrefix(err, "k8s: the enclave returned an unusable public key: ")
-	p.wrongPub = true
+	p.WrongPub = true
 	_, err = s.Create("x", platform.AccessWhenUnlocked)
 	addPrefix(err, "k8s: making the CA certificate: ")
-	p.wrongPub = false
+	p.WrongPub = false
 	locked := fake.New(t0)
 	locked.SetLocked(true)
 	_, err = NewCAStore(locked, fake.NewVault(), nil).Create("x", platform.AccessWhenUnlocked)
@@ -302,7 +288,7 @@ func TestPinErrorTexts(t *testing.T) {
 		}
 		return der
 	}()
-	leafCred, err := hydra.Issue(p, identity("x"), 15*time.Minute, t0, 0)
+	leafCred, err := Issue(hydra, p, identity("x"), 15*time.Minute, t0, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -315,13 +301,13 @@ func TestPinErrorTexts(t *testing.T) {
 		"noparse":  func(m map[string]any) { m["certDER"] = base64.StdEncoding.EncodeToString([]byte("junk")) },
 		"leaf":     func(m map[string]any) { m["certDER"] = leafCert.Raw },
 		"ed":       func(m map[string]any) { m["certDER"] = edCA },
-		"swapped":  func(m map[string]any) { m["certDER"] = record(t, v, "k8s-ca/other")["certDER"] },
+		"swapped":  func(m map[string]any) { m["certDER"] = v.Vault.Record(t, "k8s-ca/other")["certDER"] },
 	}
 	for name, edit := range broken {
-		m := record(t, v, "k8s-ca/hydra")
+		m := v.Vault.Record(t, "k8s-ca/hydra")
 		m["name"] = name
 		edit(m)
-		put(t, v, "k8s-ca/"+name, m)
+		v.Vault.PutRecord(t, "k8s-ca/"+name, m)
 	}
 	if err := v.Vault.Put("k8s-ca/junk", []byte("{")); err != nil {
 		t.Fatal(err)
@@ -355,30 +341,29 @@ func TestPinErrorTexts(t *testing.T) {
 	}
 
 	// Issue.
-	_, err = hydra.Issue(p, identity("a"), 0, t0, 0)
+	_, err = Issue(hydra, p, identity("a"), 0, t0, 0)
 	add(err, "k8s: ttl_cert 0s is outside 1m0s..1h0m0s", nil)
-	_, err = hydra.Issue(p, identity("a"), 2*time.Hour, t0, 0)
+	_, err = Issue(hydra, p, identity("a"), 2*time.Hour, t0, 0)
 	add(err, "k8s: ttl_cert 2h0m0s is outside 1m0s..1h0m0s", nil)
-	_, err = hydra.Issue(p, identity("a b"), 15*time.Minute, t0, 0)
+	_, err = Issue(hydra, p, identity("a b"), 15*time.Minute, t0, 0)
 	add(err, "k8s: invalid identity user", nil)
-	_, err = hydra.Issue(p, identity("a", "x\ny"), 15*time.Minute, t0, 0)
+	_, err = Issue(hydra, p, identity("a", "x\ny"), 15*time.Minute, t0, 0)
 	add(err, "k8s: invalid identity group", nil)
-	_, err = hydra.Issue(p, identity("a"), 15*time.Minute, t0.AddDate(11, 0, 0), 0)
+	_, err = Issue(hydra, p, identity("a"), 15*time.Minute, t0.AddDate(11, 0, 0), 0)
 	add(err, "k8s: the CA of hydra is not valid now (valid 2026-10-17T23:59:00Z to 2036-10-18T00:00:00Z)", nil)
-	_, err = hydra.Issue(p, identity("a"), 15*time.Minute, t0.Add(-time.Hour), 0)
+	_, err = Issue(hydra, p, identity("a"), 15*time.Minute, t0.Add(-time.Hour), 0)
 	add(err, "k8s: the CA of hydra is not valid now (valid 2026-10-17T23:59:00Z to 2036-10-18T00:00:00Z)", nil)
 	p.SetLocked(true)
-	_, err = hydra.Issue(p, identity("a"), 15*time.Minute, t0, 0)
+	_, err = Issue(hydra, p, identity("a"), 15*time.Minute, t0, 0)
 	add(err, "k8s: the Mac is locked; the CA of hydra signs only while it's unlocked", platform.ErrLocked)
 	p.SetLocked(false)
 
-	// The provider.
-	pr := CACertProvider(s, p)
-	_, err = pr.Issue(IssueInput{Context: &config.K8sContext{Name: "hydra", Credential: "stored"}, Now: t0})
+	// IssueCACert.
+	_, err = IssueCACert(s, p, IssueInput{Context: &config.K8sContext{Name: "hydra", Credential: "stored"}, Now: t0})
 	add(err, "k8s: not a ca-cert context", nil)
-	_, err = pr.Issue(IssueInput{Now: t0})
+	_, err = IssueCACert(s, p, IssueInput{Now: t0})
 	add(err, "k8s: not a ca-cert context", nil)
-	_, err = pr.Issue(IssueInput{Context: &config.K8sContext{Name: "nope", Credential: config.CredentialCACert}, Now: t0})
+	_, err = IssueCACert(s, p, IssueInput{Context: &config.K8sContext{Name: "nope", Credential: config.CredentialCACert}, Now: t0})
 	add(err, "k8s: no CA of that name", ErrNotFound)
 
 	for i, c := range cases {

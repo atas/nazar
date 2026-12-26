@@ -14,6 +14,7 @@ import (
 	"strings"
 
 	"github.com/atas/nazar/core/platform"
+	"github.com/atas/nazar/core/platform/linux/procfs"
 	"golang.org/x/sys/unix"
 )
 
@@ -134,20 +135,15 @@ var serverExes = map[string]string{
 // program take an app's name.
 var binDirs = []string{"/usr/local/bin", "/usr/bin", "/bin", "/usr/local/sbin", "/usr/sbin", "/snap/bin"}
 
-// notAppError is why a shown application entry is no app, or why
-// InstalledApp cannot answer an id: it is platform.ErrNotFound to
-// errors.Is, as the platform contract asks, and its text says what the
-// entry's program is, so a caller that prints the error tells the user
-// why nothing can match app:<id> rather than that nothing is installed.
-type notAppError struct {
-	id, why string
+// notApp is why a shown application entry is no app, or why InstalledApp
+// cannot answer an id: it is platform.ErrNotFound to errors.Is, as the
+// platform contract asks, and a platform.NotFoundError to errors.As, so
+// the core can show why. Its text says what the entry's program is, so a
+// caller that prints the error tells the user why nothing can match
+// app:<id> rather than that nothing is installed.
+func notApp(id, why string) error {
+	return fmt.Errorf("desktop: %s: %w", id, &platform.NotFoundError{Reason: why})
 }
-
-func (e *notAppError) Error() string { return "desktop: " + e.id + ": " + e.why }
-
-// Unwrap makes a notAppError platform.ErrNotFound to errors.Is and a
-// platform.NotFoundError to errors.As, so the core can show why.
-func (e *notAppError) Unwrap() error { return &platform.NotFoundError{Reason: e.why} }
 
 // q quotes a path or a name from a desktop file for a reason: every value
 // the core shows is quoted ASCII-only, so a control character in an Exec
@@ -300,27 +296,27 @@ func execWord(value string) string {
 // Every program path, as the entry names it or as it was found in
 // binDirs, is noted in st before it is resolved, so that the index sees
 // the file appear, go, change or be pointed elsewhere (snapshot).
-func (x *Index) executable(id string, e entry, st scanState) (exe, why string) {
+func (s *scan) executable(id string, e entry) (exe, why string) {
 	word := execWord(e.Exec)
 	if word == "" {
 		return "", "its entry names no program"
 	}
-	server := x.serverExes[id]
-	check := x.program
+	server := s.x.serverExes[id]
+	check := s.program
 	if server != "" {
-		check = x.runnable
+		check = s.runnable
 	}
-	real, why := check(word, id, st)
+	real, why := check(word, id)
 	if why != "" {
 		return "", why
 	}
 	if e.TryExec != "" && e.TryExec != word {
-		if _, why := x.locate(e.TryExec, st); why != "" {
+		if _, why := s.locate(e.TryExec); why != "" {
 			return "", fmt.Sprintf("its TryExec %s names no installed file, so the desktop does not show the entry", q(e.TryExec))
 		}
 	}
 	if server != "" {
-		return x.program(server, id, st)
+		return s.program(server, id)
 	}
 	return real, ""
 }
@@ -330,11 +326,11 @@ func (x *Index) executable(id string, e entry, st scanState) (exe, why string) {
 // relative path with a slash, a missing file and anything but a regular
 // file name nothing (locate); a launcher, by the name written or by the
 // file it resolves to, is no app (launchers).
-func (x *Index) runnable(name, id string, st scanState) (real, why string) {
+func (s *scan) runnable(name, id string) (real, why string) {
 	if isLauncher(filepath.Base(name)) {
 		return "", launcherWhy(name, id)
 	}
-	real, why = x.locate(name, st)
+	real, why = s.locate(name)
 	if why != "" {
 		return "", why
 	}
@@ -351,8 +347,8 @@ func (x *Index) runnable(name, id string, st scanState) (real, why string) {
 // names, so no process could ever be matched to the file (isNative). A
 // file that cannot be read is told apart from a script: nothing is known
 // about it, and its hash could not be read for a pin either.
-func (x *Index) program(name, id string, st scanState) (real, why string) {
-	real, why = x.runnable(name, id, st)
+func (s *scan) program(name, id string) (real, why string) {
+	real, why = s.runnable(name, id)
 	if why != "" {
 		return "", why
 	}
@@ -369,30 +365,31 @@ func (x *Index) program(name, id string, st scanState) (real, why string) {
 }
 
 // locate is the real path of the regular file the program name names: a
-// bare name is looked for in x.bins only, a path with a slash must be
-// absolute. It is "" and the reason when name leads to no such file. A
+// bare name is looked for in the Index's bins only, a path with a slash
+// must be absolute. It is "" and the reason when name leads to no such file. A
 // path under /proc, /dev or /sys, written or reached through a link,
 // names no installed file (realProgram). The path, as named or as found,
 // is noted in st before it is resolved, so that the index sees the file
 // appear, go or be pointed elsewhere.
-func (x *Index) locate(name string, st scanState) (real, why string) {
+func (s *scan) locate(name string) (real, why string) {
+	bins := s.x.bins
 	path := name
 	if !strings.Contains(name, "/") {
 		path = ""
-		for _, dir := range x.bins {
+		for _, dir := range bins {
 			if isRegular(filepath.Join(dir, name)) {
 				path = filepath.Join(dir, name)
 				break
 			}
 		}
 		if path == "" {
-			return "", fmt.Sprintf("its program %s is not in %s", q(name), strings.Join(x.bins, ", "))
+			return "", fmt.Sprintf("its program %s is not in %s", q(name), strings.Join(bins, ", "))
 		}
 	}
 	if !filepath.IsAbs(path) {
 		return "", fmt.Sprintf("its program %s is a relative path", q(name))
 	}
-	st.note(path)
+	s.st.note(path)
 	real, err := realProgram(path)
 	switch {
 	case errors.Is(err, errKernelPath):
@@ -496,7 +493,7 @@ var elfMagic = []byte{0x7f, 'E', 'L', 'F'}
 // /proc/<pid>/exe names that program, never the file. The error is the
 // open's or the read's: then nothing is known about the file.
 func isNative(path string) (bool, error) {
-	f, err := openRegular(path, 0)
+	f, _, err := procfs.OpenRegular(path, 0)
 	if err != nil {
 		return false, err
 	}
@@ -513,9 +510,10 @@ func isNative(path string) (bool, error) {
 
 // readEntryFile reads a desktop file of at most maxEntry bytes; a FIFO, a
 // device or anything but a regular file under a .desktop name is no entry
-// (openRegular).
+// (procfs.OpenRegular: the file is not opened until it is known to be a
+// regular file, and the file opened is the one checked).
 func readEntryFile(path string) ([]byte, bool) {
-	f, err := openRegular(path, maxEntry)
+	f, _, err := procfs.OpenRegular(path, maxEntry)
 	if err != nil {
 		return nil, false
 	}
@@ -525,43 +523,4 @@ func readEntryFile(path string) ([]byte, bool) {
 		return nil, false
 	}
 	return data, true
-}
-
-// errNotRegular: openRegular's path names something other than a regular
-// file, or one larger than it was asked to open.
-var errNotRegular = errors.New("not a regular file of the allowed size")
-
-// openRegular opens the regular file at path (through links) for reading,
-// or returns the error: the open's (fs.ErrPermission for a file the agent
-// may not read), or errNotRegular when path names anything else or, with
-// maxSize > 0, a larger file. The file is not opened until it is known to
-// be a regular file: a path handle (O_PATH) is taken first, which opens
-// nothing and so has no effect on a FIFO or a device (opening some
-// character devices does something), its fstat is checked, and the same
-// inode is then opened through the handle's /proc/self/fd link, so nothing
-// swapped in between is read. The read descriptor is non-blocking all the
-// same.
-func openRegular(path string, maxSize int64) (*os.File, error) {
-	h, err := unix.Open(path, unix.O_PATH|unix.O_CLOEXEC, 0)
-	if err != nil {
-		return nil, err
-	}
-	defer unix.Close(h)
-	var st unix.Stat_t
-	if err := unix.Fstat(h, &st); err != nil {
-		return nil, err
-	}
-	if st.Mode&unix.S_IFMT != unix.S_IFREG || (maxSize > 0 && st.Size > maxSize) {
-		return nil, errNotRegular
-	}
-	fd, err := unix.Open(fmt.Sprintf("/proc/self/fd/%d", h), unix.O_RDONLY|unix.O_NONBLOCK|unix.O_CLOEXEC|unix.O_NOCTTY, 0)
-	if err != nil {
-		return nil, err
-	}
-	f := os.NewFile(uintptr(fd), path)
-	if fst, err := f.Stat(); err != nil || !fst.Mode().IsRegular() {
-		f.Close()
-		return nil, errNotRegular
-	}
-	return f, nil
 }

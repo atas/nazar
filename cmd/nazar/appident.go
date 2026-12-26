@@ -28,7 +28,6 @@ type appLocation struct {
 // the CLI inside it, and Nazar UI.app.
 const (
 	agentBundleID = "dev.nazar.agent"
-	cliBundleID   = "dev.nazar.cli"
 	uiBundleID    = "dev.nazar.ui"
 )
 

@@ -1,8 +1,8 @@
 // Package cluster is check 2 of the k8s module (k8s design 2.2): what a
 // request's spec.cluster says (Info), what config recorded at import (Pin),
 // and the one canonical comparison of the two. It imports nothing of
-// nazar's, so config, policy and the module all compare clusters the same
-// way.
+// nazar's but display, so config, policy and the module all compare clusters
+// the same way.
 package cluster
 
 import (
@@ -13,11 +13,14 @@ import (
 	"encoding/pem"
 	"errors"
 	"fmt"
+	"iter"
 	"net"
 	"net/url"
 	"slices"
 	"strconv"
 	"strings"
+
+	"github.com/atas/nazar/core/display"
 )
 
 // Info is a cluster as client-go describes it in KUBERNETES_EXEC_INFO
@@ -47,7 +50,7 @@ type Pin struct {
 // path prefix behind Rancher, a port) must match byte for byte.
 func NormalizeServer(s string) (string, error) {
 	bad := func(why string) (string, error) {
-		return "", fmt.Errorf("server %s: %s", Display(s), why)
+		return "", fmt.Errorf("server %s: %s", display.Quote(s), why)
 	}
 	if strings.ContainsFunc(s, func(r rune) bool { return r <= ' ' || r >= 0x7f }) {
 		// Non-ASCII too: a homoglyph host would read like the real one on a
@@ -91,6 +94,18 @@ func NormalizeServer(s string) (string, error) {
 	return "https://" + host + path, nil
 }
 
+// Blocks ranges over the PEM blocks of pemData, as pem.Decode finds them:
+// the text around and between them is passed over.
+func Blocks(pemData []byte) iter.Seq[*pem.Block] {
+	return func(yield func(*pem.Block) bool) {
+		for b, rest := pem.Decode(pemData); b != nil; b, rest = pem.Decode(rest) {
+			if !yield(b) {
+				return
+			}
+		}
+	}
+}
+
 // CAHash is the canonical hash of a CA bundle (k8s design 2.2): every PEM
 // block must be a certificate (no headers) that parses with nothing after
 // it; their DER encodings are sorted and concatenated, then hashed with
@@ -98,13 +113,7 @@ func NormalizeServer(s string) (string, error) {
 // the exact set of trust anchors does.
 func CAHash(pemData []byte) (string, error) {
 	var ders [][]byte
-	rest := pemData
-	for {
-		var b *pem.Block
-		b, rest = pem.Decode(rest)
-		if b == nil {
-			break
-		}
+	for b := range Blocks(pemData) {
 		if b.Type != "CERTIFICATE" || len(b.Headers) != 0 {
 			return "", errors.New("the CA data holds a PEM block that is not a certificate")
 		}
@@ -125,32 +134,12 @@ func CAHash(pemData []byte) (string, error) {
 	return hex.EncodeToString(h.Sum(nil)), nil
 }
 
-// PinOf is what import records for a cluster: refused when TLS is not
-// checked or there is no CA to pin (k8s design 5.2 step 5).
-func PinOf(i Info) (Pin, error) {
-	if i.Insecure {
-		return Pin{}, errors.New("insecure-skip-tls-verify is set: nazar cannot protect a cluster whose server certificate is not checked; add certificate-authority-data")
-	}
-	server, err := NormalizeServer(i.Server)
-	if err != nil {
-		return Pin{}, err
-	}
-	if len(i.CAData) == 0 {
-		return Pin{}, errors.New("the cluster has no certificate-authority-data: nazar pins the cluster's CA; add it to the kubeconfig")
-	}
-	ca, err := CAHash(i.CAData)
-	if err != nil {
-		return Pin{}, err
-	}
-	return Pin{Server: server, CASHA256: ca, TLSServerName: i.TLSServerName, ProxyURL: i.ProxyURL}, nil
-}
-
 // Match reports whether got is the recorded cluster: nil, or an error that
 // names what was expected and what came (got's values quoted and cut,
-// Display). A cluster whose TLS is not checked never matches.
+// display.Quote). A cluster whose TLS is not checked never matches.
 func (p Pin) Match(got Info) error {
 	mismatch := func(field, want, have string) error {
-		return fmt.Errorf("%s: expected %s, got %s", field, Display(want), Display(have))
+		return fmt.Errorf("%s: expected %s, got %s", field, display.Quote(want), display.Quote(have))
 	}
 	if got.Insecure {
 		return errors.New("insecure-skip-tls-verify is set")
@@ -185,17 +174,4 @@ func short(h string) string {
 		return h[:12] + "…"
 	}
 	return h
-}
-
-// maxDisplay bounds a value taken from a kubeconfig in a message.
-const maxDisplay = 256
-
-// Display renders a value from a kubeconfig or KUBERNETES_EXEC_INFO for a
-// message: cut to 256 bytes, then Go-quoted in ASCII, so no control, ESC or
-// bidi rune reaches a terminal, a dialog or the audit log raw.
-func Display(s string) string {
-	if len(s) > maxDisplay {
-		s = s[:maxDisplay]
-	}
-	return strconv.QuoteToASCII(s)
 }

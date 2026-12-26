@@ -15,16 +15,12 @@ package integration
 import (
 	"bufio"
 	"bytes"
-	"context"
 	"encoding/json"
 	"fmt"
-	"net"
 	"os"
 	"os/exec"
-	"os/user"
 	"path/filepath"
 	"runtime"
-	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -32,6 +28,8 @@ import (
 
 	"github.com/atas/nazar/core/layout"
 	"github.com/atas/nazar/internal/linuxtest/container"
+	"github.com/atas/nazar/internal/testd"
+	"github.com/atas/nazar/internal/testutil"
 )
 
 var bin string // directory with nazar, nazar-testd and the nazar-sign-git link
@@ -68,17 +66,14 @@ func TestMain(m *testing.M) {
 	if err != nil {
 		panic(err)
 	}
-	_, here, _, _ := runtime.Caller(0)
-	root := filepath.Join(filepath.Dir(here), "..", "..")
+	root := testutil.RepoRoot()
 	repo = root
-	for _, b := range [][3]string{{"nazar", "./cmd/nazar", "nazartest"}, {"nazar-testd", "./internal/cmd/nazar-testd", ""}} {
-		cmd := exec.Command("go", "build", "-tags", b[2], "-o", filepath.Join(dir, b[0]), b[1])
-		cmd.Dir = root
-		if out, err := cmd.CombinedOutput(); err != nil {
-			fmt.Printf("build %s: %v\n%s", b[0], err, out)
-			os.RemoveAll(dir)
-			os.Exit(1)
-		}
+	if err := testutil.BuildBinaries(root, dir,
+		testutil.Binary{Name: "nazar", Pkg: "./cmd/nazar", Tags: "nazartest"},
+		testutil.Binary{Name: "nazar-testd", Pkg: "./internal/cmd/nazar-testd"}); err != nil {
+		fmt.Println(err)
+		os.RemoveAll(dir)
+		os.Exit(1)
 	}
 	if err := os.Symlink(filepath.Join(dir, "nazar"), filepath.Join(dir, "nazar-sign-git")); err != nil {
 		fmt.Printf("symlink nazar-sign-git: %v\n", err)
@@ -141,69 +136,82 @@ type world struct {
 	daemon  *exec.Cmd
 }
 
-func newWorld(t *testing.T, script string) *world {
+// allowAll is the script of most worlds: the caller is an iTerm tab and both
+// gates say yes.
+var allowAll = testd.Script{Chain: "iterm", Auth: "allow", Confirm: "allow"}
+
+func newWorld(t *testing.T, script testd.Script) *world {
 	t.Helper()
-	home, err := os.MkdirTemp("/tmp", "nzit") // short: sun_path is 104 bytes
+	w := newHome(t, "nzit")
+	w.script, w.audit = filepath.Join(w.home, "script.json"), filepath.Join(w.home, "audit.log")
+	w.setScript(script)
+	w.startDaemon(exec.Command(filepath.Join(bin, "nazar-testd"), "-home", w.home, "-script", w.script, "-audit", w.audit, "-known-hosts", w.kh, "-timeout", "3s"),
+		"testd.log", 3*time.Second, nil)
+	return w
+}
+
+// newHome makes a world's home under /tmp (short: sun_path is 104 bytes)
+// with an empty known_hosts. It has no daemon yet.
+func newHome(t *testing.T, prefix string) *world {
+	t.Helper()
+	home, err := os.MkdirTemp("/tmp", prefix)
 	if err != nil {
 		t.Fatal(err)
 	}
 	trackDir(home)
-	w := &world{t: t, home: home, script: filepath.Join(home, "script.json"), audit: filepath.Join(home, "audit.log"),
-		kh: filepath.Join(home, "known_hosts"), sock: layout.AgentSocket(home), ctlSock: layout.ControlSocket(home)}
-	w.setScript(script)
-	if err := os.WriteFile(w.kh, nil, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	w.daemon = exec.Command(filepath.Join(bin, "nazar-testd"), "-home", home, "-script", w.script, "-audit", w.audit, "-known-hosts", w.kh, "-timeout", "3s")
-	w.daemon.Env = w.env()
-	logf, err := os.Create(filepath.Join(home, "testd.log"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	w.daemon.Stdout, w.daemon.Stderr = logf, logf
-	if err := w.daemon.Start(); err != nil {
-		t.Fatal(err)
-	}
-	track(w.daemon)
-	t.Cleanup(func() {
-		w.daemon.Process.Signal(os.Interrupt)
-		done := make(chan struct{})
-		go func() { w.daemon.Wait(); close(done) }()
-		select {
-		case <-done:
-		case <-time.After(3 * time.Second):
-			w.daemon.Process.Kill()
-			<-done
-		}
-		logf.Close()
-		if t.Failed() {
-			b, _ := os.ReadFile(filepath.Join(home, "testd.log"))
-			t.Logf("nazar-testd log:\n%s", b)
-			a, _ := os.ReadFile(w.audit)
-			t.Logf("audit:\n%s", a)
-		}
-		os.RemoveAll(home)
-	})
-	w.waitFor(func() bool { _, err := os.Stat(w.sock); return err == nil })
-	w.waitFor(func() bool { _, err := os.Stat(w.ctlSock); return err == nil })
+	w := &world{t: t, home: home, kh: filepath.Join(home, "known_hosts"), sock: layout.AgentSocket(home), ctlSock: layout.ControlSocket(home)}
+	testutil.WriteFile(t, w.kh, "", 0o600)
 	return w
 }
 
-func (w *world) setScript(s string) {
-	if err := os.WriteFile(w.script, []byte(s), 0o600); err != nil {
+// startDaemon starts cmd as the world's daemon, with the world's
+// environment and its output in the home's logName, and waits for both
+// sockets. At cleanup it is interrupted, killed if still there after
+// grace, and after (if any) runs; a failed test prints the log and the
+// audit file, and the home is removed.
+func (w *world) startDaemon(cmd *exec.Cmd, logName string, grace time.Duration, after func()) {
+	t := w.t
+	t.Helper()
+	w.daemon = cmd
+	cmd.Env = w.env()
+	t.Cleanup(func() { os.RemoveAll(w.home) }) // last: the log is read first
+	p := testutil.StartLogged(t, cmd, filepath.Join(w.home, logName))
+	track(cmd)
+	t.Cleanup(func() {
+		p.Stop(os.Interrupt, grace)
+		if after != nil {
+			after()
+		}
+		if t.Failed() && w.audit != "" {
+			a, _ := os.ReadFile(w.audit)
+			t.Logf("audit:\n%s", a)
+		}
+	})
+	w.waitFor(func() bool { _, err := os.Stat(w.sock); return err == nil })
+	w.waitFor(func() bool { _, err := os.Stat(w.ctlSock); return err == nil })
+}
+
+func (w *world) setScript(s testd.Script) {
+	b, err := json.Marshal(s)
+	if err != nil {
 		w.t.Fatal(err)
 	}
+	testutil.WriteFile(w.t, w.script, string(b), 0o600)
+}
+
+// keyWorld is a world with key `key` and the given config approved, under
+// allowAll. It returns the world and the key's .pub path.
+func keyWorld(t *testing.T, key, config string) (*world, string) {
+	t.Helper()
+	w := newWorld(t, allowAll)
+	pub := w.createKey(key)
+	w.approveConfig(config)
+	return w, pub
 }
 
 func (w *world) waitFor(cond func() bool) {
 	w.t.Helper()
-	deadline := time.Now().Add(10 * time.Second)
-	for !cond() {
-		if time.Now().After(deadline) {
-			w.t.Fatal("timed out waiting")
-		}
-		time.Sleep(20 * time.Millisecond)
-	}
+	testutil.WaitFor(w.t, 10*time.Second, "the condition", cond)
 }
 
 // worldPath is the PATH of a world's commands. The test image keeps kubectl
@@ -253,25 +261,35 @@ func (w *world) env(extra ...string) []string {
 // test.
 func (w *world) nazar(args ...string) (string, int) {
 	w.t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
-	defer cancel()
-	cmd := exec.CommandContext(ctx, filepath.Join(bin, "nazar"), args...)
+	cmd := exec.Command(filepath.Join(bin, "nazar"), args...)
 	cmd.Env = w.env()
 	stdin, _ := cmd.StdinPipe()
 	defer stdin.Close()
-	var out, errb bytes.Buffer
-	cmd.Stdout, cmd.Stderr = &out, &errb
-	err := cmd.Run()
-	if ctx.Err() != nil {
-		w.t.Fatalf("nazar %v hung (stderr %s)", args, errb.String())
+	out, errb, code := testutil.RunCmd(w.t, cmd, 20*time.Second)
+	return out + errb, code
+}
+
+// nazartestCLI is the CLI the worlds run, which must be the nazartest
+// build: the release build's credential commands would dial the account's
+// nazar-agent.
+func nazartestCLI(t *testing.T) string {
+	t.Helper()
+	cli := filepath.Join(bin, "nazar")
+	if body, err := os.ReadFile(cli); err != nil || !strings.Contains(string(body), "NAZAR_TEST_CONTROL_SOCKET") {
+		t.Fatalf("%s is not the nazartest build (%v): its credential commands would dial the account's nazar-agent", cli, err)
 	}
-	code := 0
-	if ee, ok := err.(*exec.ExitError); ok {
-		code = ee.ExitCode()
-	} else if err != nil {
-		w.t.Fatal(err)
+	return cli
+}
+
+// mustNazar runs the CLI with extraEnv added to the world's environment,
+// fails the test unless it exits with want, and returns its output.
+func (w *world) mustNazar(want int, extraEnv []string, args ...string) string {
+	w.t.Helper()
+	out, code := w.run(extraEnv, filepath.Join(bin, "nazar"), args...)
+	if code != want {
+		w.t.Fatalf("nazar %s: exit %d, want %d\n%s", strings.Join(args, " "), code, want, out)
 	}
-	return out.String() + errb.String(), code
+	return out
 }
 
 func (w *world) configPath() string {
@@ -281,9 +299,7 @@ func (w *world) configPath() string {
 func (w *world) writeConfig(body string) {
 	p := w.configPath()
 	os.MkdirAll(filepath.Dir(p), 0o700)
-	if err := os.WriteFile(p, []byte(body), 0o600); err != nil {
-		w.t.Fatal(err)
-	}
+	testutil.WriteFile(w.t, p, body, 0o600)
 }
 
 func (w *world) readConfig() string {
@@ -329,63 +345,6 @@ func (w *world) auditCount(parts ...string) int {
 
 func (w *world) auditDump() string {
 	return strings.Join(w.auditLines(), "\n")
-}
-
-// auditFields splits one audit line into its key=value fields as spec 4.6
-// writes them: values are bare words or Go-quoted strings. A leading
-// timestamp (the test sink's stand-in for the log's own) is skipped. A line
-// that does not split cleanly fails the test: every line must be
-// machine-readable.
-func auditFields(t *testing.T, line string) [][2]string {
-	t.Helper()
-	var out [][2]string
-	s := line
-	if sp := strings.IndexByte(s, ' '); sp > 0 && !strings.Contains(s[:sp], "=") {
-		s = s[sp+1:]
-	}
-	for len(s) > 0 {
-		eq := strings.IndexByte(s, '=')
-		if eq <= 0 || strings.ContainsAny(s[:eq], " \"") {
-			t.Fatalf("audit line does not split into fields at %q: %s", s, line)
-		}
-		key := s[:eq]
-		s = s[eq+1:]
-		var val string
-		if strings.HasPrefix(s, `"`) {
-			end := 1
-			for ; end < len(s); end++ {
-				if s[end] == '\\' {
-					end++
-					continue
-				}
-				if s[end] == '"' {
-					break
-				}
-			}
-			if end >= len(s) {
-				t.Fatalf("unterminated quoted value in audit line: %s", line)
-			}
-			v, err := strconv.Unquote(s[:end+1])
-			if err != nil {
-				t.Fatalf("bad quoted value %q in audit line: %v", s[:end+1], err)
-			}
-			val, s = v, s[end+1:]
-		} else {
-			sp := strings.IndexByte(s, ' ')
-			if sp < 0 {
-				sp = len(s)
-			}
-			val, s = s[:sp], s[sp:]
-		}
-		out = append(out, [2]string{key, val})
-		if len(s) > 0 {
-			if s[0] != ' ' {
-				t.Fatalf("audit value not followed by a space at %q: %s", s, line)
-			}
-			s = s[1:]
-		}
-	}
-	return out
 }
 
 // createKey makes key `name` through the CLI (the login gate is allowed by
@@ -445,79 +404,23 @@ func (w *world) approveConfig(body string) {
 }
 
 // sshd is a user-level sshd on 127.0.0.1 that trusts pubFile.
-type sshd struct {
-	port    int
-	cmd     *exec.Cmd
-	hostPub string // host public key file
-}
+type sshd = testutil.SSHD
 
 func (w *world) startSSHD(pubFile string) *sshd {
 	w.t.Helper()
 	if _, err := os.Stat("/usr/sbin/sshd"); err != nil {
 		w.t.Skip("no /usr/sbin/sshd")
 	}
-	d := filepath.Join(w.home, "sshd")
-	os.MkdirAll(d, 0o700)
-	hostKey := filepath.Join(d, "host_ed25519")
-	if out, err := exec.Command("/usr/bin/ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", hostKey).CombinedOutput(); err != nil {
-		w.t.Fatalf("ssh-keygen: %v %s", err, out)
-	}
-	pub, err := os.ReadFile(pubFile)
-	if err != nil {
-		w.t.Fatal(err)
-	}
-	os.WriteFile(filepath.Join(d, "authorized_keys"), pub, 0o600)
-	l, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		w.t.Fatal(err)
-	}
-	port := l.Addr().(*net.TCPAddr).Port
-	l.Close()
-	cfg := fmt.Sprintf("Port %d\nListenAddress 127.0.0.1\nHostKey %s\nAuthorizedKeysFile %s\nPidFile %s\nStrictModes no\nUsePAM no\nPasswordAuthentication no\nKbdInteractiveAuthentication no\nAllowAgentForwarding yes\nPerSourcePenalties no\nMaxStartups 100\n",
-		port, hostKey, filepath.Join(d, "authorized_keys"), filepath.Join(d, "sshd.pid"))
-	os.WriteFile(filepath.Join(d, "sshd_config"), []byte(cfg), 0o600)
-	// PerSourcePenalties (OpenSSH 9.8 and later) keeps sshd from refusing
-	// the tests' many quick logins. An older sshd (Debian bookworm's 9.2,
-	// in the Linux test image) has no penalties and rejects the option as
-	// unknown, so there it goes.
-	if out, err := exec.Command("/usr/sbin/sshd", "-t", "-f", filepath.Join(d, "sshd_config")).CombinedOutput(); err != nil &&
-		bytes.Contains(out, []byte("Bad configuration option: PerSourcePenalties")) {
-		cfg = strings.Replace(cfg, "PerSourcePenalties no\n", "", 1)
-		os.WriteFile(filepath.Join(d, "sshd_config"), []byte(cfg), 0o600)
-	}
-	s := &sshd{port: port, hostPub: hostKey + ".pub", cmd: exec.Command("/usr/sbin/sshd", "-D", "-e", "-f", filepath.Join(d, "sshd_config"))}
-	logf, _ := os.Create(filepath.Join(d, "sshd.log"))
-	s.cmd.Stdout, s.cmd.Stderr = logf, logf
-	if err := s.cmd.Start(); err != nil {
-		w.t.Fatal(err)
-	}
-	track(s.cmd)
-	w.t.Cleanup(func() {
-		s.cmd.Process.Kill()
-		s.cmd.Wait()
-		logf.Close()
-		if w.t.Failed() {
-			b, _ := os.ReadFile(filepath.Join(d, "sshd.log"))
-			w.t.Logf("sshd log:\n%s", b)
-		}
-	})
-	w.waitFor(func() bool {
-		c, err := net.Dial("tcp", fmt.Sprintf("127.0.0.1:%d", port))
-		if err == nil {
-			c.Close()
-		}
-		return err == nil
-	})
-	hostPub, _ := os.ReadFile(s.hostPub)
-	os.WriteFile(w.kh, []byte(fmt.Sprintf("[127.0.0.1]:%d %s", port, hostPub)), 0o600)
+	s := testutil.StartSSHD(w.t, filepath.Join(w.home, "sshd"), pubFile, w.kh, true)
+	track(s.Cmd)
 	return s
 }
 
 // hostFingerprint is the SHA256 fingerprint of the sshd's host key, as
 // ssh-keygen -l prints it.
-func (s *sshd) hostFingerprint(t *testing.T) string {
+func hostFingerprint(t *testing.T, s *sshd) string {
 	t.Helper()
-	out, err := exec.Command("/usr/bin/ssh-keygen", "-l", "-E", "sha256", "-f", s.hostPub).CombinedOutput()
+	out, err := exec.Command("/usr/bin/ssh-keygen", "-l", "-E", "sha256", "-f", s.HostPub).CombinedOutput()
 	if err != nil {
 		t.Fatalf("ssh-keygen -l: %v %s", err, out)
 	}
@@ -526,15 +429,6 @@ func (s *sshd) hostFingerprint(t *testing.T) string {
 		t.Fatalf("ssh-keygen -l output %q", out)
 	}
 	return f[1]
-}
-
-func currentUser(t *testing.T) string {
-	t.Helper()
-	u, err := user.Current()
-	if err != nil {
-		t.Fatal(err)
-	}
-	return u.Username
 }
 
 // sshOpts changes one ssh invocation.
@@ -555,12 +449,7 @@ func (w *world) sshArgs(s *sshd, pubFile string, o sshOpts) []string {
 	if agent == "" {
 		agent = w.sock
 	}
-	args := []string{"-F", "/dev/null", "-T",
-		"-o", "IdentityAgent=" + agent, "-o", "IdentitiesOnly=yes", "-i", pubFile,
-		"-o", "UserKnownHostsFile=" + kh, "-o", "GlobalKnownHostsFile=/dev/null", "-o", "StrictHostKeyChecking=yes",
-		"-o", "BatchMode=yes", "-o", "ControlMaster=no", "-o", "ControlPath=none", "-o", "ConnectTimeout=10",
-		"-p", fmt.Sprint(s.port)}
-	return append(args, o.extra...)
+	return append(testutil.SSHArgs(s.Port, pubFile, agent, kh), o.extra...)
 }
 
 // ssh runs /usr/bin/ssh -F /dev/null against the test sshd with only the
@@ -572,41 +461,16 @@ func (w *world) ssh(s *sshd, pubFile string, command string) (string, int) {
 
 func (w *world) sshWith(s *sshd, pubFile string, o sshOpts, command string) (string, int) {
 	w.t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
-	args := append(w.sshArgs(s, pubFile, o), currentUser(w.t)+"@127.0.0.1", command)
-	cmd := exec.CommandContext(ctx, "/usr/bin/ssh", args...)
+	cmd := exec.Command("/usr/bin/ssh", append(w.sshArgs(s, pubFile, o), testutil.CurrentUser(w.t)+"@127.0.0.1", command)...)
 	cmd.Env = w.env()
-	out, err := cmd.CombinedOutput()
-	if ctx.Err() != nil {
-		w.t.Fatalf("ssh hung: %s", out)
-	}
-	code := 0
-	if ee, ok := err.(*exec.ExitError); ok {
-		code = ee.ExitCode()
-	} else if err != nil {
-		w.t.Fatal(err)
-	}
-	return string(out), code
+	return testutil.RunCombined(w.t, cmd, 30*time.Second)
 }
 
 // run runs a program with the world's environment plus extra and returns
 // combined output and exit code. stdin is empty, so nothing can prompt.
 func (w *world) run(extra []string, name string, args ...string) (string, int) {
 	w.t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
-	cmd := exec.CommandContext(ctx, name, args...)
+	cmd := exec.Command(name, args...)
 	cmd.Env = w.env(extra...)
-	out, err := cmd.CombinedOutput()
-	if ctx.Err() != nil {
-		w.t.Fatalf("%s %v hung: %s", name, args, out)
-	}
-	code := 0
-	if ee, ok := err.(*exec.ExitError); ok {
-		code = ee.ExitCode()
-	} else if err != nil {
-		w.t.Fatal(err)
-	}
-	return string(out), code
+	return testutil.RunCombined(w.t, cmd, 30*time.Second)
 }

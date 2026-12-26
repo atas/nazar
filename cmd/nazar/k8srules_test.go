@@ -28,9 +28,7 @@ func TestK8sRuleCommands(t *testing.T) {
 			map[string]string{"op": "rule.set", "context": "hydra", "index": "2", "gate": "dialog", "expire": ""}},
 		{[]string{"k8s", "rule", "remove", "hydra.prod", "1", "--if-hash", "abc"}, map[string]string{"op": "rule.remove", "context": "hydra.prod", "index": "1", "ifHash": "abc"}},
 	} {
-		if code := h.run(append([]string{"--json"}, c.argv...)...); code != 0 {
-			t.Fatalf("%q: exit %d %s", c.argv, code, h.errb)
-		}
+		h.mustRun(t, append([]string{"--json"}, c.argv...)...)
 		r := h.requests()
 		if got := r[len(r)-1]; got.Command != control.CmdConfigEdit || !maps.Equal(got.Args, c.want) {
 			t.Fatalf("%q sent %s %v", c.argv, got.Command, got.Args)

@@ -35,11 +35,15 @@ var (
 // (the Swift bridge, the fake) is macOS.
 type Describer interface{ Traits() Traits }
 
+// Mac reports whether t is macOS's traits. Every "is this macOS?" in the
+// core asks here.
+func (t Traits) Mac() bool { return t.Chip == MacTraits.Chip }
+
 // Presence names what a key made with AuthUserPresence has, for messages
 // such as "created with Secure Enclave user presence": the chip's own on
 // macOS, nazar's prompt on every use elsewhere.
 func (t Traits) Presence() string {
-	if t.Enforcer == MacTraits.Enforcer {
+	if t.Mac() {
 		return strings.TrimPrefix(t.Chip, "the ") + " user presence"
 	}
 	return "user presence enforced by " + t.Enforcer
@@ -48,7 +52,7 @@ func (t Traits) Presence() string {
 // KeyChip names the chip in the core's error texts, as in "create
 // enclave key": "enclave" on macOS, "TPM" on Linux.
 func (t Traits) KeyChip() string {
-	if t.Chip == MacTraits.Chip {
+	if t.Mac() {
 		return "enclave"
 	}
 	return strings.TrimPrefix(t.Chip, "the ")

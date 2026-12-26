@@ -23,37 +23,6 @@ func moved(_ id: AppIdentity, to path: String) -> AppIdentity {
     AppIdentity(path: Data((path + "\0").utf8), requirement: id.requirement)
 }
 
-/// A folder under the temporary directory, removed by the caller.
-func scratchFolder() throws -> URL {
-    let u = FileManager.default.temporaryDirectory.appendingPathComponent("nz-ident-\(UUID().uuidString)")
-    try FileManager.default.createDirectory(at: u, withIntermediateDirectories: true)
-    return u
-}
-
-/// Copies /usr/bin/true to `dir/name/tool` and signs it ad hoc with
-/// `identifier` (never a real identity): two copies signed alike are one
-/// signature (ad-hoc signing is deterministic), at two paths.
-func adHocTool(_ dir: URL, _ name: String, identifier: String) throws -> URL {
-    let folder = dir.appendingPathComponent(name)
-    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-    let tool = folder.appendingPathComponent("tool")
-    try? FileManager.default.removeItem(at: tool)
-    try FileManager.default.copyItem(at: URL(fileURLWithPath: "/usr/bin/true"), to: tool)
-    try resignAdHoc(tool, identifier: identifier)
-    return tool
-}
-
-func resignAdHoc(_ tool: URL, identifier: String) throws {
-    let p = Process()
-    p.executableURL = URL(fileURLWithPath: "/usr/bin/codesign")
-    p.arguments = ["--force", "--sign", "-", "--identifier", identifier, tool.path]
-    p.standardOutput = FileHandle.nullDevice
-    p.standardError = FileHandle.nullDevice
-    try p.run()
-    p.waitUntilExit()
-    try #require(p.terminationStatus == 0, "codesign --sign - \(tool.path)")
-}
-
 /// The identity the vault records for the program at `url`.
 func identity(of url: URL) throws -> AppIdentity {
     var app: SecTrustedApplication?
@@ -80,7 +49,7 @@ func identity(of url: URL) throws -> AppIdentity {
         let (v, s) = try fakeVault(trusted: [nazarID])
         let item = s.plant(service: v.service, account: "ssh-key/github", value: Data("handle".utf8),
                            entries: FakeKeychainStore.ownShape(trusted: [old]), creator: "nazar")
-        #expect(KeychainVault.refusal(of: item.entries, trusted: [nazarID]) == nil)
+        #expect(AccessRules.refusal(of: item.entries, trusted: [nazarID]) == nil)
         s.clearLog()
         #expect(try v.get("ssh-key/github") == Data("handle".utf8))
         #expect(s.calls == ["find", "accessList", "content"])
@@ -118,8 +87,8 @@ func identity(of url: URL) throws -> AppIdentity {
         let oldPath = "/opt/homebrew/Caskroom/nazar/0.1.0/nazar-agent.app/Contents/MacOS/nazar-agent"
         let forgedOld = moved(forgedID, to: oldPath)
         #expect(forgedOld != nazarID)
-        #expect(KeychainVault.refusal(of: FakeKeychainStore.ownShape(trusted: [forgedOld]), trusted: [nazarID]) != nil)
-        #expect(KeychainVault.refusal(of: FakeKeychainStore.ownShape(trusted: [moved(nazarID, to: oldPath), forgedID]),
+        #expect(AccessRules.refusal(of: FakeKeychainStore.ownShape(trusted: [forgedOld]), trusted: [nazarID]) != nil)
+        #expect(AccessRules.refusal(of: FakeKeychainStore.ownShape(trusted: [moved(nazarID, to: oldPath), forgedID]),
                                       trusted: [nazarID]) != nil)
         try requireKeychainDialogsOff()
     }
@@ -131,21 +100,21 @@ func identity(of url: URL) throws -> AppIdentity {
     // from files: no keychain, no item.
     @Test func realSignaturesDecideNotPaths() throws {
         try requireKeychainDialogsOff()
-        let dir = try scratchFolder()
+        let dir = try tempDir("nz-ident")
         defer { try? FileManager.default.removeItem(at: dir) }
-        let a = try adHocTool(dir, "0.1.0", identifier: "dev.nazar.test.tool")
-        let b = try adHocTool(dir, "0.2.0", identifier: "dev.nazar.test.tool")
+        let a = try adHocTool(dir, "0.1.0/tool", identifier: "dev.nazar.test.tool")
+        let b = try adHocTool(dir, "0.2.0/tool", identifier: "dev.nazar.test.tool")
         let ida = try identity(of: a), idb = try identity(of: b)
         #expect(ida.path != idb.path, "the two copies are recorded under their own paths")
         #expect(ida == idb, "one signature at two paths is one program")
         let own = FakeKeychainStore.ownShape(trusted: [ida])
-        #expect(KeychainVault.refusal(of: own, trusted: [idb]) == nil, "the copy at the new path owns the item")
+        #expect(AccessRules.refusal(of: own, trusted: [idb]) == nil, "the copy at the new path owns the item")
 
-        try resignAdHoc(a, identifier: "dev.nazar.test.other")
+        try adHocSign(a.path, identifier: "dev.nazar.test.other")
         let resigned = try identity(of: a)
         #expect(resigned.path == ida.path, "same path")
         #expect(resigned != ida, "another signature at the same path is another program")
-        #expect(KeychainVault.refusal(of: own, trusted: [resigned]) == "item trusts another application (\(FakeKeychainStore.decryptGroup))")
+        #expect(AccessRules.refusal(of: own, trusted: [resigned]) == "item trusts another application (\(FakeKeychainStore.decryptGroup))")
         try requireKeychainDialogsOff()
     }
 }

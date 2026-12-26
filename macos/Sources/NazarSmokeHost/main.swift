@@ -1,6 +1,6 @@
 // NazarSmokeHost: the real Go core (build/libnazar-core.a) on the real Swift
 // platform, for end-to-end tests. Never shipped. Differences from
-// Nazar.app, each so that nothing needs a person or touches the user's data:
+// nazar-agent, each so that nothing needs a person or touches the user's data:
 //   - the Vault is a temporary keychain in --keychain-dir (deleted on exit;
 //     never under a Library/Keychains folder, never on the search list),
 //   - the login and dialog gates are scripted to allow,
@@ -56,7 +56,7 @@ do { vault = try KeychainVault(keychain: keychain.keychain, service: "dev.nazar.
 
 let platform = SwiftPlatform.testPlatform(
     backend: NoUserPresenceBackend(SecureEnclaveBackend()),
-    login: ScriptedLoginEvaluator(defaultAnswer: true), confirm: ScriptedConfirmer(defaultAnswer: true))
+    login: ScriptedLoginEvaluator(defaultAnswer: true), dialog: ScriptedConfirmer(defaultAnswer: true))
 let callbacks = NazarBridge.install(NazarBridge.Runtime(
     platform: platform, vault: vault, audit: OSLogAuditSink(subsystem: sub),
     exitFired: { NazarProcessExited($0) }, screenLocked: { NazarScreenLocked($0) }))
@@ -69,16 +69,9 @@ guard rc == 0 else {
 }
 
 // SIGINT and SIGTERM: stop the core, then delete the keychain and its folder.
-var signalSources: [DispatchSourceSignal] = []
-for sig in [SIGTERM, SIGINT] {
-    signal(sig, SIG_IGN)
-    let src = DispatchSource.makeSignalSource(signal: sig, queue: .main)
-    src.setEventHandler {
-        NazarCoreStop()
-        keychain.destroy()
-        exit(0)
-    }
-    src.resume()
-    signalSources.append(src)
+let stopSignals = Signals.onMain([SIGTERM, SIGINT]) {
+    NazarCoreStop()
+    keychain.destroy()
+    exit(0)
 }
 dispatchMain()

@@ -15,6 +15,7 @@ import (
 	"sync"
 	"unsafe"
 
+	"github.com/atas/nazar/bridge/cbridge/internal/wire"
 	"github.com/atas/nazar/core/platform"
 )
 
@@ -32,7 +33,7 @@ type execSeam struct{ b *Bridge }
 
 // full reports whether ref can name one live instance across the ABI.
 func full(ref platform.ProcessRef) bool {
-	return ref.PID > 0 && ref.PID <= math.MaxInt32 && ref.Generation != 0
+	return ref.IsFull() && ref.PID <= math.MaxInt32
 }
 
 func (e execSeam) OnProcessExec(ref platform.ProcessRef, fn func(platform.ProcessInfo)) (func(), error) {
@@ -40,7 +41,7 @@ func (e execSeam) OnProcessExec(ref platform.ProcessRef, fn func(platform.Proces
 		return nil, platform.ErrNoProcess
 	}
 	w := newExecWatch(ref, fn)
-	t := addExec(w)
+	t := add(events.execs, w)
 	if err := statusErr("watch exec", C.nz_watch_exec(e.b.cb, C.int64_t(ref.PID), C.uint64_t(ref.Generation), C.uint64_t(t))); err != nil {
 		dropExec(t)
 		return nil, err
@@ -69,7 +70,7 @@ func (e execSeam) Environment(ref platform.ProcessRef) ([]string, error) {
 		return nil, serr
 	}
 	var env []string
-	if err != nil || decodeStrict(js, &env) != nil || len(env) == 0 {
+	if err != nil || wire.DecodeStrict(js, &env) != nil || len(env) == 0 {
 		return nil, platform.ErrUnreadable // never an empty list in place of a hidden one
 	}
 	return env, nil
@@ -183,9 +184,9 @@ func ProcessExecd(token uint64, record []byte) {
 		return
 	}
 	info := platform.ProcessInfo{Ref: w.ref}
-	var wp wireProcess
-	if decodeStrict(record, &wp) == nil {
-		if got := wp.info(); got.Ref == w.ref {
+	var wp wire.Process
+	if wire.DecodeStrict(record, &wp) == nil {
+		if got := wp.Info(); got.Ref == w.ref {
 			info = got
 		}
 	}
@@ -194,10 +195,10 @@ func ProcessExecd(token uint64, record []byte) {
 
 // ExecEvent is the c-archive's NazarProcessExecd: the record is Swift's
 // memory, valid for the call only, and copied here; NULL, empty or over
-// maxDocument is a record that does not decode.
+// wire.MaxDocument is a record that does not decode.
 func ExecEvent(token uint64, record unsafe.Pointer, n uint64) {
 	var b []byte
-	if record != nil && n > 0 && n <= maxDocument {
+	if record != nil && n > 0 && n <= wire.MaxDocument {
 		b = C.GoBytes(record, C.int(n))
 	}
 	ProcessExecd(token, b)

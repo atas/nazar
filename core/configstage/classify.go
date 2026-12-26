@@ -32,6 +32,60 @@ func (d Diff) Loosens() bool { return len(d.Loosening) > 0 }
 // Empty reports whether nothing that matters changed.
 func (d Diff) Empty() bool { return len(d.Changes) == 0 && len(d.Loosening) == 0 }
 
+// PromptLines is the change as a prompt or a refusal lists it: what
+// changed, then one "loosens" line for each finding.
+func (d Diff) PromptLines() []string {
+	lines := append([]string{}, d.Changes...)
+	for _, f := range d.Loosening {
+		lines = append(lines, "loosens "+f.Target+": "+f.Why)
+	}
+	return lines
+}
+
+// change adds one line of what changed for target.
+func (d *Diff) change(target, text string) { d.Changes = append(d.Changes, target+": "+text) }
+
+// finding adds one reason target loosens.
+func (d *Diff) finding(target, why string) {
+	d.Loosening = append(d.Loosening, Finding{Target: target, Why: why})
+}
+
+// loosen adds a change of target that loosens, and why.
+func (d *Diff) loosen(target, change, why string) {
+	d.change(target, change)
+	d.finding(target, why)
+}
+
+// lifetime compares how long what an entry mints lives (field, a k8s
+// context's ttl_cert or an aws entry's duration): longer loosens, shorter is
+// only a change. what is what lives ("certificates").
+func (d *Diff) lifetime(target, field, what string, o, n time.Duration) {
+	text := fmt.Sprintf("%s %s → %s", field, o, n)
+	switch {
+	case n > o:
+		d.loosen(target, text, what+" live longer: "+text)
+	case n < o:
+		d.change(target, text)
+	}
+}
+
+// compare is the step every kind of entry shares: what changed in the
+// entry's slots (describe) and what of it loosens (loosenings).
+func compare(d *Diff, target, noun string, inOld, inNew bool, os, ns []slot) {
+	d.Changes = append(d.Changes, describe(target, noun, inOld, inNew, os, ns)...)
+	d.Loosening = append(d.Loosening, loosenings(target, os, ns)...)
+}
+
+// compareEntry is compare for entry e, by its slots in each config. It
+// returns e's target, whether each config has the entry, and its new slots.
+func compareEntry(d *Diff, old, nw *config.Config, e config.Entry, noun string) (target string, inOld, inNew bool, ns []slot) {
+	target = e.Target()
+	inOld, inNew = old.EntryPolicy(e).Configured, nw.EntryPolicy(e).Configured
+	ns = entrySlots(nw, e)
+	compare(d, target, noun, inOld, inNew, entrySlots(old, e), ns)
+	return target, inOld, inNew, ns
+}
+
 // unconfigured is the pseudo-key standing for keys with no config entry.
 const unconfigured = "(keys without an entry)"
 
@@ -67,21 +121,23 @@ func slots(rules []config.Rule, fallback config.Policy) []slot {
 	return append(out, slot{pol: fallback, label: "fallback"})
 }
 
-func keySlots(c *config.Config, key string) []slot {
-	var rules []config.Rule
-	if k, ok := c.SSHAgent.Keys[key]; ok {
-		rules = k.Rules
+// entrySlots is the slots of entry e in c. A key or a secret without an
+// entry has the fallback alone; a k8s context or an aws entry c does not
+// have is one block slot (absent), as is a context off for a leftover
+// clients: line.
+func entrySlots(c *config.Config, e config.Entry) []slot {
+	p := c.EntryPolicy(e)
+	switch {
+	case (e.IsK8s() || e.IsAWS()) && !p.Configured:
+		return absent
+	case e.IsK8s() && c.K8s[e.Name].LeftoverClients:
+		return []slot{{pol: config.Policy{Scope: config.ScopeUse, Gate: config.GateBlock}, label: "off: clients: line"}}
 	}
-	return slots(rules, c.Fallback(key))
+	return slots(p.Rules, p.Fallback)
 }
 
-func secretSlots(c *config.Config, name string) []slot {
-	var rules []config.Rule
-	if s, ok := c.Secrets[name]; ok {
-		rules = s.Rules
-	}
-	return slots(rules, c.SecretFallback(name))
-}
+// absent is the slot of a context or an aws entry a config does not have.
+var absent = []slot{{pol: config.Policy{Scope: config.ScopeUse, Gate: config.GateBlock}, label: "no entry"}}
 
 // gitHelper is secret name's helper.git mapping in c, or nil.
 func gitHelper(c *config.Config, name string) *config.GitHelper {
@@ -103,15 +159,15 @@ func helpers(d *Diff, target string, old, nw *config.GitHelper, listed, open boo
 	if listed {
 		switch {
 		case nw == nil:
-			d.Changes = append(d.Changes, fmt.Sprintf("%s: helper.git for %s removed", target, old))
+			d.change(target, fmt.Sprintf("helper.git for %s removed", old))
 		case old == nil:
-			d.Changes = append(d.Changes, fmt.Sprintf("%s: helper.git for %s added", target, nw))
+			d.change(target, fmt.Sprintf("helper.git for %s added", nw))
 		default:
-			d.Changes = append(d.Changes, fmt.Sprintf("%s: helper.git %s (user %q) → %s (user %q)", target, old, old.Username, nw, nw.Username))
+			d.change(target, fmt.Sprintf("helper.git %s (user %q) → %s (user %q)", old, old.Username, nw, nw.Username))
 		}
 	}
 	if nw != nil && open {
-		d.Loosening = append(d.Loosening, Finding{Target: target, Why: "can now answer git for " + nw.String()})
+		d.finding(target, "can now answer git for "+nw.String())
 	}
 }
 
@@ -130,15 +186,13 @@ func envAllow(c *config.Config, name string) []string {
 // tightens.
 func envAllows(d *Diff, target string, old, nw []string) {
 	for _, n := range nw {
-		if slices.Contains(old, n) {
-			continue
+		if !slices.Contains(old, n) {
+			d.loosen(target, "envAllow adds "+n, "the receiver gets "+n+" from the caller")
 		}
-		d.Changes = append(d.Changes, fmt.Sprintf("%s: envAllow adds %s", target, n))
-		d.Loosening = append(d.Loosening, Finding{Target: target, Why: "the receiver gets " + n + " from the caller"})
 	}
 	for _, n := range old {
 		if !slices.Contains(nw, n) {
-			d.Changes = append(d.Changes, fmt.Sprintf("%s: envAllow drops %s", target, n))
+			d.change(target, "envAllow drops "+n)
 		}
 	}
 }
@@ -174,10 +228,10 @@ func deliveries(d *Diff, target string, old, nw []config.Delivery, listed, open 
 			continue
 		}
 		if listed {
-			d.Changes = append(d.Changes, fmt.Sprintf("%s: deliver adds %s", target, m))
+			d.change(target, fmt.Sprintf("deliver adds %s", m))
 		}
 		if open {
-			d.Loosening = append(d.Loosening, Finding{Target: target, Why: fmt.Sprintf("can now be delivered by %s", m)})
+			d.finding(target, fmt.Sprintf("can now be delivered by %s", m))
 		}
 	}
 	if !listed {
@@ -185,7 +239,7 @@ func deliveries(d *Diff, target string, old, nw []config.Delivery, listed, open 
 	}
 	for _, m := range old {
 		if !slices.Contains(nw, m) {
-			d.Changes = append(d.Changes, fmt.Sprintf("%s: deliver drops %s", target, m))
+			d.change(target, fmt.Sprintf("deliver drops %s", m))
 		}
 	}
 }
@@ -195,23 +249,6 @@ func slotText(s slot) string {
 		return s.pol.String()
 	}
 	return s.rule.Canonical()
-}
-
-// gateRank orders gates from weakest to strictest; -1 for one the package
-// doesn't know. (A switch, not a map: AtLeastAsStrict runs up to maxPairs
-// times per key on every file change.)
-func gateRank(g config.Gate) int {
-	switch g {
-	case config.GateNone:
-		return 0
-	case config.GateDialog:
-		return 1
-	case config.GateLogin:
-		return 2
-	case config.GateBlock:
-		return 3
-	}
-	return -1
 }
 
 // scopeBreadth orders scopes from narrowest to broadest; -1 when unknown.
@@ -234,7 +271,7 @@ func scopeBreadth(s config.Scope) int {
 // its expiry is irrelevant. A gate or scope the package doesn't know is
 // never "at least as strict".
 func AtLeastAsStrict(n, o config.Policy) bool {
-	nr, or := gateRank(n.Gate), gateRank(o.Gate)
+	nr, or := n.Gate.Strength(), o.Gate.Strength()
 	if nr < 0 || or < 0 {
 		return false
 	}
@@ -269,7 +306,7 @@ func expireLE(n, o time.Duration) bool {
 // first-match slots. A change loosens when some request that reached an old
 // slot could reach a new slot with a weaker policy. Two slots are known to
 // be disjoint only when an earlier slot of the other config provably
-// (config.Covers) stops those requests first; every other pair is assumed
+// (config.MatcherSets.Covers) stops those requests first; every other pair is assumed
 // to overlap, because a matcher matches any process in the caller chain, so
 // a chain can satisfy several rules at once. Removing or reordering rules
 // can therefore loosen. Moving the agent socket and logging less in the
@@ -285,28 +322,14 @@ func expireLE(n, o time.Duration) bool {
 // not be checked, never as safe.
 func Classify(old, nw *config.Config) Diff {
 	var d Diff
-	for _, key := range append(union(old.KeyNames(), nw.KeyNames()), unconfigured) {
-		target := "ssh:" + key
-		var os, ns []slot
-		inOld, inNew := true, true
-		if key == unconfigured {
-			os = []slot{{pol: old.Defaults.Fallback, label: "defaults.fallback"}}
-			ns = []slot{{pol: nw.Defaults.Fallback, label: "defaults.fallback"}}
-		} else {
-			_, inOld = old.SSHAgent.Keys[key]
-			_, inNew = nw.SSHAgent.Keys[key]
-			os, ns = keySlots(old, key), keySlots(nw, key)
-		}
-		d.Changes = append(d.Changes, describe(target, "key", inOld, inNew, os, ns)...)
-		d.Loosening = append(d.Loosening, loosenings(target, os, ns)...)
+	for _, key := range union(old.KeyNames(), nw.KeyNames()) {
+		compareEntry(&d, old, nw, config.KeyEntry(key), "key")
 	}
+	compare(&d, config.KeyEntry(unconfigured).Target(), "key", true, true,
+		[]slot{{pol: old.Defaults.Fallback, label: "defaults.fallback"}},
+		[]slot{{pol: nw.Defaults.Fallback, label: "defaults.fallback"}})
 	for _, name := range union(old.SecretNames(), nw.SecretNames()) {
-		target := "secret:" + name
-		_, inOld := old.Secrets[name]
-		_, inNew := nw.Secrets[name]
-		os, ns := secretSlots(old, name), secretSlots(nw, name)
-		d.Changes = append(d.Changes, describe(target, "secret", inOld, inNew, os, ns)...)
-		d.Loosening = append(d.Loosening, loosenings(target, os, ns)...)
+		target, inOld, inNew, ns := compareEntry(&d, old, nw, config.SecretEntry(name), "secret")
 		deliveries(&d, target, old.Deliver(name), nw.Deliver(name), inOld && inNew, delivers(ns))
 		helpers(&d, target, gitHelper(old, name), gitHelper(nw, name), inOld && inNew, delivers(ns))
 		envAllows(&d, target, envAllow(old, name), envAllow(nw, name))
@@ -339,18 +362,17 @@ func unvetted(d *Diff, old, nw *config.Config) {
 		was[sec] = true
 	}
 	for _, sec := range nw.Unimplemented {
+		text := "section added, not checked by this version"
 		if was[sec] {
-			d.Changes = append(d.Changes, sec+": section present, not checked by this version (it may have changed)")
-		} else {
-			d.Changes = append(d.Changes, sec+": section added, not checked by this version")
+			text = "section present, not checked by this version (it may have changed)"
 		}
-		d.Loosening = append(d.Loosening, Finding{Target: sec, Why: fmt.Sprintf(
-			"this version cannot check the %s section, so every change to a file that carries it needs approval", sec)})
+		d.loosen(sec, text, fmt.Sprintf(
+			"this version cannot check the %s section, so every change to a file that carries it needs approval", sec))
 		delete(was, sec)
 	}
 	for _, sec := range old.Unimplemented {
 		if was[sec] {
-			d.Changes = append(d.Changes, sec+": section removed")
+			d.change(sec, "section removed")
 		}
 	}
 }
@@ -372,8 +394,18 @@ func loosenings(target string, os, ns []slot) []Finding {
 	// Requests reaching old slot i failed every earlier old slot, so if
 	// firstOld[j] < i no request of new slot j reached old slot i. The
 	// same holds the other way round with firstNew[i] < j.
-	firstOld := firstCovering(os, ns)
-	firstNew := firstCovering(ns, os)
+	// to: [any] is not an open to: here: see config.NewMatcherSets.
+	sets := config.NewMatcherSets(false)
+	conds := func(ss []slot) []config.MatcherSets {
+		out := make([]config.MatcherSets, len(ss))
+		for k, s := range ss {
+			out[k] = sets(s.rule)
+		}
+		return out
+	}
+	oc, nc := conds(os), conds(ns)
+	firstOld := firstCovering(oc, nc)
+	firstNew := firstCovering(nc, oc)
 	var out []Finding
 	for j := range ns {
 		for i := range os {
@@ -408,119 +440,24 @@ func sameSlots(os, ns []slot) bool {
 	return true
 }
 
-// covers reports whether every request reaching slot b's condition also
-// matches slot a's. A fallback slot (nil rule) matches every request.
-func covers(a, b *config.Rule) bool {
-	if a == nil {
-		return true
-	}
-	if b == nil {
-		return config.CoversAll(*a)
-	}
-	return config.Covers(*a, *b)
-}
-
 // firstCovering returns, for each slot j of b, the lowest index i such that
-// covers(a[i], b[j]), or -1. The interned matcher sets only filter the
-// candidates (two rule lists near config.MaxFileSize would otherwise spend
-// minutes rebuilding Canonical strings); an index is reported only when
-// config.Covers or CoversAll confirms it, so the result is never less
-// conservative than those.
-func firstCovering(a, b []slot) []int {
-	ids := map[string]int32{}
-	ac, bc := conds(ids, a), conds(ids, b)
+// every request reaching slot b[j]'s condition also matches slot a[i]'s
+// (config.MatcherSets.Covers; a fallback slot, nil rule, matches every
+// request), or -1. The slots come interned, once for both directions: two
+// rule lists near config.MaxFileSize would otherwise spend minutes
+// rebuilding Canonical strings.
+func firstCovering(a, b []config.MatcherSets) []int {
 	out := make([]int, len(b))
 	for j := range b {
 		out[j] = -1
 		for i := range a {
-			if mightCover(ac[i], bc[j]) && covers(a[i].rule, b[j].rule) {
+			if a[i].Covers(b[j]) {
 				out[j] = i
 				break
 			}
 		}
 	}
 	return out
-}
-
-// cond is a slot's condition with its matchers interned as atom ids.
-type cond struct {
-	all bool // fallback slot: every request
-	// toOpen: no to: at all. to: [any] (only in an approved config read
-	// the old way, config.ParseApproved) matches every receiver too, but on
-	// a key's rule it also ties each remembered approval to its receiver,
-	// so a rule with it never counts as covering one without: removing it
-	// is a change the proof can't show is safe, and waits for the gate.
-	appsAny, toOpen bool
-	apps, to        []int32
-}
-
-func conds(ids map[string]int32, ss []slot) []cond {
-	intern := func(ms []config.Matcher) []int32 {
-		out := make([]int32, 0, len(ms))
-		for _, m := range ms {
-			c := m.Canonical()
-			id, ok := ids[c]
-			if !ok {
-				id = int32(len(ids))
-				ids[c] = id
-			}
-			out = append(out, id)
-		}
-		return out
-	}
-	out := make([]cond, len(ss))
-	for k, s := range ss {
-		if s.rule == nil {
-			out[k] = cond{all: true}
-			continue
-		}
-		out[k] = cond{
-			appsAny: hasKind(s.rule.Apps, config.MatchAny),
-			toOpen:  len(s.rule.To) == 0,
-			apps:    intern(s.rule.Apps),
-			to:      intern(s.rule.To),
-		}
-	}
-	return out
-}
-
-// mightCover mirrors config.Covers and CoversAll on interned atoms.
-func mightCover(a, b cond) bool {
-	if a.all {
-		return true
-	}
-	if b.all {
-		return a.appsAny && a.toOpen
-	}
-	if !a.appsAny && (len(b.apps) == 0 || !subset(b.apps, a.apps)) {
-		return false
-	}
-	return a.toOpen || (len(b.to) > 0 && subset(b.to, a.to))
-}
-
-func subset(b, a []int32) bool {
-	for _, x := range b {
-		found := false
-		for _, y := range a {
-			if x == y {
-				found = true
-				break
-			}
-		}
-		if !found {
-			return false
-		}
-	}
-	return true
-}
-
-func hasKind(ms []config.Matcher, k config.MatcherKind) bool {
-	for _, m := range ms {
-		if m.Kind == k {
-			return true
-		}
-	}
-	return false
 }
 
 // describe lists what changed for one key or secret: its entry appearing
@@ -561,26 +498,25 @@ func describe(target, noun string, inOld, inNew bool, os, ns []slot) []string {
 
 func settings(d *Diff, old, nw *config.Config) {
 	if old.SSHAgent.Socket != nw.SSHAgent.Socket {
-		d.Changes = append(d.Changes, fmt.Sprintf("ssh_agent.socket: %s → %s", old.SSHAgent.Socket, nw.SSHAgent.Socket))
-		d.Loosening = append(d.Loosening, Finding{Target: "ssh_agent.socket", Why: "the agent socket moves"})
+		d.loosen("ssh_agent.socket", fmt.Sprintf("%s → %s", old.SSHAgent.Socket, nw.SSHAgent.Socket), "the agent socket moves")
 	}
 	if old.Audit.Args != nw.Audit.Args {
-		d.Changes = append(d.Changes, fmt.Sprintf("audit.args: %s → %s", old.Audit.Args, nw.Audit.Args))
+		d.change("audit.args", fmt.Sprintf("%s → %s", old.Audit.Args, nw.Audit.Args))
 		if nw.Audit.Args == config.ArgsNone {
 			// "none" logs less; it is asked for so a caller can't quietly
 			// reduce what the audit log shows about it.
-			d.Loosening = append(d.Loosening, Finding{Target: "audit.args", Why: "less is logged about each request"})
+			d.finding("audit.args", "less is logged about each request")
 		}
 	}
 	if !slices.Equal(old.Defaults.TrustedPath, nw.Defaults.TrustedPath) {
 		// Where nazar run resolves a receiver and the receiver's PATH:
 		// adding, removing or reordering a directory can each make a name
 		// resolve to another file (secrets design 4).
-		d.Changes = append(d.Changes, fmt.Sprintf("defaults.trustedPath: %s → %s", pathList(old.Defaults.TrustedPath), pathList(nw.Defaults.TrustedPath)))
-		d.Loosening = append(d.Loosening, Finding{Target: "defaults.trustedPath", Why: "nazar run receivers are found in, and given as PATH, other directories"})
+		d.loosen("defaults.trustedPath", fmt.Sprintf("%s → %s", pathList(old.Defaults.TrustedPath), pathList(nw.Defaults.TrustedPath)),
+			"nazar run receivers are found in, and given as PATH, other directories")
 	}
 	if old.Defaults.Timeout != nw.Defaults.Timeout {
-		d.Changes = append(d.Changes, fmt.Sprintf("defaults.timeout: %s → %s", old.Defaults.Timeout, nw.Defaults.Timeout))
+		d.change("defaults.timeout", fmt.Sprintf("%s → %s", old.Defaults.Timeout, nw.Defaults.Timeout))
 	}
 }
 

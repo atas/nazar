@@ -45,13 +45,9 @@ type app struct {
 	// reads one line from it with echo off (nil = no hidden prompt).
 	stdinTerminal func() bool
 	readHidden    func() ([]byte, error)
-	// noHiddenPrompt: this build has no hidden prompt, so its help offers
-	// none (noprompt.go). main sets it; false in every existing test
-	// harness, which keep the macOS text.
-	noHiddenPrompt bool
-	getenv         func(string) string
-	environ        func() []string
-	exec           func(argv0 string, argv []string, envv []string) error
+	getenv        func(string) string
+	environ       func() []string
+	exec          func(argv0 string, argv []string, envv []string) error
 	// resetForExec readies the process for nazar run's exec: the folder
 	// dirFD names becomes the working directory, and the process state the
 	// caller left (fds, umask, core limit, signals, and on macOS the Mach
@@ -64,7 +60,7 @@ type app struct {
 	verifier      control.PeerVerifier // nil = a.defaultVerifier()
 	// executable returns the CLI's own path with symlinks resolved, and
 	// plistProgram ProgramArguments[0] of a LaunchAgent plist; together
-	// they locate the Nazar.app to trust (appident.go).
+	// they locate the nazar-agent.app to trust (appident.go).
 	executable   func() (string, error)
 	plistProgram func(plist string) (string, error)
 	// selfTeam is the team of the CLI's own signature ("" ad hoc) and
@@ -123,11 +119,10 @@ type app struct {
 	// /usr/lib/nazar, by the process's own uid, never through the ~/.nazar
 	// links or $HOME). trustDir is the folder of the install record and
 	// the uid that must own it (zero = the layout's lib folder, root's).
-	// ownUID is this process's uid for the check of the agent's (nil =
-	// os.Getuid). Tests set all three.
+	// Tests set both, and uid, which is also this process's uid for the
+	// check of the agent's.
 	linuxSystem func() layout.System
 	trustDir    peertrust.Dir
-	ownUID      func() int
 	// editor runs the user's editor on a file and waits for it: `nazar
 	// config edit` (nil = runEditor).
 	editor func(path string) error
@@ -264,14 +259,6 @@ func (a *app) recordDir() peertrust.Dir {
 	return d
 }
 
-// selfUID is this process's uid.
-func (a *app) selfUID() int {
-	if a.ownUID != nil {
-		return a.ownUID()
-	}
-	return os.Getuid()
-}
-
 func (a *app) configPath() string {
 	if p := a.getenv("NAZAR_CONFIG"); p != "" {
 		return p
@@ -291,6 +278,30 @@ func (a *app) client() *control.Client {
 	return &control.Client{Socket: a.controlSocket(), Verifier: v}
 }
 
+// topCommands are the commands a.run dispatches, by name; each parses its
+// own arguments. The command tree names the same ones
+// (TestTreeNamesEveryCommand).
+var topCommands = map[string]func(*app, []string) int{
+	"completion": (*app).completion,
+	"version":    func(a *app, _ []string) int { return a.version() },
+	"ssh-key":    (*app).sshKey,
+	"secret":     (*app).secret,
+	"get":        (*app).get,
+	"run":        (*app).runSecret,
+	"k8s":        (*app).k8s,
+	"aws":        (*app).aws,
+	"status":     (*app).status,
+	"revoke":     (*app).revoke,
+	"config":     (*app).config,
+	"trust":      (*app).trust,
+	"log":        (*app).log,
+	"sign-git":   (*app).signGit,
+	"apps":       (*app).apps,
+	"ui":         (*app).ui,
+	"install":    (*app).install,
+	"uninstall":  (*app).uninstall,
+}
+
 // run executes one command line and returns the exit code.
 func (a *app) run(args []string) int {
 	a.suggest = nil
@@ -301,15 +312,29 @@ func (a *app) run(args []string) int {
 	if len(args) > 0 && (args[0] == cobra.ShellCompRequestCmd || args[0] == cobra.ShellCompNoDescRequestCmd) {
 		return a.complete(args)
 	}
-	// Global flags may appear before the command, or after it for every
-	// command except sign-git, whose arguments belong to ssh-keygen byte for
-	// byte and are never interpreted here, and run, whose command after its
-	// `--` is the program's, byte for byte.
+	rest := a.globalFlags(args)
+	if len(rest) == 0 {
+		return a.usageError("a command is required")
+	}
+	if code, done := a.commandHelp(rest); done {
+		return code
+	}
+	if cmd, ok := topCommands[rest[0]]; ok {
+		return cmd(a, rest[1:])
+	}
+	return a.usageError("unknown command %q", rest[0])
+}
+
+// globalFlags takes --json and --yes out of args and returns the rest.
+// They may appear before the command, or after it for every command except
+// sign-git, whose arguments belong to ssh-keygen byte for byte and are
+// never interpreted here, and run, whose command after its `--` is the
+// program's, byte for byte.
+func (a *app) globalFlags(args []string) []string {
 	var rest []string
 	for i, x := range args {
 		if len(rest) > 0 && (rest[0] == "sign-git" || (rest[0] == "run" && x == "--")) {
-			rest = append(rest, args[i:]...)
-			break
+			return append(rest, args[i:]...)
 		}
 		switch x {
 		case "--json":
@@ -320,66 +345,31 @@ func (a *app) run(args []string) int {
 			rest = append(rest, x)
 		}
 	}
-	if len(rest) == 0 {
-		return a.usageError("a command is required")
-	}
+	return rest
+}
+
+// commandHelp answers a command line that asks for help (done), and
+// otherwise notes what a usage error of this command line points at.
+// Help asked for anywhere a command's own parser would have stopped at -h
+// or --help is that command's help; an unknown subcommand gets cobra's
+// suggestions. Nothing else of cobra's touches the arguments.
+func (a *app) commandHelp(rest []string) (code int, done bool) {
 	switch rest[0] {
 	case "help", "-h", "--help":
-		return a.help(rest[1:])
+		return a.help(rest[1:]), true
 	}
-	// Help asked for anywhere a command's own parser would have stopped at
-	// -h or --help is that command's help; an unknown subcommand gets
-	// cobra's suggestions. Nothing else of cobra's touches the arguments.
 	root := a.commands(false)
-	if c, after := find(root, rest); c != root {
-		if helpRequested(c, after) {
-			return a.showHelp(root, c)
-		}
-		a.suggest = suggestions(c, after)
-		a.helpFor = strings.TrimPrefix(c.CommandPath(), root.Name()+" ")
-	} else {
+	c, after := find(root, rest)
+	if c == root {
 		a.suggest = suggestions(root, rest)
+		return 0, false
 	}
-	cmd, rest := rest[0], rest[1:]
-	switch cmd {
-	case "completion":
-		return a.completion(rest)
-	case "version":
-		return a.version()
-	case "ssh-key":
-		return a.sshKey(rest)
-	case "secret":
-		return a.secret(rest)
-	case "get":
-		return a.get(rest)
-	case "run":
-		return a.runSecret(rest)
-	case "k8s":
-		return a.k8s(rest)
-	case "aws":
-		return a.aws(rest)
-	case "status":
-		return a.status(rest)
-	case "revoke":
-		return a.revoke(rest)
-	case "config":
-		return a.config(rest)
-	case "trust":
-		return a.trust(rest)
-	case "log":
-		return a.log(rest)
-	case "sign-git":
-		return a.signGit(rest)
-	case "apps":
-		return a.apps(rest)
-	case "ui":
-		return a.ui(rest)
-	case "install":
-		return a.install(rest)
-	case "uninstall":
-		return a.uninstall(rest)
+	if helpRequested(c, after) {
+		return a.showHelp(root, c), true
 	}
-	return a.usageError("unknown command %q", cmd)
+	a.suggest = suggestions(c, after)
+	a.helpFor = strings.TrimPrefix(c.CommandPath(), root.Name()+" ")
+	return 0, false
 }
 
 // version is `nazar version`. A Linux build is a preview until it has been
@@ -411,13 +401,24 @@ func (a *app) completion(args []string) int {
 		return a.usageError("completion: unknown shell %q (bash, zsh or fish)", args[0])
 	}
 	if err != nil {
-		return a.fail(control.NewProblem(control.CodeError, "completion: %v", err))
+		return a.errorf("completion: %v", err)
 	}
 	return control.ExitOK
 }
 
 func (a *app) usageError(format string, args ...any) int {
 	return a.fail(control.NewProblem(control.CodeUsage, format, args...))
+}
+
+// usagef is a usage problem of cmd: its message starts with the command's
+// name.
+func usagef(cmd, format string, args ...any) error {
+	return control.NewProblem(control.CodeUsage, cmd+": "+format, args...)
+}
+
+// errorf is usageError's twin for an ordinary error (exit 1).
+func (a *app) errorf(format string, args ...any) int {
+	return a.fail(control.NewProblem(control.CodeError, format, args...))
 }
 
 // fail prints a problem (one JSON object on stdout with --json, text on
@@ -431,9 +432,7 @@ func (a *app) fail(err error) int {
 		return p.ExitCode()
 	}
 	fmt.Fprintf(a.stderr, "nazar: %s\n", term(p.Message))
-	for _, d := range p.Details {
-		fmt.Fprintf(a.stderr, "  %s\n", term(d))
-	}
+	printLines(a.stderr, "  ", p.Details)
 	if p.Code == control.CodeUsage {
 		if len(a.suggest) > 0 {
 			fmt.Fprintf(a.stderr, "\nDid you mean this?\n")
@@ -453,7 +452,7 @@ func (a *app) fail(err error) int {
 
 // term renders one untrusted string for the terminal: a config-derived
 // name or path, an app id, a problem message, a process name, a reply
-// field. Nazar.app escapes what it sends (caller.Chain.Summary quotes every
+// field. nazar-agent escapes what it sends (caller.Chain.Summary quotes every
 // hop; the audit formatter quotes every value), but the CLI never relies on
 // that: a value is printed unchanged only when every rune is printable,
 // otherwise it is Go-quoted ASCII-only, so a control, ESC, CR, bidi or
@@ -461,10 +460,23 @@ func (a *app) fail(err error) int {
 // view prints untrusted text through term; --json output needs nothing,
 // because encoding/json escapes control runes itself.
 func term(v string) string {
-	if utf8.ValidString(v) && strings.IndexFunc(v, func(r rune) bool { return !unicode.IsPrint(r) }) < 0 {
+	if printableText(v) {
 		return v
 	}
 	return strconv.QuoteToASCII(v)
+}
+
+// printableText reports whether s is valid UTF-8 and every rune of it
+// prints.
+func printableText(s string) bool {
+	return utf8.ValidString(s) && strings.IndexFunc(s, func(r rune) bool { return !unicode.IsPrint(r) }) < 0
+}
+
+// printLines prints each item on its own line after prefix, through term.
+func printLines(w io.Writer, prefix string, items []string) {
+	for _, item := range items {
+		fmt.Fprintf(w, "%s%s\n", prefix, term(item))
+	}
 }
 
 // emit prints v as one JSON line with --json, otherwise calls human.
@@ -496,7 +508,7 @@ func (a *app) parse(fs *flag.FlagSet, args []string, positional int) ([]string, 
 		return nil, err
 	}
 	if len(pos) != positional {
-		return nil, control.NewProblem(control.CodeUsage, "%s: expected %d argument(s), got %d", fs.Name(), positional, len(pos))
+		return nil, usagef(fs.Name(), "expected %d argument(s), got %d", positional, len(pos))
 	}
 	return pos, nil
 }
@@ -508,9 +520,9 @@ func (a *app) parseArgs(fs *flag.FlagSet, args []string) ([]string, error) {
 	for {
 		if err := fs.Parse(args); err != nil {
 			if errors.Is(err, flag.ErrHelp) {
-				return nil, control.NewProblem(control.CodeUsage, "%s: see `nazar help`", fs.Name())
+				return nil, usagef(fs.Name(), "see `nazar help`")
 			}
-			return nil, control.NewProblem(control.CodeUsage, "%s: %v", fs.Name(), err)
+			return nil, usagef(fs.Name(), "%v", err)
 		}
 		rest := fs.Args()
 		if len(rest) == 0 {
@@ -548,4 +560,34 @@ func (f *onceFlag) Set(v string) error {
 // call sends one request and decodes the single reply of the given kind.
 func (a *app) call(cmd string, args map[string]string, kind string, out any) error {
 	return a.client().Call(context.Background(), control.NewRequest(cmd, args), kind, out)
+}
+
+// request is the end of a command that asks the agent one thing and shows
+// the reply: it calls cmd, fails on an error, and emits the reply of the
+// given kind, as JSON or through print.
+func request[T any](a *app, cmd, kind string, args map[string]string, print func(T)) int {
+	var reply T
+	if err := a.call(cmd, args, kind, &reply); err != nil {
+		return a.fail(err)
+	}
+	return a.emit(reply, func() { print(reply) })
+}
+
+// listCommand is a command that takes no argument and no flag of its own
+// (name is its name in a usage error) and shows the agent's reply.
+func listCommand[T any](a *app, name, cmd, kind string, args []string, print func(T)) int {
+	if _, err := a.parse(a.flags(name), args, 0); err != nil {
+		return a.fail(err)
+	}
+	return request(a, cmd, kind, nil, print)
+}
+
+// nameCommand is a command that takes one name and no flag of its own, and
+// shows the agent's reply for it. The name is the agent's to check.
+func nameCommand[T any](a *app, name, cmd, kind string, args []string, print func(T)) int {
+	pos, err := a.parse(a.flags(name), args, 1)
+	if err != nil {
+		return a.fail(err)
+	}
+	return request(a, cmd, kind, map[string]string{"name": pos[0]}, print)
 }

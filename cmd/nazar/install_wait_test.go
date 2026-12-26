@@ -61,9 +61,7 @@ func TestInstallWaitsForTheOldAgentToGo(t *testing.T) {
 	h := newHarness(t)
 	l := &launchd{printsTil: 3}
 	l.install(h)
-	if code := h.run("install", "--bin-dir", filepath.Join(h.home, "bin")); code != 0 {
-		t.Fatalf("exit %d %s", code, h.errb)
-	}
+	h.mustRun(t, "install", "--bin-dir", filepath.Join(h.home, "bin"))
 	if got := l.sequence(); got != "bootout,print,print,print,print,bootstrap" {
 		t.Fatalf("launchctl calls %q", got)
 	}
@@ -97,9 +95,7 @@ func TestInstallRetriesBootstrapOnceOnEIO(t *testing.T) {
 	h := newHarness(t)
 	l := &launchd{bootstrap: []error{errEIO}}
 	l.install(h)
-	if code := h.run("--json", "install", "--bin-dir", filepath.Join(h.home, "bin")); code != 0 {
-		t.Fatalf("exit %d %s %s", code, h.out, h.errb)
-	}
+	h.mustRun(t, "--json", "install", "--bin-dir", filepath.Join(h.home, "bin"))
 	if got := l.sequence(); got != "bootout,print,bootstrap,print,bootstrap" {
 		t.Fatalf("calls %q", got)
 	}
@@ -159,9 +155,7 @@ func TestInstallWaitPollsTheBootedOutService(t *testing.T) {
 		return nil
 	}
 	h.a.sleep = func(d time.Duration) { slept += d }
-	if code := h.run("install", "--bin-dir", filepath.Join(h.home, "bin")); code != 0 {
-		t.Fatalf("exit %d %s", code, h.errb)
-	}
+	h.mustRun(t, "install", "--bin-dir", filepath.Join(h.home, "bin"))
 	plist := filepath.Join(h.home, "Library", "LaunchAgents", "dev.nazar.test.w1.plist")
 	want := []string{
 		"bootout gui/501/dev.nazar.test.w1",
@@ -181,14 +175,10 @@ func TestInstallWaitPollsTheBootedOutService(t *testing.T) {
 func TestUninstallDoesNotWait(t *testing.T) {
 	h := newHarness(t)
 	bin := filepath.Join(h.home, "bin")
-	if code := h.run("install", "--bin-dir", bin); code != 0 {
-		t.Fatalf("exit %d %s", code, h.errb)
-	}
+	h.mustRun(t, "install", "--bin-dir", bin)
 	l := &launchd{printsTil: 1 << 30}
 	l.install(h)
-	if code := h.run("uninstall", "--bin-dir", bin); code != 0 {
-		t.Fatalf("exit %d %s", code, h.errb)
-	}
+	h.mustRun(t, "uninstall", "--bin-dir", bin)
 	if got := l.sequence(); got != "bootout" || l.slept != 0 {
 		t.Fatalf("uninstall: calls %q, slept %v", got, l.slept)
 	}

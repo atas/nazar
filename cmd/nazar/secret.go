@@ -25,24 +25,10 @@ func (a *app) secret(args []string) int {
 	case "add":
 		return a.secretAdd(args)
 	case "list":
-		if _, err := a.parse(a.flags("secret list"), args, 0); err != nil {
-			return a.fail(err)
-		}
-		var l control.SecretList
-		if err := a.call(control.CmdSecretList, nil, control.KindSecretList, &l); err != nil {
-			return a.fail(err)
-		}
-		return a.emit(l, func() { a.printSecretList(l) })
+		return listCommand(a, "secret list", control.CmdSecretList, control.KindSecretList, args, a.printSecretList)
 	case "rm":
-		pos, err := a.parse(a.flags("secret rm"), args, 1)
-		if err != nil {
-			return a.fail(err)
-		}
-		var s control.Secret
-		if err := a.call(control.CmdSecretDelete, map[string]string{"name": pos[0]}, control.KindSecret, &s); err != nil {
-			return a.fail(err)
-		}
-		return a.emit(s, func() { fmt.Fprintf(a.stdout, "deleted secret %s\n", term(s.Name)) })
+		return nameCommand(a, "secret rm", control.CmdSecretDelete, control.KindSecret, args,
+			func(s control.Secret) { fmt.Fprintf(a.stdout, "deleted secret %s\n", term(s.Name)) })
 	case "rule":
 		return a.ruleEdit(secretTarget, args)
 	}
@@ -89,14 +75,12 @@ func (a *app) secretAdd(args []string) int {
 		fmt.Fprintf(a.stdout, "deliver: %s\n", term(strings.Join(s.Deliver, ", ")))
 		fmt.Fprintln(a.stdout, a.lockedLine(s.WhileLocked))
 		fmt.Fprintln(a.stdout, "its rules (config.yaml, secrets."+term(s.Name)+"):")
-		for _, r := range s.Rules {
-			fmt.Fprintf(a.stdout, "  %s\n", term(r))
-		}
+		printLines(a.stdout, "  ", s.Rules)
 	})
 }
 
-// readValue reads a secret's value: one hidden line from a terminal (a
-// build with no hidden prompt refuses there and reads nothing), or
+// readValue reads a secret's value: one hidden line from a terminal (with
+// no hidden prompt it refuses there and reads nothing), or
 // everything on stdin up to EOF with exactly one trailing newline stripped
 // (`echo "$X" | nazar secret add X`). Empty or over 32 KiB is a usage
 // error, before anything is sent.
@@ -104,18 +88,18 @@ func (a *app) readValue(name string) ([]byte, error) {
 	var v []byte
 	if a.stdinTerminal != nil && a.stdinTerminal() {
 		if a.readHidden == nil {
-			return nil, control.NewProblem(control.CodeUsage, "secret add: %v", errNoHiddenPrompt)
+			return nil, usagef("secret add", "%v", errNoHiddenPrompt)
 		}
 		fmt.Fprintf(a.stderr, "value for %s (typing is hidden): ", term(name))
 		line, err := a.readHidden()
 		if err != nil {
 			clear(line)
-			return nil, control.NewProblem(control.CodeUsage, "secret add: %v", err)
+			return nil, usagef("secret add", "%v", err)
 		}
 		v = line
 	} else {
 		if a.stdin == nil {
-			return nil, control.NewProblem(control.CodeUsage, "secret add: no stdin to read the value from")
+			return nil, usagef("secret add", "no stdin to read the value from")
 		}
 		// One buffer, read in place: no growing copies of the value are
 		// left behind uncleared.
@@ -130,9 +114,9 @@ func (a *app) readValue(name string) ([]byte, error) {
 	v = bytes.TrimSuffix(v, []byte("\n"))
 	switch {
 	case len(v) == 0:
-		return v, control.NewProblem(control.CodeUsage, "secret add: the value is empty")
+		return v, usagef("secret add", "the value is empty")
 	case len(v) > seal.MaxValue:
-		return v, control.NewProblem(control.CodeUsage, "secret add: the value is larger than 32 KiB")
+		return v, usagef("secret add", "the value is larger than 32 KiB")
 	}
 	return v, nil
 }
@@ -156,20 +140,10 @@ func (a *app) printSecretList(l control.SecretList) {
 		case !s.WhileLocked:
 			state += ", " + onlyWhenUnlockedMark
 		}
-		rules := "not configured (blocked)"
-		if s.Configured {
-			n := 0
-			for _, r := range s.Rules {
-				if !strings.HasPrefix(r, "fallback:") {
-					n++
-				}
-			}
-			rules = fmt.Sprintf("%d", n)
-		}
-		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\n", term(s.Name), created, rules, state)
+		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\n", term(s.Name), created, ruleCount(s.Configured, s.Rules), state)
 	}
 	tw.Flush()
 	for _, s := range unusable {
-		fmt.Fprintf(a.stdout, "%s: %s\n  fix: %s\n", term(s.Name), term(s.UnusableReason), term(s.Remedy))
+		a.printUnusable(s.Name, s.UnusableReason, s.Remedy)
 	}
 }

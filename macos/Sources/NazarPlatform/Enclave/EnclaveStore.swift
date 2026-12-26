@@ -63,9 +63,7 @@ public final class EnclaveStore: @unchecked Sendable {
     /// Needs no approval: deleting a user-presence key never asks the chip.
     public func deleteKey(handle: Data) throws {
         let h = try live(handle)
-        lock.lock()
-        deleted.insert(Self.digest(h.blob))
-        lock.unlock()
+        lock.withLock { _ = deleted.insert(Self.digest(h.blob)) }
     }
 
     /// The parsed handle if it names a key this backend knows and that was
@@ -73,9 +71,7 @@ public final class EnclaveStore: @unchecked Sendable {
     /// a caller learns nothing about approvals from a key that does not exist.
     private func live(_ handle: Data) throws -> KeyHandle {
         guard let h = KeyHandle(decoding: handle) else { throw PlatformError.notFound }
-        lock.lock()
-        let gone = deleted.contains(Self.digest(h.blob))
-        lock.unlock()
+        let gone = lock.withLock { deleted.contains(Self.digest(h.blob)) }
         guard !gone, backend.isKey(h.blob, purpose: h.purpose) else { throw PlatformError.notFound }
         return h
     }

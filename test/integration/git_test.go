@@ -4,12 +4,13 @@ package integration
 
 import (
 	"net"
-	"os"
 	"os/exec"
 	"path/filepath"
-	"strings"
 	"sync/atomic"
 	"testing"
+
+	"github.com/atas/nazar/internal/testd"
+	"github.com/atas/nazar/internal/testutil"
 )
 
 // gitWorld is a world with key gitsign (dialog for iTerm, session scope)
@@ -25,12 +26,17 @@ func newGitWorld(t *testing.T) *gitWorld {
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Skip("git not installed")
 	}
-	w := newWorld(t, `{"chain":"iterm","auth":"allow","confirm":"allow"}`)
-	pub := w.createKey("gitsign")
-	w.approveConfig(strings.Replace(itermRule, "itest:", "gitsign:", 1))
+	w, pub := keyWorld(t, "gitsign", ruleConfig("gitsign", itermApp, "[iterm]", "session", "dialog"))
+	return w.gitRepo(pub)
+}
+
+// gitRepo makes an empty repo in the world's home, for commits signed with
+// the key in pub.
+func (w *world) gitRepo(pub string) *gitWorld {
+	w.t.Helper()
 	g := &gitWorld{world: w, pub: pub, repo: filepath.Join(w.home, "repo")}
 	if out, code := w.run(nil, "git", "init", "-q", g.repo); code != 0 {
-		t.Fatalf("git init: %d %s", code, out)
+		w.t.Fatalf("git init: %d %s", code, out)
 	}
 	return g
 }
@@ -40,24 +46,17 @@ func newGitWorld(t *testing.T) *gitWorld {
 // SSH_AUTH_SOCK).
 func (g *gitWorld) git(env []string, args ...string) (string, int) {
 	g.t.Helper()
-	base := []string{"-C", g.repo,
-		"-c", "user.name=nazar test", "-c", "user.email=test@example.invalid",
-		"-c", "gpg.format=ssh", "-c", "user.signingkey=" + g.pub,
-		"-c", "gpg.ssh.program=" + filepath.Join(bin, "nazar-sign-git")}
+	base := testutil.GitSignArgs(g.repo, g.pub, filepath.Join(bin, "nazar-sign-git"))
 	return g.run(env, "git", append(base, args...)...)
 }
 
-func (g *gitWorld) allowedSigners() string {
+// wantGoodSignature fails the test unless git verifies object
+// ("verify-commit", "HEAD") as signed with the world's key.
+func (g *gitWorld) wantGoodSignature(object ...string) {
 	g.t.Helper()
-	key, err := os.ReadFile(g.pub)
-	if err != nil {
-		g.t.Fatal(err)
-	}
 	allowed := filepath.Join(g.home, "allowed_signers")
-	if err := os.WriteFile(allowed, []byte("test@example.invalid "+string(key)), 0o600); err != nil {
-		g.t.Fatal(err)
-	}
-	return allowed
+	testutil.AllowedSigners(g.t, allowed, g.pub, testutil.GitSigner)
+	testutil.WantGoodGitSignature(g.t, func(args ...string) (string, int) { return g.git(nil, args...) }, allowed, object...)
 }
 
 func TestGitCommitSigningThroughSignGit(t *testing.T) {
@@ -66,22 +65,14 @@ func TestGitCommitSigningThroughSignGit(t *testing.T) {
 	if out, code := g.git([]string{"NAZAR_AGENT_SOCK=" + g.sock}, "commit", "-q", "-S", "--allow-empty", "-m", "signed by nazar"); code != 0 {
 		t.Fatalf("signed commit failed: %d\n%s", code, out)
 	}
-	allowed := g.allowedSigners()
-	if out, code := g.git(nil, "-c", "gpg.ssh.allowedSignersFile="+allowed, "verify-commit", "HEAD"); code != 0 || !strings.Contains(out, `Good "git" signature`) {
-		t.Fatalf("verify-commit: %d\n%s", code, out)
-	}
-	if !g.auditHas("decision=approved", "target=ssh:gitsign", `operation="sign git commit"`) {
-		t.Fatalf("signing not audited:\n%s", g.auditDump())
-	}
+	g.wantGoodSignature("verify-commit", "HEAD")
+	g.wantAudit("decision=approved", "target=ssh:gitsign", `operation="sign git commit"`)
 	// A signer the allowed-signers file doesn't list is not accepted: the
 	// signature really is the nazar key's.
 	other := filepath.Join(g.home, "other_signers")
 	throwaway := filepath.Join(g.home, "throwaway")
-	if out, err := exec.Command("/usr/bin/ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", throwaway).CombinedOutput(); err != nil {
-		t.Fatalf("%v %s", err, out)
-	}
-	tk, _ := os.ReadFile(throwaway + ".pub")
-	os.WriteFile(other, []byte("test@example.invalid "+string(tk)), 0o600)
+	testutil.Keygen(t, throwaway)
+	testutil.AllowedSigners(t, other, throwaway+".pub", testutil.GitSigner)
 	if out, code := g.git(nil, "-c", "gpg.ssh.allowedSignersFile="+other, "verify-commit", "HEAD"); code == 0 {
 		t.Fatalf("verify-commit accepted the commit for a different key:\n%s", out)
 	}
@@ -97,13 +88,8 @@ func TestGitTagSigningUsesDefaultSocket(t *testing.T) {
 	if out, code := g.git(nil, "tag", "-s", "-m", "signed tag", "v1"); code != 0 {
 		t.Fatalf("signed tag failed: %d\n%s", code, out)
 	}
-	allowed := g.allowedSigners()
-	if out, code := g.git(nil, "-c", "gpg.ssh.allowedSignersFile="+allowed, "verify-tag", "v1"); code != 0 || !strings.Contains(out, `Good "git" signature`) {
-		t.Fatalf("verify-tag: %d\n%s", code, out)
-	}
-	if !g.auditHas("target=ssh:gitsign", `operation="sign git commit"`) {
-		t.Fatalf("tag signing not audited:\n%s", g.auditDump())
-	}
+	g.wantGoodSignature("verify-tag", "v1")
+	g.wantAudit("target=ssh:gitsign", `operation="sign git commit"`)
 }
 
 // SSH_AUTH_SOCK pointing at some other agent (a decoy socket here) never
@@ -133,37 +119,27 @@ func TestSignGitIgnoresInheritedAgent(t *testing.T) {
 	if n := hits.Load(); n != 0 {
 		t.Fatalf("the decoy agent in SSH_AUTH_SOCK was contacted %d times", n)
 	}
-	allowed := g.allowedSigners()
-	if out, code := g.git(nil, "-c", "gpg.ssh.allowedSignersFile="+allowed, "verify-commit", "HEAD"); code != 0 {
-		t.Fatalf("verify-commit: %d\n%s", code, out)
-	}
-	if !g.auditHas("decision=approved", "target=ssh:gitsign") {
-		t.Fatalf("signing not audited:\n%s", g.auditDump())
-	}
+	g.wantGoodSignature("verify-commit", "HEAD")
+	g.wantAudit("decision=approved", "target=ssh:gitsign")
 }
 
 // A denied dialog fails the commit and leaves no commit behind; an unknown
 // caller is blocked.
 func TestGitSigningDeniedOrBlockedFailsCommit(t *testing.T) {
 	g := newGitWorld(t)
-	g.setScript(`{"chain":"iterm","auth":"allow","confirm":"deny"}`)
+	g.setScript(testd.Script{Chain: "iterm", Auth: "allow", Confirm: "deny"})
 	if out, code := g.git(nil, "commit", "-q", "-S", "--allow-empty", "-m", "must not exist"); code == 0 {
 		t.Fatalf("a denied signature still committed:\n%s", out)
 	}
 	if out, code := g.git(nil, "rev-parse", "-q", "--verify", "HEAD"); code == 0 {
 		t.Fatalf("a commit exists after a denied signature: %s", out)
 	}
-	if !g.auditHas("decision=denied", "target=ssh:gitsign", `operation="sign git commit"`) {
-		t.Fatalf("denial not audited:\n%s", g.auditDump())
-	}
-	g.setScript(`{"chain":"unknown","auth":"allow","confirm":"allow"}`)
+	g.wantAudit("decision=denied", "target=ssh:gitsign", `operation="sign git commit"`)
+	g.setScript(testd.Script{Chain: "unknown", Auth: "allow", Confirm: "allow"})
 	if out, code := g.git(nil, "commit", "-q", "-S", "--allow-empty", "-m", "must not exist"); code == 0 {
 		t.Fatalf("an unknown caller signed a commit:\n%s", out)
 	}
-	if !g.auditHas("decision=blocked", "target=ssh:gitsign") {
-		t.Fatalf("block not audited:\n%s", g.auditDump())
-	}
-	if g.auditHas("decision=approved", "operation=") || g.auditHas("decision=allowed", "operation=") {
-		t.Fatalf("nothing was approved, yet the audit says so:\n%s", g.auditDump())
-	}
+	g.wantAudit("decision=blocked", "target=ssh:gitsign")
+	g.wantNoAudit("decision=approved", "operation=")
+	g.wantNoAudit("decision=allowed", "operation=")
 }

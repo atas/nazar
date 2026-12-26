@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"path/filepath"
 
-	"github.com/atas/nazar/core/config"
 	"github.com/atas/nazar/core/control"
 	"github.com/atas/nazar/core/k8s"
 	"github.com/atas/nazar/core/layout"
@@ -21,20 +20,13 @@ import (
 // environment is attacker-writable: KUBERNETES_EXEC_INFO is the only
 // variable read, and that is data nazar-agent checks. The control socket is
 // <home from the user database>/.nazar/run/control.sock, never $HOME or
-// NAZAR_CONTROL_SOCKET; no config file is read; the agent is checked by its
-// signature (on Linux by its hash, against the record in that same home),
-// never with NAZAR_TEST_PEER.
+// NAZAR_CONTROL_SOCKET (on Linux it is found by the process's uid,
+// a.system(), not through any home); no config file is read; the agent is
+// checked as agentVerifier does, never with NAZAR_TEST_PEER.
 func (a *app) k8sCredential(args []string) int {
-	if a.json {
-		return a.credFail(control.NewProblem(control.CodeUsage, "k8s credential takes no --json: its stdout is the ExecCredential"))
-	}
-	pos, err := a.parse(a.flags("k8s credential"), args, 1)
+	name, err := a.credentialName(k8sTarget, args, "ExecCredential")
 	if err != nil {
 		return a.credFail(err)
-	}
-	name := pos[0]
-	if !config.ValidK8sContextName(name) {
-		return a.credFail(control.NewProblem(control.CodeUsage, "k8s credential: invalid context name %q", name))
 	}
 	info := a.getenv("KUBERNETES_EXEC_INFO")
 	switch {
@@ -43,23 +35,51 @@ func (a *app) k8sCredential(args []string) int {
 	case len(info) > k8s.MaxExecInfo:
 		return a.credFail(control.NewProblem(control.CodeUsage, "KUBERNETES_EXEC_INFO is larger than 48 KiB"))
 	}
+	return serveCredential(a, k8sTarget, control.CmdK8sCredential, control.KindK8sCredential, map[string]string{"name": name, "execInfo": info},
+		func(c control.K8sCredential) string { return c.Name },
+		func(c control.K8sCredential) ([]byte, error) {
+			keyPEM := []byte(c.ClientKeyData)
+			defer clear(keyPEM)
+			return k8s.EncodeExecCredential([]byte(c.ClientCertificateData), keyPEM, c.ExpirationTimestamp)
+		})
+}
+
+// serveCredential is what `k8s credential` and `aws credential` share: it
+// asks nazar-agent for the credential args name, checks that the reply is
+// for that name, and writes its encoding to stdout in one write.
+func serveCredential[T any](a *app, t ruleTarget, cmd, kind string, args map[string]string, nameOf func(T) string, encode func(T) ([]byte, error)) int {
 	c, err := a.credentialClient()
 	if err != nil {
 		return a.credFail(err)
 	}
-	var cred control.K8sCredential
-	if err := c.Call(context.Background(), control.NewRequest(control.CmdK8sCredential, map[string]string{"name": name, "execInfo": info}), control.KindK8sCredential, &cred); err != nil {
+	var cred T
+	if err := c.Call(context.Background(), control.NewRequest(cmd, args), kind, &cred); err != nil {
 		return a.credFail(err)
 	}
-	if cred.Name != name {
-		return a.credFail(control.NewProblem(control.CodeError, "k8s credential: a credential for another context came back"))
+	if nameOf(cred) != args["name"] {
+		return a.credFail(control.NewProblem(control.CodeError, "%s credential: a credential for another %s came back", t.cmd, t.noun))
 	}
-	keyPEM := []byte(cred.ClientKeyData)
-	defer clear(keyPEM)
-	out, err := k8s.EncodeExecCredential([]byte(cred.ClientCertificateData), keyPEM, cred.ExpirationTimestamp)
+	out, err := encode(cred)
 	if err != nil {
-		return a.credFail(control.NewProblem(control.CodeError, "k8s credential: a malformed credential came back"))
+		return a.credFail(control.NewProblem(control.CodeError, "%s credential: a malformed credential came back", t.cmd))
 	}
+	return a.writeCredential(out)
+}
+
+// credentialName is the one argument of `k8s credential` and `aws
+// credential`, the context's or the entry's name. --json is refused:
+// stdout is the credential, in the form stdout names.
+func (a *app) credentialName(t ruleTarget, args []string, stdout string) (string, error) {
+	cmd := t.cmd + " credential"
+	if a.json {
+		return "", control.NewProblem(control.CodeUsage, "%s takes no --json: its stdout is the %s", cmd, stdout)
+	}
+	return a.nameArg(t, cmd, args)
+}
+
+// writeCredential writes the credential to stdout in one write, then
+// clears it.
+func (a *app) writeCredential(out []byte) int {
 	defer clear(out)
 	if _, err := a.stdout.Write(out); err != nil {
 		return control.ExitError
@@ -81,28 +101,29 @@ var errNoHome = control.NewProblem(control.CodeError, "cannot find your home dir
 // testCredentialSocket is set only in the nazartest build
 // (k8scred_testsock.go), for the integration tests: there, and only for
 // k8s credential and aws credential, the socket may come from
-// NAZAR_TEST_CONTROL_SOCKET. The
-// release build never sets it (TestReleaseBuildHasNoTestSocket).
+// NAZAR_TEST_CONTROL_SOCKET. The release build never sets it
+// (TestReleaseBuildHasNoTestSocket).
 var testCredentialSocket func(getenv func(string) string) (string, bool)
 
 // credentialClient is the control client of k8s credential and aws
-// credential: the socket in
-// the passwd home, the agent checked by its signature, or on Linux by its
-// hash against the record in that same home (a.verifier only in tests).
+// credential: the socket in the passwd home (on Linux the one found by the
+// process's uid, a.system(), not through any home), and the agent checked
+// as agentVerifier does, never with NAZAR_TEST_PEER (a.verifier only in
+// tests).
 func (a *app) credentialClient() (*control.Client, error) {
 	if testCredentialSocket != nil {
 		if s, ok := testCredentialSocket(a.getenv); ok {
 			return &control.Client{Socket: s, Verifier: control.SameUserVerifier{}}, nil
 		}
 	}
+	v := a.verifier
+	if v == nil {
+		v = a.agentVerifier()
+	}
 	if a.linux {
 		// The agent's socket is found by this process's uid, and the
 		// record that says whom to trust is root's: neither $HOME nor
 		// any other variable chooses them.
-		v := a.verifier
-		if v == nil {
-			v = a.agentVerifier()
-		}
 		return &control.Client{Socket: a.system().ControlSocket(), Verifier: v}, nil
 	}
 	// accountHome is the user database's home (getpwuid), never $HOME.
@@ -114,9 +135,5 @@ func (a *app) credentialClient() (*control.Client, error) {
 		return nil, errNoHome
 	}
 	home = filepath.Clean(home)
-	v := a.verifier
-	if v == nil {
-		v = a.agentVerifier()
-	}
 	return &control.Client{Socket: layout.ControlSocket(home), Verifier: v}, nil
 }

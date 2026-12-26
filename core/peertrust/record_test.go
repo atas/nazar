@@ -7,6 +7,8 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+
+	"github.com/atas/nazar/core/hexsum"
 )
 
 const (
@@ -250,7 +252,7 @@ func TestHashFile(t *testing.T) {
 	if want := "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"; got != want {
 		t.Fatalf("HashFile = %q, want %q", got, want)
 	}
-	if !validHash(got) {
+	if !hexsum.Valid(got) {
 		t.Fatalf("HashFile gave %q, which Read would refuse", got)
 	}
 	if h, err := HashFile(filepath.Join(dir, "missing")); err == nil {

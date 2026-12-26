@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -108,7 +109,7 @@ func TestSpecExampleParses(t *testing.T) {
 	if own := c.SSHAgent.Keys["hydra"].Own; own == nil || own.Gate != GateLogin || own.Scope != ScopeUse {
 		t.Fatalf("hydra own %+v", own)
 	}
-	if c.Fallback("github").Gate != GateBlock || c.Fallback("hydra").Gate != GateLogin || c.Fallback("nope").Gate != GateBlock {
+	if c.EntryPolicy(KeyEntry("github")).Fallback.Gate != GateBlock || c.EntryPolicy(KeyEntry("hydra")).Fallback.Gate != GateLogin || c.EntryPolicy(KeyEntry("nope")).Fallback.Gate != GateBlock {
 		t.Fatal("Fallback()")
 	}
 	if !c.NeedsUserPresence("hydra") || c.NeedsUserPresence("github") {
@@ -790,8 +791,8 @@ func TestPolicyBasics(t *testing.T) {
 	}
 	// The fallback may prompt; scope and expire are kept for prompting gates.
 	c, _ := mustParse(t, hdr+"defaults:\n  fallback: {gate: login, scope: session, expire: 1h}\n")
-	if want := (Policy{Scope: ScopeSession, Gate: GateLogin, Expire: time.Hour}); c.Fallback("anything") != want {
-		t.Errorf("Fallback = %+v, want %+v", c.Fallback("anything"), want)
+	if want := (Policy{Scope: ScopeSession, Gate: GateLogin, Expire: time.Hour}); c.EntryPolicy(KeyEntry("anything")).Fallback != want {
+		t.Errorf("Fallback = %+v, want %+v", c.EntryPolicy(KeyEntry("anything")).Fallback, want)
 	}
 	wantError(t, hdr+"defaults:\n  fallback: {}\n", "missing gate")
 	// block takes no scope or expire, there as everywhere.
@@ -817,8 +818,8 @@ func TestMinimalConfigAndDefault(t *testing.T) {
 			t.Errorf("%s: socket %q keys %v", name, got.SSHAgent.Socket, got.KeyNames())
 		}
 		// Spec 4.2: keys without a config entry get defaults.fallback.
-		if got.Fallback("unconfigured") != got.Defaults.Fallback {
-			t.Errorf("%s: unconfigured key fallback %+v", name, got.Fallback("unconfigured"))
+		if got.EntryPolicy(KeyEntry("unconfigured")).Fallback != got.Defaults.Fallback {
+			t.Errorf("%s: unconfigured key fallback %+v", name, got.EntryPolicy(KeyEntry("unconfigured")).Fallback)
 		}
 	}
 	if d := Default(env); d.Raw != nil || d.Hash != "" {
@@ -907,14 +908,14 @@ ssh_agent:
 		"login-session": false, "own-login-app": false, "bare": false, "unconfigured": false}
 	for k, w := range want {
 		if got := c.NeedsUserPresence(k); got != w {
-			t.Errorf("NeedsUserPresence(%q) = %v, want %v (gates %v)", k, got, w, c.Gates(k))
+			t.Errorf("NeedsUserPresence(%q) = %v, want %v (gates %v)", k, got, w, gatesOf(c, k))
 		}
 	}
-	gs := c.Gates("own-login")
-	if len(gs) != 2 || !containsGate(gs, GateLogin) || !containsGate(gs, GateBlock) {
+	gs := gatesOf(c, "own-login")
+	if len(gs) != 2 || !slices.Contains(gs, GateLogin) || !slices.Contains(gs, GateBlock) {
 		t.Errorf("Gates(own-login) = %v", gs)
 	}
-	if gs := c.Gates("rules-login-fallback-dialog"); !containsGate(gs, GateDialog) {
+	if gs := gatesOf(c, "rules-login-fallback-dialog"); !slices.Contains(gs, GateDialog) {
 		t.Errorf("Gates must include defaults.fallback: %v", gs)
 	}
 	if b := c.SSHAgent.Keys["bare"]; b == nil || len(b.Rules) != 0 || b.Own != nil {
@@ -997,13 +998,13 @@ ssh_agent:
 	}
 	for k, w := range want {
 		if got := c.NeedsUserPresence(k); got != w {
-			t.Errorf("NeedsUserPresence(%q) = %v, want %v (gates %v)", k, got, w, c.Gates(k))
+			t.Errorf("NeedsUserPresence(%q) = %v, want %v (gates %v)", k, got, w, gatesOf(c, k))
 		}
 	}
 	// The trap the amendment closes: the gates alone say "all login".
-	for _, g := range c.Gates("rules-use-fallback-session") {
+	for _, g := range gatesOf(c, "rules-use-fallback-session") {
 		if g != GateLogin {
-			t.Fatalf("test setup: rules-use-fallback-session gates %v must all be login", c.Gates("rules-use-fallback-session"))
+			t.Fatalf("test setup: rules-use-fallback-session gates %v must all be login", gatesOf(c, "rules-use-fallback-session"))
 		}
 	}
 	if warned := presenceWarnings(probs); len(warned) != 0 {
@@ -1011,13 +1012,14 @@ ssh_agent:
 	}
 }
 
-func containsGate(gs []Gate, g Gate) bool {
-	for _, x := range gs {
-		if x == g {
-			return true
-		}
+// gatesOf lists every gate that can apply to key: all its rules plus its
+// fallback.
+func gatesOf(c *Config, key string) []Gate {
+	var gs []Gate
+	for _, p := range c.Policies(key) {
+		gs = append(gs, p.Gate)
 	}
-	return false
+	return gs
 }
 
 // presenceWarnings maps key name → whether a user-presence warning names it.

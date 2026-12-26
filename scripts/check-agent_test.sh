@@ -17,22 +17,15 @@
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 repo=$(dirname "$here")
-tmpdir=${TMPDIR:-/tmp}
-tmp=$(mktemp -d "${tmpdir%/}/nz-checkagent.XXXXXX")
-trap 'rm -rf "$tmp"' EXIT
-
-failures=0
-passes=0
-pass() { passes=$((passes + 1)); echo "ok   $*"; }
-bad() { failures=$((failures + 1)); echo "FAIL $*"; }
+# shellcheck source=scripts/testlib.sh
+. "$here/testlib.sh"
+test_tmp nz-checkagent
+# shellcheck source=scripts/testbundle.sh
+. "$here/testbundle.sh"
+check_suite check-agent
 
 # ---------------------------------------------------------------- fixtures
 
-bin="$tmp/bin"
-mkdir -p "$bin"
-cat >"$bin/app.c" <<'C'
-int main(void) { return 0; }
-C
 cat >"$bin/cli.c" <<'C'
 #include <stdio.h>
 #include <string.h>
@@ -41,10 +34,6 @@ int main(int argc, char **argv) {
     return 2;
 }
 C
-cat >"$bin/statusbar.m" <<'M'
-#import <AppKit/AppKit.h>
-int main(void) { return [NSStatusBar systemStatusBar] == nil; }
-M
 cat >"$bin/statusitem.m" <<'M'
 #import <AppKit/AppKit.h>
 int main(void) { return [NSStatusItem class] == nil; }
@@ -61,24 +50,12 @@ cat >"$bin/failcli.c" <<'C'
 #include <stdio.h>
 int main(void) { puts("nazar 0.0.0"); return 1; }
 C
-cat >"$bin/evil.c" <<'C'
-int evil(void) { return 1; }
-C
-cat >"$bin/linksevil.c" <<'C'
-int evil(void);
-int main(void) { return evil(); }
-C
-cc -arch arm64 -o "$bin/app" "$bin/app.c"
-cc -arch x86_64 -o "$bin/app-x86_64" "$bin/app.c"
-cc -arch arm64 -o "$bin/cli" "$bin/cli.c"
-cc -arch arm64 -o "$bin/othercli" "$bin/othercli.c"
-cc -arch arm64 -o "$bin/failcli" "$bin/failcli.c"
-cc -arch arm64 -dynamiclib -install_name @rpath/libevil.dylib -o "$bin/libevil.dylib" "$bin/evil.c"
-cc -arch arm64 -o "$bin/app-rpath" "$bin/linksevil.c" -L"$bin" -levil -Wl,-rpath,@executable_path
-cc -arch arm64 -dynamiclib -install_name "$bin/libabs.dylib" -o "$bin/libabs.dylib" "$bin/evil.c"
-cc -arch arm64 -o "$bin/app-abs" "$bin/linksevil.c" -L"$bin" -labs
-cc -arch arm64 -framework AppKit -o "$bin/app-statusbar" "$bin/statusbar.m"
-cc -arch arm64 -framework AppKit -o "$bin/app-statusitem" "$bin/statusitem.m"
+cc_program cli "$bin/cli.c"
+cc_program othercli "$bin/othercli.c"
+cc_program failcli "$bin/failcli.c"
+cc_program libabs.dylib -dynamiclib -install_name "$bin/libabs.dylib" "$bin/evil.c"
+cc_program app-abs "$bin/linksevil.c" -L"$bin" -labs
+cc_program app-statusitem -framework AppKit "$bin/statusitem.m"
 printf '#!/bin/sh\nexit 0\n' >"$bin/app-script"
 chmod +x "$bin/app-script"
 swiftc -target arm64-apple-macos26.0 -o "$bin/app-swiftui" "$bin/swiftui.swift" 2>/dev/null
@@ -91,31 +68,20 @@ swiftc -target arm64-apple-macos26.0 -o "$bin/app-swiftui" "$bin/swiftui.swift" 
 # nazar but is another build.
 cp "$bin/app" "$bin/app-plain"
 cp "$bin/cli" "$bin/cli-pin"
-codesign --force --sign - --options runtime --identifier dev.nazar.cli "$bin/cli-pin" 2>/dev/null
-cli_pin=$(codesign -dvvv "$bin/cli-pin" 2>&1 | sed -n 's/^CDHash=//p')
+sign_adhoc "$bin/cli-pin" --options runtime --identifier dev.nazar.cli
+cli_pin=$(cdhash "$bin/cli-pin")
 [ -n "$cli_pin" ] || { echo "FAIL no cdhash for the fixture CLI"; exit 1; }
 printf '__attribute__((used)) static const char pin[] = "%s";\nint main(void) { return 0; }\n' "$cli_pin" >"$bin/app-pinned.c"
-cc -arch arm64 -o "$bin/app" "$bin/app-pinned.c"
+cc_program app "$bin/app-pinned.c"
 sed 's/checkapp-test/checkapp-other/' "$bin/cli.c" >"$bin/othercli-version.c"
-cc -arch arm64 -o "$bin/othercli-version" "$bin/othercli-version.c"
-
-cat >"$bin/get-task-allow.plist" <<'P'
-<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0">
-<dict>
-	<key>com.apple.security.get-task-allow</key>
-	<true/>
-</dict>
-</plist>
-P
+cc_program othercli-version "$bin/othercli-version.c"
 
 # A fake repository: check-agent.sh reads the agent sources relative to
 # itself, so each case gets a copy of the script next to sources of its
 # choosing.
 fake_repo() { # fake_repo <dir> [main.swift contents]
     mkdir -p "$1/scripts" "$1/macos/Sources/NazarAgent" "$1/loaders/node" "$1/loaders/python"
-    cp "$here/check-agent.sh" "$1/scripts/check-agent.sh"
+    cp "$here/check-agent.sh" "$here/bundlelib.sh" "$1/scripts/"
     cp "$repo/loaders/node/env.cjs" "$1/loaders/node/env.cjs"
     cp "$repo/loaders/python/sitecustomize.py" "$1/loaders/python/sitecustomize.py"
     printf '%s\n' "${2:-// clean
@@ -123,38 +89,17 @@ let vault = try KeychainVault.login()
 let backend = SecureEnclaveBackend()}" >"$1/macos/Sources/NazarAgent/main.swift"
 }
 
-good_plist() { # good_plist <path>
-    cat >"$1" <<'P'
-<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0">
-<dict>
-	<key>CFBundleIdentifier</key>
-	<string>dev.nazar.agent</string>
-	<key>CFBundleName</key>
-	<string>nazar-agent</string>
-	<key>CFBundleExecutable</key>
-	<string>nazar-agent</string>
-	<key>CFBundlePackageType</key>
-	<string>APPL</string>
-	<key>CFBundleVersion</key>
-	<string>1</string>
-	<key>CFBundleInfoDictionaryVersion</key>
-	<string>6.0</string>
-	<key>LSMinimumSystemVersion</key>
-	<string>26.0</string>
-	<key>LSUIElement</key>
-	<true/>
-</dict>
-</plist>
-P
-}
+# The agent's Info.plist, as the check wants it.
+write_plist "$bin/Info.plist" dev.nazar.agent nazar-agent
+plutil -insert CFBundleVersion -string 1 "$bin/Info.plist"
+plutil -insert LSMinimumSystemVersion -string 26.0 "$bin/Info.plist"
+plutil -insert LSUIElement -bool true "$bin/Info.plist"
 
 # unsigned_bundle <app>: the layout `make agent` produces, before signing.
 unsigned_bundle() {
     rm -rf "$1"
     mkdir -p "$1/Contents/MacOS" "$1/Contents/Resources/loaders/node" "$1/Contents/Resources/loaders/python"
-    good_plist "$1/Contents/Info.plist"
+    cp "$bin/Info.plist" "$1/Contents/Info.plist"
     cp "$bin/app" "$1/Contents/MacOS/nazar-agent"
     cp "$bin/cli" "$1/Contents/MacOS/nazar"
     cp "$repo/loaders/node/env.cjs" "$1/Contents/Resources/loaders/node/env.cjs"
@@ -162,37 +107,27 @@ unsigned_bundle() {
 }
 
 # sign_cli <app> [codesign args...]: default is what `make agent` must do.
+# The bundle itself is signed with sign_adhoc.
 sign_cli() {
     local app=$1
     shift
     if [ $# -eq 0 ]; then set -- --options runtime --identifier dev.nazar.cli; fi
-    codesign --force --sign - "$@" "$app/Contents/MacOS/nazar" 2>/dev/null
+    sign_adhoc "$app/Contents/MacOS/nazar" "$@"
 }
-# sign_app <app> [codesign args...]
-sign_app() {
-    local app=$1
-    shift
-    if [ $# -eq 0 ]; then set -- --options runtime; fi
-    codesign --force --sign - "$@" "$app" 2>/dev/null
+sign_bundle() {
+    sign_cli "$1"
+    sign_adhoc "$1"
 }
-good_bundle() { unsigned_bundle "$1"; sign_cli "$1"; sign_app "$1"; }
-
-# run_check <repo> <app>: sets $out and $rc.
-run_check() {
-    rc=0
-    out=$("$1/scripts/check-agent.sh" "$2" 2>&1) || rc=$?
+# agent_signed_as <codesign args...> and cli_signed_as <codesign args...>:
+# refuse_signed's sign commands. $B is signed the default way but for the
+# agent's, or the CLI's, signature, which is made with the arguments.
+agent_signed_as() {
+    sign_cli "$B"
+    sign_adhoc "$B" "$@"
 }
-expect_ok() { # expect_ok <name> <repo> <app>
-    run_check "$2" "$3"
-    if [ "$rc" -eq 0 ] && grep -qxF "check-agent: $3 OK" <<<"$out"; then pass "$1"; else bad "$1: want OK, got rc=$rc: $out"; fi
-}
-expect_fail() { # expect_fail <name> <repo> <app> <message>
-    run_check "$2" "$3"
-    if [ "$rc" -ne 0 ] && grep -qF "check-agent: $4" <<<"$out" && ! grep -q ' OK$' <<<"$out"; then
-        pass "$1"
-    else
-        bad "$1: want failure \"$4\", got rc=$rc: $out"
-    fi
+cli_signed_as() {
+    sign_cli "$B" "$@"
+    sign_adhoc "$B"
 }
 
 # ------------------------------------------------- part 1: the bundle check
@@ -205,64 +140,54 @@ mkdir -p "$(dirname "$B")"
 good_bundle "$B"
 expect_ok "a correctly built bundle passes (path with a space)" "$R" "$B"
 
-# An agent that does not pin its bundled CLI (a stale core archive)
-# is refused, and so is a CLI other than the one pinned.
-unsigned_bundle "$B"
-cp "$bin/app-plain" "$B/Contents/MacOS/nazar-agent"
-sign_cli "$B"
-sign_app "$B"
-expect_fail "an agent that does not pin the bundled CLI is refused" "$R" "$B" "nazar-agent does not pin the bundled CLI"
-unsigned_bundle "$B"
-cp "$bin/othercli-version" "$B/Contents/MacOS/nazar"
-sign_cli "$B"
-sign_app "$B"
-expect_fail "a CLI other than the pinned one is refused" "$R" "$B" "nazar-agent does not pin the bundled CLI"
-
-rc=0
-out=$("$R/scripts/check-agent.sh" 2>&1) || rc=$?
-if [ "$rc" -ne 0 ] && grep -q 'usage: check-agent.sh' <<<"$out"; then pass "no argument prints the usage"; else bad "no argument: rc=$rc $out"; fi
+# One binary replaced, each refused for its own reason: an agent that does
+# not pin its bundled CLI (a stale core archive) and a CLI other than the
+# one pinned; a CLI that does not answer `version` as nazar; an agent that
+# is not arm64, links a library of its own, or is a script (no arm64
+# Mach-O, so none of the binary checks could hold).
+while IFS='|' read -r file as name msg; do
+    refuse_bundle "$name" "$msg" swap_exe "$file" "$as"
+done <<'T'
+app-plain|nazar-agent|an agent that does not pin the bundled CLI is refused|nazar-agent does not pin the bundled CLI
+othercli-version|nazar|a CLI other than the pinned one is refused|nazar-agent does not pin the bundled CLI
+othercli|nazar|a CLI whose version is not 'nazar …' is refused|bundled CLI does not run
+failcli|nazar|a CLI whose version exits non-zero is refused|bundled CLI does not run
+app-x86_64|nazar-agent|an x86_64-only nazar-agent is refused|nazar-agent has no arm64 LC_UUID
+app-rpath|nazar-agent|nazar-agent linking @rpath/libevil.dylib is refused|nazar-agent links a non-system library
+app-abs|nazar-agent|nazar-agent linking a dylib in a temp folder is refused|nazar-agent links a non-system library
+app-script|nazar-agent|a shell script as nazar-agent is refused|nazar-agent has no arm64 LC_UUID
+T
 
 expect_fail "a folder that is not a bundle" "$R" "$tmp/nothing-here" "no Info.plist"
 
 # Info.plist
-for c in \
-    "CFBundleIdentifier|string|dev.nazar|CFBundleIdentifier is not dev.nazar.agent" \
-    "CFBundleIdentifier|string|dev.nazar.ui|CFBundleIdentifier is not dev.nazar.agent" \
-    "CFBundleIdentifier|string|DEV.NAZAR.AGENT|CFBundleIdentifier is not dev.nazar.agent" \
-    "LSUIElement|bool|false|LSUIElement is not true" \
-    "LSUIElement|string|true|LSUIElement is not true" \
-    "LSUIElement|integer|1|LSUIElement is not true" \
-    "LSMinimumSystemVersion|string|15.0|LSMinimumSystemVersion is not 26.0" \
-    "CFBundleExecutable|string|nazar|CFBundleExecutable is not nazar-agent" \
-    "CFBundleExecutable|string|NazarApp|CFBundleExecutable is not nazar-agent"; do
-    IFS='|' read -r k t v msg <<<"$c"
-    unsigned_bundle "$B"
-    plutil -replace "$k" -"$t" "$v" "$B/Contents/Info.plist"
-    sign_cli "$B"
-    sign_app "$B" 2>/dev/null || true
-    expect_fail "Info.plist $k=$v ($t) is refused" "$R" "$B" "$msg"
-done
+refuse_plist <<'T'
+CFBundleIdentifier|string|dev.nazar|CFBundleIdentifier is not dev.nazar.agent
+CFBundleIdentifier|string|dev.nazar.ui|CFBundleIdentifier is not dev.nazar.agent
+CFBundleIdentifier|string|DEV.NAZAR.AGENT|CFBundleIdentifier is not dev.nazar.agent
+LSUIElement|bool|false|LSUIElement is not true
+LSUIElement|string|true|LSUIElement is not true
+LSUIElement|integer|1|LSUIElement is not true
+LSMinimumSystemVersion|string|15.0|LSMinimumSystemVersion is not 26.0
+CFBundleExecutable|string|nazar|CFBundleExecutable is not nazar-agent
+CFBundleExecutable|string|NazarApp|CFBundleExecutable is not nazar-agent
+T
 for k in CFBundleIdentifier CFBundleExecutable LSUIElement LSMinimumSystemVersion; do
-    unsigned_bundle "$B"
-    plutil -remove "$k" "$B/Contents/Info.plist"
-    sign_cli "$B"
-    sign_app "$B" 2>/dev/null || true
     case $k in
         CFBundleIdentifier) msg="CFBundleIdentifier is not dev.nazar.agent" ;;
         CFBundleExecutable) msg="CFBundleExecutable is not nazar-agent" ;;
         LSUIElement) msg="LSUIElement is not true" ;;
         LSMinimumSystemVersion) msg="LSMinimumSystemVersion is not 26.0" ;;
     esac
-    expect_fail "Info.plist without $k is refused" "$R" "$B" "$msg"
+    refuse_bundle "Info.plist without $k is refused" "$msg" plutil -remove "$k" "$B/Contents/Info.plist"
 done
 
 # The old Nazar.app layout (executable NazarApp) is not an agent bundle.
-unsigned_bundle "$B"
-mv "$B/Contents/MacOS/nazar-agent" "$B/Contents/MacOS/NazarApp"
-plutil -replace CFBundleExecutable -string NazarApp "$B/Contents/Info.plist"
-sign_cli "$B"
-sign_app "$B" 2>/dev/null || true
-expect_fail "the old Contents/MacOS/NazarApp layout is refused" "$R" "$B" "CFBundleExecutable is not nazar-agent"
+old_layout() {
+    mv "$B/Contents/MacOS/nazar-agent" "$B/Contents/MacOS/NazarApp"
+    plutil -replace CFBundleExecutable -string NazarApp "$B/Contents/Info.plist"
+}
+refuse_bundle "the old Contents/MacOS/NazarApp layout is refused" "CFBundleExecutable is not nazar-agent" old_layout
 
 # The executables
 unsigned_bundle "$B"
@@ -271,27 +196,18 @@ expect_fail "a bundle without nazar-agent is refused" "$R" "$B" "no Contents/Mac
 
 unsigned_bundle "$B"
 rm "$B/Contents/MacOS/nazar"
-sign_app "$B"
+sign_adhoc "$B"
 expect_fail "a bundle without the CLI is refused" "$R" "$B" "no bundled CLI at Contents/MacOS/nazar"
 
-unsigned_bundle "$B"
-chmod -x "$B/Contents/MacOS/nazar"
-sign_cli "$B"
-sign_app "$B"
-expect_fail "a CLI that is not executable is refused" "$R" "$B" "no bundled CLI at Contents/MacOS/nazar"
+refuse_bundle "a CLI that is not executable is refused" "no bundled CLI at Contents/MacOS/nazar" chmod -x "$B/Contents/MacOS/nazar"
 
-unsigned_bundle "$B"
-rm "$B/Contents/MacOS/nazar-agent"
-ln -s nazar "$B/Contents/MacOS/nazar-agent"
-sign_cli "$B"
-sign_app "$B" 2>/dev/null || true
-expect_fail "nazar-agent as a symlink to the CLI is refused" "$R" "$B" "no Contents/MacOS/nazar-agent"
-
-unsigned_bundle "$B"
-rm "$B/Contents/MacOS/nazar"
-ln -s nazar-agent "$B/Contents/MacOS/nazar"
-sign_app "$B" 2>/dev/null || true
-expect_fail "the CLI as a symlink to nazar-agent is refused" "$R" "$B" "no bundled CLI at Contents/MacOS/nazar"
+# link_exe <name in Contents/MacOS> <target>: the executable becomes a link.
+link_exe() {
+    rm "$B/Contents/MacOS/$1"
+    ln -s "$2" "$B/Contents/MacOS/$1"
+}
+refuse_bundle "nazar-agent as a symlink to the CLI is refused" "no Contents/MacOS/nazar-agent" link_exe nazar-agent nazar
+refuse_bundle "the CLI as a symlink to nazar-agent is refused" "no bundled CLI at Contents/MacOS/nazar" link_exe nazar nazar-agent
 
 # One file under two names (what a case-insensitive volume does to two
 # names that differ only by case). A hard link reproduces it on any volume
@@ -302,20 +218,14 @@ rm "$B/Contents/MacOS/nazar"
 ln "$B/Contents/MacOS/nazar-agent" "$B/Contents/MacOS/nazar"
 expect_fail "agent and CLI as one file (hard link) is refused" "$R" "$B" "agent and CLI are one file"
 
-unsigned_bundle "$B"
-cp "$bin/othercli" "$B/Contents/MacOS/helper"
-codesign --force --sign - --options runtime "$B/Contents/MacOS/helper" 2>/dev/null
-sign_cli "$B"
-sign_app "$B"
-expect_fail "an extra executable in Contents/MacOS is refused" "$R" "$B" "unexpected file in Contents/MacOS"
-
+# add_exe <name>: one more signed program next to the executables.
+add_exe() {
+    cp "$bin/othercli" "$B/Contents/MacOS/$1"
+    sign_adhoc "$B/Contents/MacOS/$1" || true
+}
+refuse_bundle "an extra executable in Contents/MacOS is refused" "unexpected file in Contents/MacOS" add_exe helper
 # A hidden file is still a file next to the executables.
-unsigned_bundle "$B"
-cp "$bin/othercli" "$B/Contents/MacOS/.helper"
-codesign --force --sign - --options runtime "$B/Contents/MacOS/.helper" 2>/dev/null || true
-sign_cli "$B"
-sign_app "$B" 2>/dev/null || true
-expect_fail "a hidden extra file in Contents/MacOS is refused" "$R" "$B" "unexpected file in Contents/MacOS"
+refuse_bundle "a hidden extra file in Contents/MacOS is refused" "unexpected file in Contents/MacOS" add_exe .helper
 
 # The seal
 unsigned_bundle "$B"
@@ -327,7 +237,7 @@ expect_fail "an Info.plist edited after signing is refused" "$R" "$B" "codesign 
 
 good_bundle "$B"
 cp "$bin/othercli" "$tmp/swapped"
-codesign --force --sign - --options runtime --identifier dev.nazar.cli "$tmp/swapped" 2>/dev/null
+sign_adhoc "$tmp/swapped" --options runtime --identifier dev.nazar.cli
 cp "$tmp/swapped" "$B/Contents/MacOS/nazar"
 expect_fail "a CLI swapped after signing is refused" "$R" "$B" "codesign --verify failed"
 
@@ -335,63 +245,41 @@ good_bundle "$B"
 printf 'x' >>"$B/Contents/MacOS/nazar-agent"
 expect_fail "nazar-agent modified after signing is refused" "$R" "$B" "codesign --verify failed"
 
-unsigned_bundle "$B"
-sign_app "$B" # the CLI never signed on its own
-expect_fail "a CLI without its own signature is refused" "$R" "$B" "CLI signing identifier is not dev.nazar.cli"
+# The CLI never signed on its own.
+refuse_signed "a CLI without its own signature is refused" "CLI signing identifier is not dev.nazar.cli" sign_adhoc "$B"
 
 # nazar run's loaders: exactly the repository's two files, plain
 # files in plain folders, sealed with the bundle.
 L="$B/Contents/Resources/loaders"
-unsigned_bundle "$B"
-rm -rf "$L"
-sign_cli "$B"
-sign_app "$B"
-expect_fail "a bundle without loaders is refused" "$R" "$B" "no loaders folder at Contents/Resources/loaders"
+refuse_bundle "a bundle without loaders is refused" "no loaders folder at Contents/Resources/loaders" rm -rf "$L"
 
-unsigned_bundle "$B"
-mv "$L" "$B/Contents/Resources/real-loaders"
-ln -s real-loaders "$L"
-sign_cli "$B"
-sign_app "$B" 2>/dev/null || true
-expect_fail "a loaders folder that is a link is refused" "$R" "$B" "no loaders folder at Contents/Resources/loaders"
-
-unsigned_bundle "$B"
-mv "$L/python" "$B/Contents/Resources/python"
-ln -s ../python "$L/python"
-sign_cli "$B"
-sign_app "$B" 2>/dev/null || true
-expect_fail "a loader's folder that is a link is refused" "$R" "$B" "no loaders folder at Contents/Resources/loaders"
+# move_and_link <path> <new name in Resources> <link target>: the folder or
+# file moves out of the loaders and a link takes its place.
+move_and_link() {
+    mv "$1" "$B/Contents/Resources/$2"
+    ln -s "$3" "$1"
+}
+refuse_bundle "a loaders folder that is a link is refused" "no loaders folder at Contents/Resources/loaders" move_and_link "$L" real-loaders real-loaders
+refuse_bundle "a loader's folder that is a link is refused" "no loaders folder at Contents/Resources/loaders" move_and_link "$L/python" python ../python
 
 for f in node/env.cjs python/sitecustomize.py; do
-    unsigned_bundle "$B"
-    rm "$L/$f"
-    sign_cli "$B"
-    sign_app "$B"
-    expect_fail "a bundle without loaders/$f is refused" "$R" "$B" "Contents/Resources/loaders must hold only"
+    refuse_bundle "a bundle without loaders/$f is refused" "Contents/Resources/loaders must hold only" rm "$L/$f"
 done
 
+# loader_file <path under loaders> <text>: appends the text to that file,
+# which need not exist.
+loader_file() {
+    mkdir -p "$(dirname "$L/$1")"
+    printf '%b' "$2" >>"$L/$1"
+}
 for extra in python/socket.py python/sitecustomize.cpython-314-darwin.so python/__pycache__/sitecustomize.cpython-314.pyc node/extra.js notes.txt; do
-    unsigned_bundle "$B"
-    mkdir -p "$(dirname "$L/$extra")"
-    printf 'x' >"$L/$extra"
-    sign_cli "$B"
-    sign_app "$B"
-    expect_fail "loaders/$extra beside the loaders is refused" "$R" "$B" "Contents/Resources/loaders must hold only"
+    refuse_bundle "loaders/$extra beside the loaders is refused" "Contents/Resources/loaders must hold only" loader_file "$extra" x
 done
 
-unsigned_bundle "$B"
-mv "$L/node/env.cjs" "$B/Contents/Resources/env.cjs"
-ln -s ../../env.cjs "$L/node/env.cjs"
-sign_cli "$B"
-sign_app "$B" 2>/dev/null || true
-expect_fail "a loader that is a link is refused" "$R" "$B" "loader node/env.cjs is not a regular file"
+refuse_bundle "a loader that is a link is refused" "loader node/env.cjs is not a regular file" move_and_link "$L/node/env.cjs" env.cjs ../../env.cjs
 
 for f in node/env.cjs python/sitecustomize.py; do
-    unsigned_bundle "$B"
-    printf '\n// changed\n' >>"$L/$f"
-    sign_cli "$B"
-    sign_app "$B"
-    expect_fail "loaders/$f other than the repository's is refused, sealed or not" "$R" "$B" "loader $f is not the repository's"
+    refuse_bundle "loaders/$f other than the repository's is refused, sealed or not" "loader $f is not the repository's" loader_file "$f" '\n// changed\n'
 done
 
 # The repository's loader changed after the build: the bundle is stale.
@@ -425,87 +313,28 @@ else
 fi
 
 # The agent's signature
-unsigned_bundle "$B"
-sign_cli "$B"
-sign_app "$B" --options runtime --identifier dev.nazar
-expect_fail "agent signing identifier dev.nazar (the old Nazar.app) is refused" "$R" "$B" "agent signing identifier is not dev.nazar.agent"
+refuse_signed "agent signing identifier dev.nazar (the old Nazar.app) is refused" "agent signing identifier is not dev.nazar.agent" agent_signed_as --options runtime --identifier dev.nazar
 
-unsigned_bundle "$B"
-sign_cli "$B"
-sign_app "$B" --options runtime --identifier devXnazarXagent
-expect_fail "agent signing identifier devXnazarXagent is refused (no regex match)" "$R" "$B" "agent signing identifier is not dev.nazar.agent"
+refuse_signed "agent signing identifier devXnazarXagent is refused (no regex match)" "agent signing identifier is not dev.nazar.agent" agent_signed_as --options runtime --identifier devXnazarXagent
 
-unsigned_bundle "$B"
-sign_cli "$B"
-sign_app "$B" --identifier dev.nazar.agent
-expect_fail "agent without the hardened runtime is refused" "$R" "$B" "agent lacks the hardened runtime"
+refuse_signed "agent without the hardened runtime is refused" "agent lacks the hardened runtime" agent_signed_as --identifier dev.nazar.agent
 
-unsigned_bundle "$B"
-sign_cli "$B"
-sign_app "$B" --options runtime --entitlements "$bin/get-task-allow.plist"
-expect_fail "agent with get-task-allow is refused" "$R" "$B" "agent has entitlements"
+refuse_signed "agent with get-task-allow is refused" "agent has entitlements" agent_signed_as --options runtime --entitlements "$bin/get-task-allow.plist"
 
 # The CLI's signature
-unsigned_bundle "$B"
-sign_cli "$B" --options runtime # identifier defaults to the file name
-sign_app "$B"
-expect_fail "CLI signed as 'nazar' is refused" "$R" "$B" "CLI signing identifier is not dev.nazar.cli"
+# Signed with no identifier, it defaults to the file name.
+refuse_signed "CLI signed as 'nazar' is refused" "CLI signing identifier is not dev.nazar.cli" cli_signed_as --options runtime
 
-unsigned_bundle "$B"
-sign_cli "$B" --options runtime --identifier dev.nazar.agent
-sign_app "$B"
-expect_fail "CLI signed as dev.nazar.agent (the agent's identity) is refused" "$R" "$B" "CLI signing identifier is not dev.nazar.cli"
+refuse_signed "CLI signed as dev.nazar.agent (the agent's identity) is refused" "CLI signing identifier is not dev.nazar.cli" cli_signed_as --options runtime --identifier dev.nazar.agent
 
-unsigned_bundle "$B"
-sign_cli "$B" --identifier dev.nazar.cli
-sign_app "$B"
-expect_fail "CLI without the hardened runtime is refused" "$R" "$B" "CLI lacks the hardened runtime"
+refuse_signed "CLI without the hardened runtime is refused" "CLI lacks the hardened runtime" cli_signed_as --identifier dev.nazar.cli
 
-unsigned_bundle "$B"
-sign_cli "$B" --options runtime --identifier dev.nazar.cli --entitlements "$bin/get-task-allow.plist"
-sign_app "$B"
-expect_fail "CLI with get-task-allow is refused" "$R" "$B" "CLI has entitlements"
-
-# The CLI must run
-unsigned_bundle "$B"
-cp "$bin/othercli" "$B/Contents/MacOS/nazar"
-sign_cli "$B"
-sign_app "$B"
-expect_fail "a CLI whose version is not 'nazar …' is refused" "$R" "$B" "bundled CLI does not run"
-
-unsigned_bundle "$B"
-cp "$bin/failcli" "$B/Contents/MacOS/nazar"
-sign_cli "$B"
-sign_app "$B"
-expect_fail "a CLI whose version exits non-zero is refused" "$R" "$B" "bundled CLI does not run"
-
-# nazar-agent's binary
-unsigned_bundle "$B"
-cp "$bin/app-x86_64" "$B/Contents/MacOS/nazar-agent"
-sign_cli "$B"
-sign_app "$B"
-expect_fail "an x86_64-only nazar-agent is refused" "$R" "$B" "nazar-agent has no arm64 LC_UUID"
-
-unsigned_bundle "$B"
-cp "$bin/app-rpath" "$B/Contents/MacOS/nazar-agent"
-sign_cli "$B"
-sign_app "$B"
-expect_fail "nazar-agent linking @rpath/libevil.dylib is refused" "$R" "$B" "nazar-agent links a non-system library"
-
-unsigned_bundle "$B"
-cp "$bin/app-abs" "$B/Contents/MacOS/nazar-agent"
-sign_cli "$B"
-sign_app "$B"
-expect_fail "nazar-agent linking a dylib in a temp folder is refused" "$R" "$B" "nazar-agent links a non-system library"
+refuse_signed "CLI with get-task-allow is refused" "CLI has entitlements" cli_signed_as --options runtime --identifier dev.nazar.cli --entitlements "$bin/get-task-allow.plist"
 
 # No menu bar item and no SwiftUI in the agent (Milestone 6).
-unsigned_bundle "$B"
-cp "$bin/app-statusbar" "$B/Contents/MacOS/nazar-agent"
-sign_cli "$B"
-sign_app "$B"
-expect_fail "nazar-agent using NSStatusBar (a menu bar item) is refused" "$R" "$B" "nazar-agent has a menu bar item (NSStatusBar)"
+refuse_bundle "nazar-agent using NSStatusBar (a menu bar item) is refused" "nazar-agent has a menu bar item (NSStatusBar)" swap_exe app-statusbar nazar-agent
 /usr/bin/strip -x "$B/Contents/MacOS/nazar-agent" 2>/dev/null
-sign_app "$B"
+sign_adhoc "$B"
 expect_fail "a stripped nazar-agent using NSStatusBar is refused too" "$R" "$B" "nazar-agent has a menu bar item (NSStatusBar)"
 
 # NSStatusItem alone (no NSStatusBar reference) is a menu bar item too.
@@ -513,55 +342,32 @@ unsigned_bundle "$B"
 cp "$bin/app-statusitem" "$B/Contents/MacOS/nazar-agent"
 /usr/bin/strip -x "$B/Contents/MacOS/nazar-agent" 2>/dev/null
 sign_cli "$B"
-sign_app "$B"
+sign_adhoc "$B"
 expect_fail "a stripped nazar-agent referencing only NSStatusItem is refused" "$R" "$B" "nazar-agent has a menu bar item (NSStatusBar)"
 
-# A script is no agent binary (no arm64 Mach-O, so none of the binary checks could hold).
-unsigned_bundle "$B"
-cp "$bin/app-script" "$B/Contents/MacOS/nazar-agent"
-sign_cli "$B"
-sign_app "$B" 2>/dev/null || true
-expect_fail "a shell script as nazar-agent is refused" "$R" "$B" "nazar-agent has no arm64 LC_UUID"
-
 if [ -x "$bin/app-swiftui" ]; then
-    unsigned_bundle "$B"
-    cp "$bin/app-swiftui" "$B/Contents/MacOS/nazar-agent"
-    sign_cli "$B"
-    sign_app "$B"
-    expect_fail "nazar-agent linking SwiftUI is refused" "$R" "$B" "nazar-agent links SwiftUI"
+    refuse_bundle "nazar-agent linking SwiftUI is refused" "nazar-agent links SwiftUI" swap_exe app-swiftui nazar-agent
 else
     bad "swiftc could not build the SwiftUI stand-in"
 fi
 
 # The sources: nazar-agent never uses a test stand-in, nor UI of its own.
-good_bundle "$B"
-R2="$tmp/repo-nosrc"
-fake_repo "$R2"
-rm -rf "$R2/macos/Sources/NazarAgent"
-expect_fail "missing NazarAgent sources are refused (not silently passed)" "$R2" "$B" "no NazarAgent sources"
+check_usage_and_sources NazarAgent
 
-i=0
 for standin in \
     'ScriptedLoginEvaluator()' 'ScriptedConfirmer()' 'ScriptedAuthContext()' \
     'SoftwareEnclaveBackend()' 'NoUserPresenceBackend(SecureEnclaveBackend())' \
     'MemoryVault()' 'MemoryAudit()' 'RecordedWarnings()' 'TemporaryKeychain()' \
     'SwiftPlatform.testPlatform()' \
     'ScreenLockWatcher(name: "dev.nazar.test.screenIsLocked")' 'FakeCLIRunner()'; do
-    i=$((i + 1))
-    Ri="$tmp/repo-standin-$i"
-    fake_repo "$Ri" "let vault = try KeychainVault.login()
+    refuse_source "nazar-agent source using $standin is refused" "nazar-agent uses a test stand-in" "let vault = try KeychainVault.login()
 let x = $standin"
-    expect_fail "nazar-agent source using $standin is refused" "$Ri" "$B" "nazar-agent uses a test stand-in"
 done
 
-i=0
 for ui in 'import NazarUI' 'import SwiftUI' 'NSStatusBar.system.statusItem(withLength: 10)' \
     'let s: NSStatusItem? = nil' 'NSHostingController(rootView: v)' 'w.makeKeyAndOrderFront(nil)'; do
-    i=$((i + 1))
-    Ri="$tmp/repo-ui-$i"
-    fake_repo "$Ri" "let vault = try KeychainVault.login()
+    refuse_source "nazar-agent source with \"$ui\" is refused" "nazar-agent sources have UI of their own" "let vault = try KeychainVault.login()
 $ui"
-    expect_fail "nazar-agent source with \"$ui\" is refused" "$Ri" "$B" "nazar-agent sources have UI of their own"
 done
 
 # Every Swift file of the agent counts, not only main.swift.
@@ -586,7 +392,7 @@ if [ -f "$plist" ] && compgen -G "$repo/macos/Sources/NazarAgent/*.swift" >/dev/
     unsigned_bundle "$B"
     cp "$plist" "$B/Contents/Info.plist"
     sign_cli "$B"
-    sign_app "$B" 2>/dev/null || true
+    sign_adhoc "$B" 2>/dev/null || true
     expect_ok "the tree's Info.plist and NazarAgent sources pass check-agent.sh" "$T" "$B"
 else
     bad "the tree has macos/Resources/Agent/Info.plist and macos/Sources/NazarAgent/*.swift"
@@ -610,27 +416,27 @@ main="$repo/macos/Sources/NazarAgent/main.swift"
 if [ -f "$main" ]; then
     for want in \
         'import CNazarCore' 'import NazarPlatform' \
-        'SecureEnclaveBackend()' 'KeychainVault.login()' 'LAEvaluator(mode:' \
+        'SecureEnclaveBackend()' 'KeychainVault.login()' 'LAEvaluator()' \
         'DialogGate(' 'ConfirmPanel(' 'LocalKeyMonitor()' 'CarbonSecureInput()' \
         'WarningCenter(' 'OSLogAuditSink()' 'ProcessResolver()' 'InstalledApps()' \
         'ExitWatcher()' 'ScreenLockWatcher()' 'AppKitPresenter()' \
         'NazarCoreStart(' 'NazarCoreStop()' 'SIGTERM' \
         'NazarProcessExited(' 'NazarScreenLocked(' \
         'setActivationPolicy(.accessory)'; do
-        if grep -qF -- "$want" "$main"; then pass "main.swift uses $want"; else bad "main.swift does not use $want"; fi
+        check "main.swift uses $want" grep -qF -- "$want" "$main"
     done
     # No environment switches: a test override in the shipped agent would be
     # a way around its checks (the CLI's NAZAR_TEST_PEER is CLI-only).
     for never in 'SecKeychainSetUserInteractionAllowed(true)' 'Apple Development' 'NoUserPresenceBackend' \
         'getenv(' 'processInfo.environment' 'NazarUIHost' 'NazarSetShowWindow'; do
-        if grep -qF -- "$never" "$main"; then bad "main.swift must not contain $never"; else pass "main.swift has no $never"; fi
+        check_not "main.swift has no $never" grep -qF -- "$never" "$main"
     done
 else
     bad "macos/Sources/NazarAgent/main.swift exists"
 fi
 # The agent runs no CLI of its own (the UI is Nazar UI.app, Milestone 6).
 for never in 'Process()' 'ProcessCLIRunner' 'BundledCLI' 'NSStatusBar'; do
-    if grep -qF -- "$never" "$repo"/macos/Sources/NazarAgent/*.swift; then bad "NazarAgent sources must not contain $never"; else pass "NazarAgent sources have no $never"; fi
+    check_not "NazarAgent sources have no $never" grep -qF -- "$never" "$repo"/macos/Sources/NazarAgent/*.swift
 done
 
 # The package builds the agent from the Go core's archive, without NazarUI.
@@ -651,11 +457,10 @@ if [ -n "$agent_target" ] && ! grep -qF '"NazarUI"' <<<"$agent_target"; then
 else
     bad "the NazarAgent target must not depend on NazarUI"
 fi
-if grep -qF 'name: "NazarApp"' "$repo/macos/Package.swift"; then bad "Package.swift has no NazarApp target"; else pass "Package.swift has no NazarApp target"; fi
+check_not "Package.swift has no NazarApp target" grep -qF 'name: "NazarApp"' "$repo/macos/Package.swift"
 
 # `make agent`, dry run only (make -n executes nothing here).
-rc=0
-recipe=$(env -u MAKEFLAGS -u MFLAGS -u MAKELEVEL make -n -C "$repo" agent 2>&1) || rc=$?
+dry_make agent
 if [ "$rc" -ne 0 ]; then
     bad "make agent exists: $recipe"
 else
@@ -666,7 +471,7 @@ else
         pass "make agent signs the bundle"
         if grep -vE -- '--sign -( |$)' <<<"$signs" >/dev/null; then bad "make agent signs only ad hoc: $signs"; else pass "make agent signs only ad hoc"; fi
         if grep -v -- '--options runtime' <<<"$signs" >/dev/null; then bad "make agent signs with the hardened runtime: $signs"; else pass "make agent signs with the hardened runtime"; fi
-        if grep -q -- '--entitlements' <<<"$signs"; then bad "make agent adds no entitlements"; else pass "make agent adds no entitlements"; fi
+        check_not "make agent adds no entitlements" grep -q -- '--entitlements' <<<"$signs"
         if grep -- '--identifier dev.nazar.cli' <<<"$signs" | grep -q 'Contents/MacOS/nazar'; then
             pass "make agent signs the CLI as dev.nazar.cli"
         else
@@ -681,7 +486,7 @@ else
             bad "make agent signs the CLI first and the bundle last: $signs"
         fi
     fi
-    if grep -q 'Apple Development' <<<"$recipe"; then bad "make agent never names a real identity"; else pass "make agent never names a real identity"; fi
+    check_not "make agent never names a real identity" grep -q 'Apple Development' <<<"$recipe"
     if grep -qE 'Contents/MacOS/nazar-agent' <<<"$recipe" && grep -qF 'macos/Resources/Agent/Info.plist' <<<"$recipe"; then
         pass "make agent installs nazar-agent and the Info.plist"
     else
@@ -697,11 +502,7 @@ else
             bad "make agent copies loaders/$f to Contents/Resources/loaders/$f before the bundle's codesign"
         fi
     done
-    if tail -1 <<<"$recipe" | grep -qE 'scripts/check-agent\.sh[[:space:]]+build/nazar-agent\.app'; then
-        pass "make agent ends with scripts/check-agent.sh build/nazar-agent.app"
-    else
-        bad "make agent ends with scripts/check-agent.sh build/nazar-agent.app"
-    fi
+    check "make agent ends with scripts/check-agent.sh build/nazar-agent.app" grep -qE 'scripts/check-agent\.sh[[:space:]]+build/nazar-agent\.app' <<<"$(tail -1 <<<"$recipe")"
     # No recipe line runs the agent: neither `open` nor nazar-agent nor the
     # bundle as a command (its first word).
     if awk '{print $1}' <<<"$recipe" | grep -qE '^(open|.*nazar-agent|.*\.app/?)$'; then
@@ -710,18 +511,16 @@ else
         pass "make agent never starts nazar-agent"
     fi
 fi
-rc=0
-out=$(env -u MAKEFLAGS -u MFLAGS -u MAKELEVEL make -n -C "$repo" app 2>&1) || rc=$?
-if [ "$rc" -ne 0 ]; then pass "make app is gone (it is make agent)"; else bad "make app is gone: $out"; fi
+dry_make app
+if [ "$rc" -ne 0 ]; then pass "make app is gone (it is make agent)"; else bad "make app is gone: $recipe"; fi
 
 # The spec (4.7, 12) says how the agent is really built.
 spec="$repo/docs/design/nazar-design.md"
-if grep -q xcodebuild "$spec"; then bad "spec 4.7/12 no longer say xcodebuild"; else pass "spec 4.7/12 no longer say xcodebuild"; fi
+check_not "spec 4.7/12 no longer say xcodebuild" grep -q xcodebuild "$spec"
 if grep -qF 'Contents/MacOS/nazar-agent' "$spec" && grep -qF 'make agent' "$spec"; then
     pass "spec names Contents/MacOS/nazar-agent and make agent"
 else
     bad "spec names Contents/MacOS/nazar-agent and make agent"
 fi
 
-echo "check-agent_test: $passes passed, $failures failed"
-[ "$failures" -eq 0 ]
+summary check-agent_test

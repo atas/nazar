@@ -1,7 +1,6 @@
 package fake
 
 import (
-	"path/filepath"
 	"slices"
 	"sync"
 
@@ -22,9 +21,6 @@ func (f *Fake) OnProcessExec(ref platform.ProcessRef, fn func(platform.ProcessIn
 	defer f.mu.Unlock()
 	if _, ok := f.procs[ref]; !ok {
 		return nil, platform.ErrNoProcess
-	}
-	if f.execWatches == nil {
-		f.execWatches = map[platform.ProcessRef][]*execWatch{}
 	}
 	w := &execWatch{fn: fn}
 	f.execWatches[ref] = append(f.execWatches[ref], w)
@@ -67,9 +63,6 @@ func (f *Fake) ExecUnseen(ref platform.ProcessRef, p Proc, env []string) {
 	defer f.execMu.Unlock()
 	info := f.exec(ref, p, env)
 	f.mu.Lock()
-	if f.unseen == nil {
-		f.unseen = map[platform.ProcessRef][]platform.ProcessInfo{}
-	}
 	f.unseen[ref] = append(f.unseen[ref], info)
 	f.mu.Unlock()
 }
@@ -83,19 +76,13 @@ func (f *Fake) exec(ref platform.ProcessRef, p Proc, env []string) platform.Proc
 		panic("fake: Exec of an unknown process")
 	}
 	info.Path, info.Args, info.Cwd, info.Code = p.Path, slices.Clone(p.Args), p.Cwd, p.Code
-	info.Comm = filepath.Base(p.Path)
-	if len(info.Comm) > 16 {
-		info.Comm = info.Comm[:16]
-	}
+	info.Comm = commOf(p.Path)
 	f.procs[ref] = info
 	// As on macOS, the environment is read at the exec event, so only a
 	// watched exec leaves one to answer (platform.Exec).
 	if len(f.execWatches[ref]) == 0 {
 		delete(f.envs, ref)
 	} else {
-		if f.envs == nil {
-			f.envs = map[platform.ProcessRef][]string{}
-		}
 		f.envs[ref] = slices.Clone(env)
 		if env == nil {
 			f.envs[ref] = []string{}
@@ -135,9 +122,6 @@ func (f *Fake) deliverUnseen(ref platform.ProcessRef) {
 func (f *Fake) SetEnvironmentUnreadable(ref platform.ProcessRef, on bool) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	if f.envHidden == nil {
-		f.envHidden = map[platform.ProcessRef]bool{}
-	}
 	f.envHidden[ref] = on
 }
 

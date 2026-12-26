@@ -58,12 +58,8 @@ public final class InstalledApps: @unchecked Sendable {
     static func isValidBundleId(_ s: String) -> Bool {
         let bytes = Array(s.utf8)
         guard (1...255).contains(bytes.count) else { return false }
-        func alnum(_ b: UInt8) -> Bool {
-            (UInt8(ascii: "a")...UInt8(ascii: "z")).contains(b) || (UInt8(ascii: "A")...UInt8(ascii: "Z")).contains(b)
-                || (UInt8(ascii: "0")...UInt8(ascii: "9")).contains(b)
-        }
-        guard alnum(bytes[0]) else { return false }
-        return bytes.allSatisfy { alnum($0) || $0 == UInt8(ascii: ".") || $0 == UInt8(ascii: "-") }
+        guard bytes[0].isASCIIAlnum else { return false }
+        return bytes.allSatisfy { $0.isASCIIAlnum || $0 == UInt8(ascii: ".") || $0 == UInt8(ascii: "-") }
     }
 
     public func installedApp(_ bundleId: String) throws -> AppBundleRecord {

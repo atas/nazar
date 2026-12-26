@@ -21,19 +21,22 @@
 //	/run/nazar/<uid>/          agent.sock, control.sock, session.sock, the run sockets
 //
 // ~/.nazar is then four links (config, keys, log, run) into those folders,
-// so the paths in ssh configs keep working. The System functions give these
-// paths; nothing here makes them (install does).
+// so the paths in ssh configs keep working. SystemFor gives these paths;
+// nothing here makes them (install does).
 //
 // Every default path of the core, the CLI and the agent comes from here.
 package layout
 
 import (
+	"encoding/hex"
 	"errors"
 	"io/fs"
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 
+	"github.com/atas/nazar/core/hexsum"
 	"github.com/atas/nazar/core/unixsock"
 )
 
@@ -44,6 +47,10 @@ const (
 	KeysDirTilde     = "~/.nazar/keys"
 	AgentSocketTilde = "~/.nazar/run/agent.sock"
 )
+
+// CleanAbs reports whether p is a clean absolute path: no ".", "..",
+// doubled or trailing slash in it.
+func CleanAbs(p string) bool { return filepath.IsAbs(p) && filepath.Clean(p) == p }
 
 // Root is ~/.nazar.
 func Root(home string) string { return filepath.Join(home, ".nazar") }
@@ -66,23 +73,11 @@ func AgentSocket(home string) string { return filepath.Join(RunDir(home), "agent
 // ControlSocket is ~/.nazar/run/control.sock.
 func ControlSocket(home string) string { return filepath.Join(RunDir(home), "control.sock") }
 
-// VaultDir is ~/.nazar/vault, where the per-user Linux agent of nazar
-// 0.1.6 and older kept its file vault. The system agent's vault is
-// System.Vault, and install migrates from here (design 15.8). macOS keeps
-// the vault in the Keychain and never makes it.
-func VaultDir(home string) string { return filepath.Join(Root(home), "vault") }
-
 // AuditLog is ~/.nazar/log/audit.log, the path of nazar-agent's audit log
 // on Linux as the user sees it: ~/.nazar/log is a link to the folder of
 // System.AuditLog, which only the agent writes. macOS logs to the unified
 // log and never makes it.
 func AuditLog(home string) string { return filepath.Join(Root(home), "log", "audit.log") }
-
-// LoaderDir is ~/.nazar/loaders, where the per-user Linux agent of nazar
-// 0.1.6 and older wrote nazar run's loaders. They are now root's, in
-// System.LoaderDir, written by install --system. On macOS they are in the
-// agent's bundle.
-func LoaderDir(home string) string { return filepath.Join(Root(home), "loaders") }
 
 // Prepare makes the folders of the home that nazar-agent needs at start:
 // ~/.nazar, config/ and run/, 0700 when it makes them. ~/.nazar and run/
@@ -108,36 +103,6 @@ func Prepare(home string) error {
 // record on Linux. It is root's.
 const SystemLib = "/usr/lib/nazar"
 
-// SystemState is /var/lib/nazar/<uid>, the state of the user with that uid.
-func SystemState(uid int) string { return filepath.Join("/var/lib/nazar", strconv.Itoa(uid)) }
-
-// SystemVault is /var/lib/nazar/<uid>/vault. Only the agent's user enters it.
-func SystemVault(uid int) string { return filepath.Join(SystemState(uid), "vault") }
-
-// SystemConfigFile is /var/lib/nazar/<uid>/config/config.yaml.
-func SystemConfigFile(uid int) string {
-	return filepath.Join(SystemState(uid), "config", "config.yaml")
-}
-
-// SystemKeysDir is /var/lib/nazar/<uid>/keys.
-func SystemKeysDir(uid int) string { return filepath.Join(SystemState(uid), "keys") }
-
-// SystemAuditLog is /var/lib/nazar/<uid>/log/audit.log.
-func SystemAuditLog(uid int) string { return filepath.Join(SystemState(uid), "log", "audit.log") }
-
-// SystemRun is /run/nazar/<uid>, the folder of that user's sockets.
-func SystemRun(uid int) string { return filepath.Join("/run/nazar", strconv.Itoa(uid)) }
-
-// SystemAgentSocket is /run/nazar/<uid>/agent.sock.
-func SystemAgentSocket(uid int) string { return filepath.Join(SystemRun(uid), "agent.sock") }
-
-// SystemControlSocket is /run/nazar/<uid>/control.sock.
-func SystemControlSocket(uid int) string { return filepath.Join(SystemRun(uid), "control.sock") }
-
-// SystemSessionSocket is /run/nazar/<uid>/session.sock, where the session
-// helper connects.
-func SystemSessionSocket(uid int) string { return filepath.Join(SystemRun(uid), "session.sock") }
-
 // System is the three folders of the Linux system layout for one user, and
 // the paths in them. SystemFor gives the real ones. The nazartest builds
 // name others, so a test never needs root's folders.
@@ -149,11 +114,35 @@ type System struct {
 
 // SystemFor is the system layout of the user with that uid.
 func SystemFor(uid int) System {
-	return System{State: SystemState(uid), Run: SystemRun(uid), Lib: SystemLib}
+	id := strconv.Itoa(uid)
+	return System{
+		State: filepath.Join("/var/lib/nazar", id),
+		Run:   filepath.Join("/run/nazar", id),
+		Lib:   SystemLib,
+	}
 }
 
 // Vault is the file vault's folder. Only the agent's user enters it.
 func (s System) Vault() string { return filepath.Join(s.State, "vault") }
+
+// VaultItemSuffix ends the name of every item file of the file vault.
+const VaultItemSuffix = ".item"
+
+// vaultMaxHexName is the longest item name filed as its hex: 232 hex digits
+// and the suffix fit NAME_MAX. It never changes: another limit would file
+// the items of long names under other names.
+const vaultMaxHexName = 116
+
+// VaultItemFile is the name of the file the file vault keeps item name in:
+// the name in hex, or its sha256 in hex when the name is too long for a
+// file name, and the suffix. Either way it is a plain word whatever the
+// item is called.
+func VaultItemFile(name string) string {
+	if len(name) > vaultMaxHexName {
+		return hexsum.Of([]byte(name)) + VaultItemSuffix
+	}
+	return hex.EncodeToString([]byte(name)) + VaultItemSuffix
+}
 
 // ConfigFile is config.yaml.
 func (s System) ConfigFile() string { return filepath.Join(s.State, "config", "config.yaml") }
@@ -180,3 +169,29 @@ func (s System) KnownHosts() string { return filepath.Join(s.Run, "known_hosts")
 
 // LoaderDir holds nazar run's loaders. Install writes them, root owns them.
 func (s System) LoaderDir() string { return filepath.Join(s.Lib, "loaders") }
+
+// Untilde expands a leading ~/ in path to home, as ssh, git and the shell
+// do. Every other path, "~" and "~user" included, is returned as it is.
+func Untilde(home, path string) string {
+	if rest, ok := strings.CutPrefix(path, "~/"); ok {
+		return filepath.Join(home, rest)
+	}
+	return path
+}
+
+// Tilde shortens path with ~ when it is home or lies under it. A sibling
+// that merely shares home as a string prefix (/Users/uevil) is left alone,
+// and so is every path when home is empty or the root.
+func Tilde(home, path string) string {
+	home = strings.TrimRight(home, "/")
+	if home == "" {
+		return path
+	}
+	if path == home {
+		return "~"
+	}
+	if strings.HasPrefix(path, home+"/") {
+		return "~" + path[len(home):]
+	}
+	return path
+}

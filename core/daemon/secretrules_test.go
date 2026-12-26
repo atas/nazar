@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/atas/nazar/core/audit"
+	"github.com/atas/nazar/core/config"
 	"github.com/atas/nazar/core/control"
 	"github.com/atas/nazar/core/platform"
 	"github.com/atas/nazar/core/platform/fake"
@@ -45,11 +46,7 @@ secrets:
 // the assertions below: GH_TOKEN names its receiver, A has no rule.)
 func startSecretEdit(t *testing.T) *env {
 	t.Helper()
-	e := startWith(t, func(f *fake.Fake, o *Options) { o.Now = f.Now })
-	e.f.SetDefaults(fake.Answer{Allow: true}, fake.Answer{Allow: true})
-	e.writeConfig(t, secretEditBase)
-	waitFor(t, func() bool { return e.d.stager.Active().Secrets["GH_TOKEN"] != nil })
-	return e
+	return startEditOn(t, secretEditBase, func(c *config.Config) bool { return c.Secrets["GH_TOKEN"] != nil })
 }
 
 func (e *env) secretList(t *testing.T) map[string]control.Secret {
@@ -183,7 +180,7 @@ func TestSecretAddFromNazarUIWritesNoRule(t *testing.T) {
 	e.f.SetDefaults(fake.Answer{Allow: true}, fake.Answer{})
 	uiCode := platform.CodeIdentity{Signed: true, TeamID: "ABCDE12345", SigningID: "dev.nazar.ui", CDHash: []byte{0xd1}}
 	ui := e.f.Launch(platform.ProcessRef{}, fake.Proc{Path: "/Applications/Nazar UI.app/Contents/MacOS/NazarUI", Code: uiCode, App: &fake.App{BundleID: "dev.nazar.ui", Name: "Nazar UI"}})
-	e.f.SetDefaultPeer(e.f.Launch(ui, cliProc("--json", "secret", "add", "X")))
+	e.f.SetDefaultPeer(e.f.Launch(ui, fake.NazarCLIProc("--json", "secret", "add", "X")))
 	s, p := e.addSecret(t, "X", testValue)
 	if p != nil || len(s.Rules) != 1 || s.Rules[0] != "fallback: gate=block" || s.Policy == nil || len(s.Policy.Rules) != 0 || s.Policy.FallbackSource != "secret-gate" {
 		t.Fatalf("%+v %v", s, p)

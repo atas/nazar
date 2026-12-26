@@ -3,7 +3,6 @@
 package peertrust
 
 import (
-	"bufio"
 	"errors"
 	"fmt"
 	"io"
@@ -18,6 +17,8 @@ import (
 	"github.com/atas/nazar/core/platform"
 	"github.com/atas/nazar/core/platform/linux/procfs"
 	"github.com/atas/nazar/core/unixsock"
+	"github.com/atas/nazar/internal/linuxtest/stdoutcase"
+	"github.com/atas/nazar/internal/testutil"
 )
 
 // The test binary doubles as the peer: a copy of it, started in the mode
@@ -66,7 +67,7 @@ func startPeer(t *testing.T, dir string) peer {
 		t.Fatal(err)
 	}
 	exe := filepath.Join(dir, "nazar-peer")
-	copyFile(t, self, exe, nil)
+	testutil.CopyFile(t, self, exe)
 	sock := filepath.Join(dir, "p.sock")
 	l, err := net.ListenUnix("unix", &net.UnixAddr{Name: sock, Net: "unix"})
 	if err != nil {
@@ -75,56 +76,15 @@ func startPeer(t *testing.T, dir string) peer {
 	t.Cleanup(func() { l.Close() })
 	cmd := exec.Command(exe)
 	cmd.Env = append(os.Environ(), childEnv+"=hold", sockEnv+"="+sock)
-	stdin, err := cmd.StdinPipe()
-	if err != nil {
-		t.Fatal(err)
-	}
-	stdout, err := cmd.StdoutPipe()
-	if err != nil {
-		t.Fatal(err)
-	}
-	cmd.Stderr = os.Stderr
-	if err := cmd.Start(); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() {
-		stdin.Close()
-		cmd.Process.Kill()
-		cmd.Wait()
-	})
+	_, _, stdout := testutil.StartChild(t, cmd)
 	l.SetDeadline(time.Now().Add(30 * time.Second))
 	conn, err := l.AcceptUnix()
 	if err != nil {
 		t.Fatalf("the child did not connect: %v", err)
 	}
 	t.Cleanup(func() { conn.Close() })
-	if line, err := bufio.NewReader(stdout).ReadString('\n'); err != nil || strings.TrimSpace(line) != "ok" {
-		t.Fatalf("child: %q, %v", line, err)
-	}
+	testutil.WaitLine(t, stdout, "ok")
 	return peer{conn: conn, pid: cmd.Process.Pid, exe: exe}
-}
-
-// copyFile copies from to to as an executable, with extra appended.
-func copyFile(t *testing.T, from, to string, extra []byte) {
-	t.Helper()
-	data, err := os.ReadFile(from)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(to, append(data, extra...), 0o755); err != nil {
-		t.Fatal(err)
-	}
-}
-
-// tmpDir is a short folder under /tmp: a socket path is bounded.
-func tmpDir(t *testing.T) string {
-	t.Helper()
-	dir, err := os.MkdirTemp("/tmp", "nzpt")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { os.RemoveAll(dir) })
-	return dir
 }
 
 // agentUID is the uid the test records for the nazar user. No process of
@@ -166,17 +126,8 @@ func recordFor(t *testing.T, d Dir, cli, agent string, uid int) {
 func other(t *testing.T, dir, exe string) string {
 	t.Helper()
 	p := filepath.Join(dir, "nazar-other")
-	copyFile(t, exe, p, []byte{'\n'})
+	testutil.CopyFile(t, exe, p, '\n')
 	return p
-}
-
-func fullRef(t *testing.T, pid int) platform.ProcessRef {
-	t.Helper()
-	st, err := procfs.ReadStat(pid)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return platform.ProcessRef{PID: pid, Generation: procfs.Generation(st.StartTicks)}
 }
 
 // verifyPeer runs the verifier on the test's end of the connection.
@@ -191,7 +142,7 @@ func verifyPeer(t *testing.T, p peer, v func(fd int) (platform.ProcessRef, error
 }
 
 func TestCLIVerifierAcceptsRecordedBinary(t *testing.T) {
-	dir, home := tmpDir(t), home(t)
+	dir, home := testutil.ShortDir(t), home(t)
 	p := startPeer(t, dir)
 	record(t, home, p.exe, other(t, dir, p.exe))
 	var logged []string
@@ -200,7 +151,7 @@ func TestCLIVerifierAcceptsRecordedBinary(t *testing.T) {
 	if err != nil {
 		t.Fatalf("the recorded CLI was refused: %v", err)
 	}
-	if want := fullRef(t, p.pid); ref != want {
+	if want := stdoutcase.Ref(t, p.pid); ref != want {
 		t.Fatalf("ref %+v, want the child's full ref %+v", ref, want)
 	}
 	if len(logged) != 0 {
@@ -209,7 +160,7 @@ func TestCLIVerifierAcceptsRecordedBinary(t *testing.T) {
 }
 
 func TestCLIVerifierRefusesOtherBinary(t *testing.T) {
-	dir, home := tmpDir(t), home(t)
+	dir, home := testutil.ShortDir(t), home(t)
 	p := startPeer(t, dir)
 	record(t, home, other(t, dir, p.exe), p.exe) // the peer is recorded as the agent, not the CLI
 	var logged []string
@@ -227,7 +178,7 @@ func TestCLIVerifierRefusesOtherBinary(t *testing.T) {
 }
 
 func TestCLIVerifierRefusesOtherUID(t *testing.T) {
-	dir, home := tmpDir(t), home(t)
+	dir, home := testutil.ShortDir(t), home(t)
 	p := startPeer(t, dir)
 	record(t, home, p.exe, other(t, dir, p.exe))
 	ref, err := verifyPeer(t, p, CLIVerifier(home, procfs.New(), os.Getuid()+1, nil))
@@ -240,7 +191,7 @@ func TestCLIVerifierRefusesOtherUID(t *testing.T) {
 }
 
 func TestCLIVerifierRefusesWithoutRecord(t *testing.T) {
-	dir, home := tmpDir(t), home(t)
+	dir, home := testutil.ShortDir(t), home(t)
 	p := startPeer(t, dir)
 	ref, err := verifyPeer(t, p, CLIVerifier(home, procfs.New(), os.Getuid(), nil))
 	if !errors.Is(err, ErrNotInstalled) {
@@ -254,7 +205,7 @@ func TestCLIVerifierRefusesWithoutRecord(t *testing.T) {
 // The record is read on every check: a re-run nazar install applies to
 // the next connection, and so does the record's loss.
 func TestCLIVerifierReadsTheRecordEveryTime(t *testing.T) {
-	dir, home := tmpDir(t), home(t)
+	dir, home := testutil.ShortDir(t), home(t)
 	p := startPeer(t, dir)
 	o := other(t, dir, p.exe)
 	v := CLIVerifier(home, procfs.New(), os.Getuid(), nil)
@@ -303,7 +254,7 @@ func TestCheckAgentAcceptsTheRecordedUser(t *testing.T) {
 	if os.Getuid() == 0 {
 		t.Skip("as root the listener would be root, which is never accepted")
 	}
-	dir, home := tmpDir(t), home(t)
+	dir, home := testutil.ShortDir(t), home(t)
 	p := startPeer(t, dir)
 	recordFor(t, home, p.exe, p.exe, os.Getuid())
 	if err := asAgent(p, home, os.Getuid()+1); err != nil {
@@ -314,7 +265,7 @@ func TestCheckAgentAcceptsTheRecordedUser(t *testing.T) {
 // A listener that runs as the caller's own user is never the agent, even
 // when the record names that uid: any program of the user could listen.
 func TestCheckAgentRefusesOwnUser(t *testing.T) {
-	dir, home := tmpDir(t), home(t)
+	dir, home := testutil.ShortDir(t), home(t)
 	p := startPeer(t, dir)
 	recordFor(t, home, p.exe, p.exe, os.Getuid())
 	err := unixsock.WithFD(p.conn, func(fd int) error { return CheckAgent(fd, home, os.Getuid()) })
@@ -326,7 +277,7 @@ func TestCheckAgentRefusesOwnUser(t *testing.T) {
 // A listener of any uid but the record's is refused, and the message ends
 // with the fix.
 func TestCheckAgentRefusesAnotherUser(t *testing.T) {
-	dir, home := tmpDir(t), home(t)
+	dir, home := testutil.ShortDir(t), home(t)
 	p := startPeer(t, dir)
 	record(t, home, p.exe, p.exe) // the nazar user is agentUID, the listener is not
 	err := asAgent(p, home, os.Getuid()+1)
@@ -343,7 +294,7 @@ func TestCheckAgentRefusesAnotherUser(t *testing.T) {
 // A record with no nazar user, or with root as it, accepts no listener: a
 // record from before the system agent, or a damaged one.
 func TestCheckAgentRefusesRecordWithoutUser(t *testing.T) {
-	dir, home := tmpDir(t), home(t)
+	dir, home := testutil.ShortDir(t), home(t)
 	p := startPeer(t, dir)
 	recordFor(t, home, p.exe, p.exe, 0)
 	// Whatever the caller says its own uid is.
@@ -355,7 +306,7 @@ func TestCheckAgentRefusesRecordWithoutUser(t *testing.T) {
 }
 
 func TestCheckAgentWithoutRecord(t *testing.T) {
-	dir, home := tmpDir(t), home(t)
+	dir, home := testutil.ShortDir(t), home(t)
 	p := startPeer(t, dir)
 	err := asAgent(p, home, os.Getuid()+1)
 	if !errors.Is(err, ErrNotInstalled) || !strings.HasSuffix(err.Error(), " install --system") {
@@ -369,7 +320,7 @@ func TestCheckAgentWithoutRecord(t *testing.T) {
 // A record the user could have written is no record: the listener is
 // refused though its uid is the one the file names.
 func TestCheckAgentRefusesRecordOfAnotherOwner(t *testing.T) {
-	dir, home := tmpDir(t), home(t)
+	dir, home := testutil.ShortDir(t), home(t)
 	p := startPeer(t, dir)
 	recordFor(t, home, p.exe, p.exe, os.Getuid())
 	notOwner := Dir{Path: home.Path, Owner: os.Getuid() + 1}
@@ -387,7 +338,7 @@ func TestCheckAgentRefusesRecordOfAnotherOwner(t *testing.T) {
 // The helper's check on the agent's side: the served uid and the record's
 // agent hash.
 func TestHelperVerifier(t *testing.T) {
-	dir, home := tmpDir(t), home(t)
+	dir, home := testutil.ShortDir(t), home(t)
 	p := startPeer(t, dir)
 	o := other(t, dir, p.exe)
 	var logged []string
@@ -417,7 +368,7 @@ func TestHelperVerifier(t *testing.T) {
 
 // The CLI's check of itself: the image it runs is this test binary.
 func TestCheckSelfAcceptsRecordedCLI(t *testing.T) {
-	dir, home := tmpDir(t), home(t)
+	dir, home := testutil.ShortDir(t), home(t)
 	self, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
@@ -431,7 +382,7 @@ func TestCheckSelfAcceptsRecordedCLI(t *testing.T) {
 // An upgrade the record has not seen: this CLI differs from the record's,
 // whatever the agent is.
 func TestCheckSelfMismatchNamesInstall(t *testing.T) {
-	dir, home := tmpDir(t), home(t)
+	dir, home := testutil.ShortDir(t), home(t)
 	self, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)

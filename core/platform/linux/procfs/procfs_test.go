@@ -3,7 +3,6 @@
 package procfs
 
 import (
-	"bufio"
 	"bytes"
 	"crypto/sha256"
 	"errors"
@@ -21,6 +20,8 @@ import (
 	"time"
 
 	"github.com/atas/nazar/core/platform"
+	"github.com/atas/nazar/internal/linuxtest/container"
+	"github.com/atas/nazar/internal/testutil"
 	"golang.org/x/sys/unix"
 )
 
@@ -47,7 +48,7 @@ func TestMain(m *testing.M) {
 		io.Copy(io.Discard, os.Stdin)
 	case "manager":
 		// Stand in for `systemd --user`: parent a sleep and report its pid.
-		sleep := exec.Command(sleepPath(), "600")
+		sleep := exec.Command(testutil.SleepPath(), "600")
 		if err := sleep.Start(); err != nil {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(1)
@@ -77,9 +78,9 @@ func TestMain(m *testing.M) {
 		case 's':
 			err = unix.Exec(self, []string{self, "again"}, os.Environ())
 		case 'q':
-			err = unix.Exec("/usr/bin/env", []string{"env", sleepPath(), "600"}, os.Environ())
+			err = unix.Exec("/usr/bin/env", []string{"env", testutil.SleepPath(), "600"}, os.Environ())
 		case 'e':
-			err = unix.Exec(sleepPath(), []string{"sleep", "600"}, nil)
+			err = unix.Exec(testutil.SleepPath(), []string{"sleep", "600"}, nil)
 		}
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
@@ -87,14 +88,6 @@ func TestMain(m *testing.M) {
 		fmt.Fprintln(os.Stderr, "unknown child mode")
 		os.Exit(2)
 	}
-}
-
-func sleepPath() string {
-	p, err := exec.LookPath("sleep")
-	if err != nil {
-		return "/bin/sleep"
-	}
-	return p
 }
 
 // startChild re-executes the test binary (or the copy at exe) in mode with
@@ -111,24 +104,8 @@ func startChild(t *testing.T, exe, mode string, args []string, env ...string) (*
 	}
 	cmd := exec.Command(exe, args...)
 	cmd.Env = append(os.Environ(), append([]string{childEnv + "=" + mode}, env...)...)
-	stdin, err := cmd.StdinPipe()
-	if err != nil {
-		t.Fatal(err)
-	}
-	stdout, err := cmd.StdoutPipe()
-	if err != nil {
-		t.Fatal(err)
-	}
-	cmd.Stderr = os.Stderr
-	if err := cmd.Start(); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() {
-		stdin.Close()
-		cmd.Process.Kill()
-		cmd.Wait()
-	})
-	line, err := bufio.NewReader(stdout).ReadString('\n')
+	_, _, out := testutil.StartChild(t, cmd)
+	line, err := out.ReadString('\n')
 	if err != nil {
 		t.Fatalf("child %s: no first line: %v", mode, err)
 	}
@@ -140,7 +117,7 @@ func startChild(t *testing.T, exe, mode string, args []string, env ...string) (*
 func startSleep(t *testing.T, exe string) *exec.Cmd {
 	t.Helper()
 	if exe == "" {
-		exe = sleepPath()
+		exe = testutil.SleepPath()
 	}
 	cmd := exec.Command(exe, "600")
 	if err := cmd.Start(); err != nil {
@@ -150,21 +127,12 @@ func startSleep(t *testing.T, exe string) *exec.Cmd {
 		cmd.Process.Kill()
 		cmd.Wait()
 	})
-	// Under a binfmt_misc emulator (Rosetta in an amd64 container on a
-	// Mac) the child first runs the emulator's stub, which then re-execs
-	// the program: the same pid and start, another exe link for a moment.
-	// On a real Linux the first look is the program.
 	want, err := filepath.EvalSymlinks(exe)
 	if err != nil {
 		t.Fatal(err)
 	}
-	for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(5 * time.Millisecond) {
-		if got := readLink(procPath(cmd.Process.Pid, "exe")); got == want {
-			return cmd
-		} else if time.Now().After(deadline) {
-			t.Fatalf("child %d runs %q, want %q", cmd.Process.Pid, got, want)
-		}
-	}
+	testutil.WaitExe(t, cmd.Process.Pid, want)
+	return cmd
 }
 
 func fullRef(t *testing.T, pid int) platform.ProcessRef {
@@ -174,17 +142,6 @@ func fullRef(t *testing.T, pid int) platform.ProcessRef {
 		t.Fatalf("ReadStat(%d): %v", pid, err)
 	}
 	return platform.ProcessRef{PID: pid, Generation: Generation(st.StartTicks)}
-}
-
-func copyFile(t *testing.T, from, to string) {
-	t.Helper()
-	data, err := os.ReadFile(from)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(to, data, 0o755); err != nil {
-		t.Fatal(err)
-	}
 }
 
 func sum(data []byte) []byte {
@@ -323,19 +280,15 @@ func TestZombieIsNoProcess(t *testing.T) {
 	}
 	ref := fullRef(t, cmd.Process.Pid)
 	defer cmd.Wait()
-	deadline := time.Now().Add(5 * time.Second)
-	for {
-		st, err := ReadStat(ref.PID)
-		if err != nil {
+	var st Stat
+	if !testutil.Poll(5*time.Second, 5*time.Millisecond, func() bool {
+		var err error
+		if st, err = ReadStat(ref.PID); err != nil {
 			t.Fatalf("ReadStat(child): %v", err)
 		}
-		if st.State == 'Z' || st.State == 'X' {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("child %d still %c after 5s", ref.PID, st.State)
-		}
-		time.Sleep(5 * time.Millisecond)
+		return st.State == 'Z' || st.State == 'X'
+	}) {
+		t.Fatalf("child %d still %c after 5s", ref.PID, st.State)
 	}
 	if info, err := p.Process(ref); !errors.Is(err, platform.ErrNoProcess) {
 		t.Errorf("Process(zombie %v) = %v, %v; want ErrNoProcess", ref, info.Ref, err)
@@ -379,7 +332,7 @@ func TestBadRefs(t *testing.T) {
 func TestDeletedExecutable(t *testing.T) {
 	p := New()
 	exe := filepath.Join(t.TempDir(), "sleep")
-	copyFile(t, sleepPath(), exe)
+	testutil.CopyFile(t, testutil.SleepPath(), exe)
 	cmd := startSleep(t, exe)
 	ref := fullRef(t, cmd.Process.Pid)
 	if info, err := p.Process(ref); err != nil || info.Path != exe {
@@ -413,7 +366,7 @@ func TestUserManagerIsTheTop(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	copyFile(t, self, manager)
+	testutil.CopyFile(t, self, manager)
 	cmd, line := startChild(t, manager, "manager", []string{"--user"})
 	sleepPID, err := strconv.Atoi(line)
 	if err != nil {
@@ -465,7 +418,7 @@ func TestUserManagerIsTheFileNotTheName(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	copyFile(t, self, manager)
+	testutil.CopyFile(t, self, manager)
 	cmd, line := startChild(t, manager, "manager", []string{"--user"})
 	sleepPID, err := strconv.Atoi(line)
 	if err != nil {
@@ -473,7 +426,7 @@ func TestUserManagerIsTheFileNotTheName(t *testing.T) {
 	}
 	t.Cleanup(func() { unix.Kill(sleepPID, unix.SIGKILL) })
 	ref := fullRef(t, sleepPID)
-	if got := readLink(procPath(cmd.Process.Pid, "exe")); got != manager {
+	if got := readLink(Path(cmd.Process.Pid, "exe")); got != manager {
 		t.Fatalf("the manager's exe reads %q, want %q", got, manager)
 	}
 
@@ -491,7 +444,7 @@ func TestUserManagerIsTheFileNotTheName(t *testing.T) {
 
 	// The manager's name, another file: not the manager.
 	other := filepath.Join(dir, "other")
-	copyFile(t, self, other)
+	testutil.CopyFile(t, self, other)
 	var st unix.Stat_t
 	if err := unix.Stat(other, &st); err != nil {
 		t.Fatal(err)
@@ -500,7 +453,7 @@ func TestUserManagerIsTheFileNotTheName(t *testing.T) {
 	p.managerExes = []string{manager}
 	p.imageOf = func(pid int) (fileID, bool) {
 		if pid == cmd.Process.Pid {
-			return fileID{dev: uint64(st.Dev), ino: uint64(st.Ino)}, true
+			return idOf(&st), true
 		}
 		return imageID(pid)
 	}
@@ -525,6 +478,41 @@ func peerModes(t *testing.T, fn func(t *testing.T, p *Procs)) {
 	})
 }
 
+// connectedChild starts a child that connects to a socket of ours and
+// holds the connection, and returns it with our accepted end. Cleanup
+// closes the connection and the listener and reaps the child.
+func connectedChild(t *testing.T) (*exec.Cmd, *net.UnixConn) {
+	t.Helper()
+	sock := filepath.Join(t.TempDir(), "s")
+	l, err := net.Listen("unix", sock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { l.Close() })
+	cmd, _ := startChild(t, "", "hold", nil, "NAZAR_PROCFS_SOCK="+sock)
+	conn, err := l.Accept()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { conn.Close() })
+	return cmd, conn.(*net.UnixConn)
+}
+
+// peerOfConn is p.PeerOf of conn's descriptor.
+func peerOfConn(t *testing.T, p *Procs, conn *net.UnixConn) (platform.ProcessRef, error) {
+	t.Helper()
+	raw, err := conn.SyscallConn()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var ref platform.ProcessRef
+	var perr error
+	if err := raw.Control(func(fd uintptr) { ref, perr = p.PeerOf(int(fd)) }); err != nil {
+		t.Fatal(err)
+	}
+	return ref, perr
+}
+
 func TestPeerOf(t *testing.T) { peerModes(t, testPeerOf) }
 
 func testPeerOf(t *testing.T, p *Procs) {
@@ -544,27 +532,8 @@ func testPeerOf(t *testing.T, p *Procs) {
 
 	// A child that connects to a listening socket is the peer of the
 	// accepted connection.
-	sock := filepath.Join(t.TempDir(), "s")
-	l, err := net.Listen("unix", sock)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer l.Close()
-	cmd, _ := startChild(t, "", "hold", nil, "NAZAR_PROCFS_SOCK="+sock)
-	conn, err := l.Accept()
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer conn.Close()
-	raw, err := conn.(*net.UnixConn).SyscallConn()
-	if err != nil {
-		t.Fatal(err)
-	}
-	var ref platform.ProcessRef
-	var perr error
-	if err := raw.Control(func(fd uintptr) { ref, perr = p.PeerOf(int(fd)) }); err != nil {
-		t.Fatal(err)
-	}
+	cmd, conn := connectedChild(t)
+	ref, perr := peerOfConn(t, p, conn)
 	if perr != nil {
 		t.Fatalf("PeerOf(accepted): %v", perr)
 	}
@@ -592,29 +561,10 @@ func testPeerOf(t *testing.T, p *Procs) {
 func TestPeerOfExitedPeer(t *testing.T) { peerModes(t, testPeerOfExitedPeer) }
 
 func testPeerOfExitedPeer(t *testing.T, p *Procs) {
-	sock := filepath.Join(t.TempDir(), "s")
-	l, err := net.Listen("unix", sock)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer l.Close()
-	cmd, _ := startChild(t, "", "hold", nil, "NAZAR_PROCFS_SOCK="+sock)
-	conn, err := l.Accept()
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer conn.Close()
+	cmd, conn := connectedChild(t)
 	cmd.Process.Kill()
 	cmd.Wait()
-	raw, err := conn.(*net.UnixConn).SyscallConn()
-	if err != nil {
-		t.Fatal(err)
-	}
-	var perr error
-	var ref platform.ProcessRef
-	if err := raw.Control(func(fd uintptr) { ref, perr = p.PeerOf(int(fd)) }); err != nil {
-		t.Fatal(err)
-	}
+	ref, perr := peerOfConn(t, p, conn)
 	if !errors.Is(perr, platform.ErrNoProcess) {
 		t.Errorf("PeerOf(exited peer) = %v, %v; want ErrNoProcess", ref, perr)
 	}
@@ -698,7 +648,7 @@ func TestExeHashIsTheRunningImage(t *testing.T) {
 	p := New()
 	dir := t.TempDir()
 	exe := filepath.Join(dir, "sleep")
-	copyFile(t, sleepPath(), exe)
+	testutil.CopyFile(t, testutil.SleepPath(), exe)
 	old, err := os.ReadFile(exe)
 	if err != nil {
 		t.Fatal(err)
@@ -930,7 +880,7 @@ func TestThreadIsNoProcess(t *testing.T) {
 		if info, err := p.Process(platform.ProcessRef{PID: tid}); !errors.Is(err, platform.ErrNoProcess) {
 			t.Errorf("Process(PID-only thread %d) = %v, %v; want ErrNoProcess", tid, info.Ref, err)
 		}
-		data, err := os.ReadFile(procPath(tid, "stat"))
+		data, err := os.ReadFile(Path(tid, "stat"))
 		if err != nil {
 			t.Error(err)
 			return
@@ -1037,7 +987,7 @@ func TestHashCacheHolds(t *testing.T) {
 		t.Errorf("a settled file was not cached (%d entries)", n)
 	}
 
-	sleep := sleepPath()
+	sleep := testutil.SleepPath()
 	if err := unix.Stat(sleep, &st); err != nil {
 		t.Fatal(err)
 	}
@@ -1192,29 +1142,10 @@ func TestRecheckSeesExit(t *testing.T) {
 		}
 	})
 	peerModes(t, func(t *testing.T, p *Procs) {
-		sock := filepath.Join(t.TempDir(), "s")
-		l, err := net.Listen("unix", sock)
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer l.Close()
-		cmd, _ := startChild(t, "", "hold", nil, "NAZAR_PROCFS_SOCK="+sock)
-		conn, err := l.Accept()
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer conn.Close()
+		cmd, conn := connectedChild(t)
 		child := fullRef(t, cmd.Process.Pid)
 		p.between = func() { cmd.Process.Kill(); cmd.Wait() }
-		raw, err := conn.(*net.UnixConn).SyscallConn()
-		if err != nil {
-			t.Fatal(err)
-		}
-		var ref platform.ProcessRef
-		var perr error
-		if err := raw.Control(func(fd uintptr) { ref, perr = p.PeerOf(int(fd)) }); err != nil {
-			t.Fatal(err)
-		}
+		ref, perr := peerOfConn(t, p, conn)
 		if p.noPeerPidfd || !peerPidfdHere(t) {
 			// Before Linux 6.5 (or with the seam) there is nothing to
 			// recheck against: the stat that was read is the answer (the
@@ -1240,36 +1171,22 @@ func TestExecBetweenReadlinkAndHash(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	copyFile(t, self, a)
+	testutil.CopyFile(t, self, a)
 	// Still called sleep: a multi-call sleep (Ubuntu 26.04) goes by the
 	// name it is run as and refuses any other.
 	if err := os.Mkdir(filepath.Join(dir, "b"), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	b := filepath.Join(dir, "b", "sleep")
-	copyFile(t, sleepPath(), b)
+	testutil.CopyFile(t, testutil.SleepPath(), b)
 	bytesOfB, err := os.ReadFile(b)
 	if err != nil {
 		t.Fatal(err)
 	}
 	cmd := exec.Command(a)
 	cmd.Env = append(os.Environ(), childEnv+"=exec", "NAZAR_PROCFS_EXEC="+b)
-	stdin, err := cmd.StdinPipe()
-	if err != nil {
-		t.Fatal(err)
-	}
-	stdout, err := cmd.StdoutPipe()
-	if err != nil {
-		t.Fatal(err)
-	}
-	cmd.Stderr = os.Stderr
-	if err := cmd.Start(); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { stdin.Close(); cmd.Process.Kill(); cmd.Wait() })
-	if line, err := bufio.NewReader(stdout).ReadString('\n'); err != nil || strings.TrimSpace(line) != "ok" {
-		t.Fatalf("child: %q, %v", line, err)
-	}
+	_, stdin, stdout := testutil.StartChild(t, cmd)
+	testutil.WaitLine(t, stdout, "ok")
 	ref := fullRef(t, cmd.Process.Pid)
 	if info, err := New().Process(ref); err != nil || info.Path != a {
 		t.Fatalf("Process(before the exec) = %q, %v; want Path %q", info.Path, err, a)
@@ -1279,11 +1196,7 @@ func TestExecBetweenReadlinkAndHash(t *testing.T) {
 		if _, err := stdin.Write([]byte{'\n'}); err != nil {
 			t.Error(err)
 		}
-		for deadline := time.Now().Add(5 * time.Second); readLink(procPath(ref.PID, "exe")) != b; time.Sleep(5 * time.Millisecond) {
-			if time.Now().After(deadline) {
-				t.Fatalf("child %d did not exec %q", ref.PID, b)
-			}
-		}
+		testutil.WaitExe(t, ref.PID, b)
 	}
 	info, err := p.Process(ref)
 	if err != nil {
@@ -1317,24 +1230,12 @@ func userNamespaces(t *testing.T) string {
 	t.Helper()
 	unshare, err := exec.LookPath("unshare")
 	if err != nil {
-		notHere(t, "no unshare")
+		container.NotHere(t, "no unshare")
 	}
 	if out, err := exec.Command(unshare, "-rm", "true").CombinedOutput(); err != nil {
-		notHere(t, fmt.Sprintf("unshare -rm is not permitted here: %v: %s", err, strings.TrimSpace(string(out))))
+		container.NotHere(t, fmt.Sprintf("unshare -rm is not permitted here: %v: %s", err, strings.TrimSpace(string(out))))
 	}
 	return unshare
-}
-
-// notHere skips the test for the reason given, except inside the Linux
-// test image (test/linux sets NAZAR_LINUX_TEST_CONTAINER=1), where no test
-// is ever skipped: there it fails, naming what the container run must
-// allow.
-func notHere(t *testing.T, reason string) {
-	t.Helper()
-	if os.Getenv("NAZAR_LINUX_TEST_CONTAINER") == "1" {
-		t.Fatalf("%s; in the test image this test must run: the container must allow unprivileged user and mount namespaces (docker run --security-opt seccomp=unconfined, and --security-opt apparmor=unconfined where AppArmor confines containers)", reason)
-	}
-	t.Skip(reason)
 }
 
 // TestBindMountedPathIsNotReported: a process in its own mount namespace
@@ -1344,20 +1245,16 @@ func TestBindMountedPathIsNotReported(t *testing.T) {
 	unshare := userNamespaces(t)
 	tail, err := exec.LookPath("tail")
 	if err != nil {
-		notHere(t, "no tail")
+		container.NotHere(t, "no tail")
 	}
-	sleep := sleepPath()
+	sleep := testutil.SleepPath()
 	cmd := exec.Command(unshare, "-rm", "sh", "-c", "mount --bind "+tail+" "+sleep+" && exec "+sleep+" -f /dev/null")
 	cmd.Stderr = os.Stderr
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { cmd.Process.Kill(); cmd.Wait() })
-	for deadline := time.Now().Add(5 * time.Second); readLink(procPath(cmd.Process.Pid, "exe")) != sleep; time.Sleep(5 * time.Millisecond) {
-		if time.Now().After(deadline) {
-			t.Fatalf("child %d runs %q, want %q", cmd.Process.Pid, readLink(procPath(cmd.Process.Pid, "exe")), sleep)
-		}
-	}
+	testutil.WaitExe(t, cmd.Process.Pid, sleep)
 	p := New()
 	info, err := p.Process(fullRef(t, cmd.Process.Pid))
 	if err != nil {
@@ -1386,30 +1283,18 @@ func TestBindMountedManagerIsNotTheTop(t *testing.T) {
 	unshare := userNamespaces(t)
 	tail, err := exec.LookPath("tail")
 	if err != nil {
-		notHere(t, "no tail")
+		container.NotHere(t, "no tail")
 	}
 	manager := filepath.Join(t.TempDir(), "manager")
 	self, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
 	}
-	copyFile(t, self, manager)
+	testutil.CopyFile(t, self, manager)
 	cmd := exec.Command(unshare, "-rm", "sh", "-c", "mount --bind "+manager+" "+tail+" && exec "+tail+" --user")
 	cmd.Env = append(os.Environ(), childEnv+"=manager")
-	stdin, err := cmd.StdinPipe()
-	if err != nil {
-		t.Fatal(err)
-	}
-	stdout, err := cmd.StdoutPipe()
-	if err != nil {
-		t.Fatal(err)
-	}
-	cmd.Stderr = os.Stderr
-	if err := cmd.Start(); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { stdin.Close(); cmd.Process.Kill(); cmd.Wait() })
-	line, err := bufio.NewReader(stdout).ReadString('\n')
+	_, _, stdout := testutil.StartChild(t, cmd)
+	line, err := stdout.ReadString('\n')
 	if err != nil {
 		t.Fatalf("manager: no first line: %v", err)
 	}
@@ -1418,7 +1303,7 @@ func TestBindMountedManagerIsNotTheTop(t *testing.T) {
 		t.Fatalf("manager printed %q", line)
 	}
 	t.Cleanup(func() { unix.Kill(sleepPID, unix.SIGKILL) })
-	if got := readLink(procPath(cmd.Process.Pid, "exe")); got != tail {
+	if got := readLink(Path(cmd.Process.Pid, "exe")); got != tail {
 		t.Fatalf("the manager's exe reads %q, want %q", got, tail)
 	}
 	p := New()
@@ -1502,16 +1387,6 @@ func mapShared(t *testing.T, path string) ([]byte, func()) {
 	return m, release
 }
 
-// fileSum is the SHA-256 of the file's bytes as they are now.
-func fileSum(t *testing.T, path string) []byte {
-	t.Helper()
-	data, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return sum(data)
-}
-
 // TestMappedRewriteIsNotCached: a write through a shared mapping changes
 // a file's bytes and, once the page is dirty, none of its timestamps, so
 // the cache key does not change with the content. A file this user can
@@ -1530,12 +1405,12 @@ func TestMappedRewriteIsNotCached(t *testing.T) {
 		}
 		m, _ := mapShared(t, path)
 		m[0] = 'b' // the first write: the page is dirty now and the times are updated
-		before := fileSum(t, path)
+		before := testutil.FileSum(t, path)
 		if h, err := p.CodeHash(path); err != nil || !bytes.Equal(h, before) {
 			t.Fatalf("CodeHash = %x, %v; want %x", h, err, before)
 		}
 		m[1] = 'c' // the second: the bytes change, no timestamp does
-		want := fileSum(t, path)
+		want := testutil.FileSum(t, path)
 		if bytes.Equal(want, before) {
 			t.Fatal("the write through the mapping changed nothing")
 		}
@@ -1547,7 +1422,7 @@ func TestMappedRewriteIsNotCached(t *testing.T) {
 		p := New()
 		p.now = func() time.Time { return time.Now().Add(settle) }
 		exe := filepath.Join(dir, "sleep")
-		copyFile(t, sleepPath(), exe)
+		testutil.CopyFile(t, testutil.SleepPath(), exe)
 		m, release := mapShared(t, exe)
 		// The file's last byte ends the section header table, which exec
 		// does not read.
@@ -1557,7 +1432,7 @@ func TestMappedRewriteIsNotCached(t *testing.T) {
 			t.Fatal(err)
 		}
 		m[len(m)-1] ^= 2
-		want := fileSum(t, exe)
+		want := testutil.FileSum(t, exe)
 		if bytes.Equal(want, before) {
 			t.Fatal("the write through the mapping changed nothing")
 		}

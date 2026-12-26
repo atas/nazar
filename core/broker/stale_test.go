@@ -29,6 +29,8 @@ import (
 	"github.com/atas/nazar/core/audit"
 	"github.com/atas/nazar/core/platform"
 	"github.com/atas/nazar/core/platform/fake"
+	"github.com/atas/nazar/internal/testkit"
+	"github.com/atas/nazar/internal/testutil"
 )
 
 const staleReason = "remembered approval no longer accepted"
@@ -101,25 +103,11 @@ func (e *env) staleReq(key string, peer platform.ProcessRef, s *staleSigner) Req
 	return r
 }
 
-// auditLines parses every audit line written so far.
-func (e *env) auditLines(t *testing.T) []map[string]string {
-	t.Helper()
-	var out []map[string]string
-	for _, l := range e.sink.Lines() {
-		f, err := audit.ParseLine(l)
-		if err != nil {
-			t.Fatalf("unparseable audit line %q: %v", l, err)
-		}
-		out = append(out, f)
-	}
-	return out
-}
-
 // staleLines returns the audit lines that report a dropped stale approval.
 func (e *env) staleLines(t *testing.T) []map[string]string {
 	t.Helper()
 	var out []map[string]string
-	for _, f := range e.auditLines(t) {
+	for _, f := range testkit.AuditLines(t, e.sink) {
 		if f["reason"] == staleReason {
 			out = append(out, f)
 		}
@@ -155,6 +143,18 @@ func approveOnce(t *testing.T, e *env, s *staleSigner, tab fake.Chain) platform.
 		t.Fatalf("want one cached login approval with a ref, got %+v", list)
 	}
 	return list[0].Ref
+}
+
+// staleTab is the start of most tests here: the default config with login
+// allowed, a stale signer, an iTerm tab running ssh, and one login approval
+// for the tab in the cache, whose ref it returns.
+func staleTab(t *testing.T) (e *env, s *staleSigner, tab fake.Chain, ref platform.ApprovalRef) {
+	t.Helper()
+	e = newEnv(t)
+	e.f.SetDefaults(fake.Answer{Allow: true}, fake.Answer{})
+	s = newStaleSigner(t, e.f)
+	tab = e.f.ITermTab(platform.ProcessRef{}, fake.SSHProc("h"))
+	return e, s, tab, approveOnce(t, e, s, tab)
 }
 
 func cachedRefs(e *env) []platform.ApprovalRef {
@@ -227,7 +227,7 @@ func TestStaleRememberedApprovalIsReaskedOnce(t *testing.T) {
 
 	// Audit: the drop is one error line with the fixed reason, then the
 	// request's own line says approved.
-	lines := e.auditLines(t)[linesBefore:]
+	lines := testkit.AuditLines(t, e.sink)[linesBefore:]
 	if len(lines) != 2 {
 		t.Fatalf("audit lines for the re-asked request: %d, want 2 (stale drop + approved): %v", len(lines), lines)
 	}
@@ -257,11 +257,8 @@ func TestStaleRememberedApprovalIsReaskedOnce(t *testing.T) {
 // The re-asked approval still ends with its scope: closing the tab revokes
 // it and releases the fresh ref.
 func TestReaskedApprovalEndsWithItsScope(t *testing.T) {
-	e := newEnv(t)
-	e.f.SetDefaults(fake.Answer{Allow: true}, fake.Answer{})
-	s := newStaleSigner(t, e.f)
-	tab := e.f.ITermTab(platform.ProcessRef{}, fake.SSHProc("h"))
-	s.kill(approveOnce(t, e, s, tab))
+	e, s, tab, stale := staleTab(t)
+	s.kill(stale)
 	if r := handleWithin(t, e.b, e.staleReq("github", tab.Peer(), s)); r.Decision != audit.Approved {
 		t.Fatalf("%+v", r)
 	}
@@ -276,11 +273,7 @@ func TestReaskedApprovalEndsWithItsScope(t *testing.T) {
 
 // The re-asked approval keeps the rule's expire, counted from the re-ask.
 func TestReaskedApprovalKeepsExpire(t *testing.T) {
-	e := newEnv(t)
-	e.f.SetDefaults(fake.Answer{Allow: true}, fake.Answer{})
-	s := newStaleSigner(t, e.f)
-	tab := e.f.ITermTab(platform.ProcessRef{}, fake.SSHProc("h"))
-	stale := approveOnce(t, e, s, tab)
+	e, s, tab, stale := staleTab(t)
 	e.f.Advance(10 * time.Minute)
 	s.kill(stale)
 	reask := e.f.Now()
@@ -300,11 +293,7 @@ func TestReaskedApprovalKeepsExpire(t *testing.T) {
 // fails with decision=error after exactly one re-ask, and the rejected
 // fresh approval is neither kept nor left live.
 func TestFreshApprovalAlsoRejectedFailsWithoutLooping(t *testing.T) {
-	e := newEnv(t)
-	e.f.SetDefaults(fake.Answer{Allow: true}, fake.Answer{})
-	s := newStaleSigner(t, e.f)
-	tab := e.f.ITermTab(platform.ProcessRef{}, fake.SSHProc("h"))
-	stale := approveOnce(t, e, s, tab)
+	e, s, tab, stale := staleTab(t)
 	s.killAll()
 
 	r := handleWithin(t, e.b, e.staleReq("github", tab.Peer(), s))
@@ -328,7 +317,7 @@ func TestFreshApprovalAlsoRejectedFailsWithoutLooping(t *testing.T) {
 	if got := len(e.staleLines(t)); got != 1 {
 		t.Fatalf("stale lines %d, want 1 (only the remembered approval was stale)", got)
 	}
-	if f := e.lastLine(t); f["decision"] != "error" {
+	if f := testkit.LastAudit(t, e.sink); f["decision"] != "error" {
 		t.Fatalf("final line %v", f)
 	}
 	if s.ok.Load() != 1 {
@@ -339,11 +328,7 @@ func TestFreshApprovalAlsoRejectedFailsWithoutLooping(t *testing.T) {
 // The fresh prompt is a real gate: a denial after a stale drop is a denial,
 // nothing is remembered, and the stale ref is still released.
 func TestReaskDeniedAfterStaleDrop(t *testing.T) {
-	e := newEnv(t)
-	e.f.SetDefaults(fake.Answer{Allow: true}, fake.Answer{})
-	s := newStaleSigner(t, e.f)
-	tab := e.f.ITermTab(platform.ProcessRef{}, fake.SSHProc("h"))
-	stale := approveOnce(t, e, s, tab)
+	e, s, tab, stale := staleTab(t)
 	s.kill(stale)
 	e.f.ScriptAuth(fake.Answer{Allow: false})
 
@@ -360,7 +345,7 @@ func TestReaskDeniedAfterStaleDrop(t *testing.T) {
 	if got := len(e.staleLines(t)); got != 1 {
 		t.Fatalf("stale lines %d, want 1", got)
 	}
-	if f := e.lastLine(t); f["decision"] != "denied" {
+	if f := testkit.LastAudit(t, e.sink); f["decision"] != "denied" {
 		t.Fatalf("final line %v", f)
 	}
 	if s.ok.Load() != 1 {
@@ -375,11 +360,8 @@ func TestReaskDeniedAfterStaleDrop(t *testing.T) {
 // The fresh prompt keeps the gate's timeout: no answer is a timeout, not a
 // pass and not a second prompt.
 func TestReaskTimesOutAfterStaleDrop(t *testing.T) {
-	e := newEnv(t)
-	e.f.SetDefaults(fake.Answer{Allow: true}, fake.Answer{})
-	s := newStaleSigner(t, e.f)
-	tab := e.f.ITermTab(platform.ProcessRef{}, fake.SSHProc("h"))
-	s.kill(approveOnce(t, e, s, tab))
+	e, s, tab, stale := staleTab(t)
+	s.kill(stale)
 	release := make(chan struct{})
 	e.f.ScriptAuth(fake.Answer{Allow: true, Wait: release})
 
@@ -391,7 +373,7 @@ func TestReaskTimesOutAfterStaleDrop(t *testing.T) {
 	if n := e.f.CountShown(fake.KindAuthenticate); n != 2 {
 		t.Fatalf("login prompts %d, want 2", n)
 	}
-	waitFor(t, "the late fresh approval must be released, never remembered", func() bool {
+	testutil.WaitFor(t, 10*time.Second, "the late fresh approval must be released, never remembered", func() bool {
 		return e.f.LiveApprovals() == 0 && len(e.cache.List()) == 0
 	})
 	if s.ok.Load() != 1 {
@@ -402,11 +384,7 @@ func TestReaskTimesOutAfterStaleDrop(t *testing.T) {
 // Concurrent requests that all held the same stale entry share one fresh
 // prompt (spec 4.4: requests waiting on the same scope share one dialog).
 func TestConcurrentStaleRequestsShareOneReask(t *testing.T) {
-	e := newEnv(t)
-	e.f.SetDefaults(fake.Answer{Allow: true}, fake.Answer{})
-	s := newStaleSigner(t, e.f)
-	tab := e.f.ITermTab(platform.ProcessRef{}, fake.SSHProc("h"))
-	stale := approveOnce(t, e, s, tab)
+	e, s, tab, stale := staleTab(t)
 	s.kill(stale)
 	release := make(chan struct{})
 	e.f.ScriptAuth(fake.Answer{Allow: true, Wait: release})
@@ -461,11 +439,7 @@ func TestConcurrentStaleRequestsShareOneReask(t *testing.T) {
 // Concurrent and all rejected: one shared re-ask, every request fails with
 // error, nobody prompts again.
 func TestConcurrentStaleRequestsAllRejectedDoNotLoop(t *testing.T) {
-	e := newEnv(t)
-	e.f.SetDefaults(fake.Answer{Allow: true}, fake.Answer{})
-	s := newStaleSigner(t, e.f)
-	tab := e.f.ITermTab(platform.ProcessRef{}, fake.SSHProc("h"))
-	approveOnce(t, e, s, tab)
+	e, s, tab, _ := staleTab(t)
 	s.killAll()
 	release := make(chan struct{})
 	e.f.ScriptAuth(fake.Answer{Allow: true, Wait: release})
@@ -504,11 +478,7 @@ func TestConcurrentStaleRequestsAllRejectedDoNotLoop(t *testing.T) {
 // already replaced it must not drop the fresh, valid entry, and must not
 // prompt again: it signs with the fresh approval.
 func TestLateStaleFailureKeepsTheFreshApproval(t *testing.T) {
-	e := newEnv(t)
-	e.f.SetDefaults(fake.Answer{Allow: true}, fake.Answer{})
-	s := newStaleSigner(t, e.f)
-	tab := e.f.ITermTab(platform.ProcessRef{}, fake.SSHProc("h"))
-	stale := approveOnce(t, e, s, tab)
+	e, s, tab, stale := staleTab(t)
 	s.kill(stale)
 
 	// B looked up the stale entry and is slow to hear back from the enclave.
@@ -568,11 +538,7 @@ func TestLateStaleFailureKeepsTheFreshApproval(t *testing.T) {
 // failure of the operation is an error that neither drops the approval nor
 // prompts.
 func TestOtherSignErrorsKeepTheApproval(t *testing.T) {
-	e := newEnv(t)
-	e.f.SetDefaults(fake.Answer{Allow: true}, fake.Answer{})
-	s := newStaleSigner(t, e.f)
-	tab := e.f.ITermTab(platform.ProcessRef{}, fake.SSHProc("h"))
-	ref := approveOnce(t, e, s, tab)
+	e, _, tab, ref := staleTab(t)
 
 	req := e.req("github", tab.Peer())
 	req.Do = func(platform.ApprovalRef) error { return errors.New("enclave busy") }
@@ -594,11 +560,7 @@ func TestOtherSignErrorsKeepTheApproval(t *testing.T) {
 // approval fails them at once, with no re-ask and no stale line, and the
 // local tab's remembered approval is left alone.
 func TestForwardedAuthRequiredIsNotReasked(t *testing.T) {
-	e := newEnv(t)
-	e.f.SetDefaults(fake.Answer{Allow: true}, fake.Answer{})
-	s := newStaleSigner(t, e.f)
-	tab := e.f.ITermTab(platform.ProcessRef{}, fake.SSHProc("h"))
-	local := approveOnce(t, e, s, tab)
+	e, s, tab, local := staleTab(t)
 	s.killAll()
 
 	fwd := e.staleReq("github", tab.Peer(), s)
@@ -622,7 +584,7 @@ func TestForwardedAuthRequiredIsNotReasked(t *testing.T) {
 	if e.f.LiveApprovals() != 1 {
 		t.Fatalf("live %d: the forwarded one-shot ref must be released", e.f.LiveApprovals())
 	}
-	if f := e.lastLine(t); f["decision"] != "error" || f["scope"] != "use" {
+	if f := testkit.LastAudit(t, e.sink); f["decision"] != "error" || f["scope"] != "use" {
 		t.Fatalf("%v", f)
 	}
 }
@@ -644,7 +606,7 @@ func TestOneShotAuthRequiredIsNotReasked(t *testing.T) {
 	if len(s.calls()) != 1 || len(e.staleLines(t)) != 0 || len(e.cache.List()) != 0 || e.f.LiveApprovals() != 0 {
 		t.Fatalf("calls %v stale lines %d cache %d live %d", s.calls(), len(e.staleLines(t)), len(e.cache.List()), e.f.LiveApprovals())
 	}
-	if lines := e.auditLines(t); len(lines) != 1 {
+	if lines := testkit.AuditLines(t, e.sink); len(lines) != 1 {
 		t.Fatalf("one-shot request wrote %d audit lines, want 1", len(lines))
 	}
 }

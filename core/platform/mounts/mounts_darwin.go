@@ -3,8 +3,6 @@
 package mounts
 
 import (
-	"sync"
-
 	"github.com/atas/nazar/core/platform"
 	"golang.org/x/sys/unix"
 )
@@ -31,37 +29,19 @@ func (kq) WatchMounts() (func() bool, func(), error) {
 		unix.Close(fd)
 		return nil, nil, err
 	}
-	var mu sync.Mutex
-	seen, closed := false, false
-	changed := func() bool {
-		mu.Lock()
-		defer mu.Unlock()
-		ev := make([]unix.Kevent_t, 4)
-		for !seen && !closed {
-			n, err := unix.Kevent(fd, nil, ev, &unix.Timespec{})
-			if err == unix.EINTR {
-				continue
-			}
-			if err != nil {
-				seen = true
-				break
-			}
-			for _, e := range ev[:n] {
-				seen = seen || e.Fflags&(vqMount|vqUnmount) != 0
-			}
-			if n < len(ev) {
-				break
-			}
+	ev := make([]unix.Kevent_t, 4)
+	changed, stop := watchFD(fd, func() (seen, again bool) {
+		n, err := unix.Kevent(fd, nil, ev, &unix.Timespec{})
+		if err == unix.EINTR {
+			return false, true
 		}
-		return seen || closed
-	}
-	stop := func() {
-		mu.Lock()
-		defer mu.Unlock()
-		if !closed {
-			closed = true
-			unix.Close(fd)
+		if err != nil {
+			return true, false
 		}
-	}
+		for _, e := range ev[:n] {
+			seen = seen || e.Fflags&(vqMount|vqUnmount) != 0
+		}
+		return seen, n == len(ev)
+	})
 	return changed, stop, nil
 }

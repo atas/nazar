@@ -135,7 +135,7 @@ func (k *Keys) CreateKey(purpose platform.Purpose, auth platform.AuthPolicy, acc
 	if !ok {
 		return nil, nil, fmt.Errorf("tpm: unknown key purpose %v", purpose)
 	}
-	if auth != platform.AuthNone && auth != platform.AuthUserPresence {
+	if !auth.Valid() {
 		return nil, nil, fmt.Errorf("tpm: unknown auth policy %v", auth)
 	}
 	if !access.Fits(auth) {
@@ -226,17 +226,6 @@ func (k *Keys) use(handle []byte, purpose platform.Purpose, approval platform.Ap
 	}
 	if b.auth == platform.AuthUserPresence && !k.approved(approval) {
 		return platform.ErrAuthRequired
-	}
-	return k.load(b, fn)
-}
-
-// withLoaded loads handle's key with no check but existence and runs fn
-// with it. For the tests, which read its public area and try to duplicate
-// it; Sign and KeyAgreement go through use.
-func (k *Keys) withLoaded(handle []byte, fn func(tr transport.TPM, obj tpm2.NamedHandle) error) error {
-	b, err := k.lookup(handle)
-	if err != nil {
-		return err
 	}
 	return k.load(b, fn)
 }

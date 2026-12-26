@@ -352,7 +352,7 @@ that before it shows the prompt (`createAuth`). For a name that already has an e
 The flag is only a request: the agent writes the entry and decides, and the CLI reports an error
 if the key came back without presence (an older agent ignores the argument; the key it made then
 has to be deleted by hand). Rules you add later, and their `scope`, don't change the key; only
-re-creating it does (`core/daemon/handlers.go`, `sshKeyCreate`; `config.NeedsUserPresence`).
+re-creating it does (`core/daemon/sshkeys.go`, `sshKeyCreate`; `config.NeedsUserPresence`).
 `ssh-key list --json` says `userPresence` from the key's vault record, written with the access
 control the key was created with, not from config.yaml. Whether the key works while the Mac is
 locked is fixed at creation the same way (`whileLocked`; 5.17).
@@ -1669,5 +1669,5 @@ What it cannot undo:
 
 Verified in portable tests through seams, never on a machine: the refusal of links, of files that
 are not yours and of other names, the dropped approval, and that nobody is added to `tss`
-(`cmd/nazar/installlinux_test.go`). Not run: a migration of a real 0.1.6 install (docs/RELEASING.md,
+(`cmd/nazar/migratelinux_test.go`, `installsystem_test.go`). Not run: a migration of a real 0.1.6 install (docs/RELEASING.md,
 step 5).

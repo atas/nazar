@@ -1,5 +1,5 @@
 // Package trust keeps nazar's pinned state: app team pins (`app:` matchers,
-// spec 4.2). It is persisted in the platform Vault, which only Nazar.app
+// spec 4.2). It is persisted in the platform Vault, which only nazar-agent
 // can read or write, so no other process can add a pin.
 //
 // An older version also recorded binaries there for path: matchers, which
@@ -11,6 +11,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"sync"
 
 	"github.com/atas/nazar/core/platform"
@@ -65,8 +66,8 @@ func Open(v platform.Vault) (*Store, error) {
 	return st, nil
 }
 
-// OpenOrDegrade is Open for Nazar.app's start (since Milestone 5): an item
-// that can't be read or parsed (an item of another build of Nazar.app,
+// OpenOrDegrade is Open for nazar-agent's start: an item
+// that can't be read or parsed (an item of another build of nazar-agent,
 // which the Keychain no longer lets this build read; a locked keychain; a
 // corrupt value) does not stop the app. It
 // gives a store that knows no pins, so no app: matcher it would have
@@ -142,18 +143,40 @@ func (s *Store) Pin(bundleID, team string) (string, error) {
 	if t, ok := s.s.Pins[bundleID]; ok {
 		return t, nil
 	}
-	if bundleID == "" {
-		return "", errors.New("trust: refusing to pin an empty bundle id")
+	if err := checkPin(bundleID, team); err != nil {
+		return "", err
 	}
-	if team == "" {
-		return "", errors.New("trust: refusing to pin an empty team")
-	}
-	s.s.Pins[bundleID] = team
-	if err := s.save(); err != nil {
-		delete(s.s.Pins, bundleID)
+	if err := s.set(bundleID, team); err != nil {
 		return "", err
 	}
 	return team, nil
+}
+
+// checkPin refuses an empty bundle id or team.
+func checkPin(bundleID, team string) error {
+	if bundleID == "" {
+		return errors.New("trust: refusing to pin an empty bundle id")
+	}
+	if team == "" {
+		return errors.New("trust: refusing to pin an empty team")
+	}
+	return nil
+}
+
+// set pins team for bundleID and saves; the caller holds s.mu. When the
+// save fails the pin is as it was before.
+func (s *Store) set(bundleID, team string) error {
+	old, had := s.s.Pins[bundleID]
+	s.s.Pins[bundleID] = team
+	err := s.save()
+	if err != nil {
+		if had {
+			s.s.Pins[bundleID] = old
+		} else {
+			delete(s.s.Pins, bundleID)
+		}
+	}
+	return err
 }
 
 // SetPin records team for bundleID, replacing any existing pin. Only
@@ -162,37 +185,20 @@ func (s *Store) Pin(bundleID, team string) (string, error) {
 // matching never writes. Empty values are refused. If the change can't be
 // persisted the previous pin (or its absence) is kept.
 func (s *Store) SetPin(bundleID, team string) error {
-	if bundleID == "" {
-		return errors.New("trust: refusing to pin an empty bundle id")
-	}
-	if team == "" {
-		return errors.New("trust: refusing to pin an empty team")
+	if err := checkPin(bundleID, team); err != nil {
+		return err
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if err := s.recover(); err != nil {
 		return err
 	}
-	old, had := s.s.Pins[bundleID]
-	s.s.Pins[bundleID] = team
-	if err := s.save(); err != nil {
-		if had {
-			s.s.Pins[bundleID] = old
-		} else {
-			delete(s.s.Pins, bundleID)
-		}
-		return err
-	}
-	return nil
+	return s.set(bundleID, team)
 }
 
 // Pins returns a copy of all pins, bundle ID → team.
 func (s *Store) Pins() map[string]string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	out := make(map[string]string, len(s.s.Pins))
-	for k, v := range s.s.Pins {
-		out[k] = v
-	}
-	return out
+	return maps.Clone(s.s.Pins)
 }
