@@ -83,6 +83,9 @@ func start(cb unsafe.Pointer, home string) int32 {
 		}
 	}()
 	core.cancel, core.done = cancel, done
+	if w, path := launchSeams.open(); w != nil {
+		go launchSeams.follow(ctx, home, w, path)
+	}
 	return int32(C.NZ_OK)
 }
 

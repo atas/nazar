@@ -411,7 +411,8 @@ else
     bad "macos/Resources/Info.plist and macos/Sources/NazarApp are removed"
 fi
 
-# main.swift wires the real parts (spec 4, 4.7) and stops the core on SIGTERM.
+# main.swift wires the real parts (spec 4, 4.7), stops the core on SIGTERM, and
+# runs itself again by its real path when it was started through a link.
 main="$repo/macos/Sources/NazarAgent/main.swift"
 if [ -f "$main" ]; then
     for want in \
@@ -422,7 +423,7 @@ if [ -f "$main" ]; then
         'ExitWatcher()' 'ScreenLockWatcher()' 'AppKitPresenter()' \
         'NazarCoreStart(' 'NazarCoreStop()' 'SIGTERM' \
         'NazarProcessExited(' 'NazarScreenLocked(' \
-        'setActivationPolicy(.accessory)'; do
+        'setActivationPolicy(.accessory)' 'LinkedLaunch.reexec('; do
         check "main.swift uses $want" grep -qF -- "$want" "$main"
     done
     # No environment switches: a test override in the shipped agent would be

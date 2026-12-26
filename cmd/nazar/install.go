@@ -1,8 +1,6 @@
 package main
 
 import (
-	"bytes"
-	"encoding/xml"
 	"errors"
 	"flag"
 	"fmt"
@@ -10,7 +8,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -19,12 +16,10 @@ import (
 
 	"github.com/atas/nazar/core/atomicfile"
 	"github.com/atas/nazar/core/control"
+	"github.com/atas/nazar/core/launchagent"
 	"github.com/atas/nazar/core/layout"
 	"github.com/atas/nazar/core/unixsock"
 )
-
-// labelRE: a LaunchAgent label is written into XML and file names.
-var labelRE = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9.-]{0,127}$`)
 
 // runProgram runs argv0 (an absolute path, never $PATH) and waits for it.
 // An error names the program as label, with its arguments and its output.
@@ -41,37 +36,7 @@ func runLaunchctl(args ...string) error { return runProgram("launchctl", "/bin/l
 
 // launchAgentPlist is the user LaunchAgent that starts nazar-agent at login
 // (spec 4, 12) and restarts it if it crashes.
-func launchAgentPlist(label, program string) []byte {
-	esc := func(s string) string {
-		var b bytes.Buffer
-		xml.EscapeText(&b, []byte(s))
-		return b.String()
-	}
-	return []byte(`<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0">
-<dict>
-	<key>Label</key>
-	<string>` + esc(label) + `</string>
-	<key>ProgramArguments</key>
-	<array>
-		<string>` + esc(program) + `</string>
-	</array>
-	<key>RunAtLoad</key>
-	<true/>
-	<key>KeepAlive</key>
-	<dict>
-		<key>SuccessfulExit</key>
-		<false/>
-	</dict>
-	<key>ProcessType</key>
-	<string>Interactive</string>
-	<key>LimitLoadToSessionType</key>
-	<string>Aqua</string>
-</dict>
-</plist>
-`)
-}
+func launchAgentPlist(label, program string) []byte { return launchagent.Plist(label, program) }
 
 // plistSafe reports whether s survives a round trip through an XML plist
 // byte for byte: valid UTF-8 whose every rune XML 1.0 can carry, and no
@@ -123,10 +88,11 @@ type Migration struct {
 
 // installFlags are install's and uninstall's arguments. noLinks is
 // install's --no-links (a package manager links the CLI itself: Homebrew's
-// `binary` stanza); system is --system, which only Linux has.
+// `binary` stanza); binSet says that --bin-dir was given; system is
+// --system, which only Linux has.
 type installFlags struct {
-	binDir          string
-	noLinks, system bool
+	binDir                  string
+	binSet, noLinks, system bool
 }
 
 // parseInstall parses install's and uninstall's arguments, before anything
@@ -147,7 +113,7 @@ func (a *app) parseInstall(name string, args []string) (installFlags, error) {
 	}
 	binSet := false
 	fs.Visit(func(f *flag.Flag) { binSet = binSet || f.Name == "bin-dir" })
-	out.binDir = *bin
+	out.binDir, out.binSet = *bin, binSet
 	out.system = sys != nil && *sys
 	out.noLinks = nl != nil && *nl
 	if out.system && (binSet || out.noLinks) {
@@ -165,7 +131,7 @@ func (a *app) parseInstall(name string, args []string) (installFlags, error) {
 // checkLaunchSeams checks the LaunchAgent label and the seams macOS's
 // install and uninstall need, before anything is written or run.
 func (a *app) checkLaunchSeams(name string) error {
-	if !labelRE.MatchString(a.launchLabel()) {
+	if !launchagent.ValidLabel(a.launchLabel()) {
 		return usagef(name, "invalid LaunchAgent label %q", a.launchLabel())
 	}
 	if a.launchctl == nil || a.uid == nil {
@@ -210,13 +176,15 @@ func (a *app) install(args []string) int {
 	return a.emit(out, func() { a.printInstallation(out) })
 }
 
-// installPlan is a macOS install whose checks have passed: the bundle to
-// start, and the links to make in the bin folder.
+// installPlan is a macOS install whose checks have passed: the bundle, the
+// path the LaunchAgent starts its agent by, and the links to make in the
+// bin folder.
 type installPlan struct {
-	a     *app
-	opts  installFlags
-	loc   appLocation
-	links []string
+	a       *app
+	opts    installFlags
+	loc     appLocation
+	program string
+	links   []string
 }
 
 // planInstall checks everything install needs and writes nothing: the
@@ -228,11 +196,18 @@ func (a *app) planInstall(opts installFlags) (installPlan, error) {
 	if err != nil || !ok {
 		return p, control.NewProblem(control.CodeError, "run install from the CLI inside nazar-agent.app: /path/to/nazar-agent.app/Contents/MacOS/nazar install")
 	}
-	if !plistSafe(loc.MainExe) {
-		return p, control.NewProblem(control.CodeError, "the path %q cannot be written into a LaunchAgent plist; move nazar-agent.app to a plain path", loc.MainExe)
+	p.loc, p.program = loc, loc.MainExe
+	if link := a.agentLink(loc); link != "" {
+		// Run through a link that has a nazar-agent link beside it: whoever
+		// made them (a package manager) keeps them, so the LaunchAgent
+		// starts the agent through that link and install makes none.
+		p.program = link
+		p.opts.noLinks = !opts.binSet
 	}
-	p.loc = loc
-	if !opts.noLinks {
+	if !plistSafe(p.program) {
+		return p, control.NewProblem(control.CodeError, "the path %q cannot be written into a LaunchAgent plist; move nazar-agent.app to a plain path", p.program)
+	}
+	if !p.opts.noLinks {
 		ours := func(t string) bool { return t == loc.CLI || isNazarCLI(t) }
 		if p.links, err = claimLinks(opts.binDir, ours, "move it away or use --bin-dir"); err != nil {
 			return p, err
@@ -254,7 +229,7 @@ func (p installPlan) apply() (Installation, error) {
 		return Installation{}, err
 	}
 	plist := a.launchAgentPlist()
-	if err := a.writeLaunchAgent(plist, loc); err != nil {
+	if err := a.writeLaunchAgent(plist, p.program); err != nil {
 		return Installation{}, err
 	}
 	for _, l := range p.links {
@@ -290,12 +265,40 @@ func (a *app) ownBundle() (loc appLocation, ok bool, err error) {
 	return loc, ok && isFile(loc.MainExe) && filepath.Base(exe) == cliExeName, nil
 }
 
-// writeLaunchAgent writes the LaunchAgent plist that starts loc's agent.
-func (a *app) writeLaunchAgent(plist string, loc appLocation) error {
+// agentLink is the nazar-agent link next to the link this CLI was run
+// through (/opt/homebrew/bin/nazar-agent beside /opt/homebrew/bin/nazar),
+// when it is a link and resolves to loc's agent executable; "" otherwise.
+// A package manager moves such a link to the new version on an upgrade,
+// and the running agent watches it (core/launchagent), so the LaunchAgent
+// that names it needs no new install then.
+func (a *app) agentLink(loc appLocation) string {
+	if a.selfPath == nil {
+		return ""
+	}
+	self, err := a.selfPath()
+	if err != nil || !filepath.IsAbs(self) {
+		return ""
+	}
+	link := filepath.Join(filepath.Dir(self), appExeName)
+	if fi, err := os.Lstat(link); err != nil || fi.Mode()&fs.ModeSymlink == 0 {
+		return ""
+	}
+	real, err := filepath.EvalSymlinks(link)
+	if err != nil {
+		return ""
+	}
+	if want, err := filepath.EvalSymlinks(loc.MainExe); err != nil || real != want {
+		return ""
+	}
+	return link
+}
+
+// writeLaunchAgent writes the LaunchAgent plist that starts program.
+func (a *app) writeLaunchAgent(plist, program string) error {
 	if err := os.MkdirAll(filepath.Dir(plist), 0o755); err != nil {
 		return err
 	}
-	return atomicfile.Write(plist, launchAgentPlist(a.launchLabel(), loc.MainExe), 0o644)
+	return atomicfile.Write(plist, launchAgentPlist(a.launchLabel(), program), 0o644)
 }
 
 // printInstallation is the human view of `nazar install`.

@@ -18,7 +18,8 @@ public enum CLILocation: Equatable, Sendable {
 
 /// Finds the CLI of the installed agent (spec 6.1, Milestone 6): the
 /// nazar-agent.app the LaunchAgent dev.nazar.agent starts (wherever it is:
-/// `nazar install` registers the place the agent runs from), then the links
+/// `nazar install` registers the place the agent runs from, or the link to
+/// it that a package manager keeps), then the links
 /// a package makes. The first that is a regular executable Mach-O file satisfying
 /// the requirement is used, by its resolved absolute path, never via $PATH.
 /// These places are the user's to write, so finding a file proves nothing:
@@ -40,7 +41,8 @@ public enum CLILocator {
     public static func places(home: String) -> [(source: String, path: String)] {
         var out: [(String, String)] = []
         let plist = home + "/Library/LaunchAgents/\(agentLabel).plist"
-        if let prog = agentProgram(plist: plist) {
+        if let named = agentProgram(plist: plist) {
+            let prog = followLink(named)
             let macos = (prog as NSString).deletingLastPathComponent
             if (prog as NSString).lastPathComponent == agentExecutable && macos.hasSuffix(".app/Contents/MacOS") {
                 out.append(("LaunchAgent \(agentLabel)", macos + "/nazar"))
@@ -52,6 +54,16 @@ public enum CLILocator {
         out.append(("Homebrew link", "/usr/local/bin/nazar"))
         out.append(("nazar install link", home + "/.local/bin/nazar"))
         return out
+    }
+
+    /// The file a link names, links resolved; path itself when it is not a
+    /// link or names nothing. The LaunchAgent's program is a link when a
+    /// package manager made one to the agent (…/bin/nazar-agent).
+    static func followLink(_ path: String) -> String {
+        var st = stat()
+        guard lstat(path, &st) == 0, (st.st_mode & S_IFMT) == S_IFLNK, let r = realpath(path, nil) else { return path }
+        defer { free(r) }
+        return String(cString: r)
     }
 
     /// ProgramArguments[0] of a LaunchAgent plist (at most 64 KiB).

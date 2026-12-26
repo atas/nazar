@@ -34,12 +34,17 @@ nazar edits none of the files below: you add each line yourself, and `nazar stat
 **1. Install.** An Apple silicon Mac on macOS 26 or later ([Linux](#linux) has its own steps):
 
 ```bash
-brew install atas/tap/nazar        # the agent and the CLI; starts the agent
+brew install atas/tap/nazar        # the agent and the CLI
+nazar install                      # once: the LaunchAgent that starts the agent, and ~/.nazar
 brew install atas/tap/nazar-ui     # optional: the window
 nazar status                       # the agent answers
 ```
 
-The cask links `nazar`, `nazar-sign-git` and `git-credential-nazar` in `$(brew --prefix)/bin`.
+The cask links `nazar`, `nazar-sign-git`, `git-credential-nazar` and `nazar-agent` in
+`$(brew --prefix)/bin` and runs nothing. `nazar install` is needed once: `brew upgrade` moves the
+links and the running agent restarts itself as the new version. Coming from 0.1.10 or older, run
+`nazar install` once more after the upgrade. Before `brew uninstall nazar`, run `nazar uninstall`
+(if you forget, the agent removes its own LaunchAgent five minutes after its files are gone).
 From source instead, see the [guide's Quick start](GUIDE.md#quick-start); a source build is a
 different signature, so its keys don't carry over to the Homebrew one.
 

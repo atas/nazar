@@ -478,6 +478,12 @@ follows from it:
 - **The CLI no longer trusts by path.** An ad-hoc CLI outside an agent bundle trusts no agent
   (it used to fall back to whatever the LaunchAgent plist named, a file any process of the user
   can rewrite).
+- **The agent follows the path launchd starts it by** (spec 12). Under Homebrew that is a link
+  in `$(brew --prefix)/bin`, which any process of the user can move: the agent then exits and
+  launchd starts what the link names, and when the link and the agent's file stay gone for five
+  minutes the agent removes its own LaunchAgent. That is nothing new: the same process could
+  rewrite the LaunchAgent plist or kill the agent. A program started that way is not the agent
+  to anyone: the CLI, the UI and the Keychain go by signature, so it gets no key and no trust.
 - **A Kubernetes credential goes only to the genuine CLI** (Milestone 12): `k8s.credential` is a
   value command, checked like `secret.get` (check 0 of the k8s design). The CLI ignores the
   environment a kubeconfig's `env:` block can set: it dials the control socket in the home the

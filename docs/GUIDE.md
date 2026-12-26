@@ -260,10 +260,14 @@ Requires an Apple silicon Mac on macOS 26 or later. On Linux, see [Linux (previe
 
 ```bash
 # 1a. With Homebrew (pre-built, Developer ID-signed and notarized). The `nazar` cask installs
-#     nazar-agent.app and the CLI and runs `nazar install`: the LaunchAgent dev.nazar.agent,
-#     ~/.nazar (0700), and the links $(brew --prefix)/bin/nazar and nazar-sign-git. Upgrades
-#     keep your keys: they belong to the agent's signature, not its folder.
+#     nazar-agent.app and the links $(brew --prefix)/bin/nazar, nazar-sign-git and nazar-agent,
+#     and runs nothing. `nazar install`, once, makes the LaunchAgent dev.nazar.agent (it starts
+#     the agent through the nazar-agent link) and ~/.nazar (0700). `brew upgrade` moves the
+#     links and the running agent restarts itself as the new version; your keys stay, they
+#     belong to the agent's signature, not its folder. After an upgrade from 0.1.10 or older,
+#     run `nazar install` once more. Run `nazar uninstall` before `brew uninstall`.
 brew install --cask atas/tap/nazar
+nazar install
 brew install --cask atas/tap/nazar-ui      # optional: the Nazar UI window app
 nazar status
 ```
@@ -351,8 +355,7 @@ delete-generic-password -s dev.nazar -a <item>` (for a key, `-a ssh-key/<name>`)
 `nazar ssh-key create <name>` (a new key under its entry in `config.yaml`, rules kept) and upload
 the new public key.
 
-**Moving from Nazar.app** (Milestones 1–5). Install nazar-agent and run its `nazar install` (the
-cask does): it boots out and removes the old LaunchAgent `dev.nazar` and the old links, and never
+**Moving from Nazar.app** (Milestones 1–5). Install nazar-agent and run its `nazar install`: it boots out and removes the old LaunchAgent `dev.nazar` and the old links, and never
 touches keys, config or Keychain items. Follow `nazar status` once (the keys are re-created and
 re-added where they were used), then delete the old `Nazar.app`. The cask links the CLI itself, so
 its install removes the old `~/.local/bin/nazar-sign-git` link: if git signs through it, install

@@ -98,6 +98,32 @@ func pinned(_ url: URL) throws -> CLIRequirement {
         }
     }
 
+    // The LaunchAgent starts the agent through a link a package manager
+    // keeps (bin/nazar-agent): the CLI is the one in the bundle the link
+    // names, not a file next to the link.
+    @Test func followsALinkToTheRegisteredAgent() throws {
+        try withTempDir { dir in
+            let bundle = dir.appendingPathComponent("Caskroom/nazar/0.2.0/nazar-agent.app/Contents/MacOS")
+            let cli = try signedCopy(of: "/bin/echo", to: bundle.appendingPathComponent("nazar"))
+            _ = try signedCopy(of: "/bin/echo", to: bundle.appendingPathComponent("nazar-agent"))
+            let link = dir.appendingPathComponent("bin/nazar-agent")
+            try FileManager.default.createDirectory(at: link.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try FileManager.default.createSymbolicLink(at: link, withDestinationURL: bundle.appendingPathComponent("nazar-agent"))
+            let h = try home(dir, program: link.path)
+            let real = try #require(realpath(cli.path, nil))
+            defer { free(real) }
+            let first = try #require(CLILocator.places(home: h.path).first)
+            #expect(first.source == "LaunchAgent dev.nazar.agent" && first.path == String(cString: real))
+            guard case .found(let url, let seen) = CLILocator.locate(requirement: try pinned(cli), home: h.path) else {
+                Issue.record("not found"); return
+            }
+            #expect(url.path == String(cString: real) && seen.count == 1)
+            // A link that names nothing is shown as it is written.
+            try FileManager.default.removeItem(at: bundle.appendingPathComponent("nazar-agent"))
+            #expect(CLILocator.places(home: h.path).first?.path == link.path + " (not a nazar-agent.app)")
+        }
+    }
+
     // Nothing usable: every place is listed with what was wrong, so the
     // window can say what it found. A link is followed and its target is
     // what is checked and would run.
