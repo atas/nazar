@@ -15,3 +15,8 @@ updates:
       groups:
           go:
               patterns: ["*"]
+    # The Linux test image's base (test/linux/Dockerfile), pinned by digest.
+    - package-ecosystem: docker
+      directory: /test/linux
+      schedule:
+          interval: weekly
