@@ -145,45 +145,4 @@ func (f *Fake) Environment(ref platform.ProcessRef) ([]string, error) {
 	return slices.Clone(env), nil
 }
 
-// ExecStep is one exec of an ExecScript process: its image and argv, and
-// whether the platform hides its startup environment. Its fields are
-// conformance.Image's, so the one converts to the other.
-type ExecStep struct {
-	Path   string
-	Args   []string
-	Hidden bool
-}
-
-// ExecScript launches a process in "/" that execs on cue with the startup
-// environment env, the conformance suite's Execer on the fake:
-// next makes it exec the next of three images, as NazarExecProbe does on
-// macOS: the probe, the probe again, then /bin/sleep, whose environment
-// is hidden as an Apple platform binary's is. The probe's code hash is
-// scripted, so CodeHash and the exec's record agree.
-func (f *Fake) ExecScript(env []string) (platform.ProcessRef, func() ExecStep) {
-	const probe = "/opt/nazar-test/exec-probe"
-	f.SetCodeHash(probe, []byte("exec-probe code hash"))
-	ref := f.Launch(platform.ProcessRef{}, Proc{Path: probe, Args: []string{probe, probe, probe, "/bin/sleep", "600"}, Cwd: "/"})
-	steps := []ExecStep{
-		{Path: probe, Args: []string{probe, probe, "/bin/sleep", "600"}},
-		{Path: probe, Args: []string{probe, "/bin/sleep", "600"}},
-		{Path: "/bin/sleep", Args: []string{"/bin/sleep", "600"}, Hidden: true},
-	}
-	var mu sync.Mutex
-	return ref, func() ExecStep {
-		mu.Lock()
-		s := steps[0]
-		steps = steps[1:]
-		mu.Unlock()
-		code := platform.CodeIdentity{Signed: true, Apple: true, CDHash: []byte("sleep")}
-		if !s.Hidden {
-			h, _ := f.CodeHash(s.Path)
-			code = platform.CodeIdentity{AdHoc: true, CDHash: h}
-		}
-		f.SetEnvironmentUnreadable(ref, s.Hidden)
-		f.Exec(ref, Proc{Path: s.Path, Args: s.Args, Cwd: "/", Code: code}, env)
-		return s
-	}
-}
-
 var _ platform.Exec = (*Fake)(nil)
