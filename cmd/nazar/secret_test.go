@@ -5,7 +5,6 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"io"
-	"maps"
 	"strings"
 	"testing"
 	"time"
@@ -238,39 +237,17 @@ func TestSecretAddRefusedUnderTheTestPeerHook(t *testing.T) {
 // anything is sent.
 func TestSecretRuleCommands(t *testing.T) {
 	h := newHarness(t)
-	h.serve(t, func(_ context.Context, req control.Request, out control.Emitter) {
-		out.Emit(control.ConfigEdit{TypeMeta: control.Meta(control.KindConfigEdit), Op: req.Args["op"], Secret: req.Args["secret"],
-			Path: "/c.yaml", Changed: true, Applied: true, Problems: []control.ConfigProblem{}})
-	})
-	for _, c := range []struct {
-		argv []string
-		want map[string]string
-	}{
+	checkRuleCommands(t, h, []ruleCase{
 		{[]string{"secret", "rule", "add", "team/GH_TOKEN", "--apps", "iterm", "--to", "git-https", "--gate", "login", "--scope", "session", "--expire", "8h", "--at", "1", "--if-hash", "abc"},
 			map[string]string{"op": "rule.add", "secret": "team/GH_TOKEN", "apps": `["iterm"]`, "to": `["git-https"]`, "gate": "login", "scope": "session", "expire": "8h", "at": "1", "ifHash": "abc"}},
 		{[]string{"secret", "rule", "set", "GH_TOKEN", "2", "--no-to", "--gate", "dialog", "--no-expire"},
 			map[string]string{"op": "rule.set", "secret": "GH_TOKEN", "index": "2", "to": "", "gate": "dialog", "expire": ""}},
 		{[]string{"secret", "rule", "remove", "GH_TOKEN", "1"}, map[string]string{"op": "rule.remove", "secret": "GH_TOKEN", "index": "1"}},
-	} {
-		h.mustRun(t, append([]string{"--json"}, c.argv...)...)
-		r := h.requests()
-		if got := r[len(r)-1]; got.Command != control.CmdConfigEdit || !maps.Equal(got.Args, c.want) {
-			t.Fatalf("%q sent %s %v", c.argv, got.Command, got.Args)
-		}
-	}
-	sent := len(h.requests())
-	for _, bad := range [][]string{
+	}, [][]string{
 		{"secret", "rule"}, {"secret", "rule", "move", "X"}, {"secret", "rule", "add", "../x", "--apps", "iterm", "--gate", "login"},
 		{"secret", "rule", "add", "X", "--gate", "login"}, {"secret", "rule", "add", "X", "--apps", "iterm", "--gate", "yes"},
 		{"secret", "rule", "set", "X", "0", "--gate", "login"}, {"secret", "rule", "set", "X", "1"}, {"secret", "rule", "add", "X", "--apps", "iterm", "--gate", "login", "--no-expire"},
-	} {
-		if code := h.run(bad...); code != control.ExitUsage {
-			t.Errorf("%q: exit %d", bad, code)
-		}
-	}
-	if len(h.requests()) != sent {
-		t.Fatal("a usage error sent a request")
-	}
+	})
 	if h.run("secret"); !strings.Contains(h.errb.String(), "add, list, rm, rule") {
 		t.Fatalf("secret's usage must list rule: %s", h.errb)
 	}
