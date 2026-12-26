@@ -145,7 +145,7 @@ func newWorld(t *testing.T, script testd.Script) *world {
 	w := newHome(t, "nzit")
 	w.script, w.audit = filepath.Join(w.home, "script.json"), filepath.Join(w.home, "audit.log")
 	w.setScript(script)
-	w.startDaemon(exec.Command(filepath.Join(bin, "nazar-testd"), "-home", w.home, "-script", w.script, "-audit", w.audit, "-known-hosts", w.kh, "-timeout", "3s"),
+	w.startDaemon(exec.Command(filepath.Join(bin, "nazar-testd"), "-home", w.home, "-script", w.script, "-known-hosts", w.kh, "-timeout", "3s"),
 		"testd.log", 3*time.Second, nil)
 	return w
 }
