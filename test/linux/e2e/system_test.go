@@ -42,6 +42,16 @@ func owner(t *testing.T, path string) (uid, gid int, mode uint32) {
 	return int(st.Uid), int(st.Gid), st.Mode & 0o7777
 }
 
+// wantRootOwned checks that root owns each path and nobody else can write it.
+func wantRootOwned(t *testing.T, paths ...string) {
+	t.Helper()
+	for _, p := range paths {
+		if u, _, mode := owner(t, p); u != 0 || mode&0o022 != 0 {
+			t.Errorf("%s: uid %d mode %o, want root's and not writable by others", p, u, mode)
+		}
+	}
+}
+
 // TestVaultIsClosedToTheUser: the reason for the branch (THREAT-MODEL 7.2).
 // With a key and a secret stored, the test user, as whom every program of
 // the user runs, can't list the vault folder, open an item or look one up.
@@ -152,11 +162,7 @@ func (w *world) wantReadOnlyForUser(pub string) {
 		}
 	}
 	// The install record and the programs are root's.
-	for _, p := range []string{w.sys.Lib, filepath.Join(w.sys.Lib, "install.json"), filepath.Join(w.sys.Lib, "nazar"), filepath.Join(w.sys.Lib, "nazar-agent")} {
-		if u, _, mode := owner(t, p); u != 0 || mode&0o022 != 0 {
-			t.Errorf("%s: uid %d mode %o, want root's and not writable by others", p, u, mode)
-		}
-	}
+	wantRootOwned(t, w.sys.Lib, filepath.Join(w.sys.Lib, "install.json"), filepath.Join(w.sys.Lib, "nazar"), filepath.Join(w.sys.Lib, "nazar-agent"))
 }
 
 // probe runs peerprobe on sock, as the test user or as the nazar user, and
