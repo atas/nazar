@@ -7,8 +7,6 @@ package sshagent
 
 import (
 	"bytes"
-	"crypto/sha256"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -22,6 +20,7 @@ import (
 	"github.com/atas/nazar/core/caller"
 	"github.com/atas/nazar/core/config"
 	"github.com/atas/nazar/core/display"
+	"github.com/atas/nazar/core/hexsum"
 	"github.com/atas/nazar/core/keys"
 	"github.com/atas/nazar/core/platform"
 	"github.com/atas/nazar/core/ssh/agentproto"
@@ -346,8 +345,7 @@ func covers(p agentproto.Payload, bound ssh.PublicKey, dest string) approval.Op 
 		shown := display.Printable(ns, 64)
 		id := "sign:ns:" + ns
 		if shown != ns {
-			sum := sha256.Sum256([]byte(ns))
-			id = "sign:nsx:" + hex.EncodeToString(sum[:])
+			id = "sign:nsx:" + hexsum.Of([]byte(ns))
 		}
 		return approval.Op{ID: id, Text: fmt.Sprintf("data in namespace %q", shown)}
 	}

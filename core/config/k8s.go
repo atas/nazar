@@ -12,6 +12,7 @@ import (
 
 	yaml "go.yaml.in/yaml/v3"
 
+	"github.com/atas/nazar/core/hexsum"
 	"github.com/atas/nazar/core/k8s/cluster"
 	"github.com/atas/nazar/core/yamlnode"
 )
@@ -272,8 +273,6 @@ func (p *parser) k8sIdentity(n *yaml.Node, path string) K8sIdentity {
 	return id
 }
 
-var caSHA256RE = regexp.MustCompile(`^[0-9a-f]{64}$`)
-
 func (p *parser) k8sCluster(n *yaml.Node, path, name string) cluster.Pin {
 	f := p.mapping(n, path, "server", "ca_sha256", "tls_server_name", "proxy_url")
 	if f == nil {
@@ -290,7 +289,7 @@ func (p *parser) k8sCluster(n *yaml.Node, path, name string) cluster.Pin {
 		}
 	}
 	if cn := p.required(f, n, path, "ca_sha256", "cluster.ca_sha256 is required; nazar k8s ca create %s records it", name); cn != nil {
-		pin.CASHA256 = p.matching(cn, join(path, "ca_sha256"), caSHA256RE.MatchString, "cluster.ca_sha256 must be 64 lowercase hex characters; nazar k8s ca create %s records it", name)
+		pin.CASHA256 = p.matching(cn, join(path, "ca_sha256"), hexsum.Valid, "cluster.ca_sha256 must be 64 lowercase hex characters; nazar k8s ca create %s records it", name)
 	}
 	pin.TLSServerName = p.matching(f["tls_server_name"], join(path, "tls_server_name"), tlsNameRE.MatchString, "cluster.tls_server_name must be a host name or an IP address")
 	pin.ProxyURL = p.matching(f["proxy_url"], join(path, "proxy_url"), validProxyURL, "cluster.proxy_url must be an http, https or socks5 URL with a host and no user, query or fragment")

@@ -2,14 +2,13 @@ package daemon
 
 import (
 	"bytes"
-	"crypto/sha256"
-	"encoding/hex"
 	"os"
 	"strings"
 	"testing"
 
 	"github.com/atas/nazar/core/config"
 	"github.com/atas/nazar/core/configstage"
+	"github.com/atas/nazar/core/hexsum"
 	"github.com/atas/nazar/core/layout"
 )
 
@@ -33,11 +32,6 @@ ssh_agent:
       gate: block
 `
 
-func sum(b []byte) string {
-	s := sha256.Sum256(b)
-	return hex.EncodeToString(s[:])
-}
-
 // upgradeFrom stops the daemon and leaves what an older build left: the
 // approved config in the vault (with its path: record when paths) and
 // body as config.yaml.
@@ -49,7 +43,7 @@ func upgradeFrom(t *testing.T, e *env, approved, body string, paths bool) {
 		t.Fatal(err)
 	}
 	if paths {
-		e.vault.Put(configstage.PathsApprovedVaultItem, []byte(sum([]byte(approved))))
+		e.vault.Put(configstage.PathsApprovedVaultItem, []byte(hexsum.Of([]byte(approved))))
 	}
 	e.writeConfig(t, body)
 }
@@ -96,7 +90,7 @@ func TestLegacyApprovedConfigIsRewrittenAndStaysApproved(t *testing.T) {
 	if item, _ := e.vault.Get(configstage.ApprovedVaultItem); !bytes.Equal(item, want) {
 		t.Fatalf("approved item:\n%s", item)
 	}
-	if mark, _ := e.vault.Get(configstage.PathsApprovedVaultItem); string(mark) != sum(want) {
+	if mark, _ := e.vault.Get(configstage.PathsApprovedVaultItem); string(mark) != hexsum.Of(want) {
 		t.Fatalf("approved-paths names %q", mark)
 	}
 	if _, staged := e.pending(); staged || e.stillStaged() {

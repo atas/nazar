@@ -2,8 +2,6 @@
 package config
 
 import (
-	"crypto/sha256"
-	"encoding/hex"
 	"fmt"
 	"maps"
 	"regexp"
@@ -176,8 +174,7 @@ func (r Rule) ID() string {
 // ShortHash is the first four bytes of s's SHA-256, in hex: the hash in a
 // rule id.
 func ShortHash(s string) string {
-	sum := sha256.Sum256([]byte(s))
-	return hex.EncodeToString(sum[:4])
+	return hexsum.Of([]byte(s))[:8]
 }
 
 // atoms joins the matchers' Canonical forms, sorted. Each element is quoted

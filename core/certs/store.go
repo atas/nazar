@@ -9,7 +9,6 @@ import (
 	"crypto/sha256"
 	"crypto/x509"
 	"crypto/x509/pkix"
-	"encoding/hex"
 	"encoding/json"
 	"encoding/pem"
 	"errors"
@@ -20,6 +19,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/atas/nazar/core/hexsum"
 	"github.com/atas/nazar/core/platform"
 	"github.com/atas/nazar/core/vaultrec"
 )
@@ -94,8 +94,7 @@ func (ca *CA) CertPEM() []byte {
 
 // Info describes ca.
 func (ca *CA) Info() CAInfo {
-	sum := sha256.Sum256(ca.Cert.Raw)
-	return CAInfo{Name: ca.Name, Created: ca.Created, Fingerprint: hex.EncodeToString(sum[:]), NotAfter: ca.Cert.NotAfter, Access: ca.Access}
+	return CAInfo{Name: ca.Name, Created: ca.Created, Fingerprint: hexsum.Of(ca.Cert.Raw), NotAfter: ca.Cert.NotAfter, Access: ca.Access}
 }
 
 // Create makes a CA named name: a new enclave signing key (AuthNone:
