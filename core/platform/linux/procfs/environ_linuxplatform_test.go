@@ -171,20 +171,8 @@ func TestEnvironRefusesOddRanges(t *testing.T) {
 // chain. A manager of another user is just a parent.
 func TestUserManagerIsTheServedUsers(t *testing.T) {
 	inContainer(t)
-	dir := t.TempDir()
-	manager := filepath.Join(dir, "systemd")
-	self, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
-	testutil.CopyFile(t, self, manager)
-	cmd, line := startChild(t, manager, "manager", []string{"--user"})
-	var sleepPID int
-	if _, err := fmt.Sscan(line, &sleepPID); err != nil {
-		t.Fatalf("manager printed %q", line)
-	}
-	t.Cleanup(func() { exec.Command("kill", "-9", fmt.Sprint(sleepPID)).Run() })
-	ref := fullRef(t, sleepPID)
+	manager := copyManager(t)
+	cmd, ref := startManager(t, manager, "--user")
 
 	mine := NewFor(os.Geteuid())
 	mine.managerExes = []string{manager}

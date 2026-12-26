@@ -112,6 +112,31 @@ func startChild(t *testing.T, exe, mode string, args []string, env ...string) (*
 	return cmd, strings.TrimSpace(line)
 }
 
+// copyManager is a copy of the test binary named systemd, for startManager.
+func copyManager(t *testing.T) string {
+	t.Helper()
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	manager := filepath.Join(t.TempDir(), "systemd")
+	testutil.CopyFile(t, self, manager)
+	return manager
+}
+
+// startManager runs manager with arg as a stand-in for systemd, and returns
+// it and the sleep under it, which cleanup kills.
+func startManager(t *testing.T, manager, arg string) (cmd *exec.Cmd, sleep platform.ProcessRef) {
+	t.Helper()
+	cmd, line := startChild(t, manager, "manager", []string{arg})
+	pid, err := strconv.Atoi(line)
+	if err != nil {
+		t.Fatalf("manager printed %q", line)
+	}
+	t.Cleanup(func() { unix.Kill(pid, unix.SIGKILL) })
+	return cmd, fullRef(t, pid)
+}
+
 // startSleep starts a sleep from exe (a copy of the system's sleep, or
 // the system's when exe is empty) and returns it, reaped at cleanup.
 func startSleep(t *testing.T, exe string) *exec.Cmd {
@@ -353,20 +378,8 @@ func TestDeletedExecutable(t *testing.T) {
 }
 
 func TestUserManagerIsTheTop(t *testing.T) {
-	dir := t.TempDir()
-	manager := filepath.Join(dir, "systemd")
-	self, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
-	testutil.CopyFile(t, self, manager)
-	cmd, line := startChild(t, manager, "manager", []string{"--user"})
-	sleepPID, err := strconv.Atoi(line)
-	if err != nil {
-		t.Fatalf("manager printed %q", line)
-	}
-	t.Cleanup(func() { unix.Kill(sleepPID, unix.SIGKILL) })
-	ref := fullRef(t, sleepPID)
+	manager := copyManager(t)
+	cmd, ref := startManager(t, manager, "--user")
 
 	p := New()
 	p.managerExes = []string{manager}
@@ -384,13 +397,8 @@ func TestUserManagerIsTheTop(t *testing.T) {
 	if info, err := plain.Process(ref); err != nil || info.Parent != (platform.ProcessRef{PID: cmd.Process.Pid}) {
 		t.Errorf("Parent with the default manager paths = %v, %v; want PID-only %d", info.Parent, err, cmd.Process.Pid)
 	}
-	system, line := startChild(t, manager, "manager", []string{"--system"})
-	sysSleep, err := strconv.Atoi(line)
-	if err != nil {
-		t.Fatalf("manager printed %q", line)
-	}
-	t.Cleanup(func() { unix.Kill(sysSleep, unix.SIGKILL) })
-	if info, err := p.Process(fullRef(t, sysSleep)); err != nil || info.Parent != (platform.ProcessRef{PID: system.Process.Pid}) {
+	system, sysSleep := startManager(t, manager, "--system")
+	if info, err := p.Process(sysSleep); err != nil || info.Parent != (platform.ProcessRef{PID: system.Process.Pid}) {
 		t.Errorf("Parent under `systemd --system` = %v, %v; want PID-only %d", info.Parent, err, system.Process.Pid)
 	}
 }
@@ -405,27 +413,15 @@ func TestUserManagerIsTheTop(t *testing.T) {
 // not. The kernel's answer for the image is a seam, set to what it gives
 // for a program bind-mounted over the manager's name.
 func TestUserManagerIsTheFileNotTheName(t *testing.T) {
-	dir := t.TempDir()
-	manager := filepath.Join(dir, "systemd")
-	self, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
-	testutil.CopyFile(t, self, manager)
-	cmd, line := startChild(t, manager, "manager", []string{"--user"})
-	sleepPID, err := strconv.Atoi(line)
-	if err != nil {
-		t.Fatalf("manager printed %q", line)
-	}
-	t.Cleanup(func() { unix.Kill(sleepPID, unix.SIGKILL) })
-	ref := fullRef(t, sleepPID)
+	manager := copyManager(t)
+	cmd, ref := startManager(t, manager, "--user")
 	if got := readLink(Path(cmd.Process.Pid, "exe")); got != manager {
 		t.Fatalf("the manager's exe reads %q, want %q", got, manager)
 	}
 
 	// Another name for the same file: the manager, though its exe reads
 	// the other name.
-	link := filepath.Join(dir, "link")
+	link := filepath.Join(filepath.Dir(manager), "link")
 	if err := os.Link(manager, link); err != nil {
 		t.Fatal(err)
 	}
@@ -436,8 +432,8 @@ func TestUserManagerIsTheFileNotTheName(t *testing.T) {
 	}
 
 	// The manager's name, another file: not the manager.
-	other := filepath.Join(dir, "other")
-	testutil.CopyFile(t, self, other)
+	other := filepath.Join(filepath.Dir(manager), "other")
+	testutil.CopyFile(t, manager, other)
 	var st unix.Stat_t
 	if err := unix.Stat(other, &st); err != nil {
 		t.Fatal(err)
@@ -1275,12 +1271,7 @@ func TestBindMountedManagerIsNotTheTop(t *testing.T) {
 	if err != nil {
 		container.NotHere(t, "no tail")
 	}
-	manager := filepath.Join(t.TempDir(), "manager")
-	self, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
-	testutil.CopyFile(t, self, manager)
+	manager := copyManager(t)
 	cmd := exec.Command(unshare, "-rm", "sh", "-c", "mount --bind "+manager+" "+tail+" && exec "+tail+" --user")
 	cmd.Env = append(os.Environ(), childEnv+"=manager")
 	_, _, stdout := testutil.StartChild(t, cmd)
