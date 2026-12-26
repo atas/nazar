@@ -95,12 +95,7 @@ func TestLogWithoutATrustedAppFails(t *testing.T) {
 
 func TestLogKeepsOnlyEntriesFromNazarsOwnImage(t *testing.T) {
 	h := newHarness(t)
-	h.a.runLog = func(_ context.Context, _ []string, line func([]byte)) error {
-		for _, l := range auditLines() {
-			line([]byte(l))
-		}
-		return nil
-	}
+	h.a.runLog = logLines(auditLines()...)
 	out := h.mustRun(t, "--json", "log")
 	if strings.Contains(out, "com.evil") || len(jsonLines(t, out)) != 3 {
 		t.Fatalf("forged entries shown or genuine ones lost: %q", out)
@@ -172,12 +167,7 @@ func TestFromSenderRequiresBothImages(t *testing.T) {
 // (human and JSON) and --follow.
 func TestLogDropsForgedEntriesInEveryView(t *testing.T) {
 	h := newHarness(t)
-	h.a.runLog = func(_ context.Context, _ []string, line func([]byte)) error {
-		for _, l := range auditLines() {
-			line([]byte(l))
-		}
-		return nil
-	}
+	h.a.runLog = logLines(auditLines()...)
 	for _, args := range [][]string{
 		{"log"},
 		{"--json", "log"},
@@ -220,10 +210,7 @@ func TestLogFailsOnAnEmptyAppIdentity(t *testing.T) {
 	h := newHarness(t)
 	h.a.imageUUID = func(string) (string, error) { return "", nil }
 	shown := false
-	h.a.runLog = func(_ context.Context, _ []string, line func([]byte)) error {
-		line([]byte(`{"timestamp":"2026-10-04 00:01:52.000000+0000","eventMessage":"decision=allowed target=ssh:github app=com.evil"}`))
-		return nil
-	}
+	h.a.runLog = logLines(`{"timestamp":"2026-10-04 00:01:52.000000+0000","eventMessage":"decision=allowed target=ssh:github app=com.evil"}`)
 	code := h.run("--json", "log")
 	if strings.Contains(h.out.String(), "com.evil") {
 		shown = true

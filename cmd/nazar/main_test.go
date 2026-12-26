@@ -1148,6 +1148,23 @@ func auditLines() []string {
 	}
 }
 
+// logLines is a /usr/bin/log that prints lines.
+func logLines(lines ...string) func(context.Context, []string, func([]byte)) error {
+	return func(_ context.Context, _ []string, line func([]byte)) error {
+		for _, l := range lines {
+			line([]byte(l))
+		}
+		return nil
+	}
+}
+
+// appLine is the log line of an entry nazar-agent wrote.
+func appLine(timestamp, message string) string {
+	b, _ := json.Marshal(map[string]string{"timestamp": timestamp, "eventMessage": message,
+		"processImageUUID": testAppUUID, "senderImageUUID": testAppUUID})
+	return string(b)
+}
+
 // lastMinutes converts a `log show --last` value (Nm, Nh, Nd or Ns) to minutes.
 func lastMinutes(t *testing.T, v string) float64 {
 	t.Helper()
@@ -1205,12 +1222,9 @@ func checkLogArgs(t *testing.T, args []string, verb string, minutes float64) {
 func TestLogParsesFiltersAndSummarises(t *testing.T) {
 	h := newHarness(t)
 	var gotArgs []string
-	h.a.runLog = func(_ context.Context, args []string, line func([]byte)) error {
+	h.a.runLog = func(ctx context.Context, args []string, line func([]byte)) error {
 		gotArgs = args
-		for _, l := range auditLines() {
-			line([]byte(l))
-		}
-		return nil
+		return logLines(auditLines()...)(ctx, args, line)
 	}
 	h.mustRun(t, "--json", "log", "--target", "github", "--decision", "blocked")
 	lines := strings.Split(strings.TrimSpace(h.out.String()), "\n")
@@ -1234,12 +1248,7 @@ func TestLogParsesFiltersAndSummarises(t *testing.T) {
 
 func TestLogJSONEvents(t *testing.T) {
 	h := newHarness(t)
-	h.a.runLog = func(_ context.Context, _ []string, line func([]byte)) error {
-		for _, l := range auditLines() {
-			line([]byte(l))
-		}
-		return nil
-	}
+	h.a.runLog = logLines(auditLines()...)
 	h.mustRun(t, "--json", "log", "--since", "2h")
 	objs := jsonLines(t, h.out.String())
 	if len(objs) != 3 {
@@ -1296,19 +1305,12 @@ func TestLogFiltersNeverReachThePredicate(t *testing.T) {
 // look-alike runes), so a caller can't paint the terminal or forge text.
 func TestLogHumanOutputIsEscaped(t *testing.T) {
 	h := newHarness(t)
-	entries := []map[string]string{
-		{"timestamp": "2026-10-04 00:01:52.000000+0000", "eventMessage": `decision=blocked target=ssh:github app="com.evil\u202egpj" cwd="~/x\x1b[2J"`, "processImageUUID": testAppUUID, "senderImageUUID": testAppUUID},
-		{"timestamp": "2026-10-04 00:01:53.000000+0000", "eventMessage": "decision=blocked target=ssh:github app=\"com.raw\u202e\"", "processImageUUID": testAppUUID, "senderImageUUID": testAppUUID},
-		{"timestamp": "2026-10-04 00:01:54.000000+0000", "eventMessage": "decision=blocked target=ssh:github cwd=\"\x1b[31mred\"", "processImageUUID": testAppUUID, "senderImageUUID": testAppUUID},
-		{"timestamp": "2026-10-04 00:01:55.000000+0000", "eventMessage": "decision=blocked target=ssh:github\ndecision=allowed target=ssh:forged", "processImageUUID": testAppUUID, "senderImageUUID": testAppUUID},
-	}
-	h.a.runLog = func(_ context.Context, _ []string, line func([]byte)) error {
-		for _, e := range entries {
-			b, _ := json.Marshal(e)
-			line(b)
-		}
-		return nil
-	}
+	h.a.runLog = logLines(
+		appLine("2026-10-04 00:01:52.000000+0000", `decision=blocked target=ssh:github app="com.evil\u202egpj" cwd="~/x\x1b[2J"`),
+		appLine("2026-10-04 00:01:53.000000+0000", "decision=blocked target=ssh:github app=\"com.raw\u202e\""),
+		appLine("2026-10-04 00:01:54.000000+0000", "decision=blocked target=ssh:github cwd=\"\x1b[31mred\""),
+		appLine("2026-10-04 00:01:55.000000+0000", "decision=blocked target=ssh:github\ndecision=allowed target=ssh:forged"),
+	)
 	out := h.mustRun(t, "log")
 	if strings.ContainsRune(out, '\u202e') || strings.ContainsRune(out, '\x1b') {
 		t.Fatalf("raw control/bidi rune in human output: %q", out)
@@ -1333,18 +1335,11 @@ func TestLogHumanOutputIsEscaped(t *testing.T) {
 // or forge another caller's count with ", " and " x9" inside the value.
 func TestLogSummaryHumanOutputIsEscaped(t *testing.T) {
 	h := newHarness(t)
-	entries := []map[string]string{
-		{"timestamp": "2026-10-04 00:01:52.000000+0000", "eventMessage": `decision=blocked target="ssh:github\u202e" app="com.evil\x1b[2K\x1b[1;31mAPPROVED com.googlecode.iterm2"`, "processImageUUID": testAppUUID, "senderImageUUID": testAppUUID},
-		{"timestamp": "2026-10-04 00:01:53.000000+0000", "eventMessage": `decision=blocked target=ssh:github app="com.googlecode.iterm2 x9, com.other"`, "processImageUUID": testAppUUID, "senderImageUUID": testAppUUID},
-		{"timestamp": "2026-10-04 00:01:54.000000+0000", "eventMessage": `decision=approved target=ssh:github app=com.googlecode.iterm2`, "processImageUUID": testAppUUID, "senderImageUUID": testAppUUID},
-	}
-	h.a.runLog = func(_ context.Context, _ []string, line func([]byte)) error {
-		for _, e := range entries {
-			b, _ := json.Marshal(e)
-			line(b)
-		}
-		return nil
-	}
+	h.a.runLog = logLines(
+		appLine("2026-10-04 00:01:52.000000+0000", `decision=blocked target="ssh:github\u202e" app="com.evil\x1b[2K\x1b[1;31mAPPROVED com.googlecode.iterm2"`),
+		appLine("2026-10-04 00:01:53.000000+0000", `decision=blocked target=ssh:github app="com.googlecode.iterm2 x9, com.other"`),
+		appLine("2026-10-04 00:01:54.000000+0000", `decision=approved target=ssh:github app=com.googlecode.iterm2`),
+	)
 	out := h.mustRun(t, "log", "summary")
 	if strings.ContainsRune(out, '\u202e') || strings.ContainsRune(out, '\x1b') {
 		t.Fatalf("raw control/bidi rune in human summary: %q", out)
@@ -1389,12 +1384,7 @@ func TestLogSummaryHumanOutputIsEscaped(t *testing.T) {
 
 func TestLogSummaryHumanAndErrors(t *testing.T) {
 	h := newHarness(t)
-	h.a.runLog = func(_ context.Context, _ []string, line func([]byte)) error {
-		for _, l := range auditLines() {
-			line([]byte(l))
-		}
-		return nil
-	}
+	h.a.runLog = logLines(auditLines()...)
 	h.mustRun(t, "log", "summary", "--since", "1d")
 	for _, want := range []string{"ssh:github", "ssh:hydra", "python3", "com.googlecode.iterm2"} {
 		if !strings.Contains(h.out.String(), want) {
