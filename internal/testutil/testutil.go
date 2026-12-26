@@ -5,6 +5,7 @@ package testutil
 import (
 	"bytes"
 	"fmt"
+	"net"
 	"os"
 	"path/filepath"
 	"strings"
@@ -59,6 +60,29 @@ func realDir(t testing.TB, dir string) string {
 		t.Fatal(err)
 	}
 	return real
+}
+
+// SelfConn is the dialled end of a unix socket connection whose other end
+// this process accepted, so its peer is the test itself. All of it is
+// closed after the test.
+func SelfConn(t testing.TB) *net.UnixConn {
+	t.Helper()
+	l, err := net.Listen("unix", filepath.Join(ShortDir(t), "s"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { l.Close() })
+	c, err := net.Dial("unix", l.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { c.Close() })
+	s, err := l.Accept()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { s.Close() })
+	return c.(*net.UnixConn)
 }
 
 // Poll asks cond every interval until it holds, and reports whether it did

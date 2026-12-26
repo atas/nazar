@@ -157,19 +157,7 @@ func TestThisProcessIsNotTheApp(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	sock := filepath.Join(testutil.ShortDir(t), "s")
-	l, err := net.Listen("unix", sock)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { l.Close() })
-	c := dial(t, sock)
-	s, err := l.Accept()
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { s.Close() })
-	tok := token(t, c)
+	tok := token(t, testutil.SelfConn(t))
 	if tok.PID() != os.Getpid() {
 		t.Fatalf("token pid %d, want this process %d", tok.PID(), os.Getpid())
 	}
@@ -443,19 +431,7 @@ func TestCLIRequirementCompiles(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	sock := filepath.Join(testutil.ShortDir(t), "s")
-	l, err := net.Listen("unix", sock)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { l.Close() })
-	c := dial(t, sock)
-	s, err := l.Accept()
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { s.Close() })
-	tok := token(t, c)
+	tok := token(t, testutil.SelfConn(t))
 	for _, req := range []string{team, dev} {
 		if err := ParseRequirement(req); err != nil {
 			t.Fatalf("%q: %v", req, err)

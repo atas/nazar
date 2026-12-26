@@ -923,29 +923,13 @@ func TestDefaultVerifierWithoutAnAgentRefuses(t *testing.T) {
 // not meet, an empty or malformed requirement, and a descriptor that is
 // not a connected socket.
 func TestCheckAgentPeerRefuses(t *testing.T) {
-	h := newHarness(t)
-	sock := h.env["NAZAR_CONTROL_SOCKET"]
-	l, err := unixsock.Listen(sock)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer l.Close()
-	c, err := net.Dial("unix", sock)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer c.Close()
-	s, err := l.Accept()
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer s.Close()
+	c := testutil.SelfConn(t)
 	for _, req := range []string{
 		`identifier "dev.nazar.agent" and anchor apple generic and certificate leaf[subject.OU] = "ABCDE12345"`,
 		`cdhash H"0000000000000000000000000000000000000000"`,
 		"", "garbage(",
 	} {
-		err := unixsock.WithFD(c.(*net.UnixConn), func(fd int) error { return checkAgentPeer(fd, req) })
+		err := unixsock.WithFD(c, func(fd int) error { return checkAgentPeer(fd, req) })
 		if err == nil {
 			t.Errorf("checkAgentPeer(%q) accepted this test binary", req)
 		}

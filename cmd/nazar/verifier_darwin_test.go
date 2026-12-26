@@ -3,7 +3,6 @@
 package main
 
 import (
-	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -56,27 +55,7 @@ func TestCheckAgentPeerReachesCheckPeer(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Socket served by this test binary; sun_path is 104 bytes, so keep the
-	// directory short.
-	short := testutil.ShortDir(t)
-	sock := filepath.Join(short, "s")
-	l, err := net.Listen("unix", sock)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer l.Close()
-	c, err := net.Dial("unix", sock)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer c.Close()
-	s, err := l.Accept()
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer s.Close()
-
-	err = unixsock.WithFD(c.(*net.UnixConn), func(fd int) error { return checkAgentPeer(fd, req) })
+	err = unixsock.WithFD(testutil.SelfConn(t), func(fd int) error { return checkAgentPeer(fd, req) })
 	if err == nil {
 		t.Fatal("checkAgentPeer accepted this test binary against a signed bundle's requirement: CheckPeer was not reached")
 	}
