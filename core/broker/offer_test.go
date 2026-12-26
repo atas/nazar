@@ -8,6 +8,7 @@ import (
 	"github.com/atas/nazar/core/audit"
 	"github.com/atas/nazar/core/platform"
 	"github.com/atas/nazar/core/platform/fake"
+	"github.com/atas/nazar/internal/testkit"
 )
 
 // Milestone 7: REQUEST_IDENTITIES offers a caller only the keys it
@@ -51,15 +52,12 @@ func TestOfferNothingIsReportedLikeABlock(t *testing.T) {
 	if got := e.b.Offer(chain, []string{"github", "deploy", "ghost"}); slices.Contains(got, true) {
 		t.Fatalf("Offer = %v, want nothing for a caller no rule matches", got)
 	}
-	lines := e.sink.Lines()
+	lines := testkit.AuditLines(t, e.sink)
 	if len(lines) != 2 {
-		t.Fatalf("want one blocked line per withheld configured key, got %d:\n%s", len(lines), strings.Join(lines, "\n"))
+		t.Fatalf("want one blocked line per withheld configured key, got %d: %v", len(lines), lines)
 	}
 	for i, target := range []string{"ssh:github", "ssh:deploy"} {
-		f, err := audit.ParseLine(lines[i])
-		if err != nil {
-			t.Fatal(err)
-		}
+		f := lines[i]
 		if f["decision"] != "blocked" || f["target"] != target || f["operation"] != "list keys" || f["reason"] != "no rule matched" ||
 			f["gate"] != "block" || f["rule"] != RuleFallback || f["app"] != "com.apple.Terminal" || f["destination"] != "" || f["chain"] == "" {
 			t.Fatalf("line %d: %v", i, f)

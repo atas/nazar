@@ -502,30 +502,26 @@ func TestExactlyOneAuditLinePerRequest(t *testing.T) {
 	failing := e.req("deploy", plain.Peer())
 	failing.Do = func(platform.ApprovalRef) error { return errors.New("enclave unavailable") }
 	got = append(got, e.b.Handle(failing)) // error
-	lines := e.sink.Lines()
+	lines := testkit.AuditLines(t, e.sink)
 	if len(lines) != len(got) {
-		t.Fatalf("%d requests wrote %d audit lines:\n%s", len(got), len(lines), strings.Join(lines, "\n"))
+		t.Fatalf("%d requests wrote %d audit lines: %v", len(got), len(lines), lines)
 	}
 	want := []audit.Decision{audit.Approved, audit.Allowed, audit.Allowed, audit.Blocked, audit.Denied, audit.Error}
 	for i, r := range got {
 		if r.Decision != want[i] {
 			t.Errorf("request %d: decision %v, want %v (%+v)", i, r.Decision, want[i], r)
 		}
-		f, err := audit.ParseLine(lines[i])
-		if err != nil {
-			t.Fatalf("line %d unparseable: %v\n%s", i, err, lines[i])
-		}
-		if f["decision"] != string(r.Decision) || f["target"] != r.Outcome.Target {
+		if f := lines[i]; f["decision"] != string(r.Decision) || f["target"] != r.Outcome.Target {
 			t.Errorf("line %d %v does not match result %+v", i, f, r)
 		}
 	}
-	if f, _ := audit.ParseLine(lines[1]); f["reason"] != "cached approval" {
+	if f := lines[1]; f["reason"] != "cached approval" {
 		t.Errorf("cached request reason %q", f["reason"])
 	}
-	if f, _ := audit.ParseLine(lines[2]); f["gate"] != "none" || f["decision"] != "allowed" {
+	if f := lines[2]; f["gate"] != "none" || f["decision"] != "allowed" {
 		t.Errorf("gate none line %v", f)
 	}
-	if f, _ := audit.ParseLine(lines[5]); !strings.Contains(f["reason"], "enclave unavailable") {
+	if f := lines[5]; !strings.Contains(f["reason"], "enclave unavailable") {
 		t.Errorf("error reason %q", f["reason"])
 	}
 }

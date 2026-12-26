@@ -152,7 +152,7 @@ func TestSignGoesThroughBroker(t *testing.T) {
 	if err := e.pub.Verify(data, sig); err != nil {
 		t.Fatal(err)
 	}
-	f, _ := audit.ParseLine(e.sink.Lines()[0])
+	f := testkit.LastAudit(t, e.sink)
 	if f["operation"] != "sign git commit" || f["decision"] != "approved" {
 		t.Fatalf("audit %v", f)
 	}
@@ -289,7 +289,7 @@ func TestLoginNamesDestinationFromSessionBind(t *testing.T) {
 	if got := e.f.Shown()[0].Prompt.Lines[0]; got != "login to github.com as git" {
 		t.Fatalf("summary %q", got)
 	}
-	f, _ := audit.ParseLine(e.sink.Lines()[0])
+	f := testkit.LastAudit(t, e.sink)
 	if f["destination"] != "github.com" {
 		t.Fatalf("audit %v", f)
 	}
@@ -321,12 +321,8 @@ func TestLoginShowsEveryKnownHostsName(t *testing.T) {
 		if _, err := c.Sign(e.pub, userauth(sid, e.pub.Marshal(), e.signer.PublicKey())); err != nil {
 			t.Fatal(err)
 		}
-		shown, lines := e.f.Shown(), e.sink.Lines()
-		f, err := audit.ParseLine(lines[len(lines)-1])
-		if err != nil {
-			t.Fatal(err)
-		}
-		return shown[len(shown)-1].Prompt, f
+		shown := e.f.Shown()
+		return shown[len(shown)-1].Prompt, testkit.LastAudit(t, e.sink)
 	}
 	p, f := login("-p", "2222", "u@hydra.tail0a1b2.ts.net")
 	if p.Lines[0] != "login to "+dest+" as git" {
@@ -403,10 +399,7 @@ func TestHashedKnownHostNamedFromCallerArgs(t *testing.T) {
 	if got := e.f.Shown()[0].Prompt.Lines[0]; got != "login to example.org as git" {
 		t.Fatalf("summary %q, want the hashed host named from the caller's argv", got)
 	}
-	f, err := audit.ParseLine(e.sink.Lines()[0])
-	if err != nil {
-		t.Fatal(err)
-	}
+	f := testkit.LastAudit(t, e.sink)
 	if f["destination"] != "example.org" {
 		t.Fatalf("audit destination %q, want example.org", f["destination"])
 	}
@@ -425,11 +418,7 @@ func TestHashedKnownHostNamedFromCallerArgs(t *testing.T) {
 	if got := shown[len(shown)-1].Prompt.Lines[0]; !strings.HasPrefix(got, "login to host key SHA256:") || strings.Contains(got, "example.org") {
 		t.Fatalf("summary %q, want only the fingerprint when argv names another host", got)
 	}
-	lines := e.sink.Lines()
-	f, err = audit.ParseLine(lines[len(lines)-1])
-	if err != nil {
-		t.Fatal(err)
-	}
+	f = testkit.LastAudit(t, e.sink)
 	if d := f["destination"]; !strings.HasPrefix(d, "host key SHA256:") || strings.Contains(d, "example.org") {
 		t.Fatalf("audit destination %q, want only the fingerprint", d)
 	}
@@ -463,11 +452,7 @@ func TestSessionBindUnderOtherExtensionNameIsNotRecorded(t *testing.T) {
 					t.Fatalf("a refused bind must not name a destination: %q", got)
 				}
 			}
-			for _, l := range e.sink.Lines() {
-				f, err := audit.ParseLine(l)
-				if err != nil {
-					t.Fatal(err)
-				}
+			for _, f := range testkit.AuditLines(t, e.sink) {
 				if d := f["destination"]; d != "" {
 					t.Fatalf("a refused bind must not reach the audit destination: %q", d)
 				}
@@ -959,10 +944,7 @@ func TestOtherNamespaceShownVerbatimAndSanitised(t *testing.T) {
 	}
 	// The audit line is the only record of what the key signed (spec 4.6):
 	// a file signature must never be recorded as a git commit.
-	f, err := audit.ParseLine(e.sink.Lines()[0])
-	if err != nil {
-		t.Fatal(err)
-	}
+	f := testkit.LastAudit(t, e.sink)
 	if f["operation"] != "sign data namespace=file" {
 		t.Fatalf("audit operation %q, want %q", f["operation"], "sign data namespace=file")
 	}
@@ -976,18 +958,14 @@ func TestOtherNamespaceShownVerbatimAndSanitised(t *testing.T) {
 	if hasControl(got) || got == "sign a git commit/tag" {
 		t.Fatalf("hostile namespace must be sanitised and never pass as git: %q", got)
 	}
-	lines := e.sink.Lines()
-	for _, l := range lines {
+	for _, l := range e.sink.Lines() {
 		if hasControl(l) {
 			t.Fatalf("audit line carries control characters: %q", l)
 		}
 	}
 	// A namespace that merely starts with "git" is not git: the audit
 	// operation must say what it is, sanitised, and never read as a commit.
-	f, err = audit.ParseLine(lines[len(lines)-1])
-	if err != nil {
-		t.Fatal(err)
-	}
+	f = testkit.LastAudit(t, e.sink)
 	if op := f["operation"]; op == "sign git commit" || !strings.HasPrefix(op, "sign data namespace=") || hasControl(op) {
 		t.Fatalf("hostile namespace audited as %q", op)
 	}
@@ -1008,10 +986,7 @@ func TestUnrecognizedPayload(t *testing.T) {
 		t.Fatalf("summary %q", got)
 	}
 	// The audit record must say the payload was unrecognized, not a commit.
-	f, err := audit.ParseLine(e.sink.Lines()[0])
-	if err != nil {
-		t.Fatal(err)
-	}
+	f := testkit.LastAudit(t, e.sink)
 	if f["operation"] != "sign unrecognized data" {
 		t.Fatalf("audit operation %q, want %q", f["operation"], "sign unrecognized data")
 	}
@@ -1059,7 +1034,7 @@ func TestConnectionUsableAfterDenial(t *testing.T) {
 	if ks, err := c.List(); err != nil || len(ks) != 1 {
 		t.Fatalf("connection must stay usable: %v %v", ks, err)
 	}
-	f, _ := audit.ParseLine(e.sink.Lines()[0])
+	f := testkit.AuditLines(t, e.sink)[0]
 	if f["decision"] == "approved" || f["decision"] == "allowed" {
 		t.Fatalf("denial audited as %v", f)
 	}
@@ -1669,16 +1644,12 @@ func TestApprovalCoversOneDestination(t *testing.T) {
 	if n := e.f.CountShown(fake.KindConfirm); n != 2 {
 		t.Fatalf("%d dialogs, want one per server", n)
 	}
-	lines := e.sink.Lines()
+	lines := testkit.AuditLines(t, e.sink)
 	if len(lines) != 4 {
 		t.Fatalf("%d audit lines, want 4", len(lines))
 	}
 	for i, want := range []string{"approved", "approved", "allowed", "allowed"} {
-		f, err := audit.ParseLine(lines[i])
-		if err != nil {
-			t.Fatal(err)
-		}
-		if f["decision"] != want {
+		if f := lines[i]; f["decision"] != want {
 			t.Fatalf("login %d: decision %q, want %q (%v)", i+1, f["decision"], want, f)
 		}
 	}
@@ -1827,7 +1798,7 @@ func TestUnprovedHostKeyNamesNothing(t *testing.T) {
 	if got := e.f.Shown()[0].Prompt.Lines[0]; got != "login to an unidentified server as git" {
 		t.Fatalf("summary %q: an unproved host key must not name github.com", got)
 	}
-	if f, _ := audit.ParseLine(e.sink.Lines()[0]); f["destination"] != "" {
+	if f := testkit.LastAudit(t, e.sink); f["destination"] != "" {
 		t.Fatalf("audit destination %q, want none", f["destination"])
 	}
 	if l := e.cache.List(); len(l) != 1 || l[0].Key.Op != "login:unbound" || l[0].Covers != "unidentified servers" {

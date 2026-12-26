@@ -4,7 +4,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/atas/nazar/core/audit"
 	"github.com/atas/nazar/core/platform"
 	"github.com/atas/nazar/core/platform/fake"
 	"github.com/atas/nazar/internal/testkit"
@@ -74,15 +73,12 @@ func TestCallerOfferedNothingIsReported(t *testing.T) {
 	if ks, err := c.List(); err != nil || len(ks) != 0 {
 		t.Fatalf("a caller no rule matches: identities %v %v, want none", ks, err)
 	}
-	lines := e.sink.Lines()
+	lines := testkit.AuditLines(t, e.sink)
 	if len(lines) != 2 {
-		t.Fatalf("want one blocked line per withheld key, got %d:\n%s", len(lines), strings.Join(lines, "\n"))
+		t.Fatalf("want one blocked line per withheld key, got %d: %v", len(lines), lines)
 	}
 	for i, target := range []string{"ssh:github", "ssh:work"} {
-		f, err := audit.ParseLine(lines[i])
-		if err != nil {
-			t.Fatal(err)
-		}
+		f := lines[i]
 		if f["decision"] != "blocked" || f["target"] != target || f["operation"] != "list keys" || f["reason"] != "no rule matched" || f["chain"] == "" {
 			t.Fatalf("line %d: %v", i, f)
 		}

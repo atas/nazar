@@ -211,15 +211,11 @@ func TestPanickingSharedPromptLeaderFailsClosed(t *testing.T) {
 	if c := e.calls.Load(); c != 0 {
 		t.Fatalf("Do ran %d times after the prompt crashed", c)
 	}
-	lines := e.sink.Lines()
+	lines := testkit.AuditLines(t, e.sink)
 	if len(lines) != n {
 		t.Fatalf("%d audit lines for %d requests:\n%v", len(lines), n, lines)
 	}
-	for _, l := range lines {
-		f, err := audit.ParseLine(l)
-		if err != nil {
-			t.Fatalf("audit line does not parse (%v): %q", err, l)
-		}
+	for _, f := range lines {
 		if f["decision"] != "error" || f["reason"] == "" {
 			t.Fatalf("audit %v, want decision=error with a reason", f)
 		}
@@ -290,14 +286,13 @@ func TestEveryAuditLineHasAKnownDecision(t *testing.T) {
 	handleRecovering(e.b, e.req("github", stray))         // blocked
 	handleRecovering(e.b, e.fwdReq("deploy", tab.Peer())) // forwarded none: dialog
 	known := map[string]bool{"allowed": true, "approved": true, "denied": true, "timeout": true, "blocked": true, "error": true}
-	lines := e.sink.Lines()
+	lines := testkit.AuditLines(t, e.sink)
 	if len(lines) != 5 {
 		t.Fatalf("%d audit lines, want 5: %v", len(lines), lines)
 	}
-	for _, l := range lines {
-		f, err := audit.ParseLine(l)
-		if err != nil || !known[f["decision"]] {
-			t.Fatalf("audit line %q: %v %v", l, f, err)
+	for _, f := range lines {
+		if !known[f["decision"]] {
+			t.Fatalf("audit line %v", f)
 		}
 	}
 }
@@ -360,15 +355,11 @@ func TestSharedPromptWaiterRefusesLeaderPanic(t *testing.T) {
 	if n := len(e.f.Shown()); n != 0 {
 		t.Fatalf("%d prompts shown: the waiter must not have run its own prompt", n)
 	}
-	lines := e.sink.Lines()
+	lines := testkit.AuditLines(t, e.sink)
 	if len(lines) != 1 {
 		t.Fatalf("%d audit lines, want 1:\n%v", len(lines), lines)
 	}
-	f, err := audit.ParseLine(lines[0])
-	if err != nil {
-		t.Fatalf("audit line does not parse (%v): %q", err, lines[0])
-	}
-	if f["decision"] != "error" || f["reason"] == "" || f["target"] != "ssh:github" {
+	if f := lines[0]; f["decision"] != "error" || f["reason"] == "" || f["target"] != "ssh:github" {
 		t.Fatalf("audit %v, want decision=error with a reason", f)
 	}
 	if l := e.cache.List(); len(l) != 0 {
@@ -435,15 +426,11 @@ func TestPanickingGateFailsClosed(t *testing.T) {
 			if c := e.calls.Load(); c != 0 {
 				t.Fatalf("Do ran %d times after the gate crashed", c)
 			}
-			lines := e.sink.Lines()
+			lines := testkit.AuditLines(t, e.sink)
 			if len(lines) != 1 {
 				t.Fatalf("%d audit lines, want 1:\n%v", len(lines), lines)
 			}
-			f, err := audit.ParseLine(lines[0])
-			if err != nil {
-				t.Fatalf("audit line does not parse (%v): %q", err, lines[0])
-			}
-			if f["decision"] != "error" || f["gate"] != tc.gate {
+			if f := lines[0]; f["decision"] != "error" || f["gate"] != tc.gate {
 				t.Fatalf("audit %v, want decision=error gate=%s", f, tc.gate)
 			}
 			if l := e.cache.List(); len(l) != 0 {
@@ -479,15 +466,11 @@ func TestPanickingOperationFailsClosed(t *testing.T) {
 	if r.Allowed() || r.Decision != audit.Error || !strings.Contains(r.Reason, "sign crashed") {
 		t.Fatalf("%+v, want refused with decision error carrying the panic", r)
 	}
-	lines := e.sink.Lines()
+	lines := testkit.AuditLines(t, e.sink)
 	if len(lines) != 1 {
 		t.Fatalf("%d audit lines, want exactly 1:\n%v", len(lines), lines)
 	}
-	f, err := audit.ParseLine(lines[0])
-	if err != nil {
-		t.Fatalf("audit line does not parse (%v): %q", err, lines[0])
-	}
-	if f["decision"] != "error" || f["gate"] != "none" || f["target"] != "ssh:deploy" {
+	if f := lines[0]; f["decision"] != "error" || f["gate"] != "none" || f["target"] != "ssh:deploy" {
 		t.Fatalf("audit %v, want decision=error gate=none target=ssh:deploy", f)
 	}
 	// The next request on the same key is judged afresh.

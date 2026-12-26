@@ -13,6 +13,7 @@ import (
 	"golang.org/x/crypto/ssh/agent"
 
 	"github.com/atas/nazar/core/audit"
+	"github.com/atas/nazar/internal/testkit"
 	"github.com/atas/nazar/internal/testutil"
 )
 
@@ -180,12 +181,11 @@ func TestRefusalThenValidRequestAuditsOnceEach(t *testing.T) {
 	if _, err := c.Sign(e.pub, testutil.SSHSIG("git")); err != nil {
 		t.Fatal(err)
 	}
-	lines := e.sink.Lines()
+	lines := testkit.AuditLines(t, e.sink)
 	if len(lines) != 2 {
-		t.Fatalf("want 2 lines, got %d:\n%s", len(lines), strings.Join(lines, "\n"))
+		t.Fatalf("want 2 lines, got %d: %v", len(lines), lines)
 	}
-	f, _ := audit.ParseLine(lines[1])
-	if f["decision"] != "approved" || f["operation"] != "sign git commit" {
+	if f := lines[1]; f["decision"] != "approved" || f["operation"] != "sign git commit" {
 		t.Fatalf("%v", f)
 	}
 }
