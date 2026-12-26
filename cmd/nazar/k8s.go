@@ -1,7 +1,6 @@
 package main
 
 import (
-	"crypto/sha256"
 	"crypto/x509"
 	"encoding/pem"
 	"errors"
@@ -16,6 +15,7 @@ import (
 	"github.com/atas/nazar/core/config"
 	"github.com/atas/nazar/core/control"
 	"github.com/atas/nazar/core/display"
+	"github.com/atas/nazar/core/hexsum"
 	"github.com/atas/nazar/core/k8s/cluster"
 	"github.com/atas/nazar/core/k8s/kubeconfig"
 	"github.com/atas/nazar/core/layout"
@@ -118,8 +118,7 @@ nazar never touches the cluster: these steps are yours to run.
 }
 
 // fingerprints are the SHA-256 fingerprints of the certificates in
-// pemData, as `openssl x509 -noout -fingerprint -sha256` (OpenSSL 3)
-// prints them, so the two compare by eye.
+// pemData, as openssl prints them (cluster.Fingerprint).
 func fingerprints(pemData []byte) []string {
 	var out []string
 	for b := range cluster.Blocks(pemData) {
@@ -129,12 +128,7 @@ func fingerprints(pemData []byte) []string {
 		if _, err := x509.ParseCertificate(b.Bytes); err != nil {
 			continue
 		}
-		sum := sha256.Sum256(b.Bytes)
-		hex := make([]string, len(sum))
-		for i, c := range sum {
-			hex[i] = fmt.Sprintf("%02X", c)
-		}
-		out = append(out, "sha256 Fingerprint="+strings.Join(hex, ":"))
+		out = append(out, cluster.Fingerprint(hexsum.Of(b.Bytes)))
 	}
 	return out
 }

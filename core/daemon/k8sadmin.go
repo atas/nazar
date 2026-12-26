@@ -2,7 +2,6 @@ package daemon
 
 import (
 	"slices"
-	"strings"
 
 	"github.com/atas/nazar/core/caller"
 	"github.com/atas/nazar/core/config"
@@ -93,7 +92,7 @@ func (d *Daemon) k8sCACreate(args map[string]string, peer *caller.Chain, out con
 				// Security review: the whole fingerprint, as `openssl x509
 				// -fingerprint -sha256` prints it on the node (for one certificate
 				// the pinned hash is its SHA-256).
-				"server CA: sha256 Fingerprint=" + colonHex(s.Cluster.CASHA256),
+				"server CA: " + cluster.Fingerprint(s.Cluster.CASHA256),
 			}
 			if s.Cluster.TLSServerName != "" {
 				lines = append(lines, "tls-server-name: "+s.Cluster.TLSServerName)
@@ -113,20 +112,6 @@ func (d *Daemon) k8sCACreate(args map[string]string, peer *caller.Chain, out con
 		},
 		reply: func() any { return d.k8sObj(name, d.stager.Active(), true) },
 	}, peer, out)
-}
-
-// colonHex renders a hex hash as openssl does: upper case, a colon
-// between bytes.
-func colonHex(h string) string {
-	h = strings.ToUpper(h)
-	var b strings.Builder
-	for i := 0; i+1 < len(h); i += 2 {
-		if i > 0 {
-			b.WriteByte(':')
-		}
-		b.WriteString(h[i : i+2])
-	}
-	return b.String()
 }
 
 // k8sObj describes context name as c configures it and its CA as stored,

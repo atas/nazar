@@ -171,7 +171,7 @@ func TestK8sCACreateSetsUpOnOnePrompt(t *testing.T) {
 	prompt := e.f.Shown()[len(e.f.Shown())-1].Prompt
 	text := prompt.Title + "\n" + strings.Join(prompt.Lines, "\n")
 	for _, want := range []string{`Set up Kubernetes context "hydra"?`, "Secure Enclave", "CN=dev-nazar (no groups", "https://hydra.example:16443",
-		"server CA: sha256 Fingerprint=" + colonHex(e.pin.CASHA256), "the program that runs the plugin (kubectl, helm, k9s …) gets the credential",
+		"server CA: " + cluster.Fingerprint(e.pin.CASHA256), "the program that runs the plugin (kubectl, helm, k9s …) gets the credential",
 		`app:"com.googlecode.iterm2"`, `"/Users/dev/.kube/config"`} {
 		if !strings.Contains(text, want) {
 			t.Errorf("the prompt must show %q:\n%s", want, text)
@@ -316,7 +316,7 @@ func TestK8sCACreatePromptShowsTheWholePin(t *testing.T) {
 		t.Fatal(p)
 	}
 	lines := e.f.Shown()[len(e.f.Shown())-1].Prompt.Lines
-	want := map[string]bool{"server: https://hydra.example:16443": false, "server CA: sha256 Fingerprint=" + colonHex(e.pin.CASHA256): false,
+	want := map[string]bool{"server: https://hydra.example:16443": false, "server CA: " + cluster.Fingerprint(e.pin.CASHA256): false,
 		"tls-server-name: hydra.internal": false, "proxy-url: socks5://127.0.0.1:1080": false}
 	for _, l := range lines {
 		if _, ok := want[l]; ok {
@@ -328,7 +328,7 @@ func TestK8sCACreatePromptShowsTheWholePin(t *testing.T) {
 			t.Errorf("the prompt must have the line %q:\n%s", l, strings.Join(lines, "\n"))
 		}
 	}
-	if fp := colonHex(e.pin.CASHA256); len(fp) != 95 || strings.ToUpper(fp) != fp {
+	if fp := strings.TrimPrefix(cluster.Fingerprint(e.pin.CASHA256), "sha256 Fingerprint="); len(fp) != 95 || strings.ToUpper(fp) != fp {
 		t.Fatalf("%q", fp)
 	}
 	k := e.d.stager.Active().K8s[name]

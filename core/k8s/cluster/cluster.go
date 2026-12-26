@@ -134,6 +134,20 @@ func CAHash(pemData []byte) (string, error) {
 	return hex.EncodeToString(h.Sum(nil)), nil
 }
 
+// Fingerprint renders a hex SHA-256 as `openssl x509 -noout -fingerprint
+// -sha256` (OpenSSL 3) prints a certificate's, so the two compare by eye:
+// upper case, a colon between bytes.
+func Fingerprint(hexSum string) string {
+	var b strings.Builder
+	for i := 0; i+1 < len(hexSum); i += 2 {
+		if i > 0 {
+			b.WriteByte(':')
+		}
+		b.WriteString(hexSum[i : i+2])
+	}
+	return "sha256 Fingerprint=" + strings.ToUpper(b.String())
+}
+
 // Match reports whether got is the recorded cluster: nil, or an error that
 // names what was expected and what came (got's values quoted and cut,
 // display.Quote). A cluster whose TLS is not checked never matches.
