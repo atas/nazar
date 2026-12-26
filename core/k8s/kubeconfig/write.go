@@ -117,7 +117,7 @@ func tempBeside(path string, data []byte) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return f.Name(), fill(f, data)
+	return f.Name(), atomicfile.Fill(f, data)
 }
 
 // writeNew creates path with O_EXCL and mode 0600 (never through an
@@ -127,23 +127,7 @@ func writeNew(path string, data []byte) error {
 	if err != nil {
 		return err
 	}
-	return fill(f, data)
-}
-
-// fill writes data to the new file f, syncs and closes it; on an error the
-// file is removed.
-func fill(f *os.File, data []byte) error {
-	_, err := f.Write(data)
-	if err == nil {
-		err = f.Sync()
-	}
-	if cerr := f.Close(); err == nil {
-		err = cerr
-	}
-	if err != nil {
-		_ = os.Remove(f.Name())
-	}
-	return err
+	return atomicfile.Fill(f, data)
 }
 
 // Commit replaces the kubeconfig with the temp file, after writing the

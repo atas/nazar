@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 
+	"github.com/atas/nazar/core/atomicfile"
 	"github.com/atas/nazar/core/boundedio"
 	"github.com/atas/nazar/core/config"
 	"github.com/atas/nazar/core/control"
@@ -100,12 +101,7 @@ func (a *app) privateCopy(data []byte) (path string, err error) {
 	if err != nil {
 		return "", err
 	}
-	_, err = f.Write(data)
-	if cerr := f.Close(); err == nil {
-		err = cerr
-	}
-	if err != nil {
-		os.Remove(f.Name())
+	if err := atomicfile.Fill(f, data); err != nil {
 		return "", err
 	}
 	return f.Name(), nil
