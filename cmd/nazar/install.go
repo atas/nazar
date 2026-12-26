@@ -100,26 +100,21 @@ type installFlags struct {
 func (a *app) parseInstall(name string, args []string) (installFlags, error) {
 	var out installFlags
 	fs := a.flags(name)
-	bin := fs.String("bin-dir", a.defaultBinDir(), "")
-	var sys, nl *bool
+	fs.StringVar(&out.binDir, "bin-dir", a.defaultBinDir(), "")
 	if a.linux {
-		sys = fs.Bool("system", false, "")
+		fs.BoolVar(&out.system, "system", false, "")
 	}
 	if name == "install" {
-		nl = fs.Bool("no-links", false, "")
+		fs.BoolVar(&out.noLinks, "no-links", false, "")
 	}
 	if _, err := a.parse(fs, args, 0); err != nil {
 		return out, err
 	}
-	binSet := false
-	fs.Visit(func(f *flag.Flag) { binSet = binSet || f.Name == "bin-dir" })
-	out.binDir, out.binSet = *bin, binSet
-	out.system = sys != nil && *sys
-	out.noLinks = nl != nil && *nl
-	if out.system && (binSet || out.noLinks) {
+	fs.Visit(func(f *flag.Flag) { out.binSet = out.binSet || f.Name == "bin-dir" })
+	if out.system && (out.binSet || out.noLinks) {
 		return out, usagef(name, "--system takes no other flag")
 	}
-	if out.noLinks && binSet {
+	if out.noLinks && out.binSet {
 		return out, usagef(name, "--no-links and --bin-dir don't go together")
 	}
 	if !out.system && !filepath.IsAbs(out.binDir) {
