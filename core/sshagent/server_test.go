@@ -17,7 +17,6 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
-	"syscall"
 	"testing"
 	"time"
 	"unicode"
@@ -1213,17 +1212,7 @@ func TestServeDropsPeerTheCheckRejects(t *testing.T) {
 		return errors.New("unixsock: peer uid 0 is not 501")
 	}
 	path, _, _ := listenAgent(t, e)
-	conn := testutil.Dial(t, path)
-	// A write may fail if the server already closed its end; that is fine.
-	conn.Write(frame([]byte{msgRequestIdentities}))
-	conn.SetReadDeadline(time.Now().Add(3 * time.Second))
-	b, err := io.ReadAll(conn)
-	if err != nil && !errors.Is(err, syscall.ECONNRESET) {
-		t.Fatalf("the server did not close a refused peer's connection promptly: %v", err)
-	}
-	if len(b) != 0 {
-		t.Fatalf("the server answered a refused peer: %x", b)
-	}
+	testutil.WantClosedUnread(t, path, frame([]byte{msgRequestIdentities}))
 	// handle closes the connection only on return, after the check ran, so
 	// seeing it closed means the counters are final.
 	if n := checked.Load(); n != 1 {
@@ -1875,16 +1864,7 @@ func TestServeCheckPeerOption(t *testing.T) {
 	}
 	e.srv.CheckPeer = func(c *net.UnixConn) error { return unixsock.RequireUID(c, os.Getuid()+1) }
 	path, _, _ := listenAgent(t, e)
-	conn := testutil.Dial(t, path)
-	conn.Write(frame([]byte{msgRequestIdentities}))
-	conn.SetReadDeadline(time.Now().Add(3 * time.Second))
-	b, err := io.ReadAll(conn)
-	if err != nil && !errors.Is(err, syscall.ECONNRESET) {
-		t.Fatalf("the server did not close a refused peer's connection promptly: %v", err)
-	}
-	if len(b) != 0 {
-		t.Fatalf("the server answered a refused peer: %x", b)
-	}
+	testutil.WantClosedUnread(t, path, frame([]byte{msgRequestIdentities}))
 	if n := peered.Load(); n != 0 {
 		t.Fatalf("PeerOf ran %d times for a refused peer", n)
 	}

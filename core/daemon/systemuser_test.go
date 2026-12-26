@@ -338,22 +338,6 @@ func sharedHome(t *testing.T, o *Options) {
 	}
 }
 
-// closedUnread dials path, sends req and requires the connection to be
-// closed with nothing sent back.
-func closedUnread(t *testing.T, path string, req []byte) {
-	t.Helper()
-	conn := testutil.Dial(t, path)
-	conn.Write(req) // may fail when the server closed already
-	conn.SetReadDeadline(time.Now().Add(3 * time.Second))
-	b, err := io.ReadAll(conn)
-	if err != nil && !strings.Contains(err.Error(), "reset") {
-		t.Fatalf("%s: the connection was not closed promptly: %v", path, err)
-	}
-	if len(b) != 0 {
-		t.Fatalf("%s answered a peer of another uid: %q", path, b)
-	}
-}
-
 // With SharedSockets the sockets are open to connect, and the daemon serves
 // one uid: a connection from any other (here the test's own, with UID set
 // to another number) is closed before a byte is read, on both sockets.
@@ -373,8 +357,8 @@ func TestSharedSocketsServeOnlyTheServedUID(t *testing.T) {
 		peers.Add(1)
 		return platform.ProcessRef{}, errors.New("no peer")
 	}
-	closedUnread(t, e.c.Socket, []byte(`{"apiVersion":"nazar/v1","kind":"Request","command":"status"}`+"\n"))
-	closedUnread(t, e.d.AgentSocket(), []byte{0, 0, 0, 1, 11}) // SSH_AGENTC_REQUEST_IDENTITIES
+	testutil.WantClosedUnread(t, e.c.Socket, []byte(`{"apiVersion":"nazar/v1","kind":"Request","command":"status"}`+"\n"))
+	testutil.WantClosedUnread(t, e.d.AgentSocket(), []byte{0, 0, 0, 1, 11}) // SSH_AGENTC_REQUEST_IDENTITIES
 	if n := peers.Load(); n != 0 {
 		t.Fatalf("the peer of a refused connection was looked up %d times", n)
 	}

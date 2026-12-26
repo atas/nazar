@@ -902,16 +902,7 @@ func TestServeSurvivesAcceptFailure(t *testing.T) {
 // check refuses. It returns once the server's side has had time to finish.
 func wantClosedUnread(t *testing.T, path string) {
 	t.Helper()
-	conn := testutil.Dial(t, path)
-	asyncWrite(t, conn, []byte(mustJSON(t, NewRequest(CmdRevoke, map[string]string{"all": "true"}))+"\n"))
-	conn.SetReadDeadline(time.Now().Add(3 * time.Second))
-	b, err := io.ReadAll(conn)
-	if err != nil && !errors.Is(err, syscall.ECONNRESET) {
-		t.Fatalf("the server did not close a refused peer's connection promptly: %v", err)
-	}
-	if len(b) != 0 {
-		t.Fatalf("the server answered a refused peer: %q", b)
-	}
+	testutil.WantClosedUnread(t, path, []byte(mustJSON(t, NewRequest(CmdRevoke, map[string]string{"all": "true"}))+"\n"))
 	time.Sleep(50 * time.Millisecond)
 }
 

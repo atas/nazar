@@ -4,12 +4,15 @@ package testutil
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
+	"io"
 	"net"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -72,6 +75,23 @@ func Dial(t testing.TB, path string) net.Conn {
 	}
 	t.Cleanup(func() { c.Close() })
 	return c
+}
+
+// WantClosedUnread sends req to the unix socket at path and fails unless
+// the server closes the connection promptly without an answer, as it does
+// for a peer its check refuses: EOF, or a reset because req was unread.
+func WantClosedUnread(t testing.TB, path string, req []byte) {
+	t.Helper()
+	conn := Dial(t, path)
+	conn.Write(req) // may fail when the server closed already
+	conn.SetReadDeadline(time.Now().Add(3 * time.Second))
+	b, err := io.ReadAll(conn)
+	if err != nil && !errors.Is(err, syscall.ECONNRESET) {
+		t.Fatalf("%s: the server did not close a refused peer's connection promptly: %v", path, err)
+	}
+	if len(b) != 0 {
+		t.Fatalf("%s: the server answered a refused peer: %q", path, b)
+	}
 }
 
 // SelfConn is the dialled end of a unix socket connection whose other end
