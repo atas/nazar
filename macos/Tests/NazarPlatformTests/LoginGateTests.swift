@@ -8,34 +8,6 @@ import Testing
 // checked by hand); every behaviour of the gate runs through the
 // LoginEvaluator seam.
 
-/// A LoginEvaluator that records every call's reason and timeout and the
-/// contexts it returned, and answers with `answer` after `delay`.
-fileprivate final class RecordingEvaluator: LoginEvaluator, @unchecked Sendable {
-    private let lock = NSLock()
-    var answer: () throws -> Bool
-    var delay: TimeInterval = 0
-    private(set) var calls: [(reason: String, timeout: TimeInterval)] = []
-    private(set) var contexts: [ScriptedAuthContext] = []
-
-    init(answer: @escaping () throws -> Bool = { true }) { self.answer = answer }
-
-    func evaluate(reason: String, timeout: TimeInterval) throws -> AuthContext {
-        lock.lock()
-        calls.append((reason, timeout))
-        lock.unlock()
-        if delay > 0 { Thread.sleep(forTimeInterval: delay) }
-        guard try answer() else { throw PlatformError.denied }
-        let c = ScriptedAuthContext()
-        lock.lock()
-        contexts.append(c)
-        lock.unlock()
-        return c
-    }
-
-    var timeouts: [TimeInterval] { lock.lock(); defer { lock.unlock() }; return calls.map(\.timeout) }
-    var callCount: Int { lock.lock(); defer { lock.unlock() }; return calls.count }
-}
-
 @Suite struct LoginGateTests {
     let prompt = PromptSpec(title: "iTerm2 wants to use key \"github\"", lines: ["login to github.com"],
                             reason: "use key github for github.com", timeoutMillis: 5000)
@@ -78,7 +50,7 @@ fileprivate final class RecordingEvaluator: LoginEvaluator, @unchecked Sendable 
     }
 
     @Test func theRefHoldsExactlyTheContextTheEvaluatorAuthenticated() throws {
-        let ev = RecordingEvaluator()
+        let ev = ScriptedLoginEvaluator(defaultAnswer: true)
         let (g, store) = gate(ev)
         let r = try g.authenticate(policy: 1, prompt: prompt)
         #expect(ev.contexts.count == 1)
@@ -123,18 +95,18 @@ fileprivate final class RecordingEvaluator: LoginEvaluator, @unchecked Sendable 
     }
 
     @Test func evaluatorErrorsPassThroughIssueNothingAndFreeTheTurn() throws {
-        var fail = true
-        let ev = RecordingEvaluator(answer: { if fail { throw PlatformError.failed("boom") }; return true })
+        let ev = ScriptedLoginEvaluator(defaultAnswer: true)
+        ev.error = .failed("boom")
         let (g, store) = gate(ev)
         #expect(throws: PlatformError.failed("boom")) { try g.authenticate(policy: 1, prompt: prompt) }
         #expect(store.liveCount == 0)
-        fail = false
+        ev.error = nil
         #expect(try g.authenticate(policy: 1, prompt: prompt) != 0)
         #expect(store.liveCount == 1)
     }
 
     @Test func exhaustedRefsFailClosedAndInvalidateTheFreshContext() {
-        let ev = RecordingEvaluator()
+        let ev = ScriptedLoginEvaluator(defaultAnswer: true)
         let (g, store) = gate(ev)
         store.setNextForTesting(UInt64.max)
         do {
@@ -226,11 +198,11 @@ fileprivate final class RecordingEvaluator: LoginEvaluator, @unchecked Sendable 
     }
 
     @Test func aQueuedCallerGetsOnlyWhatIsLeftOfItsOwnTimeout() throws {
-        let ev = RecordingEvaluator()
+        let ev = ScriptedLoginEvaluator(defaultAnswer: true)
         let f = min(loadFactor(), 5) // as above
         ev.delay = 0.6 * f
         let g = gate(ev).0
-        let first = holdFirstPrompt(g) { ev.callCount == 1 }
+        let first = holdFirstPrompt(g) { ev.reasons.count == 1 }
         let p = PromptSpec(title: "t", reason: "r", timeoutMillis: Int64(1500 * f))
         _ = try g.authenticate(policy: 1, prompt: p)
         first.wait()
@@ -242,7 +214,7 @@ fileprivate final class RecordingEvaluator: LoginEvaluator, @unchecked Sendable 
     }
 
     @Test func theEvaluatorTimeoutFollowsThePromptAndIsBounded() throws {
-        let ev = RecordingEvaluator()
+        let ev = ScriptedLoginEvaluator(defaultAnswer: true)
         let g = gate(ev).0
         _ = try g.authenticate(policy: 1, prompt: PromptSpec(title: "t", reason: "r", timeoutMillis: 2000))
         _ = try g.authenticate(policy: 1, prompt: PromptSpec(title: "t", reason: "r", timeoutMillis: 0))
