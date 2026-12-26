@@ -1441,19 +1441,16 @@ func TestMappedRewriteIsNotCached(t *testing.T) {
 	})
 }
 
-// TestCodeHashDoesNotOpenSpecialFiles: a FIFO is refused without being
-// opened. Opening it would release a writer waiting for a reader, as an
-// open of a device has effects of its own (an exclusive one, such as the
-// TPM, is busy for everyone else while it is open).
-func TestCodeHashDoesNotOpenSpecialFiles(t *testing.T) {
-	p := New()
-	fifo := filepath.Join(t.TempDir(), "fifo")
+// blockedWriter makes a FIFO at fifo with a writer blocked in its open until
+// some reader opens the FIFO. stillBlocked fails the test with what when the
+// writer was released. Cleanup releases the writer.
+func blockedWriter(t *testing.T, fifo string) (stillBlocked func(what string)) {
+	t.Helper()
 	if err := unix.Mkfifo(fifo, 0o600); err != nil {
 		t.Fatal(err)
 	}
 	opened := make(chan error, 1)
 	go func() {
-		// Blocks until some reader opens the FIFO.
 		fd, err := unix.Open(fifo, unix.O_WRONLY|unix.O_CLOEXEC, 0)
 		if err == nil {
 			unix.Close(fd)
@@ -1461,25 +1458,40 @@ func TestCodeHashDoesNotOpenSpecialFiles(t *testing.T) {
 		opened <- err
 	}()
 	time.Sleep(100 * time.Millisecond) // let the writer reach its open
+	t.Cleanup(func() {
+		fd, err := unix.Open(fifo, unix.O_RDONLY|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer unix.Close(fd)
+		select {
+		case <-opened:
+		case <-time.After(5 * time.Second):
+			t.Fatal("the writer did not wake once a reader opened the FIFO")
+		}
+	})
+	return func(what string) {
+		t.Helper()
+		select {
+		case err := <-opened:
+			t.Errorf("%s (%v)", what, err)
+		case <-time.After(200 * time.Millisecond):
+		}
+	}
+}
+
+// TestCodeHashDoesNotOpenSpecialFiles: a FIFO is refused without being
+// opened. Opening it would release a writer waiting for a reader, as an
+// open of a device has effects of its own (an exclusive one, such as the
+// TPM, is busy for everyone else while it is open).
+func TestCodeHashDoesNotOpenSpecialFiles(t *testing.T) {
+	p := New()
+	fifo := filepath.Join(t.TempDir(), "fifo")
+	stillBlocked := blockedWriter(t, fifo)
 	if h, err := hashWithin(t, p, fifo); err == nil || errors.Is(err, platform.ErrNotFound) || h != nil {
 		t.Errorf("CodeHash(fifo) = %x, %v; want an error other than ErrNotFound", h, err)
 	}
-	select {
-	case err := <-opened:
-		t.Errorf("CodeHash opened the FIFO: the writer waiting for a reader was released (%v)", err)
-	case <-time.After(200 * time.Millisecond):
-	}
-	// Release the writer ourselves.
-	fd, err := unix.Open(fifo, unix.O_RDONLY|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer unix.Close(fd)
-	select {
-	case <-opened:
-	case <-time.After(5 * time.Second):
-		t.Fatal("the writer did not wake once a reader opened the FIFO")
-	}
+	stillBlocked("CodeHash opened the FIFO: the writer waiting for a reader was released")
 }
 
 // TestCodeHashRefusesHugeFile: a file larger than maxImage (sparse here)
@@ -1557,23 +1569,11 @@ func TestCodeHashReadsTheFileItChecked(t *testing.T) {
 		t.Fatal(err)
 	}
 	fifo := filepath.Join(dir, "fifo")
-	if err := unix.Mkfifo(fifo, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	stillBlocked := blockedWriter(t, fifo)
 	link := filepath.Join(dir, "link")
 	if err := os.Symlink(file, link); err != nil {
 		t.Fatal(err)
 	}
-	opened := make(chan error, 1)
-	go func() {
-		// Blocks until some reader opens the FIFO.
-		fd, err := unix.Open(fifo, unix.O_WRONLY|unix.O_CLOEXEC, 0)
-		if err == nil {
-			unix.Close(fd)
-		}
-		opened <- err
-	}()
-	time.Sleep(100 * time.Millisecond) // let the writer reach its open
 	p := New()
 	p.beforeRead = func() {
 		if err := os.Remove(link); err != nil {
@@ -1586,33 +1586,14 @@ func TestCodeHashReadsTheFileItChecked(t *testing.T) {
 	if h, err := hashWithin(t, p, link); err != nil || !bytes.Equal(h, sum(a)) {
 		t.Errorf("CodeHash(link swapped to a FIFO after the check) = %x, %v; want the checked file's %x", h, err, sum(a))
 	}
-	select {
-	case err := <-opened:
-		t.Errorf("CodeHash opened the FIFO: the writer waiting for a reader was released (%v)", err)
-	case <-time.After(200 * time.Millisecond):
-	}
+	stillBlocked("CodeHash opened the FIFO: the writer waiting for a reader was released")
 	// Settled, the name means the FIFO, which is refused without being
 	// opened: the writer still waits.
 	p.beforeRead = nil
 	if h, err := hashWithin(t, p, link); err == nil || errors.Is(err, platform.ErrNotFound) || h != nil {
 		t.Errorf("CodeHash(link to a FIFO) = %x, %v; want an error other than ErrNotFound", h, err)
 	}
-	select {
-	case err := <-opened:
-		t.Errorf("CodeHash opened the FIFO it refused: the writer was released (%v)", err)
-	case <-time.After(200 * time.Millisecond):
-	}
-	// Release the writer ourselves.
-	fd, err := unix.Open(fifo, unix.O_RDONLY|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer unix.Close(fd)
-	select {
-	case <-opened:
-	case <-time.After(5 * time.Second):
-		t.Fatal("the writer did not wake once a reader opened the FIFO")
-	}
+	stillBlocked("CodeHash opened the FIFO it refused: the writer was released")
 }
 
 // TestPeerOfRefusesHolderStartedAfterEntry: the holder of the peer's PID
