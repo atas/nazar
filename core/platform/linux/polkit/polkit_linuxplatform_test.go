@@ -147,11 +147,7 @@ func TestPromptShowsTheRequest(t *testing.T) {
 // this process only) is an error, not an approval, and does not hang.
 func TestNoAgentIsAnError(t *testing.T) {
 	conn := systemBus(t)
-	child := exec.Command("sleep", "60")
-	if err := child.Start(); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { child.Process.Kill(); child.Wait() })
+	child := testutil.StartKilled(t, exec.Command("sleep", "60"))
 	st, err := procfs.ReadStat(child.Process.Pid)
 	if err != nil {
 		t.Fatalf("child stat: %v", err)

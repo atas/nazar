@@ -64,11 +64,7 @@ func dial(t *testing.T, sock string) *net.UnixConn {
 func listen(t *testing.T, app string) (*net.UnixConn, *exec.Cmd) {
 	t.Helper()
 	sock := filepath.Join(testutil.ShortDir(t), "s")
-	cmd := exec.Command(filepath.Join(app, "Contents", "MacOS", "NazarApp"), sock)
-	if err := cmd.Start(); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { cmd.Process.Kill(); cmd.Wait() })
+	cmd := testutil.StartKilled(t, exec.Command(filepath.Join(app, "Contents", "MacOS", "NazarApp"), sock))
 	return dial(t, sock), cmd
 }
 
@@ -292,10 +288,7 @@ func startOwner(t *testing.T, app string, l *net.UnixListener) *exec.Cmd {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := cmd.Start(); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { cmd.Process.Kill(); cmd.Wait() })
+	testutil.StartKilled(t, cmd)
 	if line, err := bufio.NewReader(out).ReadString('\n'); err != nil || strings.TrimSpace(line) != "owned" {
 		t.Fatalf("owner said %q, %v", line, err)
 	}

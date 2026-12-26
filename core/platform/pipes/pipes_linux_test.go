@@ -175,19 +175,6 @@ func denyFDsOnce(t *testing.T, pid int) *atomic.Int32 {
 	return &asked
 }
 
-// startChild starts cmd and has it killed and reaped when the test ends.
-func startChild(t *testing.T, cmd *exec.Cmd) *exec.Cmd {
-	t.Helper()
-	if err := cmd.Start(); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() {
-		cmd.Process.Kill()
-		cmd.Wait()
-	})
-	return cmd
-}
-
 // waitState waits until pid's stat shows state.
 func waitState(t *testing.T, pid int, state byte) {
 	t.Helper()
@@ -210,7 +197,7 @@ func pipeWithWriter(t *testing.T) (r *os.File, writer, reader platform.ProcessRe
 	t.Cleanup(func() { r.Close() })
 	cmd := exec.Command("/bin/sleep", "600")
 	cmd.Stdout = w
-	startChild(t, cmd)
+	testutil.StartKilled(t, cmd)
 	w.Close()
 	return r, stdoutcase.Ref(t, cmd.Process.Pid), stdoutcase.Ref(t, os.Getpid())
 }
@@ -222,7 +209,7 @@ func startHiddenHolder(t *testing.T, f *os.File) int {
 	cmd := exec.Command(os.Args[0])
 	cmd.Env = append(os.Environ(), hiddenHolderEnv+"=1")
 	cmd.ExtraFiles = []*os.File{f}
-	startChild(t, cmd)
+	testutil.StartKilled(t, cmd)
 	pid := cmd.Process.Pid
 	waitState(t, pid, 'Z')
 	if tids, err := procfs.Tasks(pid); err != nil || len(tids) < 2 {
@@ -262,7 +249,7 @@ func TestUnreadableOlderSkipped(t *testing.T) {
 // that process was forked. A long-lived reader (k9s, a port-forward) is
 // older than every sudo or ssh on the machine started since.
 func TestUnreadableOlderThanWriterSkipped(t *testing.T) {
-	other := startChild(t, exec.Command("/bin/sleep", "600"))
+	other := testutil.StartKilled(t, exec.Command("/bin/sleep", "600"))
 	time.Sleep(50 * time.Millisecond) // start times count in ticks of 10 ms
 	w, r := stdoutcase.Start(t, conformance.StdoutPiped)
 	if o := startTicks(t, other.Process.Pid); o < startTicks(t, r.PID) || o >= startTicks(t, w.PID) {
@@ -309,7 +296,7 @@ func TestUnreadableNewerIsAnError(t *testing.T) {
 // it is read again, and its real answer counts.
 func TestUnreadableForAMomentIsReadAgain(t *testing.T) {
 	w, r := stdoutcase.Start(t, conformance.StdoutPiped)
-	other := startChild(t, exec.Command("/bin/sleep", "600"))
+	other := testutil.StartKilled(t, exec.Command("/bin/sleep", "600"))
 	asked := denyFDsOnce(t, other.Process.Pid)
 	if ok, err := New().StdoutReadBy(w, r); !ok || err != nil {
 		t.Fatalf("StdoutReadBy with a process unreadable for a moment = %v, %v; want true", ok, err)
@@ -325,7 +312,7 @@ func TestUnreadableForAMomentThenHoldsThePipe(t *testing.T) {
 	pipe, w, r := pipeWithWriter(t)
 	holder := exec.Command("/bin/sleep", "600")
 	holder.Stdin = pipe
-	startChild(t, holder)
+	testutil.StartKilled(t, holder)
 	denyFDsOnce(t, holder.Process.Pid)
 	if ok, err := New().StdoutReadBy(w, r); ok || err != nil {
 		t.Fatalf("StdoutReadBy with a co-reader unreadable for a moment = %v, %v; want false and no error", ok, err)
@@ -336,7 +323,7 @@ func TestUnreadableForAMomentThenHoldsThePipe(t *testing.T) {
 // skipped as the zombie it has become.
 func TestUnreadableThenExits(t *testing.T) {
 	w, r := stdoutcase.Start(t, conformance.StdoutPiped)
-	other := startChild(t, exec.Command("/bin/sleep", "600"))
+	other := testutil.StartKilled(t, exec.Command("/bin/sleep", "600"))
 	denyFDs(t, other.Process.Pid)
 	timer := time.AfterFunc(100*time.Millisecond, func() { other.Process.Kill() })
 	defer timer.Stop()
@@ -348,7 +335,7 @@ func TestUnreadableThenExits(t *testing.T) {
 // The wait is bounded: one that stays unreadable fails the check soon.
 func TestUnreadableWaitIsBounded(t *testing.T) {
 	w, r := stdoutcase.Start(t, conformance.StdoutPiped)
-	other := startChild(t, exec.Command("/bin/sleep", "600"))
+	other := testutil.StartKilled(t, exec.Command("/bin/sleep", "600"))
 	denyFDs(t, other.Process.Pid)
 	start := time.Now()
 	if ok, err := New().StdoutReadBy(w, r); ok || err == nil {
@@ -363,7 +350,7 @@ func TestUnreadableWaitIsBounded(t *testing.T) {
 // about reading them.
 func TestUnreadableZombieSkipped(t *testing.T) {
 	w, r := stdoutcase.Start(t, conformance.StdoutPiped)
-	zombie := startChild(t, exec.Command("/bin/true")) // not reaped until the end
+	zombie := testutil.StartKilled(t, exec.Command("/bin/true")) // not reaped until the end
 	waitState(t, zombie.Process.Pid, 'Z')
 	asked := denyFDs(t, zombie.Process.Pid)
 	if ok, err := New().StdoutReadBy(w, r); !ok || err != nil {
@@ -378,7 +365,7 @@ func TestUnreadableZombieSkipped(t *testing.T) {
 // skipped. A container lists none, so the stat record is a kernel thread's.
 func TestUnreadableKernelThreadSkipped(t *testing.T) {
 	w, r := stdoutcase.Start(t, conformance.StdoutPiped)
-	other := startChild(t, exec.Command("/bin/sleep", "600"))
+	other := testutil.StartKilled(t, exec.Command("/bin/sleep", "600"))
 	pid := other.Process.Pid
 	denyFDs(t, pid)
 	real := readStatFile
@@ -416,7 +403,7 @@ func TestHiddenCoWriterZombieLeader(t *testing.T) {
 	startHiddenHolder(t, pw)
 	cmd := exec.Command("/bin/sleep", "600")
 	cmd.Stdout = pw
-	startChild(t, cmd)
+	testutil.StartKilled(t, cmd)
 	pw.Close()
 	if ok, err := New().StdoutReadBy(stdoutcase.Ref(t, cmd.Process.Pid), stdoutcase.Ref(t, os.Getpid())); ok || err != nil {
 		t.Fatalf("StdoutReadBy with a co-writer behind a zombie main thread = %v, %v; want false and no error", ok, err)

@@ -85,14 +85,7 @@ func copySleep(t *testing.T, dir, name string) string {
 // killed and reaped at cleanup.
 func startRunning(t *testing.T, want string, argv ...string) *exec.Cmd {
 	t.Helper()
-	cmd := exec.Command(argv[0], argv[1:]...)
-	if err := cmd.Start(); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() {
-		cmd.Process.Kill()
-		cmd.Wait()
-	})
+	cmd := testutil.StartKilled(t, exec.Command(argv[0], argv[1:]...))
 	testutil.WaitExe(t, cmd.Process.Pid, want)
 	return cmd
 }

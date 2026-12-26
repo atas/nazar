@@ -33,10 +33,7 @@ func startWithEnv(t *testing.T, env []string) int {
 	t.Helper()
 	cmd := exec.Command(testutil.SleepPath(), "600")
 	cmd.Env = env
-	if err := cmd.Start(); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { cmd.Process.Kill(); cmd.Wait() })
+	testutil.StartKilled(t, cmd)
 	waitExe(t, cmd.Process.Pid, testutil.SleepPath())
 	return cmd.Process.Pid
 }
@@ -107,10 +104,7 @@ func TestEnvironAfterExecIsTheNewImages(t *testing.T) {
 	inContainer(t)
 	cmd := exec.Command("/usr/bin/env", "-i", "X=new", "Y=image", testutil.SleepPath(), "600")
 	cmd.Env = []string{"OLD=1", "X=old"}
-	if err := cmd.Start(); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { cmd.Process.Kill(); cmd.Wait() })
+	testutil.StartKilled(t, cmd)
 	waitExe(t, cmd.Process.Pid, testutil.SleepPath())
 	want := []string{"X=new", "Y=image"}
 	if got := settled(t, cmd.Process.Pid); !slices.Equal(got, want) {

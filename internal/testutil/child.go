@@ -40,6 +40,19 @@ func StartChild(t testing.TB, cmd *exec.Cmd) (*exec.Cmd, io.WriteCloser, *bufio.
 	return cmd, stdin, bufio.NewReader(stdout)
 }
 
+// StartKilled starts cmd and has it killed and reaped when the test ends.
+func StartKilled(t testing.TB, cmd *exec.Cmd) *exec.Cmd {
+	t.Helper()
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		cmd.Process.Kill()
+		cmd.Wait()
+	})
+	return cmd
+}
+
 // ReadLine reads one line of r, without the space around it. ok is false
 // when none came within timeout; a reader that ended gives what it had.
 func ReadLine(r *bufio.Reader, timeout time.Duration) (line string, ok bool) {

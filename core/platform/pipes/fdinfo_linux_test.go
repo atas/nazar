@@ -19,6 +19,7 @@ import (
 	"github.com/atas/nazar/core/platform/conformance"
 	"github.com/atas/nazar/core/platform/linux/procfs"
 	"github.com/atas/nazar/internal/linuxtest/stdoutcase"
+	"github.com/atas/nazar/internal/testutil"
 	"golang.org/x/sys/unix"
 )
 
@@ -181,7 +182,7 @@ func TestFIFOIsNoPipe(t *testing.T) {
 	}
 	cmd := exec.Command("/bin/sleep", "600")
 	cmd.Stdout = w
-	startChild(t, cmd)
+	testutil.StartKilled(t, cmd)
 	w.Close()
 	if ok, err := New().StdoutReadBy(stdoutcase.Ref(t, cmd.Process.Pid), stdoutcase.Ref(t, os.Getpid())); ok || err != nil {
 		t.Fatalf("StdoutReadBy with fd 1 a FIFO = %v, %v; want false and no error", ok, err)

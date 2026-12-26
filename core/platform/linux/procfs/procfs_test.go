@@ -119,14 +119,7 @@ func startSleep(t *testing.T, exe string) *exec.Cmd {
 	if exe == "" {
 		exe = testutil.SleepPath()
 	}
-	cmd := exec.Command(exe, "600")
-	if err := cmd.Start(); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() {
-		cmd.Process.Kill()
-		cmd.Wait()
-	})
+	cmd := testutil.StartKilled(t, exec.Command(exe, "600"))
 	want, err := filepath.EvalSymlinks(exe)
 	if err != nil {
 		t.Fatal(err)
@@ -1250,10 +1243,7 @@ func TestBindMountedPathIsNotReported(t *testing.T) {
 	sleep := testutil.SleepPath()
 	cmd := exec.Command(unshare, "-rm", "sh", "-c", "mount --bind "+tail+" "+sleep+" && exec "+sleep+" -f /dev/null")
 	cmd.Stderr = os.Stderr
-	if err := cmd.Start(); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { cmd.Process.Kill(); cmd.Wait() })
+	testutil.StartKilled(t, cmd)
 	testutil.WaitExe(t, cmd.Process.Pid, sleep)
 	p := New()
 	info, err := p.Process(fullRef(t, cmd.Process.Pid))
