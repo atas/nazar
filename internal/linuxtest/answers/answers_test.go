@@ -45,6 +45,13 @@ func TestPopTimesOut(t *testing.T) {
 	if d := time.Since(start); d < 100*time.Millisecond || d > 2*time.Second {
 		t.Fatalf("Pop returned after %v, want about 100ms", d)
 	}
+	start = time.Now()
+	if allow, ok := PopFrom(q.Socket(), 200*time.Millisecond); ok || allow {
+		t.Fatalf("PopFrom on an empty queue = %v, %v; want false, false", allow, ok)
+	}
+	if d := time.Since(start); d < 200*time.Millisecond {
+		t.Fatalf("PopFrom on an empty queue returned after %v, before its timeout", d)
+	}
 }
 
 func TestPopFromWithoutAQueue(t *testing.T) {
