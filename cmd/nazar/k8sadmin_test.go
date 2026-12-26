@@ -94,10 +94,15 @@ func setUpReply(t *testing.T, name string) control.K8sContext {
 			CertFile: "/Users/u/.nazar/keys/k8s-ca-" + name + ".crt", CertPEM: string(testutil.CertPEM(t, "nazar k8s CA "+name, nil, true))}}
 }
 
-// serveSetUp answers every request with setUpReply.
+// serveSetUp answers k8s forget with the bare context and every other
+// request with setUpReply.
 func (w *kubeWorld) serveSetUp(t *testing.T) {
 	t.Helper()
 	w.serve(t, func(_ context.Context, req control.Request, out control.Emitter) {
+		if req.Command == control.CmdK8sForget {
+			_ = out.Emit(control.K8sContext{TypeMeta: control.Meta(control.KindK8sContext), Name: req.Args["name"]})
+			return
+		}
 		_ = out.Emit(setUpReply(t, req.Args["name"]))
 	})
 }
@@ -517,13 +522,7 @@ func TestK8sCACreateNeverTakesAYesForAnApproval(t *testing.T) {
 // reads, relative to the working directory; nazar-agent gets it absolute.
 func TestK8sCACreateWithARelativeKubeconfig(t *testing.T) {
 	w := kubeHarness(t)
-	w.serve(t, func(_ context.Context, req control.Request, out control.Emitter) {
-		if req.Command == control.CmdK8sForget {
-			_ = out.Emit(control.K8sContext{TypeMeta: control.Meta(control.KindK8sContext), Name: req.Args["name"]})
-			return
-		}
-		_ = out.Emit(setUpReply(t, req.Args["name"]))
-	})
+	w.serveSetUp(t)
 	wd, _ := os.Getwd()
 	rel, err := filepath.Rel(wd, w.kc)
 	if err != nil || filepath.IsAbs(rel) {
@@ -756,13 +755,7 @@ func TestK8sForgetRemovesNazarsKubeconfigEntries(t *testing.T) {
 	// An entry changed by hand stays, named; the user's own context is
 	// never touched.
 	w2 := kubeHarness(t)
-	w2.serve(t, func(_ context.Context, req control.Request, out control.Emitter) {
-		if req.Command == control.CmdK8sForget {
-			_ = out.Emit(control.K8sContext{TypeMeta: control.Meta(control.KindK8sContext), Name: req.Args["name"]})
-			return
-		}
-		_ = out.Emit(setUpReply(t, req.Args["name"]))
-	})
+	w2.serveSetUp(t)
 	if code := w2.create(); code != control.ExitOK {
 		t.Fatal(code)
 	}
