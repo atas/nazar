@@ -13,8 +13,8 @@ import (
 // The docs show config.yaml the one way it is written: a rule's apps: and
 // to: are lists, even of one (spec 4.2). A YAML block whose rule writes one
 // matcher on its own, or an inline `apps: x` / `to: {…}`, would teach a
-// shape config check refuses.
-func TestDocsWriteAppsAndToAsLists(t *testing.T) {
+// shape config check refuses; so would the old forms (see oldForms).
+func TestDocsWriteTheCurrentConfigShape(t *testing.T) {
 	files := []string{"../../README.md", "../../docs/GUIDE.md", "../../AGENTS.md", "../../docs/CLI.md", "../../docs/THREAT-MODEL.md", "../../skills/nazar/SKILL.md"}
 	design, err := filepath.Glob("../../docs/design/*.md")
 	if err != nil {
@@ -34,6 +34,10 @@ func TestDocsWriteAppsAndToAsLists(t *testing.T) {
 	if yaml.Unmarshal([]byte("rules:\n  - apps: iterm\n    to:\n      app: x\n    gate: login\n  - apps: [iterm]\n    gate: none\n"), &sample) != nil || len(singleForms(&sample)) != 2 {
 		t.Fatal("the YAML check misses single forms")
 	}
+	var old yaml.Node
+	if yaml.Unmarshal([]byte("rules:\n  - apps: [iterm]\n    to: [any]\n    gate: login\n  - apps: [{signed: {team: Apple}}]\n    gate: block\n    scope: app\n  - apps: [x]\n    gate: dialog\n    expire: 1h\n  - apps: [x]\n    scope: session\n    gate: dialog\n    expire: 1h\n"), &old) != nil || len(oldForms(&old)) != 4 {
+		t.Fatalf("the YAML check misses old forms: %v", oldForms(&old))
+	}
 	for _, f := range files {
 		b, err := os.ReadFile(f)
 		if err != nil {
@@ -47,6 +51,9 @@ func TestDocsWriteAppsAndToAsLists(t *testing.T) {
 			}
 			if bad := singleForms(&doc); len(bad) > 0 {
 				t.Errorf("%s: a YAML block writes %s as one matcher, not a list:\n%s", f, strings.Join(bad, ", "), m[1])
+			}
+			if bad := oldForms(&doc); len(bad) > 0 {
+				t.Errorf("%s: a YAML block writes %s:\n%s", f, strings.Join(bad, ", "), m[1])
 			}
 		}
 		for _, s := range inline.FindAllString(text, -1) {
@@ -79,41 +86,11 @@ func singleForms(n *yaml.Node) []string {
 	return out
 }
 
-// Nor does a YAML block in the docs teach what config check refuses since
-// 2026-11-07: any in a to:, Apple's team in other than lower case, scope or
-// expire next to gate none or block, expire next to scope use.
-func TestDocsWriteNoOldForms(t *testing.T) {
-	files := []string{"../../README.md", "../../docs/GUIDE.md", "../../AGENTS.md", "../../docs/CLI.md", "../../docs/THREAT-MODEL.md", "../../skills/nazar/SKILL.md"}
-	design, err := filepath.Glob("../../docs/design/*.md")
-	if err != nil {
-		t.Fatal(err)
-	}
-	block := regexp.MustCompile("(?s)```ya?ml\n(.*?)```")
-	var sample yaml.Node
-	if yaml.Unmarshal([]byte("rules:\n  - apps: [iterm]\n    to: [any]\n    gate: login\n  - apps: [{signed: {team: Apple}}]\n    gate: block\n    scope: app\n  - apps: [x]\n    gate: dialog\n    expire: 1h\n  - apps: [x]\n    scope: session\n    gate: dialog\n    expire: 1h\n"), &sample) != nil || len(oldForms(&sample)) != 4 {
-		t.Fatalf("the check misses old forms: %v", oldForms(&sample))
-	}
-	for _, f := range append(files, design...) {
-		b, err := os.ReadFile(f)
-		if err != nil {
-			t.Fatal(err)
-		}
-		for _, m := range block.FindAllStringSubmatch(string(b), -1) {
-			var doc yaml.Node
-			if yaml.Unmarshal([]byte(m[1]), &doc) != nil {
-				continue
-			}
-			if bad := oldForms(&doc); len(bad) > 0 {
-				t.Errorf("%s: a YAML block writes %s:\n%s", f, strings.Join(bad, ", "), m[1])
-			}
-		}
-	}
-}
-
-// oldForms names the old forms in n: a team spelled apple in another case
-// anywhere, and in a mapping with a gate: (a rule, an entry, the fallback)
-// any in to:, scope or expire next to none or block, expire without scope
-// session or app.
+// oldForms names what in n config check refuses since 2026-11-07, which a
+// YAML block in the docs must not teach either: a team spelled apple in
+// another case anywhere, and in a mapping with a gate: (a rule, an entry,
+// the fallback) any in to:, scope or expire next to none or block, expire
+// without scope session or app.
 func oldForms(n *yaml.Node) []string {
 	var out []string
 	if n.Kind == yaml.MappingNode {
