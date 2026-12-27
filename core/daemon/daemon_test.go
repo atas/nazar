@@ -34,9 +34,8 @@ type env struct {
 	c     *control.Client
 	o     Options // what the running daemon was built with (relaunch)
 	halt  func()  // stops the running daemon, keeps home
-	stop  func()
 
-	reap []chan error // killed daemons (relaunch), reaped at stop
+	reap []chan error // killed daemons (relaunch), reaped at cleanup
 }
 
 // launch builds a daemon from e.o and runs it until e.halt is called.
@@ -99,10 +98,7 @@ func start(t *testing.T) *env {
 // o.Now = f.Now, or the gate timeout).
 func startWith(t *testing.T, mod func(f *fake.Fake, o *Options)) *env {
 	t.Helper()
-	home, err := os.MkdirTemp("/tmp", "nzd")
-	if err != nil {
-		t.Fatal(err)
-	}
+	home := testutil.ShortDir(t)
 	f := fake.New(time.Now())
 	f.CodeHashFunc = fake.FileCodeHash
 	f.InstallITerm()
@@ -116,16 +112,14 @@ func startWith(t *testing.T, mod func(f *fake.Fake, o *Options)) *env {
 		mod(f, &o)
 	}
 	e := &env{home: home, f: f, vault: vault, sink: sink, o: o, c: &control.Client{Socket: layout.ControlSocket(home), Verifier: unixsock.RequireSameUser}}
-	e.stop = func() {
+	t.Cleanup(func() {
 		if e.halt != nil {
 			e.halt()
 		}
 		for _, r := range e.reap {
 			<-r
 		}
-		os.RemoveAll(home)
-	}
-	t.Cleanup(e.stop)
+	})
 	e.launch(t)
 	return e
 }
