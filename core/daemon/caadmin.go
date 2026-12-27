@@ -51,7 +51,7 @@ type caKind struct {
 
 var k8sKind = &caKind{
 	item: itemKind{prefix: k8s.VaultPrefix, noun: "CA", valid: config.ValidK8sContextName, quote: strconv.QuoteToASCII,
-		logAs: "k8s", list: func(d *Daemon) ([]vaultItem, error) { return caItems(d.k8sCA.List()) }, ownReason: true,
+		logAs: "k8s", list: func(d *Daemon) ([]vaultItem, error) { return vaultItems(d.k8sCA.List, caItem) }, ownReason: true,
 		checkRest: k8sCACheckRest,
 		// ca create refuses a context set up already, so forget comes first; it
 		// also drops the context's rules, which the user adds again.
@@ -76,7 +76,7 @@ var k8sKind = &caKind{
 
 var awsKind = &caKind{
 	item: itemKind{prefix: aws.VaultPrefix, noun: "CA", valid: config.ValidAWSName, quote: display.Quote,
-		logAs: "aws", list: func(d *Daemon) ([]vaultItem, error) { return caItems(d.awsCA.List()) }, ownReason: true,
+		logAs: "aws", list: func(d *Daemon) ([]vaultItem, error) { return vaultItems(d.awsCA.List, caItem) }, ownReason: true,
 		checkRest: awsCACheckRest,
 		steps: func(name string) string {
 			return fmt.Sprintf(", then nazar aws forget %s, then nazar aws ca create %s, then give the trust anchor its certificate (nazar aws ca show %s)", name, name, name)
