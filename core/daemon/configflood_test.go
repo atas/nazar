@@ -252,16 +252,7 @@ func TestConfigPromptTimeoutOrErrorSuppressesToo(t *testing.T) {
 // for `config apply`; when it ends denied, later rewrites stay silent.
 func TestNoSecondConfigPromptWhileOneIsOpen(t *testing.T) {
 	e := startWith(t, withGate(10*time.Second))
-	hold := make(chan struct{})
-	released := false
-	release := func() {
-		if !released {
-			released = true
-			close(hold)
-		}
-	}
-	t.Cleanup(release)
-	e.f.ScriptAuth(fake.Answer{Wait: hold}) // denies once released
+	release := e.holdLogin(t, false) // denies once released
 
 	e.stage(t, rules, false)
 	waitFor(t, func() bool { return e.logins() == 1 })
