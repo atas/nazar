@@ -300,27 +300,14 @@ func TestInstallReportsAFailedBootstrap(t *testing.T) {
 	h := newHarness(t)
 	bin := filepath.Join(h.home, "bin")
 	var calls []string
+	gone := errors.New("launchctl print: 113: Could not find service")
+	fail := map[string]error{"bootout": errors.New("launchctl bootout: 3: No such process"), "print": gone}
 	h.a.launchctl = func(args ...string) error {
 		calls = append(calls, args[0])
-		switch args[0] {
-		case "bootout":
-			return errors.New("launchctl bootout: 3: No such process")
-		case "print":
-			return errors.New("launchctl print: 113: Could not find service")
-		}
-		return nil
+		return fail[args[0]]
 	}
 	h.mustRun(t, "install", "--bin-dir", bin)
-	h.a.launchctl = func(args ...string) error {
-		calls = append(calls, args[0])
-		switch args[0] {
-		case "bootstrap":
-			return errors.New("launchctl bootstrap: 5: Input/output error")
-		case "print":
-			return errors.New("launchctl print: 113: Could not find service")
-		}
-		return nil
-	}
+	fail = map[string]error{"bootstrap": errors.New("launchctl bootstrap: 5: Input/output error"), "print": gone}
 	plist := filepath.Join(h.home, "Library", "LaunchAgents", "dev.nazar.agent.plist")
 	h.failsWith(t, 1, []string{"install", "--bin-dir", bin}, plist, "Input/output error")
 	// The harness's `print` is "not found" at once; a bootstrap that failed
