@@ -39,6 +39,16 @@ func bundle(t *testing.T, dir, name, id string) string {
 	return app
 }
 
+// requirement is app's designated requirement.
+func requirement(t *testing.T, app string) string {
+	t.Helper()
+	req, err := DesignatedRequirement(app)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return req
+}
+
 // dial connects to sock, waiting up to 10 s for the listener to come up.
 func dial(t *testing.T, sock string) *net.UnixConn {
 	t.Helper()
@@ -84,10 +94,7 @@ func TestPeerMustBeTheTrustedApp(t *testing.T) {
 	dir := t.TempDir()
 	nazar := bundle(t, dir, "Nazar", "dev.nazar.test")
 	other := bundle(t, dir, "Other", "dev.nazar.test.other")
-	req, err := DesignatedRequirement(nazar)
-	if err != nil {
-		t.Fatal(err)
-	}
+	req := requirement(t, nazar)
 	if !strings.HasPrefix(req, `cdhash H"`) {
 		t.Fatalf("ad-hoc designated requirement %q, want an exact cdhash", req)
 	}
@@ -117,14 +124,8 @@ func TestRequirementsAreNotInterchangeable(t *testing.T) {
 	dir := t.TempDir()
 	nazar := bundle(t, dir, "Nazar", "dev.nazar.test")
 	other := bundle(t, dir, "Other", "dev.nazar.test.other")
-	nreq, err := DesignatedRequirement(nazar)
-	if err != nil {
-		t.Fatal(err)
-	}
-	oreq, err := DesignatedRequirement(other)
-	if err != nil {
-		t.Fatal(err)
-	}
+	nreq := requirement(t, nazar)
+	oreq := requirement(t, other)
 	if nreq == oreq {
 		t.Fatalf("two different bundles share the requirement %q", nreq)
 	}
@@ -147,10 +148,7 @@ func TestRequirementsAreNotInterchangeable(t *testing.T) {
 // by the Go linker) is refused, and its token names this process.
 func TestThisProcessIsNotTheApp(t *testing.T) {
 	nazar := bundle(t, t.TempDir(), "Nazar", "dev.nazar.test")
-	req, err := DesignatedRequirement(nazar)
-	if err != nil {
-		t.Fatal(err)
-	}
+	req := requirement(t, nazar)
 	tok := token(t, testutil.SelfConn(t))
 	if tok.PID() != os.Getpid() {
 		t.Fatalf("token pid %d, want this process %d", tok.PID(), os.Getpid())
@@ -165,10 +163,7 @@ func TestThisProcessIsNotTheApp(t *testing.T) {
 // different one) and never passes (spike S3: PIDs are recycled).
 func TestForgedTokensFail(t *testing.T) {
 	nazar := bundle(t, t.TempDir(), "Nazar", "dev.nazar.test")
-	req, err := DesignatedRequirement(nazar)
-	if err != nil {
-		t.Fatal(err)
-	}
+	req := requirement(t, nazar)
 	c, _ := listen(t, nazar)
 	tok := token(t, c)
 	if err := CheckPeer(tok, req); err != nil {
@@ -316,10 +311,7 @@ func peerTokenErr(t *testing.T, c *net.UnixConn) error {
 // genuine code-signed nazar-agent process, the bytes come from this test.
 func TestTokenNamesTheLastTouchingProcessNotTheServicer(t *testing.T) {
 	nazar := bundle(t, t.TempDir(), "Nazar", "dev.nazar.test")
-	req, err := DesignatedRequirement(nazar)
-	if err != nil {
-		t.Fatal(err)
-	}
+	req := requirement(t, nazar)
 	sock := filepath.Join(testutil.ShortDir(t), "s")
 	l, err := net.ListenUnix("unix", &net.UnixAddr{Name: sock, Net: "unix"})
 	if err != nil {

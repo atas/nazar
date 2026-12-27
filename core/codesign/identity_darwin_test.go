@@ -19,10 +19,7 @@ import (
 func TestSameSignatureAtAnotherPathIsTheSamePeer(t *testing.T) {
 	dir := t.TempDir()
 	orig := bundle(t, filepath.Join(dir, "0.1.0"), "nazar-agent", "dev.nazar.test")
-	req, err := DesignatedRequirement(orig)
-	if err != nil {
-		t.Fatal(err)
-	}
+	req := requirement(t, orig)
 	copied := filepath.Join(dir, "0.2.0", "nazar-agent.app")
 	if err := os.MkdirAll(filepath.Dir(copied), 0o755); err != nil {
 		t.Fatal(err)
@@ -44,10 +41,7 @@ func TestSameSignatureAtAnotherPathIsTheSamePeer(t *testing.T) {
 // no longer satisfies the requirement read before.
 func TestAnotherSignatureAtTheSamePathIsRefused(t *testing.T) {
 	app := bundle(t, t.TempDir(), "nazar-agent", "dev.nazar.test")
-	req, err := DesignatedRequirement(app)
-	if err != nil {
-		t.Fatal(err)
-	}
+	req := requirement(t, app)
 	if out, err := exec.Command("/usr/bin/codesign", "--force", "--sign", "-", "--identifier", "dev.nazar.test.other", app).CombinedOutput(); err != nil {
 		t.Fatalf("codesign: %v\n%s", err, out)
 	}
