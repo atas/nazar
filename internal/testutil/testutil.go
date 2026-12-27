@@ -136,6 +136,16 @@ func WaitFor(t testing.TB, timeout time.Duration, what string, cond func() bool)
 	}
 }
 
+// WantAll reports each of wants that got, the text what names, lacks.
+func WantAll(t testing.TB, what, got string, wants ...string) {
+	t.Helper()
+	for _, want := range wants {
+		if !strings.Contains(got, want) {
+			t.Errorf("%s lacks %q:\n%s", what, want, got)
+		}
+	}
+}
+
 // Recv is the next value from ch (the zero value when ch is closed), and
 // fails the test with msg when there is none within timeout.
 func Recv[T any](t testing.TB, ch <-chan T, timeout time.Duration, msg string) T {

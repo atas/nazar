@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/atas/nazar/core/control"
+	"github.com/atas/nazar/internal/testutil"
 )
 
 // `ssh-key create <name> --always-ask` sends the request argument
@@ -42,11 +43,7 @@ func TestCreateAlwaysAskRefusesAKeyWithoutIt(t *testing.T) {
 	if code := h.run("ssh-key", "create", "prod", "--always-ask"); code != control.ExitError {
 		t.Fatalf("exit %d, want 1: %s %s", code, h.out, h.errb)
 	}
-	for _, want := range []string{"without", "nazar ssh-key delete prod"} {
-		if !strings.Contains(h.errb.String(), want) {
-			t.Errorf("stderr lacks %q: %s", want, h.errb)
-		}
-	}
+	testutil.WantAll(t, "stderr", h.errb.String(), "without", "nazar ssh-key delete prod")
 	if strings.Contains(h.out.String(), "created SSH key") {
 		t.Fatalf("reported as created: %s", h.out)
 	}

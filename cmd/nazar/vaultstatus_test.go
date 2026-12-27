@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/atas/nazar/core/control"
+	"github.com/atas/nazar/internal/testutil"
 )
 
 const otherBuild = "Keychain item ssh-key/github can't be read by this build of Nazar.app: it belongs to another build of Nazar.app"
@@ -33,12 +34,8 @@ func TestStatusAndListShowUnreadableItems(t *testing.T) {
 		}
 	})
 	out := h.mustRun(t, "status")
-	for _, want := range []string{"vault: config/prompts", "fix: security delete-generic-password -s dev.nazar -a config/prompts",
-		"vault: ssh-key/github", "effect: SSH key github can't sign"} {
-		if !strings.Contains(out, want) {
-			t.Errorf("status lacks %q:\n%s", want, out)
-		}
-	}
+	testutil.WantAll(t, "status", out, "vault: config/prompts", "fix: security delete-generic-password -s dev.nazar -a config/prompts",
+		"vault: ssh-key/github", "effect: SSH key github can't sign")
 	if strings.Contains(out, "\x1b") {
 		t.Fatal("an escape sequence reached the terminal")
 	}

@@ -180,7 +180,7 @@ func TestAWSCACreateCLI(t *testing.T) {
 		t.Fatalf("%+v", r)
 	}
 	out := h.out.String()
-	for _, want := range []string{
+	testutil.WantAll(t, "output", out,
 		"dev is set up: its CA is in the Secure Enclave (SHA-256 ab12), config.yaml has aws.dev.",
 		"1. A trust anchor holding the CA (this step needs jq: brew install jq):",
 		"--rawfile pem /Users/you/.nazar/keys/aws-ca-dev.crt",
@@ -191,11 +191,7 @@ func TestAWSCACreateCLI(t *testing.T) {
 		"trustAnchorArn: <trust anchor ARN>",
 		"[profile dev]\ncredential_process = /Users/you/.local/bin/nazar aws credential dev\n",
 		"aws sts get-caller-identity --profile dev",
-	} {
-		if !strings.Contains(out, want) {
-			t.Errorf("output lacks %q:\n%s", want, out)
-		}
-	}
+	)
 	// --only-when-unlocked, answered with a CA that works while locked: refused.
 	if code := h.run("aws", "ca", "create", "dev", "--only-when-unlocked"); code != control.ExitError || !strings.Contains(h.errb.String(), "nazar aws forget dev") {
 		t.Fatalf("exit %d: %s", code, h.errb)

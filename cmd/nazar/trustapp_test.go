@@ -63,11 +63,7 @@ func TestTrustAppHumanOutput(t *testing.T) {
 	h := newHarness(t)
 	h.serve(t, replyFor)
 	h.mustRun(t, "trust", "--app", appID)
-	for _, want := range []string{appID, "TOOLTEAM01"} {
-		if !strings.Contains(h.out.String(), want) {
-			t.Errorf("human output lacks %q: %q", want, h.out)
-		}
-	}
+	testutil.WantAll(t, "human output", h.out.String(), appID, "TOOLTEAM01")
 }
 
 // Usage errors are decided locally and send nothing.

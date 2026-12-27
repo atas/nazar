@@ -399,11 +399,7 @@ func TestHelpVariantsAndVersion(t *testing.T) {
 		if code := h.run(args...); code != 0 {
 			t.Errorf("%v: exit %d", args, code)
 		}
-		for _, want := range []string{"ssh-key create", "status", "revoke", "config check", "trust", "log", "sign-git"} {
-			if !strings.Contains(h.out.String(), want) {
-				t.Errorf("%v: help lacks %q", args, want)
-			}
-		}
+		testutil.WantAll(t, fmt.Sprintf("%v: help", args), h.out.String(), "ssh-key create", "status", "revoke", "config check", "trust", "log", "sign-git")
 	}
 	if code := h.run("version"); code != 0 || !strings.HasPrefix(h.out.String(), "nazar ") {
 		t.Fatalf("version: %d %q", code, h.out)
@@ -552,11 +548,7 @@ func TestHumanOutput(t *testing.T) {
 		}
 	})
 	h.mustRun(t, "ssh-key", "list")
-	for _, want := range []string{"github", "SHA256:gh", "lost", "broken"} {
-		if !strings.Contains(h.out.String(), want) {
-			t.Errorf("ssh-key list lacks %q:\n%s", want, h.out)
-		}
-	}
+	testutil.WantAll(t, "ssh-key list", h.out.String(), "github", "SHA256:gh", "lost", "broken")
 	if code := h.run("ssh-key", "pubkey", "github"); code != 0 || strings.TrimSpace(h.out.String()) != "ecdsa-sha2-nistp256 AAAAE2VjZHNh github" {
 		t.Fatalf("pubkey prints the OpenSSH line only: %q", h.out)
 	}
@@ -1341,16 +1333,12 @@ func TestLogSummaryHumanOutputIsEscaped(t *testing.T) {
 	if strings.ContainsRune(out, '\u202e') || strings.ContainsRune(out, '\x1b') {
 		t.Fatalf("raw control/bidi rune in human summary: %q", out)
 	}
-	for _, want := range []string{
+	testutil.WantAll(t, "summary", out,
 		`"ssh:github\u202e"`,
 		`"com.evil\x1b[2K\x1b[1;31mAPPROVED com.googlecode.iterm2" x1`,
 		`"com.googlecode.iterm2 x9, com.other" x1`,
 		"com.googlecode.iterm2 x1",
-	} {
-		if !strings.Contains(out, want) {
-			t.Errorf("summary lacks %q:\n%s", want, out)
-		}
-	}
+	)
 	// The forged text never appears outside quotes, so a reader sees one
 	// caller with a strange name, not iTerm2 used nine times.
 	if strings.Contains(out, ` com.googlecode.iterm2 x9`) || strings.Contains(out, "APPROVED com.googlecode.iterm2 x") && !strings.Contains(out, `APPROVED com.googlecode.iterm2" x1`) {
@@ -1383,11 +1371,7 @@ func TestLogSummaryHumanAndErrors(t *testing.T) {
 	h := newHarness(t)
 	h.a.runLog = logLines(auditLines()...)
 	h.mustRun(t, "log", "summary", "--since", "1d")
-	for _, want := range []string{"ssh:github", "ssh:hydra", "python3", "com.googlecode.iterm2"} {
-		if !strings.Contains(h.out.String(), want) {
-			t.Errorf("summary lacks %q:\n%s", want, h.out)
-		}
-	}
+	testutil.WantAll(t, "summary", h.out.String(), "ssh:github", "ssh:hydra", "python3", "com.googlecode.iterm2")
 	h.mustRun(t, "--json", "log", "summary")
 	objs := jsonLines(t, h.out.String())
 	if len(objs) != 2 {

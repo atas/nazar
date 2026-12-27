@@ -8,6 +8,7 @@ import (
 
 	"github.com/atas/nazar/core/config"
 	"github.com/atas/nazar/core/control"
+	"github.com/atas/nazar/internal/testutil"
 )
 
 // `nazar config check` shows nazar-agent's problems too (unpinned
@@ -70,15 +71,11 @@ func TestConfigCheckShowsDaemonProblems(t *testing.T) {
 	)
 	// Warnings never change the exit code.
 	out := h.mustRun(t, "config", "check")
-	for _, want := range []string{
-		"warning: " + appProblemMsg,
-		"warning: line 4: ssh_agent.keys.hydra: " + keyProblemMsg,
+	testutil.WantAll(t, "config check", out,
+		"warning: "+appProblemMsg,
+		"warning: line 4: ssh_agent.keys.hydra: "+keyProblemMsg,
 		"is valid",
-	} {
-		if !strings.Contains(out, want) {
-			t.Errorf("config check must print %q:\n%s", want, out)
-		}
-	}
+	)
 
 	h.mustRun(t, "--json", "config", "check")
 	c := jsonCheck(t, h)

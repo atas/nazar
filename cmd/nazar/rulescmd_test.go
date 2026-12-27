@@ -15,6 +15,7 @@ import (
 	"github.com/atas/nazar/core/daemon"
 	"github.com/atas/nazar/core/layout"
 	"github.com/atas/nazar/core/platform/fake"
+	"github.com/atas/nazar/internal/testutil"
 )
 
 // stubStagedHash is the hash the stub's staged edits carry: what the CLI
@@ -272,17 +273,9 @@ func TestRulesAndAppsHumanOutput(t *testing.T) {
 	h := newHarness(t)
 	h.serve(t, editReply)
 	h.mustRun(t, "ssh-key", "rules", "github")
-	for _, want := range []string{"claude", "session", "dialog", "others", "defaults.fallback"} {
-		if !strings.Contains(h.out.String(), want) {
-			t.Errorf("rules output lacks %q:\n%s", want, h.out)
-		}
-	}
+	testutil.WantAll(t, "rules output", h.out.String(), "claude", "session", "dialog", "others", "defaults.fallback")
 	h.mustRun(t, "apps", "list")
-	for _, want := range []string{"mytool", "path:/opt/homebrew/opt/mytool/bin/mytool", "github rule 2"} {
-		if !strings.Contains(h.out.String(), want) {
-			t.Errorf("apps output lacks %q:\n%s", want, h.out)
-		}
-	}
+	testutil.WantAll(t, "apps output", h.out.String(), "mytool", "path:/opt/homebrew/opt/mytool/bin/mytool", "github rule 2")
 	if strings.Contains(h.out.String(), "nazar trust") || strings.Contains(h.out.String(), "gone") {
 		t.Errorf("a path: entry has nothing to fix:\n%s", h.out)
 	}
@@ -343,12 +336,8 @@ func TestRuleCommandsAgainstDaemon(t *testing.T) {
 	if code := h.run(add...); code != control.ExitUsage {
 		t.Fatalf("rule add without the flag: exit %d, want 2\n%s%s", code, h.out, h.errb)
 	}
-	for _, want := range []string{"this change loosens access; nothing was changed:", "added rule 1", "loosens ssh:github: ",
-		"to make it, run (Touch ID):\n  nazar " + strings.Join(add, " ") + " --allow-loosen-access\n"} {
-		if !strings.Contains(h.errb.String(), want) {
-			t.Errorf("the refusal lacks %q:\n%s", want, h.errb)
-		}
-	}
+	testutil.WantAll(t, "the refusal", h.errb.String(), "this change loosens access; nothing was changed:", "added rule 1", "loosens ssh:github: ",
+		"to make it, run (Touch ID):\n  nazar "+strings.Join(add, " ")+" --allow-loosen-access\n")
 	if after, _ := os.ReadFile(cfg); string(after) != string(before) {
 		t.Fatal("a refused edit wrote config.yaml")
 	}
@@ -383,12 +372,8 @@ func TestRuleCommandsAgainstDaemon(t *testing.T) {
 func TestUsageListsRuleCommands(t *testing.T) {
 	h := newHarness(t)
 	h.mustRun(t, "help")
-	for _, want := range []string{"ssh-key rules <name>", "ssh-key rule add", "ssh-key rule set", "ssh-key rule remove",
-		"ssh-key set", "--if-hash", "apps list", "\n  ui"} {
-		if !strings.Contains(h.out.String(), want) {
-			t.Errorf("usage lacks %q:\n%s", want, h.out)
-		}
-	}
+	testutil.WantAll(t, "usage", h.out.String(), "ssh-key rules <name>", "ssh-key rule add", "ssh-key rule set", "ssh-key rule remove",
+		"ssh-key set", "--if-hash", "apps list", "\n  ui")
 }
 
 // --apps / --to split at commas, path: or not (a path with a comma is
@@ -580,11 +565,7 @@ func TestEditHumanOutputAndRefusal(t *testing.T) {
 	if code := h.run("ssh-key", "rule", "add", "github", "--apps", "claude", "--gate", "none"); code != control.ExitStaged {
 		t.Fatalf("staged: exit %d", code)
 	}
-	for _, want := range []string{"rule 1 added", "loosens: ssh:github: iterm gate none", "nazar config apply", "warning", "apps.kubectl", "not trusted yet"} {
-		if !strings.Contains(h.out.String(), want) {
-			t.Errorf("staged view lacks %q:\n%s", want, h.out)
-		}
-	}
+	testutil.WantAll(t, "staged view", h.out.String(), "rule 1 added", "loosens: ssh:github: iterm gate none", "nazar config apply", "warning", "apps.kubectl", "not trusted yet")
 	// --json exits 4 too, with the reply as the only line.
 	if code := h.run("--json", "ssh-key", "rule", "add", "github", "--apps", "claude", "--gate", "none"); code != control.ExitStaged {
 		t.Fatalf("--json staged: exit %d", code)
@@ -797,11 +778,7 @@ func TestEditWithTheFlagAppliesInOneStep(t *testing.T) {
 	if len(reqs) != 2 || reqs[0].Command != control.CmdConfigEdit || reqs[0].Args["allowLoosen"] != "true" || reqs[1].Command != control.CmdConfigApply || reqs[1].Args["hash"] != stubStagedHash {
 		t.Fatalf("requests %+v, want config.edit (allowLoosen) then config.apply with hash %s", reqs, stubStagedHash)
 	}
-	for _, want := range []string{"rule added", "approve it with Touch ID", "in force"} {
-		if !strings.Contains(h.out.String(), want) {
-			t.Errorf("view lacks %q:\n%s", want, h.out)
-		}
-	}
+	testutil.WantAll(t, "view", h.out.String(), "rule added", "approve it with Touch ID", "in force")
 	if strings.Contains(h.out.String(), "config apply") || strings.Contains(h.out.String(), stubStagedHash) {
 		t.Errorf("an approved edit must not tell the person to run config apply, or show a hash:\n%s", h.out)
 	}
@@ -863,11 +840,7 @@ func TestEditWithTheFlagAsksOnce(t *testing.T) {
 			if code := h.run(oneStepAdd...); code != c.exit {
 				t.Fatalf("exit %d, want %d\nstdout %q stderr %q", code, c.exit, h.out, h.errb)
 			}
-			for _, want := range c.wants {
-				if !strings.Contains(h.out.String(), want) {
-					t.Errorf("stdout lacks %q: %q", want, h.out)
-				}
-			}
+			testutil.WantAll(t, "stdout", h.out.String(), c.wants...)
 			if !strings.Contains(h.errb.String(), c.stderr) {
 				t.Errorf("stderr lacks %q: %q", c.stderr, h.errb)
 			}
@@ -973,11 +946,7 @@ func TestEditWithTheFlagAgainstDaemon(t *testing.T) {
 	if p := shown[len(shown)-1]; p.Kind != fake.KindAuthenticate || !strings.Contains(strings.Join(p.Prompt.Lines, "\n"), "added rule 1") {
 		t.Fatalf("the prompt did not show the edit's diff: %+v", p.Prompt)
 	}
-	for _, want := range []string{"added rule 1", "in force"} {
-		if !strings.Contains(h.out.String(), want) {
-			t.Errorf("view lacks %q:\n%s", want, h.out)
-		}
-	}
+	testutil.WantAll(t, "view", h.out.String(), "added rule 1", "in force")
 	if strings.Contains(h.out.String(), "config apply") || hex64.MatchString(h.out.String()) {
 		t.Errorf("an approved edit must not tell the person to run config apply, or show a hash:\n%s", h.out)
 	}

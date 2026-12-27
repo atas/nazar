@@ -542,11 +542,7 @@ func TestUninstallReplyAndNothingInstalled(t *testing.T) {
 		t.Fatalf("%+v", inst)
 	}
 	kept := strings.Join(inst.Kept, "|")
-	for _, k := range []string{layout.Root(h.home), "Keychain"} {
-		if !strings.Contains(kept, k) {
-			t.Errorf("kept %q does not mention %s", inst.Kept, k)
-		}
-	}
+	testutil.WantAll(t, "kept", kept, layout.Root(h.home), "Keychain")
 	if strings.Join(h.launchctl, "|") != "bootout gui/501/dev.nazar.agent" {
 		t.Fatalf("launchctl %q", h.launchctl)
 	}

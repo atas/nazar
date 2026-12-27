@@ -10,6 +10,7 @@ import (
 	"github.com/spf13/pflag"
 
 	"github.com/atas/nazar/core/control"
+	"github.com/atas/nazar/internal/testutil"
 )
 
 // commandPaths returns every command of the tree below the root, hidden
@@ -74,11 +75,7 @@ func TestRootHelpIsTheUsageText(t *testing.T) {
 			t.Errorf("%q: exit %d stdout %q stderr %q", args, code, h.out, h.errb)
 		}
 	}
-	for _, want := range []string{"completion bash|zsh|fish", "help [<command>]", "Exit codes:"} {
-		if !strings.Contains(usage, want) {
-			t.Errorf("usage lacks %q", want)
-		}
-	}
+	testutil.WantAll(t, "usage", usage, "completion bash|zsh|fish", "help [<command>]", "Exit codes:")
 }
 
 // macOS has the prompt, and its help stays as it was, byte for byte
@@ -114,13 +111,9 @@ func TestHelpContents(t *testing.T) {
 	}
 	h.run("ssh-key", "rule", "add", "-h")
 	out = h.out.String()
-	for _, want := range []string{"Usage:\n  nazar ssh-key rule add <key> --apps M[,M]", "Examples:\n  nazar ssh-key rule add github",
+	testutil.WantAll(t, "ssh-key rule add -h", out, "Usage:\n  nazar ssh-key rule add <key> --apps M[,M]", "Examples:\n  nazar ssh-key rule add github",
 		"--apps M[,M]", "--gate G", "login", "dialog", "none", "block", "--scope S", "use", "session", "--expire D", "--at N", "--if-hash H",
-		"--allow-loosen-access", "Global Flags:", "--json", "-y, --yes"} {
-		if !strings.Contains(out, want) {
-			t.Errorf("ssh-key rule add -h lacks %q:\n%s", want, out)
-		}
-	}
+		"--allow-loosen-access", "Global Flags:", "--json", "-y, --yes")
 	// Flags a command refuses with a reason are not offered.
 	h.run("k8s", "rule", "add", "--help")
 	if out := h.out.String(); strings.Contains(out, "\n      --to ") || strings.Contains(out, "--no-to") || strings.Contains(out, "--no-expire") {

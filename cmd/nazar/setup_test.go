@@ -148,24 +148,20 @@ func TestStatusChecksTheClientSide(t *testing.T) {
 		"/usr/bin/ssh -T -G -- work":       sshGText("work", "none", "no", "false", "~/.ssh/id_ed25519"),
 	})
 	out := h.mustRun(t, "status")
-	for _, want := range []string{
+	testutil.WantAll(t, "status", out,
 		// A host naming nazar's key needs only IdentitiesOnly; one naming
 		// no key of nazar's needs the IdentityFile too, or IdentitiesOnly
 		// alone would drop nazar's keys.
 		"setup: warning: ~/.ssh/config: github.com goes through nazar without `IdentitiesOnly yes`, so ssh also offers every other key it finds, each with its own prompt; add `IdentitiesOnly yes` to its Host block\n",
 		"setup: warning: ~/.ssh/config: bare goes through nazar without `IdentitiesOnly yes`, so ssh also offers every other key it finds, each with its own prompt; add `IdentityFile ~/.nazar/keys/<name>.pub` and `IdentitiesOnly yes` to its Host block\n",
-		"setup: error: ~/.ssh/config: old names nazar's key old (IdentityFile) but ssh asks $SSH_AUTH_SOCK (" + apple + ") for it; add `IdentityAgent " + sock + "` to its Host block",
+		"setup: error: ~/.ssh/config: old names nazar's key old (IdentityFile) but ssh asks $SSH_AUTH_SOCK ("+apple+") for it; add `IdentityAgent "+sock+"` to its Host block",
 		"setup: warning: ~/.ssh/config: cm goes through nazar with ControlMaster auto",
 		"set `ControlMaster no` for it",
 		"setup: error: git config --global: git signs with nazar's key github but gpg.ssh.program is `nazar-sign-git`, a name found through $PATH",
-		"set it with `git config --global gpg.ssh.program " + link + "`",
-		"setup: warning: SSH_AUTH_SOCK: another agent at " + apple + " holds 2 key(s): ssh-ed25519 SHA256:",
+		"set it with `git config --global gpg.ssh.program "+link+"`",
+		"setup: warning: SSH_AUTH_SOCK: another agent at "+apple+" holds 2 key(s): ssh-ed25519 SHA256:",
 		"(old laptop key)", "unload them with `ssh-add -D`",
-	} {
-		if !strings.Contains(out, want) {
-			t.Errorf("status lacks %q:\n%s", want, out)
-		}
-	}
+	)
 	if strings.Contains(out, " work ") || strings.Contains(out, "example.com") || strings.Contains(out, "bastion") {
 		t.Errorf("a host that is not nazar's, or a pattern, was reported:\n%s", out)
 	}
@@ -573,11 +569,7 @@ func TestStatusNamesTheOldLayout(t *testing.T) {
 		"setup: error: SSH_AUTH_SOCK: " + old + " is nazar's old socket; where you set it, replace it with `export SSH_AUTH_SOCK=$HOME/.nazar/run/agent.sock`\n",
 		"setup: warning: ~/.config/nazar: nazar no longer reads it: its files are in ~/.nazar now, and what is left here was not moved; compare it with ~/.nazar and remove it\n",
 	}
-	for _, w := range want {
-		if !strings.Contains(out, w) {
-			t.Errorf("status lacks %q:\n%s", w, out)
-		}
-	}
+	testutil.WantAll(t, "status", out, want...)
 	if n := strings.Count(out, "setup:"); n != len(want) {
 		t.Errorf("%d setup lines, want %d:\n%s", n, len(want), out)
 	}

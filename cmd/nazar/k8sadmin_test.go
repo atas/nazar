@@ -240,14 +240,10 @@ func TestK8sCACreateWithoutATerminal(t *testing.T) {
 		t.Fatal("the kubeconfig is 0600")
 	}
 	out := w.out.String()
-	for _, s := range []string{"hydra-nazar is set up", "Added the context hydra-nazar and the cluster and user nazar-hydra-nazar to " + w.kc,
+	testutil.WantAll(t, "the output", out, "hydra-nazar is set up", "Added the context hydra-nazar and the cluster and user nazar-hydra-nazar to "+w.kc,
 		backups[0], "/var/snap/microk8s/current/certs/nazar-ca-hydra-nazar.crt", "sudo snap restart microk8s.daemon-kubelite",
 		"kubectl --context hydra create clusterrolebinding dev-nazar --clusterrole=cluster-admin --user=dev-nazar",
-		"kubectl --context hydra-nazar get pods"} {
-		if !strings.Contains(out, s) {
-			t.Errorf("the output must say %q:\n%s", s, out)
-		}
-	}
+		"kubectl --context hydra-nazar get pods")
 	if w.errb.Len() != 0 {
 		t.Errorf("nothing on stderr without a terminal: %s", w.errb)
 	}
@@ -405,13 +401,9 @@ func TestK8sCACreateAtATerminal(t *testing.T) {
 		t.Fatalf("the fingerprint as openssl prints it: %q", fp)
 	}
 	asked := w.errb.String()
-	for _, s := range []string{"kubectl config get-contexts", "kubectl config view --minify --context hydra -o jsonpath='{.clusters[0].cluster.server}'",
-		"Context name [hydra-nazar]: ", "Server [https://hydra.example:16443]: ", "Server CA [" + fp[0] + "]",
-		"sudo openssl x509 -in /var/snap/microk8s/current/certs/ca.crt -noout -fingerprint -sha256"} {
-		if !strings.Contains(asked, s) {
-			t.Errorf("the questions must show %q:\n%s", s, asked)
-		}
-	}
+	testutil.WantAll(t, "the questions", asked, "kubectl config get-contexts", "kubectl config view --minify --context hydra -o jsonpath='{.clusters[0].cluster.server}'",
+		"Context name [hydra-nazar]: ", "Server [https://hydra.example:16443]: ", "Server CA ["+fp[0]+"]",
+		"sudo openssl x509 -in /var/snap/microk8s/current/certs/ca.crt -noout -fingerprint -sha256")
 	r := w.requests()
 	if len(r) != 1 || r[0].Args["name"] != "hydra-nazar" || r[0].Args["server"] != "https://hydra.example:16443" || r[0].Args["caSHA256"] != w.caHash(t) {
 		t.Fatalf("%+v", r)
@@ -598,12 +590,8 @@ func TestK8sCACommands(t *testing.T) {
 	steps := h.mustRun(t, "k8s", "ca", "show", "hydra", "--microk8s")
 	// The bundle takes every nazar CA, so a second
 	// context does not drop the first.
-	for _, want := range []string{caPEM, "/var/snap/microk8s/current/certs/nazar-ca-hydra.crt", "/var/snap/microk8s/current/certs/nazar-ca-*.crt > /var/snap/microk8s/current/certs/client-ca.crt", "--client-ca-file=${SNAP_DATA}/certs/client-ca.crt",
-		"args/kube-apiserver", "sudo snap restart microk8s.daemon-kubelite", "refresh-certs", "nazar never touches the cluster"} {
-		if !strings.Contains(steps, want) {
-			t.Errorf("the microk8s steps must contain %q:\n%s", want, steps)
-		}
-	}
+	testutil.WantAll(t, "the microk8s steps", steps, caPEM, "/var/snap/microk8s/current/certs/nazar-ca-hydra.crt", "/var/snap/microk8s/current/certs/nazar-ca-*.crt > /var/snap/microk8s/current/certs/client-ca.crt", "--client-ca-file=${SNAP_DATA}/certs/client-ca.crt",
+		"args/kube-apiserver", "sudo snap restart microk8s.daemon-kubelite", "refresh-certs", "nazar never touches the cluster")
 	if strings.Contains(steps, "microk8s stop") {
 		t.Errorf("the steps restart the control plane, never microk8s as a whole (microk8s stop stops every pod):\n%s", steps)
 	}
@@ -636,12 +624,8 @@ func TestK8sListAndForget(t *testing.T) {
 		}
 	})
 	out := h.mustRun(t, "k8s", "list")
-	for _, want := range []string{"hydra", "CN=dev-nazar", "warning: clients: no longer used; remove the line", "loose", "security delete-generic-password -s dev.nazar -a k8s-ca/loose",
-		"not in config.yaml: nazar k8s forget old, then nazar k8s ca create old"} {
-		if !strings.Contains(out, want) {
-			t.Errorf("list must show %q:\n%s", want, out)
-		}
-	}
+	testutil.WantAll(t, "list", out, "hydra", "CN=dev-nazar", "warning: clients: no longer used; remove the line", "loose", "security delete-generic-password -s dev.nazar -a k8s-ca/loose",
+		"not in config.yaml: nazar k8s forget old, then nazar k8s ca create old")
 	if strings.ContainsAny(out, "\x1b\u202e") || strings.Contains(out, "import") {
 		t.Fatalf("raw control runes, or import:\n%q", out)
 	}

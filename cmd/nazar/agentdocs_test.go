@@ -16,6 +16,8 @@ import (
 	"github.com/spf13/cobra"
 	"github.com/spf13/pflag"
 	"go.yaml.in/yaml/v3"
+
+	"github.com/atas/nazar/internal/testutil"
 )
 
 // The agent docs (skills/nazar, the Setup section of docs/CLI.md,
@@ -401,11 +403,7 @@ func TestSkillFrontmatter(t *testing.T) {
 		t.Errorf("skill description is %d characters; want 1 to %d", n, skillDescriptionMax)
 	}
 	// What a user says when the skill should load.
-	for _, w := range []string{"nazar", "SSH keys", "commit signing", "API keys", "MCP servers", "kubectl"} {
-		if !strings.Contains(desc, w) {
-			t.Errorf("skill description doesn't mention %q", w)
-		}
-	}
+	testutil.WantAll(t, "the skill description", desc, "nazar", "SSH keys", "commit signing", "API keys", "MCP servers", "kubectl")
 }
 
 // The Claude Code marketplace lists the plugin; the plugin's skills/ is
@@ -576,11 +574,7 @@ func TestThreatModelLinuxSummaryNamesWhatReachesOtherUsers(t *testing.T) {
 	if !ok {
 		t.Fatal("the \"Other users stay out\" bullet has no end")
 	}
-	for _, want := range []string{"7.4", "7.12", "7.14", "7.16", "7.19", "clearing it"} {
-		if !strings.Contains(bullet, want) {
-			t.Errorf("the \"Other users stay out\" bullet does not name %s:%s", want, bullet)
-		}
-	}
+	testutil.WantAll(t, `the "Other users stay out" bullet`, bullet, "7.4", "7.12", "7.14", "7.16", "7.19", "clearing it")
 	for _, claim := range []string{"one exception", "Two things", "Three things", "install --system"} {
 		if strings.Contains(bullet, claim) {
 			t.Errorf("the \"Other users stay out\" bullet says %q, which the section does not:%s", claim, bullet)
@@ -625,11 +619,7 @@ func TestLinuxDocsSayWhatIsWeaker(t *testing.T) {
 			t.Fatalf("%s has no section %q", f.path, f.section)
 		}
 		flat := strings.Join(strings.Fields(linux), " ")
-		for _, want := range []string{"pass as an allowed program", "password", "encrypt"} {
-			if !strings.Contains(flat, want) {
-				t.Errorf("%s, section %q, does not say %q", f.path, f.section, want)
-			}
-		}
+		testutil.WantAll(t, fmt.Sprintf("%s, section %q,", f.path, f.section), flat, "pass as an allowed program", "password", "encrypt")
 		for _, stale := range []string{"read every secret without a prompt", "can use your keys and read every secret", "does not stop hostile code running as you"} {
 			if strings.Contains(flat, stale) {
 				t.Errorf("%s, section %q, still says %q: the vault is closed to the user's programs", f.path, f.section, stale)
@@ -644,11 +634,7 @@ func TestLinuxDocsSayWhatIsWeaker(t *testing.T) {
 	if !ok {
 		t.Fatal("THREAT-MODEL has no section 7.17 on a held machine")
 	}
-	for _, want := range []string{"5.17", "Full-disk encryption", "no password", "empty authorization"} {
-		if !strings.Contains(s717, want) {
-			t.Errorf("THREAT-MODEL 7.17 does not say %q", want)
-		}
-	}
+	testutil.WantAll(t, "THREAT-MODEL 7.17", s717, "5.17", "Full-disk encryption", "no password", "empty authorization")
 	// The README's headline keeps "can't be copied off" for the Mac alone,
 	// and says of Linux what 7.2 says: keys are tied to the TPM and closed
 	// to the user's programs, but such a program can pass as an allowed

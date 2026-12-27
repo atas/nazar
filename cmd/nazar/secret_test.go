@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/atas/nazar/core/control"
+	"github.com/atas/nazar/internal/testutil"
 )
 
 // Secrets design 7.1: nazar secret add, list and rm. The value is
@@ -166,11 +167,7 @@ func TestSecretListAndRm(t *testing.T) {
 	h := newHarness(t)
 	h.secretServer(t)
 	out := h.mustRun(t, "secret", "list")
-	for _, want := range []string{"NAME", "CREATED", "RULES", "GH_TOKEN", "2026-10-18", "OLD", "broken", "fix: security delete-generic-password -s dev.nazar -a secret/OLD, then nazar secret add OLD"} {
-		if !strings.Contains(out, want) {
-			t.Errorf("list lacks %q:\n%s", want, out)
-		}
-	}
+	testutil.WantAll(t, "list", out, "NAME", "CREATED", "RULES", "GH_TOKEN", "2026-10-18", "OLD", "broken", "fix: security delete-generic-password -s dev.nazar -a secret/OLD, then nazar secret add OLD")
 	if code := h.run("secret", "rm", "GH_TOKEN"); code != 0 || !strings.Contains(h.out.String(), "deleted secret GH_TOKEN") {
 		t.Fatalf("rm exit %d %q %s", code, h.out.String(), h.errb.String())
 	}

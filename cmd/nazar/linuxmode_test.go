@@ -193,15 +193,11 @@ func TestLinuxHelpWording(t *testing.T) {
 func TestLinuxHelpHasTheHiddenPrompt(t *testing.T) {
 	h := linuxHarness(t)
 	h.mustRun(t, "secret", "add", "--help")
-	for _, want := range []string{
+	testutil.WantAll(t, "secret add --help", h.out.String(),
 		"The value is read from stdin, or typed at a hidden prompt; it is never an argument",
 		"The prompt takes one line of at most about 1000 bytes",
 		"nazar secret add NOTES                  # typed at a hidden prompt",
-	} {
-		if !strings.Contains(h.out.String(), want) {
-			t.Errorf("secret add --help lacks %q:\n%s", want, h.out.String())
-		}
-	}
+	)
 	for _, bad := range []string{"no hidden prompt", "refuses and reads nothing", "Touch ID"} {
 		if strings.Contains(h.out.String(), bad) {
 			t.Errorf("secret add --help has %q:\n%s", bad, h.out.String())
@@ -291,11 +287,7 @@ func TestLinuxSSHKeyCreateOutput(t *testing.T) {
 	h := linuxHarness(t)
 	h.serve(t, replyFor)
 	h.mustRun(t, "ssh-key", "create", "hydra", "--always-ask")
-	for _, want := range []string{"asks every time (nazar): your password on every use, enforced by nazar\n", "only when unlocked: nazar refuses it while the screen is locked (enforced by nazar from the key's record)\n"} {
-		if !strings.Contains(h.out.String(), want) {
-			t.Errorf("output lacks %q:\n%s", want, h.out)
-		}
-	}
+	testutil.WantAll(t, "output", h.out.String(), "asks every time (nazar): your password on every use, enforced by nazar\n", "only when unlocked: nazar refuses it while the screen is locked (enforced by nazar from the key's record)\n")
 	if strings.Contains(h.out.String(), "fixed for its life") || strings.Contains(h.out.String(), "chip") {
 		t.Errorf("Linux output claims a chip's protection:\n%s", h.out)
 	}

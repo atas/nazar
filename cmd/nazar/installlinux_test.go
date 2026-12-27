@@ -44,11 +44,7 @@ func TestLinuxInstallMakesTheHomeLinks(t *testing.T) {
 		t.Fatalf("launchctl %q, system systemctl %q, commands %q", l.launchctl, l.sysctl, l.sys)
 	}
 	out := l.out.String()
-	for _, want := range []string{"installed\n", "  agent " + l.a.agentUnitForTest() + " (a system service, running as the nazar user)\n", "  session helper nazar-session.service"} {
-		if !strings.Contains(out, want) {
-			t.Errorf("output lacks %q:\n%s", want, out)
-		}
-	}
+	testutil.WantAll(t, "output", out, "installed\n", "  agent "+l.a.agentUnitForTest()+" (a system service, running as the nazar user)\n", "  session helper nazar-session.service")
 	// Again: it repairs. A link that points elsewhere is put right.
 	if err := os.Remove(filepath.Join(root, "keys")); err != nil {
 		t.Fatal(err)

@@ -112,11 +112,7 @@ func TestInstallMigrationHumanView(t *testing.T) {
 	h := newHarness(t)
 	oldInstall(t, h)
 	h.mustRun(t, "install")
-	for _, want := range []string{"removed the old LaunchAgent dev.nazar", "removed old links", "the old app is still at " + oldApp, "Keychain items were not touched"} {
-		if !strings.Contains(h.out.String(), want) {
-			t.Errorf("stdout lacks %q: %q", want, h.out)
-		}
-	}
+	testutil.WantAll(t, "stdout", h.out.String(), "removed the old LaunchAgent dev.nazar", "removed old links", "the old app is still at "+oldApp, "Keychain items were not touched")
 }
 
 // With --no-links (a package manager links the CLI), install links nothing,
@@ -472,10 +468,6 @@ func TestUninstallHumanViewNamesTheOldAgent(t *testing.T) {
 	h := newHarness(t)
 	oldInstall(t, h)
 	h.mustRun(t, "uninstall")
-	for _, want := range []string{"uninstalled dev.nazar.agent", "removed the old LaunchAgent dev.nazar", "kept "} {
-		if !strings.Contains(h.out.String(), want) {
-			t.Errorf("stdout lacks %q: %q", want, h.out)
-		}
-	}
+	testutil.WantAll(t, "stdout", h.out.String(), "uninstalled dev.nazar.agent", "removed the old LaunchAgent dev.nazar", "kept ")
 	untouched(t, h)
 }
