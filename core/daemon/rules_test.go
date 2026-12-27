@@ -491,9 +491,7 @@ func TestKeyListCarriesPolicyAndLastUse(t *testing.T) {
 // against the config the window shows (the staged one, when there is one).
 // A key without warnings carries an empty list, never null.
 func TestKeyListCarriesWarnings(t *testing.T) {
-	e := startWith(t, func(f *fake.Fake, o *Options) { o.Now = f.Now })
-	e.f.SetDefaults(fake.Answer{Allow: true}, fake.Answer{Allow: true})
-	e.writeConfig(t, `apiVersion: nazar/v1
+	e := startEditOn(t, `apiVersion: nazar/v1
 kind: Config
 ssh_agent:
   keys:
@@ -509,8 +507,7 @@ ssh_agent:
     hydra:
       scope: use
       gate: login
-`)
-	waitFor(t, func() bool { return e.d.stager.Active().SSHAgent.Keys["hydra"] != nil })
+`, func(c *config.Config) bool { return c.SSHAgent.Keys["hydra"] != nil })
 	for _, name := range []string{"github", "git", "hydra"} { // the entries exist: re-created, with the gates the entries give them
 		e.mustCreateKey(t, name)
 	}
@@ -652,9 +649,7 @@ func TestKeyUsesRecordsOnlySigns(t *testing.T) {
 // each, with the rules that use them and their pinned team: a config with
 // no top-level apps: must not show an empty list.
 func TestAppsListShowsInlineMatchers(t *testing.T) {
-	e := startWith(t, func(f *fake.Fake, o *Options) { o.Now = f.Now })
-	e.f.SetDefaults(fake.Answer{Allow: true}, fake.Answer{Allow: true})
-	e.writeConfig(t, `apiVersion: nazar/v1
+	e := startEditOn(t, `apiVersion: nazar/v1
 kind: Config
 ssh_agent:
   keys:
@@ -675,9 +670,7 @@ ssh_agent:
         - apps:
             - app: com.googlecode.iterm2
           gate: login
-`)
-	e.d.Reload()
-	waitFor(t, func() bool { return e.d.stager.Active().SSHAgent.Keys["hydra"] != nil })
+`, func(c *config.Config) bool { return c.SSHAgent.Keys["hydra"] != nil })
 	l := e.apps(t)
 	if len(l.Items) != 2 {
 		t.Fatalf("%+v", l.Items)
@@ -698,9 +691,7 @@ ssh_agent:
 // as keys: an app only they name is listed, and each row names every rule
 // that uses it, in key, secret, context, entry order, named and inline alike.
 func TestAppsListCoversEveryKindOfRule(t *testing.T) {
-	e := startWith(t, func(f *fake.Fake, o *Options) { o.Now = f.Now })
-	e.f.SetDefaults(fake.Answer{Allow: true}, fake.Answer{Allow: true})
-	e.writeConfig(t, `apiVersion: nazar/v1
+	e := startEditOn(t, `apiVersion: nazar/v1
 kind: Config
 apps:
   tool: {signed: {team: TOOLTEAM01, id: com.example.tool}}
@@ -748,9 +739,7 @@ aws:
       - apps: [tool]
         scope: session
         gate: dialog
-`)
-	e.d.Reload()
-	waitFor(t, func() bool { return e.d.stager.Active().AWS["dev"] != nil })
+`, func(c *config.Config) bool { return c.AWS["dev"] != nil })
 	l := e.apps(t)
 	got := map[string]string{}
 	for _, it := range l.Items {
