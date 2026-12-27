@@ -606,9 +606,7 @@ func TestCanChangeForAnotherUser(t *testing.T) {
 		t.Fatal(err)
 	}
 	file := filepath.Join(dir, "tool")
-	if err := os.WriteFile(file, nil, 0o755); err != nil {
-		t.Fatal(err)
-	}
+	testutil.WriteFile(t, file, "", 0o755)
 	shut := filepath.Join(dir, "shut")
 	if err := os.MkdirAll(filepath.Join(shut, "bin"), 0o755); err != nil {
 		t.Fatal(err)

@@ -18,6 +18,7 @@ import (
 	"golang.org/x/sys/unix"
 
 	"github.com/atas/nazar/core/control"
+	"github.com/atas/nazar/internal/testutil"
 )
 
 // nazar run's reset on macOS (runreset_darwin.go), read back from
@@ -89,13 +90,7 @@ func TestRunResetsTheProcessBeforeExecOnMacOS(t *testing.T) {
 	signHardened(t, nazar, "--identifier", "dev.nazar.cli") // as make agent signs it
 	probe := compileProbe(t, h.home)
 	hardened := filepath.Join(filepath.Dir(probe), "runprobe-hardened")
-	b, err := os.ReadFile(probe)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(hardened, b, 0o755); err != nil {
-		t.Fatal(err)
-	}
+	testutil.CopyFile(t, probe, hardened)
 	signHardened(t, hardened)
 	dev, ino := rootIdentity(t)
 	var mu sync.Mutex // plan is read by the server's goroutine

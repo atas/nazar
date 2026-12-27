@@ -1412,12 +1412,7 @@ func TestSuggestRulePath(t *testing.T) {
 	e := newEnv(t)
 	d := testutil.RealDir(t)
 	cellar := filepath.Join(d, "Cellar/mytool/1.2/bin/mytool")
-	if err := os.MkdirAll(filepath.Dir(cellar), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(cellar, nil, 0o755); err != nil {
-		t.Fatal(err)
-	}
+	testutil.WriteFile(t, cellar, "", 0o755)
 	if err := os.MkdirAll(filepath.Join(d, "opt"), 0o755); err != nil {
 		t.Fatal(err)
 	}

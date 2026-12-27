@@ -206,9 +206,7 @@ func TestLaunchAgentPlistRoundTripsHostilePaths(t *testing.T) {
 		"/Users/zoë/Applications/Nazar 🧿.app/Contents/MacOS/nazar-agent",
 	} {
 		p := filepath.Join(dir, "a"+string(rune('0'+i))+".plist")
-		if err := os.WriteFile(p, launchagent.Plist("dev.nazar.test-x1", prog), 0o644); err != nil {
-			t.Fatal(err)
-		}
+		testutil.WriteFile(t, p, string(launchagent.Plist("dev.nazar.test-x1", prog)), 0o644)
 		plutil(t, "-lint", p)
 		if got := plutil(t, "-extract", "ProgramArguments", "raw", "-o", "-", p); got != "1" {
 			t.Fatalf("%q: %s arguments (an injected <string>?)", prog, got)

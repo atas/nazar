@@ -119,9 +119,7 @@ func TestRunScriptSwappedAfterTheExecCheck(t *testing.T) {
 	r.ready(t, itermRule)
 	cli, plan := r.runNode(t)
 	r.serving(t, cli, plan)
-	if err := os.WriteFile(r.srv, []byte("evil()\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
+	testutil.WriteFile(t, r.srv, "evil()\n", 0o644)
 	if got := r.connect(t, plan, cli); got != "" {
 		t.Fatalf("a swapped script was served: %q", got)
 	}

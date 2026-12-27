@@ -184,9 +184,7 @@ func (w *uiWorld) addK8s(t *testing.T) {
 		}
 		w.mustCLI(t, 0, args...)
 	}
-	if err := os.WriteFile(cfg, append(append(bytes.TrimRight(cur, "\n"), '\n'), uiK8s...), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.WriteFile(t, cfg, string(append(append(bytes.TrimRight(cur, "\n"), '\n'), uiK8s...)), 0o600)
 	w.f.Advance(2 * time.Minute)
 	w.mustCLI(t, 0, "config", "apply")
 }

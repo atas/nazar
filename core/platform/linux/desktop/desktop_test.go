@@ -1307,9 +1307,7 @@ func TestRescanChangeWithinSameTimestamp(t *testing.T) {
 		t.Fatal(err)
 	}
 	// The same size, the same mtime, the same inode: the stat cannot tell.
-	if err := os.WriteFile(path, []byte(entryFor(bb)), 0o644); err != nil {
-		t.Fatal(err)
-	}
+	testutil.WriteFile(t, path, entryFor(bb), 0o644)
 	if err := os.Chtimes(path, st.ModTime(), st.ModTime()); err != nil {
 		t.Fatal(err)
 	}

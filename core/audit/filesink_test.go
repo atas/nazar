@@ -109,9 +109,7 @@ func TestFileSinkLongLineKeepsTheOlderFile(t *testing.T) {
 	p := filepath.Join(t.TempDir(), "audit.log")
 	s := &FileSink{Path: p, MaxBytes: 20}
 	at := time.Date(2026, 11, 9, 0, 0, 0, 0, time.UTC)
-	if err := os.WriteFile(p+".1", []byte("kept\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.WriteFile(t, p+".1", "kept\n", 0o600)
 	if err := s.WriteAudit(at, "decision=allowed"); err != nil {
 		t.Fatal(err)
 	}

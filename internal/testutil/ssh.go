@@ -36,9 +36,7 @@ func StartSSHD(t testing.TB, dir, pubFile, knownHosts string, agentForwarding bo
 		t.Fatal(err)
 	}
 	authorized := filepath.Join(dir, "authorized_keys")
-	if err := os.WriteFile(authorized, pub, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	WriteFile(t, authorized, string(pub), 0o600)
 	port := freePort(t)
 	conf := writeSSHDConfig(t, dir, sshdConfig(port, dir, hostKey, authorized, agentForwarding))
 	s := &SSHD{Port: port, HostPub: hostKey + ".pub", Cmd: exec.Command("/usr/sbin/sshd", "-D", "-e", "-f", conf)}
@@ -89,15 +87,10 @@ func sshdConfig(port int, dir, hostKey, authorized string, agentForwarding bool)
 func writeSSHDConfig(t testing.TB, dir, cfg string) string {
 	t.Helper()
 	conf := filepath.Join(dir, "sshd_config")
-	write := func(body string) {
-		if err := os.WriteFile(conf, []byte(body), 0o600); err != nil {
-			t.Fatal(err)
-		}
-	}
-	write(cfg)
+	WriteFile(t, conf, cfg, 0o600)
 	if out, err := exec.Command("/usr/sbin/sshd", "-t", "-f", conf).CombinedOutput(); err != nil &&
 		bytes.Contains(out, []byte("Bad configuration option: PerSourcePenalties")) {
-		write(strings.Replace(cfg, noPenalties, "", 1))
+		WriteFile(t, conf, strings.Replace(cfg, noPenalties, "", 1), 0o600)
 	}
 	return conf
 }
@@ -110,9 +103,7 @@ func trustHost(t testing.TB, knownHosts string, port int, hostPub string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(knownHosts, []byte(fmt.Sprintf("[127.0.0.1]:%d %s", port, key)), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	WriteFile(t, knownHosts, fmt.Sprintf("[127.0.0.1]:%d %s", port, key), 0o600)
 }
 
 // Keygen makes an ed25519 key with no passphrase at path, and its public
@@ -158,9 +149,7 @@ func AllowedSigners(t testing.TB, file, pub, principal string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(file, []byte(principal+" "+string(key)), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	WriteFile(t, file, principal+" "+string(key), 0o600)
 }
 
 // WantLogin fails the test unless an ssh login works. ssh runs a command

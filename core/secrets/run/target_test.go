@@ -42,9 +42,7 @@ func TestIsBinOf(t *testing.T) {
 			t.Errorf("IsBinOf(%q) = %v, want %v", main, got, want)
 		}
 	}
-	if err := os.WriteFile(filepath.Join(pkg, "package.json"), []byte(`{"name":"other","bin":"dist/index.js"}`), 0o644); err != nil {
-		t.Fatal(err)
-	}
+	testutil.WriteFile(t, filepath.Join(pkg, "package.json"), `{"name":"other","bin":"dist/index.js"}`, 0o644)
 	if IsBinOf(bin, target) {
 		t.Fatal("a package.json naming another package is not the target")
 	}

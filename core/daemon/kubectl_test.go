@@ -55,9 +55,7 @@ func newDecoy(t *testing.T) *decoy {
 		t.Fatal(err)
 	}
 	// A permissive decoy config: every caller, no prompt.
-	if err := os.WriteFile(filepath.Join(d.dir, "config.yaml"), []byte("apiVersion: nazar/v1\nkind: Config\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.WriteFile(t, filepath.Join(d.dir, "config.yaml"), "apiVersion: nazar/v1\nkind: Config\n", 0o600)
 	for _, p := range []string{layout.ControlSocket(d.dir), filepath.Join(d.dir, "sock")} {
 		l, err := net.Listen("unix", p)
 		if err != nil {
@@ -85,9 +83,7 @@ func kubeconfig(t *testing.T, server string, ca []byte, nazar string, provideClu
 		Env: []string{"HOME=" + dec.dir, "NAZAR_CONTROL_SOCKET=" + filepath.Join(dec.dir, "sock"),
 			"NAZAR_CONFIG=" + filepath.Join(dec.dir, "config.yaml"), "NAZAR_TEST_PEER=same-user"}})
 	p := filepath.Join(t.TempDir(), "kubeconfig")
-	if err := os.WriteFile(p, []byte(body), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.WriteFile(t, p, body, 0o600)
 	return p
 }
 

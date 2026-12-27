@@ -73,9 +73,7 @@ func TestList(t *testing.T) {
 		}
 	}
 	// A temp file a crashed writer left behind is never an item.
-	if err := os.WriteFile(filepath.Join(dir, ".7373682f7a.tmp-deadbeef"), []byte("half"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.WriteFile(t, filepath.Join(dir, ".7373682f7a.tmp-deadbeef"), "half", 0o600)
 	for prefix, want := range map[string][]string{
 		"":        {"secret/x", "ssh", "ssh/a", "ssh/b", "sshd"},
 		"ssh":     {"ssh", "ssh/a", "ssh/b", "sshd"},
@@ -189,9 +187,7 @@ func TestRefusesLooseFolder(t *testing.T) {
 	}
 	// A file where the folder should be.
 	file := filepath.Join(base, "file")
-	if err := os.WriteFile(file, nil, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.WriteFile(t, file, "", 0o600)
 	if _, err := Open(file); err == nil {
 		t.Error("a file was accepted as the folder")
 	}
@@ -205,9 +201,7 @@ func TestItemSymlinkNotFollowed(t *testing.T) {
 	ents, _ := os.ReadDir(dir)
 	item := filepath.Join(dir, ents[0].Name())
 	target := filepath.Join(t.TempDir(), "target")
-	if err := os.WriteFile(target, []byte("elsewhere"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.WriteFile(t, target, "elsewhere", 0o600)
 	if err := os.Remove(item); err != nil {
 		t.Fatal(err)
 	}
@@ -243,9 +237,7 @@ func TestLeftoverTempIgnored(t *testing.T) {
 	ents, _ := os.ReadDir(dir)
 	stem := strings.TrimSuffix(ents[0].Name(), ".item")
 	for _, junk := range []string{"." + stem + ".tmp-0123456789abcdef", ".6f74686572.tmp-ffffffffffffffff", "notes.txt", stem} {
-		if err := os.WriteFile(filepath.Join(dir, junk), []byte("junk"), 0o600); err != nil {
-			t.Fatal(err)
-		}
+		testutil.WriteFile(t, filepath.Join(dir, junk), "junk", 0o600)
 	}
 	if got, err := v.List(""); err != nil || strings.Join(got, ",") != "k" {
 		t.Errorf("List: %v, %v, want [k]", got, err)

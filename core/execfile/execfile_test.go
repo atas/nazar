@@ -4,18 +4,15 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+
+	"github.com/atas/nazar/internal/testutil"
 )
 
 func TestIsExecutable(t *testing.T) {
 	dir := t.TempDir()
 	write := func(name string, mode os.FileMode) string {
 		p := filepath.Join(dir, name)
-		if err := os.WriteFile(p, []byte("x"), mode); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.Chmod(p, mode); err != nil {
-			t.Fatal(err)
-		}
+		testutil.WriteFile(t, p, "x", mode)
 		return p
 	}
 	prog, plain := write("prog", 0o755), write("plain", 0o644)

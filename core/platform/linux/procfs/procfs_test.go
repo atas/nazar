@@ -654,9 +654,7 @@ func TestExeHashIsTheRunningImage(t *testing.T) {
 		t.Fatal(err)
 	}
 	fresh := append(append([]byte{}, old...), []byte("\nnew build\n")...)
-	if err := os.WriteFile(exe, fresh, 0o755); err != nil {
-		t.Fatal(err)
-	}
+	testutil.WriteFile(t, exe, string(fresh), 0o755)
 	if h, err := p.ExeHash(ref); err != nil || !bytes.Equal(h, sum(old)) {
 		t.Errorf("ExeHash after the replace = %x, %v; want the running image's %x", h, err, sum(old))
 	}
@@ -684,9 +682,7 @@ func TestHashCacheSeesRewrite(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "f")
 	a := bytes.Repeat([]byte("a"), 4096)
 	b := bytes.Repeat([]byte("b"), 4096)
-	if err := os.WriteFile(path, a, 0o644); err != nil {
-		t.Fatal(err)
-	}
+	testutil.WriteFile(t, path, string(a), 0o644)
 	var was unix.Stat_t
 	if err := unix.Stat(path, &was); err != nil {
 		t.Fatal(err)
@@ -944,9 +940,7 @@ func TestHashCacheHolds(t *testing.T) {
 	p.uid++                     // from the cache's point of view: not the owner, not root
 	path := filepath.Join(t.TempDir(), "f")
 	a := bytes.Repeat([]byte("a"), 4096)
-	if err := os.WriteFile(path, a, 0o644); err != nil {
-		t.Fatal(err)
-	}
+	testutil.WriteFile(t, path, string(a), 0o644)
 	var st unix.Stat_t
 	if err := unix.Stat(path, &st); err != nil {
 		t.Fatal(err)
@@ -1366,9 +1360,7 @@ func TestMappedRewriteIsNotCached(t *testing.T) {
 		p := New()
 		p.now = func() time.Time { return time.Now().Add(settle) }
 		path := filepath.Join(dir, "f")
-		if err := os.WriteFile(path, bytes.Repeat([]byte("a"), 4096), 0o644); err != nil {
-			t.Fatal(err)
-		}
+		testutil.WriteFile(t, path, string(bytes.Repeat([]byte("a"), 4096)), 0o644)
 		m, _ := mapShared(t, path)
 		m[0] = 'b' // the first write: the page is dirty now and the times are updated
 		before := testutil.FileSum(t, path)
@@ -1536,9 +1528,7 @@ func TestCodeHashReadsTheFileItChecked(t *testing.T) {
 	dir := t.TempDir()
 	file := filepath.Join(dir, "f")
 	a := bytes.Repeat([]byte("a"), 4096)
-	if err := os.WriteFile(file, a, 0o644); err != nil {
-		t.Fatal(err)
-	}
+	testutil.WriteFile(t, file, string(a), 0o644)
 	fifo := filepath.Join(dir, "fifo")
 	stillBlocked := blockedWriter(t, fifo)
 	link := filepath.Join(dir, "link")

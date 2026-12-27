@@ -120,9 +120,7 @@ func newK8sWorld(t *testing.T, b *cbridge.Bridge, kubectl string) *k8sWorld {
 func (w *k8sWorld) createHydraCA(t *testing.T, kubectl string) *x509.Certificate {
 	t.Helper()
 	seed := filepath.Join(w.tmp, "seed-kubeconfig")
-	if err := os.WriteFile(seed, []byte(w.srv.SeedKubeconfig()), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.WriteFile(t, seed, w.srv.SeedKubeconfig(), 0o600)
 	cmd := w.command(w.cli, "--json", "k8s", "ca", "create", "hydra", w.srv.URL)
 	cmd.Env = append(cmd.Env, "KUBECONFIG="+seed, "PATH="+filepath.Dir(kubectl)+":/usr/bin:/bin")
 	out, errs, code := testutil.RunCmd(t, cmd, time.Minute)
@@ -156,9 +154,7 @@ func (w *k8sWorld) kubeconfig(t *testing.T, command string, args ...string) stri
 	body := k8stest.Kubeconfig(k8stest.ExecEntry{Name: "hydra", Server: w.srv.URL, CAPEM: w.srv.CAPEM,
 		Command: command, Args: args, ProvideClusterInfo: true, Env: []string{"NAZAR_TEST_CONTROL_SOCKET=" + w.sock}})
 	p := filepath.Join(t.TempDir(), "kubeconfig")
-	if err := os.WriteFile(p, []byte(body), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.WriteFile(t, p, body, 0o600)
 	return p
 }
 
@@ -345,9 +341,7 @@ func (w *k8sWorld) orphanedCLI(t *testing.T) {
 	if k, err := unix.SysctlKinfoProc("kern.proc.pid", pid); err != nil || k.Eproc.Ppid != 1 {
 		t.Fatalf("the shell is not launchd's child: %v", err)
 	}
-	if err := os.WriteFile(gate, nil, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.WriteFile(t, gate, "", 0o600)
 	stdout.SetReadDeadline(time.Now().Add(time.Minute))
 	out, err := io.ReadAll(stdout) // EOF once the CLI, which holds the write end, has exited
 	if err != nil || len(out) != 0 {

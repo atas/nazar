@@ -27,9 +27,7 @@ func TestFUSEVolumesAreTheUsers(t *testing.T) {
 		}
 	}
 	file := filepath.Join(testutil.RealDir(t), "f")
-	if err := os.WriteFile(file, []byte("x"), 0o644); err != nil {
-		t.Fatal(err)
-	}
+	testutil.WriteFile(t, file, "x", 0o644)
 	f, err := os.Open(file)
 	if err != nil {
 		t.Fatal(err)

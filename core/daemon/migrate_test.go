@@ -9,6 +9,7 @@ import (
 	"github.com/atas/nazar/core/audit"
 	"github.com/atas/nazar/core/layout"
 	"github.com/atas/nazar/core/platform/fake"
+	"github.com/atas/nazar/internal/testutil"
 )
 
 // backToOldLayout stops the daemon and puts what it has in ~/.nazar where
@@ -18,16 +19,10 @@ func backToOldLayout(t *testing.T, e *env, body string) {
 	t.Helper()
 	e.halt()
 	e.halt = nil
-	old := layout.OldConfigDir(e.home)
-	if err := os.MkdirAll(old, 0o755); err != nil {
-		t.Fatal(err)
-	}
 	if err := os.Remove(layout.ConfigFile(e.home)); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(old, "config.yaml"), []byte(body), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.WriteFile(t, filepath.Join(layout.OldConfigDir(e.home), "config.yaml"), body, 0o600)
 }
 
 // The approved config is kept by content (the vault's config/approved holds

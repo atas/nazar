@@ -3,7 +3,6 @@
 package main
 
 import (
-	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
@@ -21,17 +20,7 @@ import (
 func signedBundle(t *testing.T, dir string) string {
 	t.Helper()
 	app := filepath.Join(dir, "Nazar.app")
-	macos := filepath.Join(app, "Contents", "MacOS")
-	if err := os.MkdirAll(macos, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	src, err := os.ReadFile("/usr/bin/true")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(macos, appExeName), src, 0o755); err != nil {
-		t.Fatal(err)
-	}
+	testutil.CopyFile(t, "/usr/bin/true", filepath.Join(app, "Contents", "MacOS", appExeName))
 	plist := `<?xml version="1.0" encoding="UTF-8"?><!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd"><plist version="1.0"><dict>` +
 		`<key>CFBundleIdentifier</key><string>dev.nazar.test</string><key>CFBundleExecutable</key><string>` + appExeName + `</string>` +
 		`<key>CFBundlePackageType</key><string>APPL</string></dict></plist>`

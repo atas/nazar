@@ -307,9 +307,7 @@ func TestLoginShowsEveryKnownHostsName(t *testing.T) {
 	kh := "[old.example]:2222,[hydra.example]:2222 " + hk + "\n" +
 		"[evil.example]:2222 " + other + "\n" +
 		"[hydra.tail0a1b2.ts.net]:2222,[192.0.2.7]:2222 " + hk + "\n"
-	if err := os.WriteFile(e.kh, []byte(kh), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.WriteFile(t, e.kh, kh, 0o600)
 	const dest = "[hydra.tail0a1b2.ts.net]:2222 (also [old.example]:2222, [hydra.example]:2222, [192.0.2.7]:2222)"
 	login := func(args ...string) (platform.Prompt, map[string]string) {
 		t.Helper()
@@ -352,9 +350,7 @@ func TestLoginShowsEveryKnownHostsName(t *testing.T) {
 
 	// Through a forwarded agent nothing of the line is cut.
 	e2 := newEnv(t)
-	if err := os.WriteFile(e2.kh, []byte(strings.ReplaceAll(kh, hk, strings.TrimSpace(string(ssh.MarshalAuthorizedKey(e2.signer.PublicKey()))))), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.WriteFile(t, e2.kh, strings.ReplaceAll(kh, hk, strings.TrimSpace(string(ssh.MarshalAuthorizedKey(e2.signer.PublicKey())))), 0o600)
 	c, _ := e2.client(t, e2.f.ITermTab(platform.ProcessRef{}, fake.SSHProc("-p", "2222", "u@hydra.tail0a1b2.ts.net")).Peer())
 	if err := e2.bind(t, c, bytes.Repeat([]byte{1}, 32), true); err != nil {
 		t.Fatal(err)
@@ -384,9 +380,7 @@ func TestHashedKnownHostNamedFromCallerArgs(t *testing.T) {
 	}
 	salt := []byte("0123456789abcdefghij")
 	entry := knownhosts.HashName("example.org", salt) + " " + string(ssh.MarshalAuthorizedKey(e.signer.PublicKey()))
-	if err := os.WriteFile(e.kh, []byte(entry), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.WriteFile(t, e.kh, entry, 0o600)
 	peer := e.f.ITermTab(platform.ProcessRef{}, fake.SSHProc("git@example.org")).Peer()
 	c, _ := e.client(t, peer)
 	sid := bytes.Repeat([]byte{9}, 32)

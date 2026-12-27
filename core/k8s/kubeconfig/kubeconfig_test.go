@@ -118,9 +118,7 @@ contexts:
 current-context: hydra
 `
 	c.path = filepath.Join(c.dir, "config")
-	if err := os.WriteFile(c.path, []byte(c.body), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.WriteFile(t, c.path, c.body, 0o600)
 	return c
 }
 

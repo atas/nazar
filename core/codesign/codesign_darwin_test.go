@@ -32,9 +32,7 @@ func bundle(t *testing.T, dir, name, id string) string {
 	plist := `<?xml version="1.0" encoding="UTF-8"?><!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd"><plist version="1.0"><dict>` +
 		`<key>CFBundleIdentifier</key><string>` + id + `</string><key>CFBundleExecutable</key><string>NazarApp</string>` +
 		`<key>CFBundlePackageType</key><string>APPL</string></dict></plist>`
-	if err := os.WriteFile(filepath.Join(app, "Contents", "Info.plist"), []byte(plist), 0o644); err != nil {
-		t.Fatal(err)
-	}
+	testutil.WriteFile(t, filepath.Join(app, "Contents", "Info.plist"), plist, 0o644)
 	if out, err := exec.Command("/usr/bin/codesign", "--force", "--sign", "-", app).CombinedOutput(); err != nil {
 		t.Fatalf("codesign: %v\n%s", err, out)
 	}
@@ -228,19 +226,12 @@ func TestBadInputs(t *testing.T) {
 func TestUnsignedHasNoRequirement(t *testing.T) {
 	dir := t.TempDir()
 	macos := filepath.Join(dir, "Nazar.app", "Contents", "MacOS")
-	if err := os.MkdirAll(macos, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(macos, "NazarApp"), []byte("#!/bin/sh\n"), 0o755); err != nil {
-		t.Fatal(err)
-	}
+	testutil.Script(t, filepath.Join(macos, "NazarApp"))
 	if req, err := DesignatedRequirement(filepath.Join(dir, "Nazar.app")); err == nil {
 		t.Errorf("unsigned bundle has requirement %q", req)
 	}
 	plain := filepath.Join(dir, "plain.txt")
-	if err := os.WriteFile(plain, []byte("hello\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
+	testutil.WriteFile(t, plain, "hello\n", 0o644)
 	if req, err := DesignatedRequirement(plain); err == nil {
 		t.Errorf("a plain file has requirement %q", req)
 	}

@@ -109,16 +109,15 @@ func SleepPath() string {
 	return p
 }
 
-// CopyFile copies from to to as an executable, with extra appended.
+// CopyFile copies from to to as an executable, with extra appended, and
+// makes the folders above it as WriteFile does.
 func CopyFile(t testing.TB, from, to string, extra ...byte) {
 	t.Helper()
 	data, err := os.ReadFile(from)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(to, append(data, extra...), 0o755); err != nil {
-		t.Fatal(err)
-	}
+	WriteFile(t, to, string(append(data, extra...)), 0o755)
 }
 
 // WriteFile writes body to path with exactly mode, and makes the folders

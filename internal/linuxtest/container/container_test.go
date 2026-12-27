@@ -5,6 +5,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/atas/nazar/internal/testutil"
 )
 
 // unsetEnv removes the variable for this test and restores it after.
@@ -61,9 +63,7 @@ func TestCheckRefusesWithoutTheReadyFile(t *testing.T) {
 func TestCheckRefusesAReadyFileNotOwnedByRoot(t *testing.T) {
 	t.Setenv(envVar, "1")
 	path := filepath.Join(t.TempDir(), "ready")
-	if err := os.WriteFile(path, nil, 0o644); err != nil {
-		t.Fatal(err)
-	}
+	testutil.WriteFile(t, path, "", 0o644)
 	if os.Geteuid() == 0 {
 		// Root made it: hand it to nobody so it is not root's.
 		if err := os.Chown(path, 65534, 65534); err != nil {

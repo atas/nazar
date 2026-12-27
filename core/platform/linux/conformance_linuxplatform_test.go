@@ -223,9 +223,7 @@ func fakeDialog(t *testing.T, q *answers.Queue) dialog.Dialog {
 	t.Helper()
 	program := filepath.Join(t.TempDir(), "dialog")
 	script := "#!/bin/sh\nexport NAZAR_TEST_ANSWERS='" + q.Socket() + "'\nexec '" + fakePath + "' \"$@\"\n"
-	if err := os.WriteFile(program, []byte(script), 0o700); err != nil {
-		t.Fatal(err)
-	}
+	testutil.WriteFile(t, program, script, 0o700)
 	return dialog.Dialog{
 		Program: program,
 		Kind:    dialog.Zenity,

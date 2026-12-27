@@ -20,13 +20,8 @@ import (
 func TestPinRefusesAVolumeYouMounted(t *testing.T) {
 	dir := testutil.RealDir(t)
 	vol := filepath.Join(dir, "vol")
-	if err := os.MkdirAll(filepath.Join(vol, "sub"), 0o755); err != nil {
-		t.Fatal(err)
-	}
 	file := filepath.Join(vol, "sub", "env.cjs")
-	if err := os.WriteFile(file, []byte("x"), 0o644); err != nil {
-		t.Fatal(err)
-	}
+	testutil.WriteFile(t, file, "x", 0o644)
 	var mu sync.Mutex
 	userMounted, broken := "", false
 	old := mountedBy

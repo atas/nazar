@@ -50,20 +50,14 @@ func startRun(t *testing.T, mod func(f *fake.Fake, o *Options)) *runEnv {
 	// into root during a run.
 	root := tmp()
 	r := &runEnv{root: root, bin: filepath.Join(root, "bin"), loaders: filepath.Join(tmp(), "loaders")}
-	mk := func(p, body string, mode os.FileMode) string {
-		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(p, []byte(body), mode); err != nil {
-			t.Fatal(err)
-		}
-		return p
-	}
-	r.node = mk(filepath.Join(r.bin, "node"), elfNode, 0o755)
-	mk(filepath.Join(r.loaders, "node", "env.cjs"), loaders.Node, 0o644)
-	mk(filepath.Join(r.loaders, "python", "sitecustomize.py"), loaders.Python, 0o644)
-	r.srv = mk(filepath.Join(root, "srv/server.js"), "console.log(1)\n", 0o644)
-	r.npxCLI = mk(filepath.Join(root, "lib/node_modules/npm/bin/npx-cli.js"), "#!/usr/bin/env node\nrequire('../lib/cli.js')\n", 0o755)
+	r.node = filepath.Join(r.bin, "node")
+	r.srv = filepath.Join(root, "srv/server.js")
+	r.npxCLI = filepath.Join(root, "lib/node_modules/npm/bin/npx-cli.js")
+	testutil.WriteFile(t, r.node, elfNode, 0o755)
+	testutil.WriteFile(t, filepath.Join(r.loaders, "node", "env.cjs"), loaders.Node, 0o644)
+	testutil.WriteFile(t, filepath.Join(r.loaders, "python", "sitecustomize.py"), loaders.Python, 0o644)
+	testutil.WriteFile(t, r.srv, "console.log(1)\n", 0o644)
+	testutil.WriteFile(t, r.npxCLI, "#!/usr/bin/env node\nrequire('../lib/cli.js')\n", 0o755)
 	if err := os.Symlink(r.npxCLI, filepath.Join(r.bin, "npx")); err != nil {
 		t.Fatal(err)
 	}

@@ -214,9 +214,7 @@ func TestMigrationPurge(t *testing.T) {
 		t.Fatalf("a purge with no marker: %v, logged %q", err, logged)
 	}
 
-	if err := os.WriteFile(sys.Migrated(), nil, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.WriteFile(t, sys.Migrated(), "", 0o600)
 	if err := purgeMigrated(sys, v, logf); err != nil {
 		t.Fatal(err)
 	}

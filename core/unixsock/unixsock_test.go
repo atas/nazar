@@ -220,9 +220,7 @@ func TestListenRefusesNonSocketFile(t *testing.T) {
 func TestListenRefusesSymlinkAtSocketPath(t *testing.T) {
 	dir := privateDir(t)
 	victim := filepath.Join(dir, "victim")
-	if err := os.WriteFile(victim, []byte("keep"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.WriteFile(t, victim, "keep", 0o600)
 	other := privateDir(t)
 	live := filepath.Join(other, "live.sock")
 	ll, err := net.ListenUnix("unix", &net.UnixAddr{Name: live, Net: "unix"})
@@ -289,9 +287,7 @@ func TestListenRefusesOtherFileTypes(t *testing.T) {
 func TestListenRefusesParentThatIsAFile(t *testing.T) {
 	dir := privateDir(t)
 	f := filepath.Join(dir, "file")
-	if err := os.WriteFile(f, []byte("x"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.WriteFile(t, f, "x", 0o600)
 	if _, err := Listen(filepath.Join(f, "a.sock")); err == nil {
 		t.Fatal("want error when the socket folder is a regular file")
 	}
@@ -895,9 +891,7 @@ func TestListenSharedStaleAndLive(t *testing.T) {
 	} else if !strings.Contains(err.Error(), "in use") {
 		t.Fatalf("want in use, got %v", err)
 	}
-	if err := os.WriteFile(filepath.Join(dir, "f.sock"), nil, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.WriteFile(t, filepath.Join(dir, "f.sock"), "", 0o600)
 	if l3, err := ListenShared(filepath.Join(dir, "f.sock")); err == nil {
 		l3.Close()
 		t.Fatal("a regular file was replaced")

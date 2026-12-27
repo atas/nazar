@@ -118,9 +118,7 @@ func TestDamagedRecord(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			d := own(t)
-			if err := os.WriteFile(File(d.Path), []byte(body), 0o644); err != nil {
-				t.Fatal(err)
-			}
+			testutil.WriteFile(t, File(d.Path), body, 0o644)
 			r, err := Read(d)
 			if err == nil || errors.Is(err, ErrNotInstalled) {
 				t.Fatalf("Read = %+v, %v; want an error that is not ErrNotInstalled", r, err)
@@ -239,9 +237,7 @@ func TestReadRefusesAnotherOwnerOrWritable(t *testing.T) {
 func TestHashFile(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "abc")
-	if err := os.WriteFile(path, []byte("abc"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.WriteFile(t, path, "abc", 0o600)
 	got, err := HashFile(path)
 	if err != nil {
 		t.Fatal(err)

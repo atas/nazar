@@ -24,6 +24,7 @@ import (
 
 	"github.com/atas/nazar/core/platform"
 	"github.com/atas/nazar/core/platform/fake"
+	"github.com/atas/nazar/internal/testutil"
 )
 
 var t0 = time.Date(2026, 10, 4, 0, 0, 0, 0, time.UTC)
@@ -457,12 +458,7 @@ func TestCreateRefusesNamesDifferingOnlyInCase(t *testing.T) {
 // is replaced by the new key's public key.
 func TestCreateReplacesStalePubFile(t *testing.T) {
 	r, _, _, dir := newReg(t)
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(dir, "k.pub"), []byte("ssh-ed25519 AAAAstale old\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.WriteFile(t, filepath.Join(dir, "k.pub"), "ssh-ed25519 AAAAstale old\n", 0o600)
 	info := mustCreate(t, r, "k", platform.AuthNone)
 	b, _ := os.ReadFile(filepath.Join(dir, "k.pub"))
 	if string(b) != info.AuthorizedKey+"\n" {
@@ -482,9 +478,7 @@ func TestCreateDoesNotWriteThroughPlantedSymlink(t *testing.T) {
 		t.Fatal(err)
 	}
 	victim := filepath.Join(filepath.Dir(dir), "authorized_keys")
-	if err := os.WriteFile(victim, []byte("precious\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.WriteFile(t, victim, "precious\n", 0o600)
 	if err := os.Symlink(victim, filepath.Join(dir, "k.pub")); err != nil {
 		t.Fatal(err)
 	}
@@ -647,9 +641,7 @@ func TestCreateVaultReadFailureCreatesNothing(t *testing.T) {
 func TestCreateFailsWhenPubCannotBeWritten(t *testing.T) {
 	r, f, v, dir := newReg(t)
 	// The key folder path is taken by a regular file.
-	if err := os.WriteFile(dir, []byte("not a folder"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.WriteFile(t, dir, "not a folder", 0o600)
 	if _, err := r.Create("k", platform.AuthNone, platform.AccessWhenUnlocked); err == nil {
 		t.Fatal("Create reported success without exporting the .pub")
 	}
@@ -1232,9 +1224,7 @@ func TestDeleteUnknownTouchesNothing(t *testing.T) {
 	r, f, _, dir := newReg(t)
 	mustCreate(t, r, "github", platform.AuthNone)
 	// A stray .pub without a key is not ours to delete through another name.
-	if err := os.WriteFile(filepath.Join(dir, "stray.pub"), []byte("x\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
+	testutil.WriteFile(t, filepath.Join(dir, "stray.pub"), "x\n", 0o644)
 	for _, name := range []string{"nope", "GITHUB", "GitHub", "github.pub", "github/", ""} {
 		if err := r.Delete(name); err == nil {
 			t.Errorf("Delete(%q) succeeded", name)
@@ -1266,9 +1256,7 @@ func TestDeleteNeverEscapesKeyFolder(t *testing.T) {
 			filepath.Join(filepath.Dir(root), "victim.pub"),
 		}
 		for _, p := range victims {
-			if err := os.WriteFile(p, []byte("precious\n"), 0o644); err != nil {
-				t.Fatal(err)
-			}
+			testutil.WriteFile(t, p, "precious\n", 0o644)
 			defer os.Remove(p)
 		}
 		v.Put(VaultPrefix+name, []byte("{"))
@@ -1286,9 +1274,7 @@ func TestDeleteRemovesSymlinkNotTarget(t *testing.T) {
 	r, _, _, dir := newReg(t)
 	mustCreate(t, r, "k", platform.AuthNone)
 	victim := filepath.Join(filepath.Dir(dir), "authorized_keys")
-	if err := os.WriteFile(victim, []byte("precious\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.WriteFile(t, victim, "precious\n", 0o600)
 	pubPath := filepath.Join(dir, "k.pub")
 	if err := os.Remove(pubPath); err != nil {
 		t.Fatal(err)

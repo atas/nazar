@@ -415,9 +415,7 @@ func TestMachoUUIDOfCraftedFiles(t *testing.T) {
 	ok := map[string]bool{"thin": true, "thin-after": true, "fat": true, "fat-arm-1st": true}
 	for name, b := range files {
 		p := filepath.Join(dir, name)
-		if err := os.WriteFile(p, b, 0o600); err != nil {
-			t.Fatal(err)
-		}
+		testutil.WriteFile(t, p, string(b), 0o600)
 		got, err := machoUUID(p)
 		if ok[name] {
 			if err != nil || got != want {

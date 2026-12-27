@@ -1,7 +1,6 @@
 package daemon
 
 import (
-	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -10,6 +9,7 @@ import (
 	"github.com/atas/nazar/core/control"
 	"github.com/atas/nazar/core/platform"
 	"github.com/atas/nazar/core/platform/fake"
+	"github.com/atas/nazar/internal/testutil"
 )
 
 // Secrets design 6.1 on a platform without code signatures (Linux): git
@@ -44,9 +44,7 @@ secrets:
 func transportFile(t *testing.T) string {
 	t.Helper()
 	p := filepath.Join(t.TempDir(), "git-remote-http")
-	if err := os.WriteFile(p, []byte("#!/bin/sh\n"), 0o755); err != nil {
-		t.Fatal(err)
-	}
+	testutil.Script(t, p)
 	return p
 }
 
