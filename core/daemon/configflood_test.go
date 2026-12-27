@@ -13,6 +13,7 @@ import (
 	"github.com/atas/nazar/core/control"
 	"github.com/atas/nazar/core/platform"
 	"github.com/atas/nazar/core/platform/fake"
+	"github.com/atas/nazar/internal/testkit"
 	"github.com/atas/nazar/internal/testutil"
 )
 
@@ -102,20 +103,10 @@ func (e *env) contentBlocked(t *testing.T) []map[string]string {
 }
 
 // applyRefused returns the per-call blocked lines of `config apply`
-// refusals under the throttle, each of which must name the caller: the
-// audit log is how the user finds the process driving the prompts.
+// refusals under the throttle.
 func (e *env) applyRefused(t *testing.T) []map[string]string {
 	t.Helper()
-	var out []map[string]string
-	for _, l := range e.configAudit(t, audit.Blocked) {
-		if strings.HasPrefix(l["reason"], "config apply: not asked: ") {
-			if l["chain"] == "" && l["session"] == "" {
-				t.Fatalf("a refused config apply must be audited with its caller: %v", l)
-			}
-			out = append(out, l)
-		}
-	}
-	return out
+	return testkit.RefusedApplies(t, e.sink, "config apply: not asked: ")
 }
 
 // settle gives a wrongly started background prompt time to show.

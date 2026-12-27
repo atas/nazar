@@ -15,6 +15,7 @@ import (
 	"github.com/atas/nazar/core/keys"
 	"github.com/atas/nazar/core/platform"
 	"github.com/atas/nazar/core/platform/fake"
+	"github.com/atas/nazar/internal/testkit"
 )
 
 // What the final security review of Milestone 5 found.
@@ -451,17 +452,8 @@ func TestConfigApplyIsBoundToTheStagedHash(t *testing.T) {
 	if pend, ok := e.d.stager.Pending(); !ok || string(pend.Config.Raw) != attacker {
 		t.Fatal("the rewrite must stay staged, as it is")
 	}
-	var refused []map[string]string
-	for _, l := range e.configAudit(t, audit.Blocked) {
-		if l["reason"] == "config apply: the staged change is not the one asked for" {
-			if l["chain"] == "" && l["session"] == "" {
-				t.Fatalf("the refusal must name its caller: %v", l)
-			}
-			refused = append(refused, l)
-		}
-	}
-	if len(refused) != 1 {
-		t.Fatalf("%d refusal lines; want 1", len(refused))
+	if n := len(testkit.RefusedApplies(t, e.sink, "config apply: the staged change is not the one asked for")); n != 1 {
+		t.Fatalf("%d refusal lines; want 1", n)
 	}
 	if n := len(e.contentBlocked(t)); n != 1 {
 		t.Fatalf("%d per-content blocked lines; want the rewrite's one", n)
@@ -829,19 +821,10 @@ func TestEditHoldSurvivesAnApplyThatShowedNothing(t *testing.T) {
 }
 
 // heldRefusals returns the audit lines of `config apply` refused during an
-// edit's hold, each of which must name its caller.
+// edit's hold.
 func heldRefusals(t *testing.T, e *env) []map[string]string {
 	t.Helper()
-	var out []map[string]string
-	for _, l := range e.configAudit(t, audit.Blocked) {
-		if l["reason"] == "config apply: a change made with nazar is waiting for approval; the staged change is not it" {
-			if l["chain"] == "" && l["session"] == "" {
-				t.Fatalf("the refusal must name its caller: %v", l)
-			}
-			out = append(out, l)
-		}
-	}
-	return out
+	return testkit.RefusedApplies(t, e.sink, "config apply: a change made with nazar is waiting for approval; the staged change is not it")
 }
 
 // No edit hold can start while a login prompt is claimed or on

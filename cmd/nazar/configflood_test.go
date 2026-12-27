@@ -10,6 +10,7 @@ import (
 	"github.com/atas/nazar/core/audit"
 	"github.com/atas/nazar/core/control"
 	"github.com/atas/nazar/core/platform/fake"
+	"github.com/atas/nazar/internal/testkit"
 	"github.com/atas/nazar/internal/testutil"
 )
 
@@ -37,21 +38,10 @@ func configLines(sink *audit.MemorySink, dec audit.Decision) int {
 }
 
 // applyRefusals counts the blocked lines of `config apply` refusals under
-// the throttle; each must name its caller.
+// the throttle.
 func applyRefusals(t *testing.T, sink *audit.MemorySink) int {
 	t.Helper()
-	n := 0
-	for _, l := range sink.Lines() {
-		f, err := audit.ParseLine(l)
-		if err != nil || f["target"] != "config" || f["decision"] != string(audit.Blocked) || !strings.HasPrefix(f["reason"], "config apply: not asked: ") {
-			continue
-		}
-		if f["chain"] == "" && f["session"] == "" {
-			t.Fatalf("a refused config apply must be audited with its caller: %s", l)
-		}
-		n++
-	}
-	return n
+	return len(testkit.RefusedApplies(t, sink, "config apply: not asked: "))
 }
 
 func TestConfigApplyCooldownAgainstDaemon(t *testing.T) {
