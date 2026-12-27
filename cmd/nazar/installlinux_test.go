@@ -32,9 +32,7 @@ func TestLinuxInstallMakesTheHomeLinks(t *testing.T) {
 		"log":    filepath.Join(l.state(), "log"),
 		"run":    sys.Run,
 	} {
-		if got, err := os.Readlink(filepath.Join(root, name)); err != nil || got != want {
-			t.Errorf("%s -> %q %v, want %q", name, got, err, want)
-		}
+		wantLinks(t, root, want, name)
 	}
 	if ents, _ := os.ReadDir(root); len(ents) != 4 {
 		t.Errorf("~/.nazar holds %d entries, want the four links", len(ents))
@@ -54,12 +52,8 @@ func TestLinuxInstallMakesTheHomeLinks(t *testing.T) {
 		t.Fatal(err)
 	}
 	l.mustRun(t, "install")
-	if got, _ := os.Readlink(filepath.Join(root, "keys")); got != filepath.Join(l.state(), "keys") {
-		t.Errorf("keys -> %q after a repair", got)
-	}
-	if got, _ := os.Readlink(filepath.Join(root, "run")); got != sys.Run {
-		t.Errorf("run -> %q after a repair", got)
-	}
+	wantLinks(t, root, filepath.Join(l.state(), "keys"), "keys")
+	wantLinks(t, root, sys.Run, "run")
 }
 
 // agentUnitForTest is the unit install names for this CLI's own uid.
@@ -223,9 +217,7 @@ func TestLinuxInstallLinks(t *testing.T) {
 	// A folder of its own.
 	other := filepath.Join(l.home, "bin")
 	l.mustRun(t, "install", "--bin-dir", other)
-	if tgt, err := os.Readlink(filepath.Join(other, "nazar")); err != nil || tgt != target {
-		t.Fatalf("--bin-dir: %q %v", tgt, err)
-	}
+	wantLinks(t, other, target, "nazar")
 	l.failsWith(t, control.ExitUsage, []string{"install", "--bin-dir", "rel"})
 }
 
@@ -322,9 +314,7 @@ func TestLinuxInstallMovesTheOldFolder(t *testing.T) {
 	if got := fileTree(t, moved); got != before {
 		t.Fatalf("the old folder changed on the way:\n%s\nwas:\n%s", got, before)
 	}
-	if got, err := os.Readlink(filepath.Join(root, "config")); err != nil || got != filepath.Join(l.state(), "config") {
-		t.Fatalf("config -> %q %v", got, err)
-	}
+	wantLinks(t, root, filepath.Join(l.state(), "config"), "config")
 	if want := "  the old install's folder is now " + moved + "; it still holds the old vault, so delete it once this setup works: rm -rf " + moved + "\n"; !strings.Contains(l.out.String(), want) {
 		t.Fatalf("output lacks %q:\n%s", want, l.out)
 	}
@@ -368,9 +358,7 @@ func TestLinuxInstallReplacesOnlyLinks(t *testing.T) {
 	testutil.WriteFile(t, filepath.Join(root, "log", "audit.log"), "old entries", 0o600)
 	l.mustRun(t, "install")
 	testutil.WantFile(t, filepath.Join(root+".v1", "log", "audit.log"), "old entries", "the real folder was not kept")
-	if got, err := os.Readlink(filepath.Join(root, "log")); err != nil || got != filepath.Join(l.state(), "log") {
-		t.Fatalf("log -> %q %v", got, err)
-	}
+	wantLinks(t, root, filepath.Join(l.state(), "log"), "log")
 	// ~/.nazar itself a link, or a file: refused, untouched.
 	for name, mk := range map[string]func(){
 		"a link": func() { os.Symlink(l.home, root) },
@@ -499,12 +487,9 @@ func TestLinuxUninstallLeavesTheUsersLinks(t *testing.T) {
 	if err := os.MkdirAll(l.binDir(), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	mine := filepath.Join(l.binDir(), "nazar")
-	testutil.Symlink(t, "/usr/local/bin/other", mine)
+	testutil.Symlink(t, "/usr/local/bin/other", filepath.Join(l.binDir(), "nazar"))
 	l.mustRun(t, "uninstall")
-	if tgt, err := os.Readlink(mine); err != nil || tgt != "/usr/local/bin/other" {
-		t.Fatalf("%q %v", tgt, err)
-	}
+	wantLinks(t, l.binDir(), "/usr/local/bin/other", "nazar")
 }
 
 // A helper that could not be stopped is still running: uninstall says so

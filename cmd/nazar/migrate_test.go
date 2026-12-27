@@ -139,9 +139,7 @@ func TestInstallNoLinks(t *testing.T) {
 	// A link to this very CLI stays.
 	testutil.Symlink(t, h.app.CLI, filepath.Join(bin, "nazar"))
 	h.mustRun(t, "install", "--no-links")
-	if tgt, err := os.Readlink(filepath.Join(bin, "nazar")); err != nil || tgt != h.app.CLI {
-		t.Fatalf("the link to this CLI went: %q %v", tgt, err)
-	}
+	wantLinks(t, bin, h.app.CLI, "nazar")
 	untouched(t, h)
 }
 
@@ -356,11 +354,7 @@ func TestInstallRefusalLeavesTheOldInstall(t *testing.T) {
 	if _, err := os.Lstat(legacy); err != nil {
 		t.Fatalf("legacy plist: %v", err)
 	}
-	for _, n := range []string{"nazar", "nazar-sign-git"} {
-		if tgt, err := os.Readlink(filepath.Join(h.home, ".local", "bin", n)); err != nil || tgt != oldApp+"/Contents/MacOS/nazar" {
-			t.Fatalf("%s -> %q, %v", n, tgt, err)
-		}
-	}
+	wantLinks(t, filepath.Join(h.home, ".local", "bin"), oldApp+"/Contents/MacOS/nazar", "nazar", "nazar-sign-git")
 	lstatGone(t, filepath.Join(h.home, "Library", "LaunchAgents", "dev.nazar.agent.plist"), "new plist")
 	untouched(t, h)
 }
@@ -380,9 +374,7 @@ func TestInstallElsewhereKeepsForeignLinks(t *testing.T) {
 	other := filepath.Join(h.home, "brew", "bin")
 	h.mustRun(t, "--json", "install", "--bin-dir", other)
 	lstatGone(t, filepath.Join(bin, "nazar"), "old link")
-	if tgt, err := os.Readlink(sg); err != nil || tgt != "/opt/tools/nazar" {
-		t.Fatalf("a foreign link went: %q %v", tgt, err)
-	}
+	wantLinks(t, bin, "/opt/tools/nazar", "nazar-sign-git")
 	inst := decodeOut[Installation](t, h)
 	if inst.Migrated == nil ||
 		strings.Join(inst.Migrated.Links, "|") != filepath.Join(bin, "nazar") {

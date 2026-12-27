@@ -37,9 +37,7 @@ func TestInstallSystemWritesFiles(t *testing.T) {
 		}
 		l.wantEntry(l.sysPath(rel), 0o644, "0:0")
 	}
-	if tgt, err := os.Readlink(l.sysPath(testWantsRel)); err != nil || tgt != "../nazar-session.service" {
-		t.Errorf("the wants link -> %q %v", tgt, err)
-	}
+	wantLinks(t, l.sysPath(filepath.Dir(testWantsRel)), "../nazar-session.service", "nazar-session.service")
 	if _, err := os.Stat(l.sysPath(testWantsRel)); err != nil {
 		t.Errorf("the wants link leads nowhere: %v", err)
 	}
@@ -521,9 +519,7 @@ func TestUninstallSystem(t *testing.T) {
 	for _, rel := range []string{testPolicyRel, testRuleRel, testAgentUnitRel, testSessionRel, testWantsRel, testAutostartRel, "usr/lib/nazar", "usr/local/bin/nazar", "usr/local/bin/git-credential-nazar"} {
 		l.gone(t, l.sysPath(rel))
 	}
-	if tgt, err := os.Readlink(mine); err != nil || tgt != "/opt/other/nazar" {
-		t.Errorf("the admin's link: %q %v", tgt, err)
-	}
+	wantLinks(t, l.sysPath("usr/local/bin"), "/opt/other/nazar", "nazar-sign-git")
 	// The state stays, whole: it is every user's keys.
 	if got := fileTree(t, l.sysPath("var")); got != stateBefore {
 		t.Fatalf("the state changed:\n%s\nwas:\n%s", got, stateBefore)
