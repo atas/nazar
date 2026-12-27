@@ -27,10 +27,7 @@ import (
 func TestIssueProfile(t *testing.T) {
 	kinds(t, func(t *testing.T, k *Kind) {
 		s, p, _ := newStore(t, k)
-		ca, err := s.Create("hydra", platform.AccessWhenUnlocked)
-		if err != nil {
-			t.Fatal(err)
-		}
+		ca := mustCreate(t, s, "hydra", platform.AccessWhenUnlocked)
 		now := t0.Add(90*time.Minute + 700*time.Millisecond)
 		leaf, err := ca.Issue(p, LeafSpec{CN: "admin", O: []string{"system:masters", "devs"}, NotBefore: now.Add(-time.Minute), NotAfter: now.Add(15 * time.Minute)}, now, 0)
 		if err != nil {
@@ -87,10 +84,7 @@ func TestIssueProfile(t *testing.T) {
 
 func TestIssueTakesTheCallersSerial(t *testing.T) {
 	s, p, _ := newStore(t, testKind())
-	ca, err := s.Create("hydra", platform.AccessWhenUnlocked)
-	if err != nil {
-		t.Fatal(err)
-	}
+	ca := mustCreate(t, s, "hydra", platform.AccessWhenUnlocked)
 	sn, err := NewSerial()
 	if err != nil {
 		t.Fatal(err)
@@ -109,10 +103,7 @@ func TestIssueTakesTheCallersSerial(t *testing.T) {
 func TestIssueLifetime(t *testing.T) {
 	kinds(t, func(t *testing.T, k *Kind) {
 		s, p, _ := newStore(t, k)
-		ca, err := s.Create("hydra", platform.AccessWhenUnlocked)
-		if err != nil {
-			t.Fatal(err)
-		}
+		ca := mustCreate(t, s, "hydra", platform.AccessWhenUnlocked)
 		// The CA's end cuts a later one.
 		near := ca.Cert.NotAfter.Add(-5 * time.Minute)
 		leaf, err := ca.Issue(p, leafFor("a", near), near, 0)
@@ -147,16 +138,10 @@ func TestIssueLifetime(t *testing.T) {
 func TestIssueWhileLockedSaysSo(t *testing.T) {
 	kinds(t, func(t *testing.T, k *Kind) {
 		s, p, _ := newStore(t, k)
-		hydra, err := s.Create("hydra", platform.AccessWhenUnlocked)
-		if err != nil {
-			t.Fatal(err)
-		}
-		bot, err := s.Create("bot", platform.AccessAfterFirstUnlock)
-		if err != nil {
-			t.Fatal(err)
-		}
+		hydra := mustCreate(t, s, "hydra", platform.AccessWhenUnlocked)
+		bot := mustCreate(t, s, "bot", platform.AccessAfterFirstUnlock)
 		p.SetLocked(true)
-		_, err = hydra.Issue(p, leafFor("a", t0), t0, 0)
+		_, err := hydra.Issue(p, leafFor("a", t0), t0, 0)
 		if !errors.Is(err, platform.ErrLocked) || err.Error() != k.tag+": the Mac is locked; the CA of hydra signs only while it's unlocked" {
 			t.Fatalf("Issue while locked = %v", err)
 		}
@@ -168,10 +153,7 @@ func TestIssueWhileLockedSaysSo(t *testing.T) {
 
 func TestIssueRefusesABadSignature(t *testing.T) {
 	s, p, _ := newStore(t, testKind())
-	ca, err := s.Create("hydra", platform.AccessWhenUnlocked)
-	if err != nil {
-		t.Fatal(err)
-	}
+	ca := mustCreate(t, s, "hydra", platform.AccessWhenUnlocked)
 	p.WrongSig = true
 	if leaf, err := ca.Issue(p, leafFor("a", t0), t0, 0); err == nil || leaf.Cert != nil || leaf.Key != nil {
 		t.Fatal("a signature that does not verify against the CA key mints nothing")
@@ -192,10 +174,7 @@ func TestIssueRefusesABadSignature(t *testing.T) {
 // nothing.
 func TestIssueNeedsAStoresCA(t *testing.T) {
 	s, p, _ := newStore(t, testKind())
-	ca, err := s.Create("hydra", platform.AccessWhenUnlocked)
-	if err != nil {
-		t.Fatal(err)
-	}
+	ca := mustCreate(t, s, "hydra", platform.AccessWhenUnlocked)
 	forged := &CA{Name: ca.Name, Handle: ca.Handle, PublicKey: ca.PublicKey, Created: ca.Created, Cert: ca.Cert, Access: ca.Access}
 	if _, err := forged.Issue(p, leafFor("a", t0), t0, 0); err == nil {
 		t.Fatal("a hand-built CA must not issue")
@@ -233,10 +212,7 @@ func TestSerial(t *testing.T) {
 func TestSignerSignsOnlyMessages(t *testing.T) {
 	kinds(t, func(t *testing.T, k *Kind) {
 		s, p, _ := newStore(t, k)
-		ca, err := s.Create("hydra", platform.AccessWhenUnlocked)
-		if err != nil {
-			t.Fatal(err)
-		}
+		ca := mustCreate(t, s, "hydra", platform.AccessWhenUnlocked)
 		sg := &signer{p: p, handle: ca.Handle, pub: ca.pub, ref: 7, tag: k.tag}
 		sum := sha256.Sum256([]byte("tbs"))
 		if _, err := sg.Sign(rand.Reader, sum[:], crypto.SHA256); err == nil || err.Error() != k.tag+": the CA signs messages, never digests" {
@@ -265,14 +241,8 @@ func TestSignerSignsOnlyMessages(t *testing.T) {
 func TestIssueCheck(t *testing.T) {
 	kinds(t, func(t *testing.T, k *Kind) {
 		s, p, _ := newStore(t, k)
-		ca, err := s.Create("hydra", platform.AccessWhenUnlocked)
-		if err != nil {
-			t.Fatal(err)
-		}
-		other, err := s.Create("other", platform.AccessWhenUnlocked)
-		if err != nil {
-			t.Fatal(err)
-		}
+		ca := mustCreate(t, s, "hydra", platform.AccessWhenUnlocked)
+		other := mustCreate(t, s, "other", platform.AccessWhenUnlocked)
 		now := t0.Add(time.Hour)
 		nb, na := now.Add(-time.Minute), now.Add(15*time.Minute)
 		spec := LeafSpec{CN: "admin", O: []string{"system:masters"}, NotBefore: nb, NotAfter: na, Serial: Serial{big.NewInt(99)}}

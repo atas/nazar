@@ -26,12 +26,19 @@ func newStore(t *testing.T) (*certs.Store, *fake.Spy, *fake.SpyVault) {
 	return NewCAStore(p, v, func() time.Time { return t0 }), p, v
 }
 
+// mustCreate makes the CA of name, or stops the test.
+func mustCreate(t *testing.T, s *certs.Store, name string, access platform.Access) *certs.CA {
+	t.Helper()
+	ca, err := s.Create(name, access)
+	if err != nil {
+		t.Fatalf("Create(%q): %v", name, err)
+	}
+	return ca
+}
+
 func TestCAStoreCreateGetDelete(t *testing.T) {
 	s, _, v := newStore(t)
-	ca, err := s.Create("hydra", platform.AccessWhenUnlocked)
-	if err != nil {
-		t.Fatal(err)
-	}
+	ca := mustCreate(t, s, "hydra", platform.AccessWhenUnlocked)
 	if ca.Cert.Subject.CommonName != "nazar k8s CA hydra" {
 		t.Fatalf("subject %v", ca.Cert.Subject)
 	}

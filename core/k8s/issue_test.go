@@ -50,10 +50,7 @@ func parseCred(t *testing.T, c Credential) (*x509.Certificate, *ecdsa.PrivateKey
 
 func TestIssueLifetime(t *testing.T) {
 	s, p, _ := newStore(t)
-	ca, err := s.Create("hydra", platform.AccessWhenUnlocked)
-	if err != nil {
-		t.Fatal(err)
-	}
+	ca := mustCreate(t, s, "hydra", platform.AccessWhenUnlocked)
 	for _, ttl := range []time.Duration{config.MinTTLCert, time.Hour} {
 		c, err := Issue(ca, p, identity("a"), ttl, t0, 0)
 		if err != nil {
@@ -81,10 +78,7 @@ func TestIssueLifetime(t *testing.T) {
 
 func TestIssueRefusesBadIdentities(t *testing.T) {
 	s, p, _ := newStore(t)
-	ca, err := s.Create("hydra", platform.AccessWhenUnlocked)
-	if err != nil {
-		t.Fatal(err)
-	}
+	ca := mustCreate(t, s, "hydra", platform.AccessWhenUnlocked)
 	for _, id := range []config.K8sIdentity{identity(""), identity("a b"), identity("a", "x\ny"), identity("a\x00")} {
 		if _, err := Issue(ca, p, id, 15*time.Minute, t0, 0); err == nil {
 			t.Errorf("%+v must be refused", id)
@@ -94,10 +88,7 @@ func TestIssueRefusesBadIdentities(t *testing.T) {
 
 func TestCACertProvider(t *testing.T) {
 	s, p, _ := newStore(t)
-	ca, err := s.Create("hydra", platform.AccessWhenUnlocked)
-	if err != nil {
-		t.Fatal(err)
-	}
+	ca := mustCreate(t, s, "hydra", platform.AccessWhenUnlocked)
 	ctx := &config.K8sContext{Name: "hydra", Credential: config.CredentialCACert, Identity: identity("admin", "system:masters"),
 		TTLCert: 20 * time.Minute, Cluster: cluster.Pin{Server: "https://hydra.example"}}
 	c, err := IssueCACert(s, p, IssueInput{Context: ctx, Approval: 9, Now: t0})

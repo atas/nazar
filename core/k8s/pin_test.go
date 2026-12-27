@@ -72,10 +72,7 @@ func TestPinCARecordJSON(t *testing.T) {
 		{"bot", platform.AccessAfterFirstUnlock,
 			`{"version":1,"name":"bot","handle":"<base64>","publicKey":"<base64>","created":"2026-10-18T00:00:00Z","certDER":"<base64>","access":1}`},
 	} {
-		ca, err := s.Create(c.name, c.access)
-		if err != nil {
-			t.Fatal(err)
-		}
+		ca := mustCreate(t, s, c.name, c.access)
 		raw, err := v.Vault.Get("k8s-ca/" + c.name)
 		if err != nil {
 			t.Fatal(err)
@@ -160,10 +157,7 @@ func exts(c *x509.Certificate) []ext {
 // The CA certificate's template, field by field, and the leaf's.
 func TestPinCertificateProfiles(t *testing.T) {
 	s, p, _ := newStore(t)
-	ca, err := s.Create("hydra", platform.AccessWhenUnlocked)
-	if err != nil {
-		t.Fatal(err)
-	}
+	ca := mustCreate(t, s, "hydra", platform.AccessWhenUnlocked)
 	c := ca.Cert
 	subject, _ := asn1.Marshal(pkix.Name{CommonName: "nazar k8s CA hydra"}.ToRDNSequence())
 	ski := sha256.Sum256(ca.PublicKey)
@@ -225,14 +219,9 @@ func TestPinErrorTexts(t *testing.T) {
 	addPrefix := func(err error, want string) { cases = append(cases, got{err, want, true, nil}) }
 
 	s, p, v := newStore(t)
-	hydra, err := s.Create("hydra", platform.AccessWhenUnlocked)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := s.Create("other", platform.AccessWhenUnlocked); err != nil {
-		t.Fatal(err)
-	}
-	_, err = s.Create("a/b", platform.AccessWhenUnlocked)
+	hydra := mustCreate(t, s, "hydra", platform.AccessWhenUnlocked)
+	mustCreate(t, s, "other", platform.AccessWhenUnlocked)
+	_, err := s.Create("a/b", platform.AccessWhenUnlocked)
 	add(err, "k8s: invalid context name", Errors.InvalidName)
 	_, err = s.Create("x", platform.Access(3))
 	add(err, "k8s: unknown access access(3)", nil)

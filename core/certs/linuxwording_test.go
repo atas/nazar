@@ -16,12 +16,9 @@ func TestLinuxLockedCAMessages(t *testing.T) {
 	spy := fake.NewSpy(t, t0)
 	p := fake.Linux{Platform: spy}
 	s := NewStore(k, p, fake.NewSpyVault(), func() time.Time { return t0 })
-	hydra, err := s.Create("hydra", platform.AccessWhenUnlocked)
-	if err != nil {
-		t.Fatal(err)
-	}
+	hydra := mustCreate(t, s, "hydra", platform.AccessWhenUnlocked)
 	spy.SetLocked(true)
-	_, err = s.Create("other", platform.AccessWhenUnlocked)
+	_, err := s.Create("other", platform.AccessWhenUnlocked)
 	if want := "k8s: the screen is locked; a CA that signs only while it's unlocked can't be made now"; !errors.Is(err, platform.ErrLocked) || err.Error() != want {
 		t.Errorf("Create while locked = %v, want %q", err, want)
 	}
