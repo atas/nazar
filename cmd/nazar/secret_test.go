@@ -49,6 +49,12 @@ func (h *harness) pipeIn(s string) {
 	h.a.readHidden = func() ([]byte, error) { panic("not a terminal") }
 }
 
+// typeIn makes stdin a terminal at which s is typed.
+func (h *harness) typeIn(s string) {
+	h.a.stdin = strings.NewReader(s)
+	h.a.stdinTerminal = func() bool { return true }
+}
+
 func TestSecretAddReadsTheValueFromStdin(t *testing.T) {
 	h := newHarness(t)
 	h.secretServer(t)
@@ -86,8 +92,7 @@ func TestSecretAddReadsTheValueFromStdin(t *testing.T) {
 func TestSecretAddPromptsHiddenOnATerminal(t *testing.T) {
 	h := newHarness(t)
 	h.secretServer(t)
-	h.a.stdin = strings.NewReader("must not be read")
-	h.a.stdinTerminal = func() bool { return true }
+	h.typeIn("must not be read")
 	asked := 0
 	h.a.readHidden = func() ([]byte, error) { asked++; return []byte(cliValue), nil }
 	h.mustRun(t, "secret", "add", "GH_TOKEN")
@@ -106,8 +111,7 @@ func TestSecretAddPromptsHiddenOnATerminal(t *testing.T) {
 func TestSecretAddAtATerminalWithNoHiddenPrompt(t *testing.T) {
 	h := newHarness(t)
 	h.secretServer(t)
-	h.a.stdin = strings.NewReader("must not be read")
-	h.a.stdinTerminal = func() bool { return true }
+	h.typeIn("must not be read")
 	h.a.readHidden = nil
 	if code := h.run("secret", "add", "GH_TOKEN"); code != control.ExitUsage {
 		t.Fatalf("exit %d: %s", code, h.errb.String())

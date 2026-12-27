@@ -177,6 +177,14 @@ func (w *kubeWorld) onlyAdded(t *testing.T, name string) {
 	}
 }
 
+// unchanged fails unless the kubeconfig is byte for byte its old body.
+func (w *kubeWorld) unchanged(t *testing.T, what string) {
+	t.Helper()
+	if b, _ := os.ReadFile(w.kc); string(b) != w.body {
+		t.Fatalf("%s: the kubeconfig must be as it was:\n%s", what, b)
+	}
+}
+
 func dirFiles(t *testing.T, dir string) []string {
 	t.Helper()
 	es, err := os.ReadDir(dir)
@@ -280,8 +288,9 @@ func TestK8sCACreateArgumentsWithoutATerminal(t *testing.T) {
 		w.noCredential(t, name, w.errb.String()+w.out.String())
 	}
 	w.sentNothing(t, "a refusal")
-	if b, _ := os.ReadFile(w.kc); string(b) != w.body || len(dirFiles(t, filepath.Dir(w.kc))) != 1 {
-		t.Fatal("a refusal changes nothing, leaves no file")
+	w.unchanged(t, "a refusal")
+	if len(dirFiles(t, filepath.Dir(w.kc))) != 1 {
+		t.Fatal("a refusal leaves no file")
 	}
 }
 
@@ -295,9 +304,7 @@ func TestK8sCACreateRefusals(t *testing.T) {
 			t.Fatalf("exit %d, want %d with %q\n%s", got, code, says, w.errb)
 		}
 		w.sentNothing(t, "a refusal")
-		if b, _ := os.ReadFile(w.kc); string(b) != w.body {
-			t.Fatal("the kubeconfig is as it was")
-		}
+		w.unchanged(t, "the refusal")
 		w.noCredential(t, "the refusal", w.errb.String())
 	}
 	t.Run("insecure cluster", func(t *testing.T) {
@@ -339,9 +346,7 @@ func TestK8sCACreateWritesTheKubeconfigOnlyAfterYes(t *testing.T) {
 		if code := w.create(); code != reply.ExitCode() {
 			t.Fatalf("%s: exit %d", name, code)
 		}
-		if b, _ := os.ReadFile(w.kc); string(b) != w.body {
-			t.Fatalf("%s: the kubeconfig must be byte-identical", name)
-		}
+		w.unchanged(t, name)
 		if files := dirFiles(t, filepath.Dir(w.kc)); len(files) != 1 {
 			t.Fatalf("%s: no temp or backup file left: %v", name, files)
 		}
@@ -351,8 +356,9 @@ func TestK8sCACreateWritesTheKubeconfigOnlyAfterYes(t *testing.T) {
 	if code := w.create(); code != control.ExitUnavailable {
 		t.Fatalf("not running: exit %d", code)
 	}
-	if b, _ := os.ReadFile(w.kc); string(b) != w.body || len(dirFiles(t, filepath.Dir(w.kc))) != 1 {
-		t.Fatal("not running: nothing changed")
+	w.unchanged(t, "not running")
+	if len(dirFiles(t, filepath.Dir(w.kc))) != 1 {
+		t.Fatal("not running: no file left")
 	}
 	// A kubeconfig nazar can't write fails before anything is asked.
 	w2 := kubeHarness(t)
@@ -392,8 +398,7 @@ func TestK8sCACreateAlreadySetUp(t *testing.T) {
 func TestK8sCACreateAtATerminal(t *testing.T) {
 	w := kubeHarness(t)
 	w.serveSetUp(t)
-	w.a.stdinTerminal = func() bool { return true }
-	w.a.stdin = strings.NewReader("\n\n\n")
+	w.typeIn("\n\n\n")
 	w.mustRun(t, "k8s", "ca", "create")
 	fp := fingerprints(w.clusterCA)
 	if len(fp) != 1 || !strings.HasPrefix(fp[0], "sha256 Fingerprint=") || len(fp[0]) != len("sha256 Fingerprint=")+32*3-1 || strings.ToUpper(fp[0][19:]) != fp[0][19:] {
@@ -419,7 +424,6 @@ func TestK8sCACreateAtATerminal(t *testing.T) {
 func TestK8sCACreateAtATerminalWithACAFile(t *testing.T) {
 	w := kubeHarness(t)
 	w.serveSetUp(t)
-	w.a.stdinTerminal = func() bool { return true }
 	other := testutil.CertPEM(t, "node CA", nil, true)
 	caFile := filepath.Join(t.TempDir(), "ca.crt")
 	// Text around the PEM block (a security review nit) never reaches the
@@ -427,7 +431,7 @@ func TestK8sCACreateAtATerminalWithACAFile(t *testing.T) {
 	_ = os.WriteFile(caFile, append(append([]byte("BESIDE-1 written by hand\n"), other...), "BESIDE-2\n"...), 0o600)
 	// Another server: no default CA in the kubeconfig, so the file is asked
 	// for; the context name is given as an argument.
-	w.a.stdin = strings.NewReader("https://10.0.0.5:16443\n" + caFile + "\n")
+	w.typeIn("https://10.0.0.5:16443\n" + caFile + "\n")
 	w.mustRun(t, "k8s", "ca", "create", "lab")
 	asked := w.errb.String()
 	if !strings.Contains(asked, "Context name: lab") || !strings.Contains(asked, "the kubeconfig has none for this server") ||
@@ -445,25 +449,22 @@ func TestK8sCACreateAtATerminalWithACAFile(t *testing.T) {
 	// No CA at all: refused, saying where the file is on the node.
 	w2 := kubeHarness(t)
 	w2.serveSetUp(t)
-	w2.a.stdinTerminal = func() bool { return true }
-	w2.a.stdin = strings.NewReader("lab\nhttps://10.0.0.5:16443\n\n")
+	w2.typeIn("lab\nhttps://10.0.0.5:16443\n\n")
 	if code := w2.run("k8s", "ca", "create"); code != control.ExitUsage || !strings.Contains(w2.errb.String(), "copy /var/snap/microk8s/current/certs/ca.crt from the node") || len(w2.requests()) != 0 {
 		t.Fatalf("exit %d\n%s", code, w2.errb)
 	}
 	// Not a certificate (a key, say): refused, its content never shown.
 	w3 := kubeHarness(t)
-	w3.a.stdinTerminal = func() bool { return true }
 	keyFile := filepath.Join(t.TempDir(), "key")
 	testutil.WriteFile(t, keyFile, "-----BEGIN EC PRIVATE KEY-----\n"+hydraKeyData+"\n-----END EC PRIVATE KEY-----\n", 0o600)
-	w3.a.stdin = strings.NewReader("lab\nhttps://10.0.0.5:16443\n" + keyFile + "\n")
+	w3.typeIn("lab\nhttps://10.0.0.5:16443\n" + keyFile + "\n")
 	if code := w3.run("k8s", "ca", "create"); code != control.ExitError || strings.Contains(w3.errb.String(), hydraKeyData) {
 		t.Fatalf("exit %d\n%s", code, w3.errb)
 	}
 	// A server that is not https (an empty one is the same): refused before
 	// the CA is asked for.
 	w5 := kubeHarness(t)
-	w5.a.stdinTerminal = func() bool { return true }
-	w5.a.stdin = strings.NewReader("lab\nhydra.example:16443\n")
+	w5.typeIn("lab\nhydra.example:16443\n")
 	if code := w5.run("k8s", "ca", "create"); code != control.ExitUsage || !strings.Contains(w5.errb.String(), "must start with https://") ||
 		strings.Contains(w5.errb.String(), "Server CA") || len(w5.requests()) != 0 {
 		t.Fatalf("exit %d\n%s", code, w5.errb)
@@ -471,8 +472,7 @@ func TestK8sCACreateAtATerminalWithACAFile(t *testing.T) {
 	// An answer with an escape sequence, or no answer at all: refused.
 	for _, in := range []string{"\x1b[200~hydra\n", ""} {
 		w4 := kubeHarness(t)
-		w4.a.stdinTerminal = func() bool { return true }
-		w4.a.stdin = strings.NewReader(in)
+		w4.typeIn(in)
 		if code := w4.run("k8s", "ca", "create"); code != control.ExitUsage || len(w4.requests()) != 0 {
 			t.Fatalf("%q: exit %d", in, code)
 		}
@@ -485,14 +485,11 @@ func TestK8sCACreateAtATerminalWithACAFile(t *testing.T) {
 func TestK8sCACreateNeverTakesAYesForAnApproval(t *testing.T) {
 	w := kubeHarness(t)
 	w.serveSetUp(t)
-	w.a.stdinTerminal = func() bool { return true }
-	w.a.stdin = strings.NewReader("y\nyes\ny\n")
+	w.typeIn("y\nyes\ny\n")
 	if code := w.run("k8s", "ca", "create"); code == control.ExitOK || len(w.requests()) != 0 {
 		t.Fatalf("exit %d, %d requests", code, len(w.requests()))
 	}
-	if b, _ := os.ReadFile(w.kc); string(b) != w.body {
-		t.Fatal("nothing written")
-	}
+	w.unchanged(t, "a yes on stdin")
 }
 
 // Security review: a relative $KUBECONFIG entry is the file kubectl
@@ -514,9 +511,7 @@ func TestK8sCACreateWithARelativeKubeconfig(t *testing.T) {
 			t.Fatalf("%s: kubeconfig %q", r.Command, r.Args["kubeconfig"])
 		}
 	}
-	if b, _ := os.ReadFile(w.kc); string(b) != w.body {
-		t.Fatal("forget removed the entries")
-	}
+	w.unchanged(t, "forget")
 }
 
 // Security review: the temp file (a whole copy of the kubeconfig) is
@@ -551,9 +546,7 @@ func TestK8sTempFileGoesOnASignal(t *testing.T) {
 	if _, err := os.Stat(p.TempPath()); !os.IsNotExist(err) {
 		t.Fatal("the temp file is removed")
 	}
-	if b, _ := os.ReadFile(w.kc); string(b) != w.body {
-		t.Fatal("the kubeconfig is as it was")
-	}
+	w.unchanged(t, "the interrupt")
 	// Stopped before any signal: nothing happens.
 	p2, _ := kubeconfig.PrepareChange(ch)
 	sigs2 := make(chan os.Signal, 1)
@@ -574,11 +567,10 @@ func TestK8sCACreateMakesAKubeconfig(t *testing.T) {
 	h.serve(t, func(_ context.Context, req control.Request, out control.Emitter) {
 		_ = out.Emit(setUpReply(t, req.Args["name"]))
 	})
-	h.a.stdinTerminal = func() bool { return true }
 	ca := testutil.CertPEM(t, "node CA", nil, true)
 	caFile := filepath.Join(t.TempDir(), "ca.crt")
 	_ = os.WriteFile(caFile, ca, 0o600)
-	h.a.stdin = strings.NewReader("lab\nhttps://10.0.0.5:16443\n" + caFile + "\n")
+	h.typeIn("lab\nhttps://10.0.0.5:16443\n" + caFile + "\n")
 	h.mustRun(t, "k8s", "ca", "create")
 	kc := filepath.Join(h.home, ".kube", "config")
 	if fi, err := os.Stat(kc); err != nil || fi.Mode().Perm() != 0o600 {
@@ -691,9 +683,7 @@ func TestK8sForgetRemovesNazarsKubeconfigEntries(t *testing.T) {
 	if r := w.requests(); r[len(r)-1].Args["kubeconfig"] != w.kc {
 		t.Fatalf("the prompt names the kubeconfig: %+v", r[len(r)-1])
 	}
-	if b, _ := os.ReadFile(w.kc); string(b) != w.body {
-		t.Fatalf("the kubeconfig is as it was before ca create:\n%s", b)
-	}
+	w.unchanged(t, "forget")
 	if out := w.out.String(); !strings.Contains(out, "Removed nazar's entries for hydra-nazar from "+w.kc) {
 		t.Fatalf("%s", out)
 	}
