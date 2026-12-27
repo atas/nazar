@@ -8,10 +8,6 @@
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 repo=$(dirname "$here")
-if [ "$(uname)" != Linux ]; then
-    echo "release-linux_test: needs Linux; use make linux-run CMD=scripts/release-linux_test.sh" >&2
-    exit 1
-fi
 # shellcheck source=scripts/testlib.sh
 . "$here/testlib.sh"
 test_tmp nz-release-linux

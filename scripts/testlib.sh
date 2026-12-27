@@ -77,8 +77,12 @@ expect_fail() {
 }
 
 # host_arch <suite>: sets $host to the architecture of this machine's
-# release tarball; on a machine that has none the suite stops.
+# release tarball; off Linux, and on a machine that has none, the suite stops.
 host_arch() {
+    if [ "$(uname)" != Linux ]; then
+        echo "$1: needs Linux; use make linux-run CMD=scripts/$1.sh" >&2
+        exit 1
+    fi
     case $(uname -m) in
         x86_64) host=amd64 ;;
         aarch64 | arm64) host=arm64 ;;
