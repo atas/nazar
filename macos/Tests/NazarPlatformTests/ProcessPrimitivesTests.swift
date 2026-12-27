@@ -310,20 +310,15 @@ extension Array {
 
     @Test func unreapedChildIsAZombie() throws {
         // posix_spawn directly, so nothing reaps the child until this test does.
-        let child = try RawChild()
+        let child = try ExecChild()
         let pid = child.pid
         try #require(pid > 0)
         let before = KernelProc.info(pid)
         child.killKeepingZombie()
-        var zombie: KProc?
-        waitUntil(interval: 0.01) {
-            zombie = KernelProc.info(pid).flatMap { $0.zombie ? $0 : nil }
-            return zombie != nil
-        }
-        let reaped = child.reap()
-        #expect(reaped == pid)
-        let z = try #require(zombie)
-        #expect(z.pid == pid && z.ppid == getpid())
+        try #require(child.waitUntilZombie())
+        let z = try #require(KernelProc.info(pid))
+        #expect(child.reap() == pid)
+        #expect(z.zombie && z.pid == pid && z.ppid == getpid())
         if let b = before { #expect(b.startMicros == z.startMicros) } // the same process, now dead
         // after reaping the PID is gone (or, rarely, a different process)
         #expect(KernelProc.info(pid).map { $0.startMicros != z.startMicros } ?? true)

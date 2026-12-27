@@ -210,7 +210,7 @@ final class AllApps: GUIAppLookup {
     /// A dead child that nobody has reaped yet still has a kernel record:
     /// it is not a process for nazar.
     @Test func zombieIsNoProcess() throws {
-        let child = try RawChild(zombie: true)
+        let child = try ExecChild(zombie: true)
         defer { child.reap() }
         let pid = child.pid
         let z = try #require(KernelProc.info(pid))

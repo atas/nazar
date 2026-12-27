@@ -130,7 +130,7 @@ final class Counter: Sendable {
     /// A session root that has exited but not been reaped by its parent is
     /// a zombie: it is gone, so the watch fires promptly.
     @Test func zombieCountsAsExited() throws {
-        let child = try RawChild()
+        let child = try ExecChild()
         defer { child.reap() }
         let r = try liveRef(child.pid)
         child.killKeepingZombie()
@@ -142,7 +142,7 @@ final class Counter: Sendable {
     /// NOTE_EXIT fires at exit, not when the parent reaps: a watch on a
     /// process whose parent never waits for it still fires.
     @Test func firesAtExitBeforeTheParentReaps() throws {
-        let child = try RawChild()
+        let child = try ExecChild()
         defer { child.reap() }
         let c = Counter()
         w.watch(try liveRef(child.pid)) { c.hit() }

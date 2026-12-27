@@ -19,56 +19,6 @@ enum Probe {
     }
 }
 
-/// A child started with posix_spawn in "/", with exactly argv and env and
-/// a pipe on its stdin: next() writes one line, which makes the probe (or
-/// bash's `read _ && exec "$@"`) exec. Killed and reaped at the end.
-final class ExecChild {
-    let pid: pid_t
-    let ref: ProcessRef
-    private let input: Int32
-    private var reaped = false
-
-    /// path is what posix_spawn runs (argv[0] when nil).
-    init(_ argv: [String], env: [String], path: String? = nil) throws {
-        var fds: [Int32] = [0, 0]
-        guard pipe(&fds) == 0 else { throw POSIXError(.EIO) }
-        var fa: posix_spawn_file_actions_t? = nil
-        posix_spawn_file_actions_init(&fa)
-        defer { posix_spawn_file_actions_destroy(&fa) }
-        posix_spawn_file_actions_adddup2(&fa, fds[0], 0)
-        posix_spawn_file_actions_addclose(&fa, fds[0])
-        posix_spawn_file_actions_addclose(&fa, fds[1])
-        posix_spawn_file_actions_addchdir_np(&fa, "/")
-        let cargv = argv.map { strdup($0) } + [nil], cenv = env.map { strdup($0) } + [nil]
-        defer { (cargv + cenv).forEach { free($0) } }
-        var pid: pid_t = 0
-        let rc = posix_spawn(&pid, path ?? argv[0], &fa, nil, cargv, cenv)
-        close(fds[0])
-        guard rc == 0, let k = KernelProc.info(pid) else {
-            close(fds[1])
-            throw POSIXError(POSIXErrorCode(rawValue: rc) ?? .EIO)
-        }
-        self.pid = pid
-        ref = ProcessRef(pid: pid, generation: k.generation)
-        input = fds[1]
-    }
-
-    func next() { _ = write(input, "\n", 1) }
-
-    func kill() {
-        guard !reaped else { return }
-        reaped = true
-        _ = Darwin.kill(pid, SIGKILL)
-        var status: Int32 = 0
-        _ = waitpid(pid, &status, 0)
-    }
-
-    deinit {
-        kill()
-        close(input)
-    }
-}
-
 /// What fired reported.
 final class Execs: Sendable {
     private let got = Box<[ProcessRecord]>([])
@@ -126,7 +76,7 @@ final class Execs: Sendable {
             let b = try #require(KernelProc.procArgs(c.pid))
             #expect(ProcArgs.parse(b)?.args == ["", "x"], "exec path of \(link.utf8.count) bytes")
             #expect(ProcArgs.environment(b) == env, "exec path of \(link.utf8.count) bytes")
-            c.kill()
+            c.reap()
         }
     }
 
@@ -176,7 +126,7 @@ final class Execs: Sendable {
         try #require(seen.wait(for: 3).count == 3)
         #expect(seen.all[2].path == "/bin/sleep")
         #expect(throws: PlatformError.unreadable) { try w.environment(c.ref) } // hidden
-        c.kill()
+        c.reap()
         #expect(throws: PlatformError.noProcess) { try w.environment(c.ref) }
         #expect(w.watching == 0)
     }
@@ -250,7 +200,7 @@ final class Execs: Sendable {
         c.next()
         try #require(seen.wait(for: 1).count == 1) // the live watch was not disturbed
         let gone = try ExecChild([p], env: ["A=1"])
-        gone.kill()
+        gone.reap()
         #expect(throws: PlatformError.noProcess) { try w.watch(gone.ref, token: 10, fired: { _ in }) }
         #expect(w.watching == 1)
     }
@@ -286,7 +236,7 @@ final class Execs: Sendable {
         defer { if !resumed { w.source.resume() } }
         c.next()
         waitUntil { KernelProc.args(c.pid) == [p, p] }
-        c.kill() // reaped: the read at the event fails
+        c.reap() // reaped: the read at the event fails
         w.source.resume()
         resumed = true
         let got = seen.wait(for: 1)
@@ -300,7 +250,7 @@ final class Execs: Sendable {
     @Test func exitEndsTheWatch() throws {
         let c = try ExecChild([p, p], env: ["A=1"])
         let (w, seen) = try watched(c)
-        c.kill()
+        c.reap()
         waitUntil { w.watching == 0 }
         #expect(w.watching == 0 && seen.all.isEmpty)
     }
