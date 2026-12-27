@@ -1,7 +1,7 @@
 import Foundation
 
-/// The SSH keys tab (spec 6.1): keys, fingerprints, rules, last use, why a
-/// key is unusable; create, delete, copy the public key, add, edit and
+/// The SSH keys tab (spec 6.1): keys, fingerprints, rules, why a key is
+/// unusable; create, delete, copy the public key, add, edit and
 /// remove rules, set a key's own gate. Every read and change is a CLI
 /// command (UIAction).
 @MainActor

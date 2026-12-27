@@ -34,11 +34,9 @@ public struct TypeMeta: Decodable, Equatable, Sendable {
 public struct Problem: Decodable, Equatable, Sendable {
     public var code: String
     public var message: String
-    public var details: [String]?
-    public init(code: String, message: String, details: [String]? = nil) {
+    public init(code: String, message: String) {
         self.code = code
         self.message = message
-        self.details = details
     }
 }
 
@@ -81,16 +79,8 @@ public struct SSHKeyRules: Decodable, Equatable, Sendable {
     public var fallbackSource: String
 }
 
-public struct KeyUse: Decodable, Equatable, Sendable {
-    public var time: Date
-    public var decision: String
-    public var app: String?
-    public var chain: String?
-}
-
 public struct SSHKey: Decodable, Equatable, Sendable, Identifiable {
     public var name: String
-    public var type: String?
     public var fingerprint: String?
     public var publicKey: String?
     public var broken: Bool
@@ -108,7 +98,6 @@ public struct SSHKey: Decodable, Equatable, Sendable, Identifiable {
     public var unusableReason: String?
     public var remedy: String?
     public var warnings: [String]
-    public var lastUsed: KeyUse?
     public var policy: SSHKeyRules?
     public var id: String { name }
 }
@@ -150,7 +139,6 @@ public struct ConfigDiff: Decodable, Equatable, Sendable {
 public struct ConfigProblem: Decodable, Equatable, Sendable {
     public var severity: String
     public var path: String?
-    public var line: Int?
     public var message: String
 }
 
@@ -163,7 +151,6 @@ public struct VaultProblem: Decodable, Equatable, Sendable {
 
 public struct Status: Decodable, Equatable, Sendable {
     public var staged: ConfigDiff?
-    public var problems: [ConfigProblem]?
     public var vault: [VaultProblem]?
     public var approvals: [Approval]
     public var agentSocket: String

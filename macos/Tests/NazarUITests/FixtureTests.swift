@@ -22,8 +22,7 @@ import Testing
         // prod (--always-ask) only while it is unlocked; old is broken.
         #expect(gh.whileLocked && !prod.whileLocked && !old.whileLocked)
         #expect(prod.policy?.rules.map(\.policy) == [PolicyInfo(scope: "use", gate: "login", expire: nil)] && prod.policy?.own?.gate == "block")
-        #expect(gh.usable && gh.fingerprint == "SHA256:FINGERPRINT" && gh.lastUsed?.decision == "approved"
-            && gh.lastUsed?.app == "com.googlecode.iterm2" && gh.warnings.isEmpty)
+        #expect(gh.usable && gh.fingerprint == "SHA256:FINGERPRINT" && gh.warnings.isEmpty)
         let p = try #require(gh.policy)
         #expect(p.fallbackSource == "key-gate" && p.own?.gate == "dialog" && p.rules.map(\.index) == [1, 2] && p.configHash == "HASH")
         #expect(p.rules[0].apps.first?.ref == "iterm" && p.rules[1].apps.first?.kind == "signed")
@@ -160,8 +159,8 @@ import Testing
     /// Go writes times with up to nine fractional digits.
     @Test func goTimesDecode() throws {
         for s in ["2026-10-11T00:00:00Z", "2026-10-11T00:00:00.123456789+00:00", "0001-01-01T00:00:00Z"] {
-            let j = Data("{\"time\":\"\(s)\",\"decision\":\"allowed\"}".utf8)
-            #expect((try? CLIJSON.decoder().decode(KeyUse.self, from: j)) != nil, "\(s)")
+            let j = Data("{\"time\":\"\(s)\",\"fields\":{}}".utf8)
+            #expect((try? CLIJSON.decoder().decode(AuditEvent.self, from: j)) != nil, "\(s)")
         }
     }
 
@@ -233,8 +232,8 @@ import Testing
     /// A time that is not RFC 3339 fails the decode (never a made-up date).
     @Test func badTimesDoNotDecode() {
         for s in ["yesterday", "2026-10-11", "1791072000", ""] {
-            let j = Data("{\"time\":\"\(s)\",\"decision\":\"allowed\"}".utf8)
-            #expect((try? CLIJSON.decoder().decode(KeyUse.self, from: j)) == nil, "\(s)")
+            let j = Data("{\"time\":\"\(s)\",\"fields\":{}}".utf8)
+            #expect((try? CLIJSON.decoder().decode(AuditEvent.self, from: j)) == nil, "\(s)")
         }
     }
 }
