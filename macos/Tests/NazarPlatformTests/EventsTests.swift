@@ -32,16 +32,27 @@ final class Counter: Sendable {
 
     // MARK: core behaviour
 
-    @Test func firesPromptlyForGoneMismatchedAndPIDOnlyRefs() throws {
-        let s = try Sleeper()
-        let live = try liveRef(s.pid)
-        let gone = try Sleeper()
-        let goneRef = try liveRef(gone.pid)
+    /// Refs that name no live process each fire exactly once, promptly, and
+    /// leave no pending watch: a process that is gone; a recycled PID, whose
+    /// ref names an older or newer instance than its new occupant (the watch
+    /// never waits on that one); a PID without a generation; and PIDs no
+    /// process can have (never a kqueue watch on pid -1 or 0).
+    @Test func refsThatNameNoLiveProcessFirePromptly() throws {
+        let s = try Sleeper(), gone = try Sleeper()
+        let live = try liveRef(s.pid), goneRef = try liveRef(gone.pid)
         gone.kill()
-        for r in [goneRef, ProcessRef(pid: .max, generation: 1), ProcessRef(pid: live.pid, generation: live.generation + 1),
-                  ProcessRef(pid: live.pid, generation: 0), ProcessRef(pid: 0, generation: 0)] {
+        let recycled = [live.generation + 1, live.generation - 1, 1, .max, 0].map { ProcessRef(pid: live.pid, generation: $0) }
+        for r in [goneRef] + recycled + [
+            ProcessRef(pid: 1, generation: 1), // launchd, wrong instance
+            ProcessRef(pid: 0, generation: 0), ProcessRef(pid: 0, generation: 1),
+            ProcessRef(pid: -1, generation: 0), ProcessRef(pid: -1, generation: 7), ProcessRef(pid: .min, generation: .max),
+            ProcessRef(pid: .max, generation: 0), ProcessRef(pid: .max, generation: 1),
+        ] {
             expectFiresOnce(r, timeout: 5)
         }
+        #expect(w.pending == 0)
+        // The live process is untouched and still running.
+        #expect(KernelProc.info(s.pid).map { !$0.zombie && $0.generation == live.generation } == true)
         s.kill()
     }
 
@@ -83,36 +94,6 @@ final class Counter: Sendable {
         w.watch(try liveRef(getpid())) { c.hit() }
         Thread.sleep(forTimeInterval: 0.3)
         #expect(c.count == 0 && w.pending == 1)
-    }
-
-    /// Recycled PID: the ref names an older (or newer) instance than the
-    /// process now holding that PID. The ref's process is gone, so the watch
-    /// fires promptly instead of waiting on the PID's new occupant.
-    @Test func recycledPIDFiresPromptlyNotOnTheNewOccupant() throws {
-        let s = try Sleeper()
-        let live = try liveRef(s.pid)
-        for r in [ProcessRef(pid: live.pid, generation: live.generation - 1),
-                  ProcessRef(pid: live.pid, generation: 1),
-                  ProcessRef(pid: live.pid, generation: .max),
-                  ProcessRef(pid: 1, generation: 1)] { // launchd, wrong instance
-            expectFiresOnce(r)
-        }
-        #expect(w.pending == 0)
-        // The live process is untouched and still running.
-        #expect(KernelProc.info(s.pid).map { !$0.zombie && $0.generation == live.generation } == true)
-        s.kill()
-    }
-
-    /// Refs that can never name a process: zero, negative and minimum PIDs,
-    /// with or without a generation. Each fires exactly once, promptly, and
-    /// leaves no pending watch (never a kqueue watch on pid -1 or 0).
-    @Test func impossiblePIDsFirePromptlyAndLeaveNothingPending() {
-        let refs = [ProcessRef(pid: 0, generation: 1), ProcessRef(pid: -1, generation: 0), ProcessRef(pid: -1, generation: 7),
-                    ProcessRef(pid: .min, generation: .max), ProcessRef(pid: .max, generation: 0)]
-        for r in refs {
-            expectFiresOnce(r)
-        }
-        #expect(w.pending == 0)
     }
 
     /// A session root that has exited but not been reaped by its parent is
