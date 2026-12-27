@@ -390,6 +390,7 @@ func (noWatch) OnProcessExec(platform.ProcessRef, func(platform.ProcessInfo)) (f
 
 func TestRunSocketPathTooLong(t *testing.T) {
 	d := &Daemon{o: Options{Home: "/" + strings.Repeat("h", 80)}}
+	d.o.defaults()
 	if _, err := d.runSocket(); err == nil {
 		t.Fatal("a socket path over 103 bytes must be refused")
 	}
