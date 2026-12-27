@@ -55,14 +55,12 @@ struct RuleSheet: View {
     @Environment(\.dismiss) var dismiss
     @State private var appsField = ""
     @State private var toField = ""
-    @State private var scope = "session"
-    @State private var gate = "login"
-    @State private var expire = ""
+    @State private var draft = RuleDraft(apps: [])
 
     var isKeyGate: Bool { if case .keyGate = edit.kind { return true }; return false }
 
     /// block and none ignore scope and expire, so the sheet hides them.
-    var prompts: Bool { gate == "login" || gate == "dialog" }
+    var prompts: Bool { draft.gate == "login" || draft.gate == "dialog" }
 
     var body: some View {
         SheetForm(title: isKeyGate ? "Default for callers no rule matches" : "Who may use it, and how they are asked.", width: 560) {
@@ -81,7 +79,7 @@ struct RuleSheet: View {
         .onAppear {
             appsField = edit.draft.apps.joined(separator: ", ")
             toField = edit.draft.to.joined(separator: ", ")
-            (scope, gate, expire) = (edit.draft.scope, edit.draft.gate, edit.draft.expire)
+            draft = edit.draft
         }
     }
 
@@ -113,7 +111,7 @@ struct RuleSheet: View {
     var gateRow: some View {
         GridRow {
             Text("Gate")
-            Picker("", selection: $gate) {
+            Picker("", selection: $draft.gate) {
                 ForEach(isKeyGate ? Presentation.keyGates : Presentation.gates, id: \.self) { plain($0) }
             }
             .labelsHidden().fixedSize()
@@ -125,28 +123,25 @@ struct RuleSheet: View {
         GridRow {
             Text("Scope")
             VStack(alignment: .leading, spacing: 4) {
-                Picker("", selection: $scope) { ForEach(Presentation.scopes, id: \.self) { plain($0) } }
+                Picker("", selection: $draft.scope) { ForEach(Presentation.scopes, id: \.self) { plain($0) } }
                     .labelsHidden().fixedSize()
-                plain(Presentation.scopeHelp(scope)).secondaryCaption()
+                plain(Presentation.scopeHelp(draft.scope)).secondaryCaption()
             }
         }
         GridRow {
             Text("Expires")
             VStack(alignment: .leading, spacing: 4) {
-                TextField("", text: $expire, prompt: Text("never"))
+                TextField("", text: $draft.expire, prompt: Text("never"))
                 Text("e.g. 8h or 7d").secondaryCaption()
             }
         }
     }
 
     func save() async {
-        let (scope, expire) = prompts ? (scope, expire) : ("use", "")
+        let (scope, expire) = prompts ? (draft.scope, draft.expire) : ("use", "")
         // The key's own gate has no apps or receivers; a context's rule no
         // receivers (the program that runs the plugin is).
-        let d = isKeyGate
-            ? RuleDraft(apps: [], scope: scope, gate: gate, expire: expire)
-            : RuleDraft(apps: Presentation.refs(appsField), to: edit.receivers ? Presentation.refs(toField) : [],
-                        scope: scope, gate: gate, expire: expire)
-        await edit.save(d)
+        await edit.save(RuleDraft(apps: Presentation.refs(appsField), to: edit.receivers ? Presentation.refs(toField) : [],
+                                  scope: scope, gate: draft.gate, expire: expire))
     }
 }
