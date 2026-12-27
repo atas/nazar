@@ -100,7 +100,7 @@ func TestExecWatchSeesAnExecOfTheSameFile(t *testing.T) {
 	c.cue(t, 's')
 	info := nextExec(t, ch)
 	self, _ := os.Executable()
-	self, _ = filepath.EvalSymlinks(self)
+	self = testutil.RealPath(t, self)
 	want, err := p.CodeHash(self)
 	if err != nil {
 		t.Fatal(err)
@@ -119,10 +119,7 @@ func TestExecWatchSeesAnExecOfTheSameFile(t *testing.T) {
 // that runs, with its own argv. Once that event is in, Environment
 // answers for that image.
 func TestExecWatchNeverMissesAQuickSecondExec(t *testing.T) {
-	sleep, err := filepath.EvalSymlinks(testutil.SleepPath())
-	if err != nil {
-		t.Fatal(err)
-	}
+	sleep := testutil.RealPath(t, testutil.SleepPath())
 	for i := 0; i < 20; i++ {
 		p := New()
 		c := startExecChild(t)
@@ -224,7 +221,7 @@ func TestExecInThisMountNamespaceIsReported(t *testing.T) {
 	ref := fullRef(t, cmd.Process.Pid)
 	ch := watch(t, p, ref)
 	in.Write([]byte("\n"))
-	real, _ := filepath.EvalSymlinks(sleep)
+	real := testutil.RealPath(t, sleep)
 	if info := nextExec(t, ch); info.Ref != ref || info.Path != real {
 		t.Fatalf("exec reported %v %q, want %v %q", info.Ref, info.Path, ref, real)
 	}

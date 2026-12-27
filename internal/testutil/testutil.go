@@ -35,14 +35,14 @@ func ShortDir(t testing.TB) string {
 // other spelling back.
 func RealDir(t testing.TB) string {
 	t.Helper()
-	return realDir(t, t.TempDir())
+	return RealPath(t, t.TempDir())
 }
 
 // RealShortDir is ShortDir with its symlinks resolved (/tmp is a link on
 // macOS).
 func RealShortDir(t testing.TB) string {
 	t.Helper()
-	return realDir(t, ShortDir(t))
+	return RealPath(t, ShortDir(t))
 }
 
 // OpenDir is RealShortDir with mode 0755: a folder another user can enter,
@@ -56,9 +56,10 @@ func OpenDir(t testing.TB) string {
 	return dir
 }
 
-func realDir(t testing.TB, dir string) string {
+// RealPath is path with its symlinks resolved.
+func RealPath(t testing.TB, path string) string {
 	t.Helper()
-	real, err := filepath.EvalSymlinks(dir)
+	real, err := filepath.EvalSymlinks(path)
 	if err != nil {
 		t.Fatal(err)
 	}

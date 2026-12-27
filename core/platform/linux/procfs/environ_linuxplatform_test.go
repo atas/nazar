@@ -11,7 +11,6 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
-	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -34,7 +33,7 @@ func startWithEnv(t *testing.T, env []string) int {
 	cmd := exec.Command(testutil.SleepPath(), "600")
 	cmd.Env = env
 	testutil.StartKilled(t, cmd)
-	waitExe(t, cmd.Process.Pid, testutil.SleepPath())
+	testutil.WaitExe(t, cmd.Process.Pid, testutil.RealPath(t, testutil.SleepPath()))
 	return cmd.Process.Pid
 }
 
@@ -50,16 +49,6 @@ func settled(t *testing.T, pid int) []string {
 		return env != nil
 	})
 	return env
-}
-
-// waitExe waits until pid runs the file at exe.
-func waitExe(t *testing.T, pid int, exe string) {
-	t.Helper()
-	want, err := filepath.EvalSymlinks(exe)
-	if err != nil {
-		t.Fatal(err)
-	}
-	testutil.WaitExe(t, pid, want)
 }
 
 // What environ reads is what /proc/<pid>/environ shows: every variable,
@@ -105,7 +94,7 @@ func TestEnvironAfterExecIsTheNewImages(t *testing.T) {
 	cmd := exec.Command("/usr/bin/env", "-i", "X=new", "Y=image", testutil.SleepPath(), "600")
 	cmd.Env = []string{"OLD=1", "X=old"}
 	testutil.StartKilled(t, cmd)
-	waitExe(t, cmd.Process.Pid, testutil.SleepPath())
+	testutil.WaitExe(t, cmd.Process.Pid, testutil.RealPath(t, testutil.SleepPath()))
 	want := []string{"X=new", "Y=image"}
 	if got := settled(t, cmd.Process.Pid); !slices.Equal(got, want) {
 		t.Fatalf("environ after the exec = %q, want %q", got, want)

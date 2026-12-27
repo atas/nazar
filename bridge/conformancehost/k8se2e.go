@@ -78,10 +78,7 @@ func newK8sWorld(t *testing.T, b *cbridge.Bridge, kubectl string) *k8sWorld {
 	if cli == "" {
 		t.Fatal("NAZAR_TEST_CLI is not set: make integration-run sets it to the nazartest CLI it built")
 	}
-	cli, err := filepath.EvalSymlinks(cli)
-	if err != nil {
-		t.Fatal(err)
-	}
+	cli = testutil.RealPath(t, cli)
 	// Only the nazartest build may run here: the release CLI's k8s
 	// credential dials the account's own nazar-agent, whatever the
 	// environment says.

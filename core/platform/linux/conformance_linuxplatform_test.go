@@ -174,13 +174,8 @@ func (c *children) execer(env []string) conformance.Execer {
 	if err != nil {
 		c.T.Fatal(err)
 	}
-	if exe, err = filepath.EvalSymlinks(exe); err != nil {
-		c.T.Fatal(err)
-	}
-	sleep, err := filepath.EvalSymlinks("/bin/sleep")
-	if err != nil {
-		c.T.Fatal(err)
-	}
+	exe = testutil.RealPath(c.T, exe)
+	sleep := testutil.RealPath(c.T, "/bin/sleep")
 	cmd := exec.Command(exe, execerArg, "1")
 	cmd.Env, cmd.Dir, cmd.Stderr = env, "/", os.Stderr
 	stdin, err := cmd.StdinPipe()

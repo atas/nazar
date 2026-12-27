@@ -146,11 +146,7 @@ func startSleep(t *testing.T, exe string) *exec.Cmd {
 		exe = testutil.SleepPath()
 	}
 	cmd := testutil.StartKilled(t, exec.Command(exe, "600"))
-	want, err := filepath.EvalSymlinks(exe)
-	if err != nil {
-		t.Fatal(err)
-	}
-	testutil.WaitExe(t, cmd.Process.Pid, want)
+	testutil.WaitExe(t, cmd.Process.Pid, testutil.RealPath(t, exe))
 	return cmd
 }
 
@@ -185,9 +181,7 @@ func TestProcessSelf(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if exe, err = filepath.EvalSymlinks(exe); err != nil {
-		t.Fatal(err)
-	}
+	exe = testutil.RealPath(t, exe)
 	if info.Path != exe {
 		t.Errorf("Path = %q, want %q", info.Path, exe)
 	}
@@ -195,9 +189,7 @@ func TestProcessSelf(t *testing.T) {
 		t.Errorf("Args = %q, want %q", info.Args, os.Args)
 	}
 	wd, _ := os.Getwd()
-	if wd, err = filepath.EvalSymlinks(wd); err != nil {
-		t.Fatal(err)
-	}
+	wd = testutil.RealPath(t, wd)
 	if info.Cwd != wd {
 		t.Errorf("Cwd = %q, want %q", info.Cwd, wd)
 	}
