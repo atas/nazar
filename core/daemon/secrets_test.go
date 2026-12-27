@@ -28,7 +28,7 @@ import (
 const testValue = "nazar-m8-03-test-value-0d1f"
 
 func scriptProc(args ...string) fake.Proc {
-	return fake.Proc{Path: "/bin/bash", Args: append([]string{"bash"}, args...), Cwd: "/Users/u/projects/foo", Code: fake.AppleCode("com.apple.bash")}
+	return fake.AppleProc("/bin/bash", "com.apple.bash", append([]string{"bash"}, args...)...)
 }
 
 // genuineCLI stands in for the bridge's code-signature check of the peer

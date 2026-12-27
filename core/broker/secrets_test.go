@@ -34,10 +34,6 @@ const secretCfg = cfgSrc + `secrets:
         gate: dialog
 `
 
-func scriptProc(path, id string, args ...string) fake.Proc {
-	return fake.Proc{Path: path, Args: args, Cwd: "/Users/u/projects/foo", Code: fake.AppleCode(id)}
-}
-
 func (e *env) secretReq(name string, d config.Delivery, peer platform.ProcessRef) Request {
 	c := e.r.Resolve(peer)
 	return Request{
@@ -80,7 +76,7 @@ func TestSecretHelperRequestIsApprovedRememberedAndAudited(t *testing.T) {
 func TestSecretApprovalCoversOneMethodAndOneReceiver(t *testing.T) {
 	e := newEnvWith(t, secretCfg, 200*time.Millisecond)
 	e.f.SetDefaults(fake.Answer{Allow: true}, fake.Answer{Allow: true})
-	tab := e.f.ITermTab(platform.ProcessRef{}, scriptProc("/bin/bash", "com.apple.bash", "bash", "a.sh"), fake.NazarCLIProc())
+	tab := e.f.ITermTab(platform.ProcessRef{}, fake.AppleProc("/bin/bash", "com.apple.bash", "bash", "a.sh"), fake.NazarCLIProc())
 	first := e.secretReq("NOTES", config.DeliverStdout, tab.Peer())
 	first.Op = approval.Op{ID: "login:SHA256:gh", Text: "github.com"} // a module can't choose what it covers
 	if r := e.b.Handle(first); r.Decision != audit.Approved {
@@ -90,7 +86,7 @@ func TestSecretApprovalCoversOneMethodAndOneReceiver(t *testing.T) {
 		t.Fatalf("same script, same method: %+v", r)
 	}
 	e.b.Handle(e.secretReq("NOTES", config.DeliverHelper, tab.Peer())) // another method
-	py := e.f.Launch(tab.Shell, scriptProc("/usr/bin/python3", "com.apple.python3", "python3", "b.py"))
+	py := e.f.Launch(tab.Shell, fake.AppleProc("/usr/bin/python3", "com.apple.python3", "python3", "b.py"))
 	e.b.Handle(e.secretReq("NOTES", config.DeliverStdout, e.f.Launch(py, fake.NazarCLIProc()))) // another receiver
 	if n := e.f.CountShown(fake.KindConfirm); n != 3 {
 		t.Fatalf("each method and each receiver is its own approval: %d dialogs, want 3", n)
@@ -110,7 +106,7 @@ func TestSecretApprovalCoversOneMethodAndOneReceiver(t *testing.T) {
 func TestSecretDeliveryNotAllowedIsBlockedWithoutAPrompt(t *testing.T) {
 	e := newEnvWith(t, secretCfg, 200*time.Millisecond)
 	e.f.SetDefaults(fake.Answer{Allow: true}, fake.Answer{Allow: true})
-	tab := e.f.ITermTab(platform.ProcessRef{}, scriptProc("/bin/bash", "com.apple.bash", "bash", "a.sh"), fake.NazarCLIProc())
+	tab := e.f.ITermTab(platform.ProcessRef{}, fake.AppleProc("/bin/bash", "com.apple.bash", "bash", "a.sh"), fake.NazarCLIProc())
 	r := e.b.Handle(e.secretReq("GH_TOKEN", config.DeliverStdout, tab.Peer())) // deliver: [helper]
 	if r.Decision != audit.Blocked || r.Reason != policy.ReasonDelivery || e.calls.Load() != 0 || len(e.f.Shown()) != 0 {
 		t.Fatalf("must be blocked before any prompt: %+v", r)
@@ -142,7 +138,7 @@ func TestRefuseTakesASecretRequest(t *testing.T) {
 // script. The suggestion is drafted from the chain above the CLI.
 func TestBlockedSecretNeverSuggestsTheCLI(t *testing.T) {
 	e := newEnvWith(t, secretCfg, 200*time.Millisecond)
-	tab := e.f.ITermTab(platform.ProcessRef{}, scriptProc("/bin/bash", "com.apple.bash", "bash", "a.sh"), fake.NazarCLIProc())
+	tab := e.f.ITermTab(platform.ProcessRef{}, fake.AppleProc("/bin/bash", "com.apple.bash", "bash", "a.sh"), fake.NazarCLIProc())
 	if r := e.b.Handle(e.secretReq("GH_TOKEN", config.DeliverHelper, tab.Peer())); r.Decision != audit.Blocked {
 		t.Fatalf("bash is not git's transport: %+v", r)
 	}
@@ -159,7 +155,7 @@ func TestBlockedSecretNeverSuggestsTheCLI(t *testing.T) {
 // none.
 func TestDeliveryWarningOffersNoRule(t *testing.T) {
 	e := newEnvWith(t, secretCfg, 200*time.Millisecond)
-	tab := e.f.ITermTab(platform.ProcessRef{}, scriptProc("/bin/bash", "com.apple.bash", "bash", "a.sh"), fake.NazarCLIProc())
+	tab := e.f.ITermTab(platform.ProcessRef{}, fake.AppleProc("/bin/bash", "com.apple.bash", "bash", "a.sh"), fake.NazarCLIProc())
 	e.b.Handle(e.secretReq("GH_TOKEN", config.DeliverStdout, tab.Peer())) // deliver: [helper]
 	w := e.f.Warnings()
 	if len(w) != 1 || w[0].SuggestedRule != "" || strings.Contains(strings.Join(w[0].Lines, "\n"), "add a rule") {

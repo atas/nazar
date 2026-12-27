@@ -164,7 +164,7 @@ func TestAWSBlocksWarnAndAudit(t *testing.T) {
 func TestAWSAnyProgramInTheTabAsks(t *testing.T) {
 	e := newAWSBroker(t)
 	e.f.SetDefaults(fake.Answer{}, fake.Answer{Allow: true})
-	py := scriptProc("/usr/bin/python3", "com.apple.python3", "python3", "deploy.py")
+	py := fake.AppleProc("/usr/bin/python3", "com.apple.python3", "python3", "deploy.py")
 	tf := fake.Proc{Path: "/opt/homebrew/bin/terraform", Args: []string{"terraform", "plan"}, Code: platform.CodeIdentity{Signed: true, TeamID: "TFTEAM0001", SigningID: "terraform"}}
 	for _, p := range []fake.Proc{py, tf} {
 		tab := e.f.ITermTab(platform.ProcessRef{}, p, fake.NazarCLIProc())

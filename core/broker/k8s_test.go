@@ -205,7 +205,7 @@ func TestK8sBlocksWarnAndAudit(t *testing.T) {
 func TestK8sAnyProgramInTheTabAsks(t *testing.T) {
 	e := newK8sBroker(t)
 	e.f.SetDefaults(fake.Answer{}, fake.Answer{Allow: true})
-	py := scriptProc("/usr/bin/python3", "com.apple.python3", "python3", "deploy.py")
+	py := fake.AppleProc("/usr/bin/python3", "com.apple.python3", "python3", "deploy.py")
 	helm := fake.Proc{Path: "/opt/homebrew/bin/helm", Args: []string{"helm", "list"}, Code: platform.CodeIdentity{Signed: true, AdHoc: true, CDHash: []byte{0x4e}}}
 	for _, p := range []fake.Proc{py, helm} {
 		tab := e.f.ITermTab(platform.ProcessRef{}, p, cred())

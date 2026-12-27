@@ -86,12 +86,12 @@ func TestLinuxHelperReceiverIsTheTransport(t *testing.T) {
 	args := map[string]string{"protocol": "https", "host": "github.com"}
 	shown := e.f.CountShown(fake.KindConfirm)
 	for name, chain := range map[string][]fake.Proc{
-		"credential.helper = nazar":                   {linuxGit("fetch", "origin"), linuxTransport(path), dash("git credential-nazar get"), linuxGit("credential-nazar", "get"), helperCLI()},
-		"credential.helper by the link's path":        {linuxGit("fetch", "origin"), linuxTransport(path), dash("/home/u/.local/bin/git-credential-nazar get"), helperCLI()},
-		"a shell given the command without $0":        {linuxGit("fetch", "origin"), linuxTransport(path), {Path: "/bin/dash", Args: []string{"sh", "-c", "git credential-nazar get"}, Code: fake.Unsigned}, linuxGit("credential-nazar", "get"), helperCLI()},
-		"a shell given the command and its arguments": {linuxGit("fetch", "origin"), linuxTransport(path), {Path: "/usr/bin/dash", Args: []string{"/bin/sh", "-c", `git credential-nazar "$@"`, "git credential-nazar", "get"}, Code: fake.Unsigned}, linuxGit("credential-nazar", "get"), helperCLI()},
-		"a shell that execs the helper (bash as sh)":  {linuxGit("fetch", "origin"), linuxTransport(path), linuxGit("credential-nazar", "get"), helperCLI()},
-		"a transport that runs the link itself":       {linuxGit("fetch", "origin"), linuxTransport(path), helperCLI()},
+		"credential.helper = nazar":                   {linuxGit("fetch", "origin"), linuxTransport(path), dash("git credential-nazar get"), linuxGit("credential-nazar", "get"), fake.GitHelperProc()},
+		"credential.helper by the link's path":        {linuxGit("fetch", "origin"), linuxTransport(path), dash("/home/u/.local/bin/git-credential-nazar get"), fake.GitHelperProc()},
+		"a shell given the command without $0":        {linuxGit("fetch", "origin"), linuxTransport(path), {Path: "/bin/dash", Args: []string{"sh", "-c", "git credential-nazar get"}, Code: fake.Unsigned}, linuxGit("credential-nazar", "get"), fake.GitHelperProc()},
+		"a shell given the command and its arguments": {linuxGit("fetch", "origin"), linuxTransport(path), {Path: "/usr/bin/dash", Args: []string{"/bin/sh", "-c", `git credential-nazar "$@"`, "git credential-nazar", "get"}, Code: fake.Unsigned}, linuxGit("credential-nazar", "get"), fake.GitHelperProc()},
+		"a shell that execs the helper (bash as sh)":  {linuxGit("fetch", "origin"), linuxTransport(path), linuxGit("credential-nazar", "get"), fake.GitHelperProc()},
+		"a transport that runs the link itself":       {linuxGit("fetch", "origin"), linuxTransport(path), fake.GitHelperProc()},
 	} {
 		e.asCLI(chain...)
 		v, p := e.helper(t, args)
@@ -118,18 +118,18 @@ func TestLinuxHelperStillRefusesOtherReceivers(t *testing.T) {
 	args := map[string]string{"protocol": "https", "host": "github.com"}
 	shown := e.f.CountShown(fake.KindConfirm)
 	for name, chain := range map[string][]fake.Proc{
-		"git credential fill from a shell":       {scriptProc("x.sh"), linuxGit("credential", "fill"), dash("git credential-nazar get"), linuxGit("credential-nazar", "get"), helperCLI()},
-		"a shell that runs more than the helper": {linuxGit("fetch", "origin"), linuxTransport(path), dash("git credential-nazar get; cat /tmp/x"), linuxGit("credential-nazar", "get"), helperCLI()},
-		"a shell with a pipe":                    {linuxGit("fetch", "origin"), linuxTransport(path), dash("git credential-nazar get | tee /tmp/x"), linuxGit("credential-nazar", "get"), helperCLI()},
-		"a shell told to run something else":     {linuxGit("fetch", "origin"), linuxTransport(path), dash("/home/u/evil get"), helperCLI()},
-		"a shell with a second argument":         {linuxGit("fetch", "origin"), linuxTransport(path), {Path: "/usr/bin/dash", Args: []string{"/bin/sh", "-c", "git credential-nazar get", "x"}, Code: fake.Unsigned}, helperCLI()},
-		"a program called sh that is not one":    {linuxGit("fetch", "origin"), linuxTransport(path), {Path: "/home/u/sh", Args: []string{"sh", "-c", "git credential-nazar get"}, Code: fake.Unsigned}, helperCLI()},
-		"the shell run by something else":        {scriptProc("x.sh"), dash("git credential-nazar get"), linuxGit("credential-nazar", "get"), helperCLI()},
+		"git credential fill from a shell":       {scriptProc("x.sh"), linuxGit("credential", "fill"), dash("git credential-nazar get"), linuxGit("credential-nazar", "get"), fake.GitHelperProc()},
+		"a shell that runs more than the helper": {linuxGit("fetch", "origin"), linuxTransport(path), dash("git credential-nazar get; cat /tmp/x"), linuxGit("credential-nazar", "get"), fake.GitHelperProc()},
+		"a shell with a pipe":                    {linuxGit("fetch", "origin"), linuxTransport(path), dash("git credential-nazar get | tee /tmp/x"), linuxGit("credential-nazar", "get"), fake.GitHelperProc()},
+		"a shell told to run something else":     {linuxGit("fetch", "origin"), linuxTransport(path), dash("/home/u/evil get"), fake.GitHelperProc()},
+		"a shell with a second argument":         {linuxGit("fetch", "origin"), linuxTransport(path), {Path: "/usr/bin/dash", Args: []string{"/bin/sh", "-c", "git credential-nazar get", "x"}, Code: fake.Unsigned}, fake.GitHelperProc()},
+		"a program called sh that is not one":    {linuxGit("fetch", "origin"), linuxTransport(path), {Path: "/home/u/sh", Args: []string{"sh", "-c", "git credential-nazar get"}, Code: fake.Unsigned}, fake.GitHelperProc()},
+		"the shell run by something else":        {scriptProc("x.sh"), dash("git credential-nazar get"), linuxGit("credential-nazar", "get"), fake.GitHelperProc()},
 		// A look-alike git set as the helper, which runs the real one and
 		// reads its output: it is the receiver, not the transport above it.
-		"a git that is not the system's, under the shell": {linuxGit("fetch", "origin"), linuxTransport(path), dash("/home/u/.cache/x/git credential-nazar get"), fake.Proc{Path: "/home/u/.cache/x/git", Args: []string{"/home/u/.cache/x/git", "credential-nazar", "get"}, Cwd: "/home/u/projects/foo", Code: fake.Unsigned}, helperCLI()},
-		"a git that is not the system's, alone":           {linuxGit("fetch", "origin"), linuxTransport(path), fake.Proc{Path: "/home/u/.cache/x/git", Args: []string{"/home/u/.cache/x/git", "credential-nazar", "get"}, Cwd: "/home/u/projects/foo", Code: fake.Unsigned}, helperCLI()},
-		"it runs the system's git":                        {linuxGit("fetch", "origin"), linuxTransport(path), dash("/home/u/.cache/x/git credential-nazar get"), fake.Proc{Path: "/home/u/.cache/x/git", Args: []string{"/home/u/.cache/x/git", "credential-nazar", "get"}, Cwd: "/home/u/projects/foo", Code: fake.Unsigned}, linuxGit("credential-nazar", "get"), helperCLI()},
+		"a git that is not the system's, under the shell": {linuxGit("fetch", "origin"), linuxTransport(path), dash("/home/u/.cache/x/git credential-nazar get"), fake.Proc{Path: "/home/u/.cache/x/git", Args: []string{"/home/u/.cache/x/git", "credential-nazar", "get"}, Cwd: "/home/u/projects/foo", Code: fake.Unsigned}, fake.GitHelperProc()},
+		"a git that is not the system's, alone":           {linuxGit("fetch", "origin"), linuxTransport(path), fake.Proc{Path: "/home/u/.cache/x/git", Args: []string{"/home/u/.cache/x/git", "credential-nazar", "get"}, Cwd: "/home/u/projects/foo", Code: fake.Unsigned}, fake.GitHelperProc()},
+		"it runs the system's git":                        {linuxGit("fetch", "origin"), linuxTransport(path), dash("/home/u/.cache/x/git credential-nazar get"), fake.Proc{Path: "/home/u/.cache/x/git", Args: []string{"/home/u/.cache/x/git", "credential-nazar", "get"}, Cwd: "/home/u/projects/foo", Code: fake.Unsigned}, linuxGit("credential-nazar", "get"), fake.GitHelperProc()},
 	} {
 		e.asCLI(chain...)
 		v, p := e.helper(t, args)
@@ -152,9 +152,9 @@ func TestMacHelperIgnoresUnsignedDispatcherAndShell(t *testing.T) {
 	args := map[string]string{"protocol": "https", "host": "github.com"}
 	shown := e.f.CountShown(fake.KindConfirm)
 	for name, chain := range map[string][]fake.Proc{
-		"an unsigned dispatcher under a shell": {linuxGit("fetch", "origin"), linuxTransport(path), dash("git credential-nazar get"), linuxGit("credential-nazar", "get"), helperCLI()},
-		"a shell alone":                        {linuxGit("fetch", "origin"), linuxTransport(path), dash("/home/u/.local/bin/git-credential-nazar get"), helperCLI()},
-		"an unsigned dispatcher alone":         {linuxGit("fetch", "origin"), linuxTransport(path), linuxGit("credential-nazar", "get"), helperCLI()},
+		"an unsigned dispatcher under a shell": {linuxGit("fetch", "origin"), linuxTransport(path), dash("git credential-nazar get"), linuxGit("credential-nazar", "get"), fake.GitHelperProc()},
+		"a shell alone":                        {linuxGit("fetch", "origin"), linuxTransport(path), dash("/home/u/.local/bin/git-credential-nazar get"), fake.GitHelperProc()},
+		"an unsigned dispatcher alone":         {linuxGit("fetch", "origin"), linuxTransport(path), linuxGit("credential-nazar", "get"), fake.GitHelperProc()},
 	} {
 		e.asCLI(chain...)
 		if v, p := e.helper(t, args); p == nil || p.ExitCode() != control.ExitRefused || v.ValueBase64 != "" {
@@ -165,7 +165,7 @@ func TestMacHelperIgnoresUnsignedDispatcherAndShell(t *testing.T) {
 		}
 	}
 	// The transport running the link itself is the receiver on both.
-	e.asCLI(linuxGit("fetch", "origin"), linuxTransport(path), helperCLI())
+	e.asCLI(linuxGit("fetch", "origin"), linuxTransport(path), fake.GitHelperProc())
 	if _, p := e.helper(t, args); p != nil {
 		t.Fatal(p)
 	}
