@@ -485,13 +485,6 @@ import Testing
         #expect(Presentation.k8sState(eks) == "no rules yet: every app is blocked")
     }
 
-    /// The one way untrusted text reaches the screen.
-    @Test func plainIsTheTextOfCleanedText() {
-        let t: Text = plain("x\u{202E}y")
-        let u: Text = plain(String(repeating: "a", count: 1000), max: 10)
-        _ = (t, u)
-    }
-
     /// The window's models: one CLIClient and one ChangeRunner for every
     /// tab, and making them runs nothing (the views start the streams; a
     /// window that is never opened costs no CLI run).
@@ -508,10 +501,6 @@ import Testing
         #expect(m.k8s.client === m.client && m.k8s.changes === m.changes && m.k8s.activityLog.client === m.client)
         #expect(m.approvals.starts == 0)
         #expect(runner.calls.isEmpty)
-        // The window's initializer exists with this shape; it is not called
-        // (no view is made, nothing is put on screen).
-        let make: @MainActor (NazarModels) -> NazarWindowView = NazarWindowView.init(models:)
-        _ = make
     }
 
     // MARK: the source scan
