@@ -15,8 +15,7 @@ func runningFinder() throws -> NSRunningApplication {
 final class PeerFixture {
     let path: String
     let listener: Int32
-    let nc = Process()
-    let stdin = Pipe()
+    let nc: Sleeper
     private(set) var conn: Int32 = -1
 
     init() throws {
@@ -27,26 +26,17 @@ final class PeerFixture {
         _ = path.withCString { src in
             withUnsafeMutablePointer(to: &addr.sun_path) { $0.withMemoryRebound(to: CChar.self, capacity: 104) { strncpy($0, src, 103) } }
         }
-        let rc = withUnsafePointer(to: &addr) {
+        let rc = withUnsafePointer(to: &addr) { [listener] in
             $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { bind(listener, $0, socklen_t(MemoryLayout<sockaddr_un>.size)) }
         }
         guard rc == 0, listen(listener, 4) == 0 else { throw PlatformError.failed("bind \(path)") }
-        nc.executableURL = URL(fileURLWithPath: "/usr/bin/nc")
-        nc.arguments = ["-U", path]
-        nc.standardInput = stdin
-        nc.standardOutput = FileHandle.nullDevice
-        try nc.run()
+        nc = try Sleeper(URL(fileURLWithPath: "/usr/bin/nc"), arguments: ["-U", path])
         conn = accept(listener, nil, nil)
         guard conn >= 0 else { throw PlatformError.failed("accept") }
     }
 
-    func killPeer() {
-        if nc.isRunning { nc.terminate() }
-        nc.waitUntilExit()
-    }
-
     deinit {
-        killPeer()
+        nc.kill()
         close(conn)
         close(listener)
         unlink(path)
@@ -79,13 +69,13 @@ final class AllApps: GUIAppLookup {
     @Test func peerIsIdentifiedByItsAuditToken() throws {
         let f = try PeerFixture()
         let ref = try r.peerOf(fd: f.conn)
-        #expect(ref.pid == f.nc.processIdentifier && ref.generation == KernelProc.info(ref.pid)?.generation)
+        #expect(ref.pid == f.nc.pid && ref.generation == KernelProc.info(ref.pid)?.generation)
         let rec = try r.process(ref)
         #expect(rec.ref == ref && rec.path == "/usr/bin/nc" && rec.args == ["/usr/bin/nc", "-U", f.path])
         #expect(rec.code.apple && rec.code.signingId == "com.apple.nc")
         #expect(rec.parentPid == getpid() && rec.parentGeneration == 0 && rec.uid == Int64(getuid()))
         #expect(try r.process(ProcessRef(pid: ref.pid, generation: 0)).ref == ref)
-        f.killPeer()
+        f.nc.kill()
         #expect(throws: PlatformError.noProcess) { try r.peerOf(fd: f.conn) }
         #expect(throws: PlatformError.noProcess) { try r.process(ref) }
     }
@@ -165,12 +155,12 @@ final class AllApps: GUIAppLookup {
         // pidversion is nobody.
         let f = try PeerFixture()
         let ncTok = try #require(ProcessResolver.peerToken(fd: f.conn))
-        #expect(Int32(bitPattern: ncTok.val.5) == f.nc.processIdentifier)
+        #expect(Int32(bitPattern: ncTok.val.5) == f.nc.pid)
         var staleNc = ncTok
         staleNc.val.7 &+= 1
-        try #require(f.nc.isRunning)
+        try #require(f.nc.process.isRunning)
         #expect(throws: PlatformError.noProcess) { try r.peer(token: staleNc) }
-        #expect(try r.peer(token: ncTok).pid == f.nc.processIdentifier)
+        #expect(try r.peer(token: ncTok).pid == f.nc.pid)
 
         #expect(try r.peer(token: tok) == me)
         #expect(try r.peerOf(fd: sv[1]) == me)

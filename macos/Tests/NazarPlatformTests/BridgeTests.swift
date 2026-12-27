@@ -720,12 +720,12 @@ func call(_ d: Data, _ body: (UnsafePointer<UInt8>?, Int) -> Int32) -> Int32 {
         let f = try PeerFixture()
         var pid: Int64 = 0, gen: UInt64 = 0
         #expect(e.cb.peer_of(f.conn, &pid, &gen) == NZ_OK)
-        #expect(pid == Int64(f.nc.processIdentifier) && gen != 0 && gen == KernelProc.info(Int32(pid))?.generation)
+        #expect(pid == Int64(f.nc.pid) && gen != 0 && gen == KernelProc.info(Int32(pid))?.generation)
         let (st, info) = e.process(pid, gen)
         #expect(st == NZ_OK)
         let rec = try Wire.decode(ProcessRecord.self, info)
         #expect(rec.path == "/usr/bin/nc" && rec.generation == gen)
-        f.killPeer()
+        f.nc.kill()
         pid = 5; gen = 6
         #expect(e.cb.peer_of(f.conn, &pid, &gen) == NZ_NO_PROCESS && pid == 0 && gen == 0)
         var p: [Int32] = [0, 0]
