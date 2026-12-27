@@ -93,7 +93,6 @@ public struct SSHKey: Decodable, Equatable, Sendable, Identifiable {
     /// before nazar knew the difference), from its vault record.
     public var whileLocked: Bool
     public var configured: Bool
-    public var created: Date
     public var usable: Bool
     public var unusableReason: String?
     public var remedy: String?
@@ -104,7 +103,6 @@ public struct SSHKey: Decodable, Equatable, Sendable, Identifiable {
 
 public struct SSHKeyList: Decodable, Equatable, Sendable {
     public var items: [SSHKey]
-    public var since: Date
 }
 
 public struct Approval: Decodable, Equatable, Sendable {
@@ -121,7 +119,6 @@ public struct Approval: Decodable, Equatable, Sendable {
     public var covers: String
     public var chain: String
     public var app: String?
-    public var created: Date
     public var expires: Date?
 
     /// What identifies one remembered approval (approval.Key in the core).
@@ -162,9 +159,7 @@ public struct Status: Decodable, Equatable, Sendable {
 }
 
 public struct ConfigCheck: Decodable, Equatable, Sendable {
-    public var path: String
     public var valid: Bool
-    public var problems: [ConfigProblem]
     public var staged: ConfigDiff?
 }
 
@@ -176,8 +171,6 @@ public struct AppEntry: Decodable, Equatable, Sendable {
 }
 
 public struct AppList: Decodable, Equatable, Sendable {
-    public var staged: Bool
-    public var configHash: String
     public var items: [AppEntry]
 }
 
@@ -216,7 +209,6 @@ public struct K8sCluster: Decodable, Equatable, Sendable {
 /// A context's CA, its public facts only (no certificate, no file path).
 public struct K8sCA: Decodable, Equatable, Sendable {
     public var fingerprint: String
-    public var created: Date
     public var notAfter: Date
     /// Whether the CA signs while the Mac is locked too (as SSHKey.whileLocked).
     public var whileLocked: Bool
