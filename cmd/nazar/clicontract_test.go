@@ -65,14 +65,14 @@ func contractReply(ctx context.Context, req control.Request, out control.Emitter
 	case control.CmdAWSList:
 		out.Emit(control.AWSEntryList{TypeMeta: control.Meta(control.KindAWSEntryList), Items: []control.AWSEntry{{TypeMeta: control.Meta(control.KindAWSEntry),
 			Name: "dev", Configured: true, Identity: &control.AWSIdentity{User: "you-nazar"}, Duration: "1h",
-			Rules: []string{"1: apps=iterm gate=login", "fallback: gate=block"}, State: control.AWSStateNotConnected,
-			Remedy: "aws.dev is not connected yet: add trustAnchorArn, profileArn and roleArn (nazar aws ca create printed the steps)",
-			CA:     &control.AWSCA{TypeMeta: control.Meta(control.KindAWSCA), Name: "dev", Fingerprint: "ab", CertFile: "/k/aws-ca-dev.crt", WhileLocked: true}}}})
+			Rules: []string{"1: apps=iterm gate=login", "fallback: gate=block"}, CAStatus: control.CAStatus{State: control.AWSStateNotConnected,
+				Remedy: "aws.dev is not connected yet: add trustAnchorArn, profileArn and roleArn (nazar aws ca create printed the steps)",
+				CA:     &control.AWSCA{TypeMeta: control.Meta(control.KindAWSCA), Name: "dev", Fingerprint: "ab", CertFile: "/k/aws-ca-dev.crt", WhileLocked: true}}}}})
 	case control.CmdAWSCAShow:
 		out.Emit(control.AWSCA{TypeMeta: control.Meta(control.KindAWSCA), Name: req.Args["name"], Fingerprint: "ab",
 			CertPEM: "-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----\n"})
 	case control.CmdAWSForget:
-		out.Emit(control.AWSEntry{TypeMeta: control.Meta(control.KindAWSEntry), Name: req.Args["name"], State: control.CAStateAbsent, Rules: []string{}})
+		out.Emit(control.AWSEntry{TypeMeta: control.Meta(control.KindAWSEntry), Name: req.Args["name"], CAStatus: control.CAStatus{State: control.CAStateAbsent}, Rules: []string{}})
 	case control.CmdAppsList:
 		out.Emit(control.AppList{TypeMeta: control.Meta(control.KindAppList), Items: []control.AppEntry{{Name: "iterm",
 			Matcher: control.MatcherInfo{Kind: "app", ID: "com.googlecode.iterm2", Ref: "iterm"}, UsedBy: []string{"github rule 1"}}}})

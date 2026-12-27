@@ -67,12 +67,7 @@ type AWSEntry struct {
 	// entry for it.
 	Policy   *SSHKeyRules `json:"policy,omitempty"`
 	Warnings []string     `json:"warnings"`
-	// State is one of the CAState values or AWSStateNotConnected; Remedy says what fixes it.
-	State          string `json:"state"`
-	CA             *AWSCA `json:"ca"`
-	CABroken       bool   `json:"caBroken"`
-	UnusableReason string `json:"unusableReason,omitempty"`
-	Remedy         string `json:"remedy,omitempty"`
+	CAStatus
 }
 
 // AWSStateNotConnected is the one state of an entry (AWSEntry.State) that

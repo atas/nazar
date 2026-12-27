@@ -143,9 +143,9 @@ func TestAWSCACreateCLI(t *testing.T) {
 	whileLocked.Store(true)
 	h.serve(t, func(_ context.Context, req control.Request, out control.Emitter) {
 		out.Emit(control.AWSEntry{TypeMeta: control.Meta(control.KindAWSEntry), Name: req.Args["name"], Configured: true,
-			Identity: &control.AWSIdentity{User: "you-nazar"}, Duration: "1h", Rules: []string{}, State: control.AWSStateNotConnected,
-			CA: &control.AWSCA{TypeMeta: control.Meta(control.KindAWSCA), Name: req.Args["name"], Fingerprint: "ab12", CertFile: "/Users/you/.nazar/keys/aws-ca-dev.crt",
-				CertPEM: cert, WhileLocked: whileLocked.Load()}})
+			Identity: &control.AWSIdentity{User: "you-nazar"}, Duration: "1h", Rules: []string{},
+			CAStatus: control.CAStatus{State: control.AWSStateNotConnected, CA: &control.AWSCA{TypeMeta: control.Meta(control.KindAWSCA), Name: req.Args["name"], Fingerprint: "ab12", CertFile: "/Users/you/.nazar/keys/aws-ca-dev.crt",
+				CertPEM: cert, WhileLocked: whileLocked.Load()}}})
 	})
 	h.mustRun(t, "aws", "ca", "create", "dev")
 	r := h.requests()
