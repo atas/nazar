@@ -2,38 +2,15 @@ package trust
 
 import (
 	"errors"
-	"sync"
 	"testing"
 
 	"github.com/atas/nazar/core/platform"
 	"github.com/atas/nazar/core/platform/fake"
 )
 
-// switchVault is a fake vault whose reads of the trust item fail while
-// refuse is set: the item of another build of nazar-agent, which the
-// Keychain no longer lets this build read.
-type switchVault struct {
-	*fake.Vault
-	mu     sync.Mutex
-	refuse error
-}
-
-func (v *switchVault) set(err error) {
-	v.mu.Lock()
-	v.refuse = err
-	v.mu.Unlock()
-}
-
-func (v *switchVault) Get(name string) ([]byte, error) {
-	v.mu.Lock()
-	err := v.refuse
-	v.mu.Unlock()
-	if err != nil && name == VaultItem {
-		return nil, err
-	}
-	return v.Vault.Get(name)
-}
-
+// errOtherBuild is what reading the trust item gives when it is the item of
+// another build of nazar-agent, which the Keychain no longer lets this
+// build read.
 var errOtherBuild = errors.New("platform: vault get failed (status 1)")
 
 func TestOpenOrDegradeReadsAWorkingItem(t *testing.T) {
@@ -52,11 +29,11 @@ func TestOpenOrDegradeReadsAWorkingItem(t *testing.T) {
 // An unreadable item knows nothing (nothing matches), refuses every change
 // and never writes over the item it could not read.
 func TestUnreadableStoreFailsClosedAndWritesNothing(t *testing.T) {
-	v := &switchVault{Vault: fake.NewVault()}
+	v := fake.NewSpyVault()
 	s1, _ := Open(v)
 	s1.Pin("com.googlecode.iterm2", "H7V7XYVQ7D")
 	before, _ := v.Vault.Get(VaultItem)
-	v.set(errOtherBuild)
+	v.FailGetOf = map[string]error{VaultItem: errOtherBuild}
 
 	s := OpenOrDegrade(v)
 	if s.Unreadable() == "" {
@@ -83,15 +60,15 @@ func TestUnreadableStoreFailsClosedAndWritesNothing(t *testing.T) {
 // Once the user deleted the item (to start over), the store works again
 // without a restart, empty.
 func TestUnreadableStoreRecoversWhenTheItemIsGone(t *testing.T) {
-	v := &switchVault{Vault: fake.NewVault()}
+	v := fake.NewSpyVault()
 	v.Vault.Put(VaultItem, []byte(`{"pins":{"com.x":"T1"}}`))
-	v.set(errOtherBuild)
+	v.FailGetOf = map[string]error{VaultItem: errOtherBuild}
 	s := OpenOrDegrade(v)
 	if s.Unreadable() == "" {
 		t.Fatal("setup")
 	}
 	v.Vault.Delete(VaultItem)
-	v.set(nil)
+	v.FailGetOf = nil
 	if got := s.Unreadable(); got != "" {
 		t.Fatalf("still unreadable after the item was deleted: %q", got)
 	}
@@ -106,11 +83,11 @@ func TestUnreadableStoreRecoversWhenTheItemIsGone(t *testing.T) {
 // When the item reads again (an unlocked keychain), the store loads it
 // before the first change, so first-writer-wins still holds.
 func TestUnreadableStoreRecoversTheRealState(t *testing.T) {
-	v := &switchVault{Vault: fake.NewVault()}
+	v := fake.NewSpyVault()
 	v.Vault.Put(VaultItem, []byte(`{"pins":{"com.x":"T1"}}`))
-	v.set(errOtherBuild)
+	v.FailGetOf = map[string]error{VaultItem: errOtherBuild}
 	s := OpenOrDegrade(v)
-	v.set(nil)
+	v.FailGetOf = nil
 	if team, err := s.Pin("com.x", "T2"); err != nil || team != "T1" {
 		t.Fatalf("Pin after recovery = %q %v, want the recorded T1", team, err)
 	}
