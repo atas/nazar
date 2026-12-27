@@ -414,12 +414,7 @@ func TestListenConcurrentStartsHaveOneWinner(t *testing.T) {
 		for r := 0; r < rounds; r++ {
 			p := filepath.Join(privateDir(t), "a.sock")
 			if stale {
-				old, err := net.ListenUnix("unix", &net.UnixAddr{Name: p, Net: "unix"})
-				if err != nil {
-					t.Fatal(err)
-				}
-				old.SetUnlinkOnClose(false)
-				old.Close()
+				testutil.StaleSocket(t, p)
 			}
 			var (
 				wg      sync.WaitGroup
@@ -867,13 +862,7 @@ func TestListenSharedStaleAndLive(t *testing.T) {
 	dir := testutil.ShortDir(t)
 	os.Chmod(dir, 0o711)
 	p := filepath.Join(dir, "a.sock")
-	// A stale socket: bound, then the listener's file is closed without unlink.
-	stale, err := net.ListenUnix("unix", &net.UnixAddr{Name: p, Net: "unix"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	stale.SetUnlinkOnClose(false)
-	stale.Close()
+	testutil.StaleSocket(t, p)
 	l, err := ListenShared(p)
 	if err != nil {
 		t.Fatalf("stale socket not replaced: %v", err)

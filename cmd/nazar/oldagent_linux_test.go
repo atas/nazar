@@ -92,12 +92,7 @@ func TestSocketAnswersFollowsNoLink(t *testing.T) {
 
 	// A socket file nobody listens on any more.
 	dir, f = old(true)
-	stale, err := net.ListenUnix("unix", &net.UnixAddr{Name: filepath.Join(dir, "run", "control.sock"), Net: "unix"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	stale.SetUnlinkOnClose(false)
-	stale.Close()
+	testutil.StaleSocket(t, filepath.Join(dir, "run", "control.sock"))
 	if socketAnswers(f, uid) {
 		t.Error("a socket nobody listens on answers")
 	}

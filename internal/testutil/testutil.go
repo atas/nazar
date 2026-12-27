@@ -63,6 +63,18 @@ func CountConns(t testing.TB, path string, serve func(net.Conn)) *atomic.Int32 {
 	return &n
 }
 
+// StaleSocket leaves a unix socket file at path that nobody listens on, as
+// a program that was killed does.
+func StaleSocket(t testing.TB, path string) {
+	t.Helper()
+	l, err := net.ListenUnix("unix", &net.UnixAddr{Name: path, Net: "unix"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	l.SetUnlinkOnClose(false)
+	l.Close()
+}
+
 // RealDir is t.TempDir with its symlinks resolved: on macOS it is under
 // /var, a link to /private/var, and code that resolves a path gives the
 // other spelling back.

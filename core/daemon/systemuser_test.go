@@ -421,12 +421,7 @@ func TestRunDir(t *testing.T) {
 		}
 		// A run socket a stopped agent left, in RunDir and in ~/.nazar/run.
 		for _, d := range []string{dir, layout.RunDir(o.Home)} {
-			l, err := net.ListenUnix("unix", &net.UnixAddr{Name: filepath.Join(d, strings.Repeat("ab", 16)+".sock"), Net: "unix"})
-			if err != nil {
-				t.Fatal(err)
-			}
-			l.SetUnlinkOnClose(false)
-			l.Close()
+			testutil.StaleSocket(t, filepath.Join(d, strings.Repeat("ab", 16)+".sock"))
 		}
 		o.SharedSockets, o.UID, o.RunDir = true, os.Getuid(), dir
 	})

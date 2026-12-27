@@ -959,12 +959,7 @@ func TestUnavailable(t *testing.T) {
 
 	// A stale socket: the file exists but nobody listens.
 	stale := filepath.Join(dir, "stale.sock")
-	l, err := net.ListenUnix("unix", &net.UnixAddr{Name: stale, Net: "unix"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	l.SetUnlinkOnClose(false)
-	l.Close()
+	testutil.StaleSocket(t, stale)
 
 	for name, path := range map[string]string{
 		"missing":     filepath.Join(dir, "no-such.sock"),

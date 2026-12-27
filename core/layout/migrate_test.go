@@ -230,17 +230,8 @@ func TestMigrateOldSockets(t *testing.T) {
 		t.Fatal(err)
 	}
 	agent, ctl := filepath.Join(Root(home), "agent.sock"), filepath.Join(Root(home), "control.sock")
-	stale := func(p string) {
-		t.Helper()
-		l, err := net.ListenUnix("unix", &net.UnixAddr{Name: p, Net: "unix"})
-		if err != nil {
-			t.Fatal(err)
-		}
-		l.SetUnlinkOnClose(false)
-		l.Close()
-	}
-	stale(agent)
-	stale(ctl)
+	testutil.StaleSocket(t, agent)
+	testutil.StaleSocket(t, ctl)
 	lines := Migrate(home)
 	wantGone(t, agent)
 	wantGone(t, ctl)
@@ -260,7 +251,7 @@ func TestMigrateOldSockets(t *testing.T) {
 
 	// A link named control.sock, to a socket: not followed, not removed.
 	target := filepath.Join(home, "t.sock")
-	stale(target)
+	testutil.StaleSocket(t, target)
 	testutil.Symlink(t, target, ctl)
 	Migrate(home)
 	if fi, err := os.Lstat(ctl); err != nil || fi.Mode().Type() != fs.ModeSymlink {

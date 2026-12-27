@@ -369,12 +369,7 @@ func TestHelperWaitsForTheSessionSocket(t *testing.T) {
 			if err := os.Mkdir(sys.Run, 0o755); err != nil {
 				t.Fatal(err)
 			}
-			l, err := net.ListenUnix("unix", &net.UnixAddr{Name: sys.SessionSocket(), Net: "unix"})
-			if err != nil {
-				t.Fatal(err)
-			}
-			l.SetUnlinkOnClose(false)
-			l.Close()
+			testutil.StaleSocket(t, sys.SessionSocket())
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

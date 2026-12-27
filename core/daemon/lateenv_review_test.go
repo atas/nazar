@@ -402,12 +402,7 @@ func TestRunStaleSocketsSwept(t *testing.T) {
 	dir := layout.RunDir(r.home)
 	os.MkdirAll(dir, 0o700)
 	stale := filepath.Join(dir, strings.Repeat("ab", 16)+".sock")
-	l, err := net.ListenUnix("unix", &net.UnixAddr{Name: stale, Net: "unix"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	l.SetUnlinkOnClose(false)
-	l.Close()
+	testutil.StaleSocket(t, stale)
 	keep := filepath.Join(dir, "notes.txt")
 	os.WriteFile(keep, []byte("x"), 0o600)
 	r.halt()
