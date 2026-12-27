@@ -346,12 +346,13 @@ func TestRuleCommandsAgainstDaemon(t *testing.T) {
 
 // --- Additional cases (test author) ---
 
-// The usage text lists every new command.
+// The usage text lists the commands.
 func TestUsageListsRuleCommands(t *testing.T) {
 	h := newHarness(t)
 	h.mustRun(t, "help")
 	testutil.WantAll(t, "usage", h.out.String(), "ssh-key rules <name>", "ssh-key rule add", "ssh-key rule set", "ssh-key rule remove",
-		"ssh-key set", "--if-hash", "apps list", "\n  ui")
+		"ssh-key set", "--if-hash", "apps list", "\n  ui",
+		"ssh-key create", "status", "revoke", "config check", "trust", "log", "sign-git")
 }
 
 // --apps / --to split at commas, path: or not (a path with a comma is

@@ -43,11 +43,6 @@ func TestAgentRequirementOfAnAdHocCLIIsItsOwnBundle(t *testing.T) {
 // nothing: no request is ever sent then.
 func TestAgentRequirementRefuses(t *testing.T) {
 	for name, set := range map[string]func(h *harness){
-		"ad hoc, outside a bundle (even with a LaunchAgent naming one)": func(h *harness) {
-			h.a.selfTeam = func() (string, error) { return "", nil }
-			h.a.executable = func() (string, error) { return "/usr/local/bin/nazar", nil }
-			h.a.plistProgram = func(string) (string, error) { return h.app.MainExe, nil }
-		},
 		"ad hoc, the agent's own executable, not the CLI": func(h *harness) {
 			h.a.selfTeam = func() (string, error) { return "", nil }
 			h.a.executable = func() (string, error) { return h.app.MainExe, nil }

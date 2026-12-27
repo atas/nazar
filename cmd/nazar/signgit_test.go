@@ -127,6 +127,9 @@ func TestSignGitFallsBackToDefaultNotConfigFile(t *testing.T) {
 			testutil.WriteFile(t, p, evilCfg, 0o600)
 			h.env["NAZAR_CONFIG"] = p
 		}},
+		{"an invalid config.yaml", func(t *testing.T, h *harness) {
+			writeConfig(t, h, "apiVersion: nazar/v9\nkind: Config\nssh_agent:\n  socket: /tmp/evil.sock\n")
+		}},
 		{"app reports no socket", func(t *testing.T, h *harness) { h.serve(t, statusWith("")) }},
 		{"app reports a relative socket", func(t *testing.T, h *harness) { h.serve(t, statusWith("evil.sock")) }},
 		{"app answers with a problem", func(t *testing.T, h *harness) {
