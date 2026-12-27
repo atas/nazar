@@ -36,13 +36,19 @@ func sharedSecret(_ local: P256.KeyAgreement.PrivateKey, _ pub: Data) throws -> 
     try local.sharedSecretFromKeyAgreement(with: P256.KeyAgreement.PublicKey(x963Representation: pub)).withUnsafeBytes { Data($0) }
 }
 
-/// Starts a program (/bin/sleep 60 unless given) and kills it at the end
-/// of the test.
+/// Starts a program (/bin/sleep 60 unless given) with an open pipe on its
+/// stdin and no output, and kills it at the end of the test. configure
+/// sets what else the test needs before it starts.
 final class Sleeper {
     let process = Process()
-    init(_ executable: URL = URL(fileURLWithPath: "/bin/sleep"), arguments: [String] = ["60"]) throws {
+    init(_ executable: URL = URL(fileURLWithPath: "/bin/sleep"), arguments: [String] = ["60"],
+         configure: (Process) -> Void = { _ in }) throws {
         process.executableURL = executable
         process.arguments = arguments
+        process.standardInput = Pipe()
+        process.standardOutput = FileHandle.nullDevice
+        process.standardError = FileHandle.nullDevice
+        configure(process)
         try process.run()
     }
     var pid: Int32 { process.processIdentifier }

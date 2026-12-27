@@ -283,21 +283,13 @@ extension Array {
     @Test func childArgumentsCwdAndEnvironment() throws {
         let dir = try tempDir("nzkp")
         defer { try? FileManager.default.removeItem(at: dir) }
-        let p = Process()
-        p.executableURL = URL(fileURLWithPath: "/bin/zsh")
-        p.arguments = ["-f", "-c", "read x", "zsh", "x y", "", "é\nz", "--flag=1"]
-        p.environment = ["NAZAR_TEST_SECRET": "hunter2"]
-        p.currentDirectoryURL = dir
-        let stdin = Pipe()
-        p.standardInput = stdin
-        p.standardOutput = FileHandle.nullDevice
-        p.standardError = FileHandle.nullDevice
-        try p.run()
-        defer {
-            if p.isRunning { p.terminate() }
-            p.waitUntilExit()
+        let p = try Sleeper(URL(fileURLWithPath: "/bin/zsh"),
+                            arguments: ["-f", "-c", "read x", "zsh", "x y", "", "é\nz", "--flag=1"]) {
+            $0.environment = ["NAZAR_TEST_SECRET": "hunter2"]
+            $0.currentDirectoryURL = dir
         }
-        let pid = p.processIdentifier
+        defer { p.kill() }
+        let pid = p.pid
         let rec = try #require(KernelProc.info(pid))
         #expect(rec.ppid == getpid() && rec.uid == getuid() && !rec.zombie)
         #expect(KernelProc.args(pid) == ["/bin/zsh", "-f", "-c", "read x", "zsh", "x y", "", "é\nz", "--flag=1"])
@@ -485,17 +477,9 @@ extension Array {
         #expect(onDisk.cdhash.count == 20 && pinned == onDisk.cdhash)
 
         // running: gofmt without arguments blocks reading stdin
-        let p = Process()
-        p.executableURL = URL(fileURLWithPath: gofmt)
-        p.standardInput = Pipe()
-        p.standardOutput = FileHandle.nullDevice
-        p.standardError = FileHandle.nullDevice
-        try p.run()
-        defer {
-            if p.isRunning { p.terminate() }
-            p.waitUntilExit()
-        }
-        let running = CodeSigning.identity(of: try #require(CodeSigning.guest(pid: p.processIdentifier)))
+        let p = try Sleeper(URL(fileURLWithPath: gofmt), arguments: [])
+        defer { p.kill() }
+        let running = CodeSigning.identity(of: try #require(CodeSigning.guest(pid: p.pid)))
         #expect(running.signed && !running.apple && !running.adHoc)
         #expect(running.teamId == team && running.signingId == identifier)
         #expect(running.cdhash == onDisk.cdhash)
