@@ -25,6 +25,8 @@ import (
 	"testing"
 
 	"golang.org/x/crypto/ssh"
+
+	"github.com/atas/nazar/internal/testutil"
 )
 
 func key(t testing.TB) ssh.PublicKey {
@@ -50,9 +52,7 @@ func ecdsaKey(t testing.TB) ssh.PublicKey {
 
 func write(t testing.TB, lines ...string) string {
 	p := filepath.Join(t.TempDir(), "known_hosts")
-	if err := os.WriteFile(p, []byte(strings.Join(lines, "\n")+"\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.WriteFile(t, p, strings.Join(lines, "\n")+"\n", 0o600)
 	return p
 }
 
@@ -204,9 +204,7 @@ func TestCandidatesNeverNameOnTheirOwn(t *testing.T) {
 func TestEmptyFile(t *testing.T) {
 	k := key(t)
 	p := filepath.Join(t.TempDir(), "known_hosts")
-	if err := os.WriteFile(p, nil, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.WriteFile(t, p, "", 0o600)
 	r := lookup(t, p, k, WellKnown)
 	if len(r.Names) != 0 || r.Fingerprint != ssh.FingerprintSHA256(k) {
 		t.Fatalf("%+v", r)
@@ -358,9 +356,7 @@ func TestOddFilesBinaryGarbage(t *testing.T) {
 		"|1|\n" +
 		entry("last.example", k) // no trailing newline
 	p := filepath.Join(t.TempDir(), "known_hosts")
-	if err := os.WriteFile(p, []byte(content), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.WriteFile(t, p, content, 0o600)
 	r := lookup(t, p, k, WellKnown)
 	if !reflect.DeepEqual(r.Names, []string{"last.example"}) {
 		t.Fatalf("names %v", r.Names)
@@ -375,9 +371,7 @@ func TestOverlongLineDoesNotHideLaterEntries(t *testing.T) {
 		strings.Repeat("y", 2<<20) + "\n" +
 		entry("after.example", k) + "\n"
 	p := filepath.Join(t.TempDir(), "known_hosts")
-	if err := os.WriteFile(p, []byte(content), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.WriteFile(t, p, content, 0o600)
 	r := lookup(t, p, k, nil)
 	if !reflect.DeepEqual(r.Names, []string{"before.example", "after.example"}) {
 		t.Fatalf("names %v", r.Names)
@@ -627,9 +621,7 @@ func FuzzLookup(f *testing.F) {
 	dir := f.TempDir()
 	f.Fuzz(func(t *testing.T, content string) {
 		p := filepath.Join(dir, "known_hosts")
-		if err := os.WriteFile(p, []byte(content), 0o600); err != nil {
-			t.Fatal(err)
-		}
+		testutil.WriteFile(t, p, content, 0o600)
 		r, _ := Lookup(p, k, nil)
 		for _, n := range r.Names {
 			if n == "" || strings.HasPrefix(n, "|") || strings.HasPrefix(n, "!") || strings.ContainsAny(n, "*?") {

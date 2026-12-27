@@ -10,11 +10,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/atas/nazar/bridge/cbridge/cfake"
-	"github.com/atas/nazar/core/audit"
 	"github.com/atas/nazar/core/launchagent"
 	"github.com/atas/nazar/core/layout"
-	"github.com/atas/nazar/core/platform/fake"
 	"github.com/atas/nazar/internal/testutil"
 )
 
@@ -45,10 +42,7 @@ func startLaunchWorld(t *testing.T, grace time.Duration) *launchWorld {
 	testutil.Symlink(t, w.v1, w.link)
 
 	old := launchSeams
-	t.Cleanup(func() {
-		stop()
-		launchSeams = old
-	})
+	t.Cleanup(func() { launchSeams = old })
 	launchSeams = launchWatch{
 		every: 5 * time.Millisecond,
 		grace: grace,
@@ -69,27 +63,19 @@ func startLaunchWorld(t *testing.T, grace time.Duration) *launchWorld {
 			return errors.New("not run in tests")
 		},
 	}
-	if st := start(cfake.Install(fake.New(time.Now()), fake.NewVault(), &audit.MemorySink{}), home); st != 0 {
-		t.Fatalf("start: status %d", st)
-	}
-	waitFor(t, func() bool { _, err := os.Stat(w.ctl); return err == nil })
+	startCore(t, home)
 	return w
 }
 
 func (w *launchWorld) exit(t *testing.T) int {
 	t.Helper()
-	select {
-	case code := <-w.exited:
-		w.mu.Lock()
-		defer w.mu.Unlock()
-		if w.ctlAtExit {
-			t.Error("the agent left before the core had stopped")
-		}
-		return code
-	case <-time.After(10 * time.Second):
-		t.Fatal("the agent did not leave")
-		return 0
+	code := testutil.Recv(t, w.exited, 10*time.Second, "the agent did not leave")
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.ctlAtExit {
+		t.Error("the agent left before the core had stopped")
 	}
+	return code
 }
 
 func (w *launchWorld) calls() []string {
@@ -100,11 +86,7 @@ func (w *launchWorld) calls() []string {
 
 func (w *launchWorld) stays(t *testing.T) {
 	t.Helper()
-	select {
-	case code := <-w.exited:
-		t.Fatalf("the agent left with status %d", code)
-	case <-time.After(150 * time.Millisecond):
-	}
+	testutil.NoRecv(t, w.exited, 150*time.Millisecond, "the agent left")
 }
 
 // An upgrade moves the link the agent was started through: the agent

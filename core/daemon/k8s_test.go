@@ -1,7 +1,6 @@
 package daemon
 
 import (
-	"bytes"
 	"crypto/x509"
 	"encoding/base64"
 	"encoding/json"
@@ -343,24 +342,48 @@ func TestK8sCredentialChecksAgainAtMint(t *testing.T) {
 			done := e.callInBackground(t, control.CmdK8sCredential, map[string]string{"name": "hydra", "execInfo": e.ok(t)}, control.KindK8sCredential, &c)
 			waitFor(t, func() bool { return e.f.CountShown(fake.KindConfirm) == 1 })
 			signs := e.f.SignCalls()
-			body := edit(e)
-			e.f.SetDefaults(fake.Answer{Allow: true}, fake.Answer{})
-			e.writeConfig(t, body)
-			// A removal applies at once; a re-pointed cluster loosens and
-			// needs config apply (the login gate, allowed here).
-			waitFor(t, func() bool {
-				if string(e.d.stager.Active().Raw) == body {
-					return true
-				}
-				_, _ = e.apply(t)
-				return string(e.d.stager.Active().Raw) == body
-			})
+			e.approved(t, edit(e))
 			close(hold)
 			p := <-done
 			if p == nil || c.ClientKeyData != "" || e.f.SignCalls() != signs {
 				t.Fatalf("nothing may be minted: %+v (%d signs)", p, e.f.SignCalls()-signs)
 			}
 		})
+	}
+}
+
+// wantNowhere fails if any of needles, a credential's own material, is in
+// the audit log, the daemon's log, status, a refused request's problem,
+// config.yaml, a file of the home or the vault.
+func wantNowhere(t *testing.T, e *env, logs *testutil.SyncBuf, problem string, needles []string) {
+	t.Helper()
+	st := e.status(t)
+	stJSON, _ := json.Marshal(st)
+	hay := map[string]string{
+		"audit":   strings.Join(e.sink.Lines(), "\n"),
+		"logs":    logs.String(),
+		"status":  string(stJSON),
+		"problem": problem,
+		"config":  e.readConfig(t),
+	}
+	_ = filepath.Walk(e.home, func(path string, info os.FileInfo, err error) error {
+		if err == nil && info.Mode().IsRegular() {
+			b, _ := os.ReadFile(path)
+			hay["file "+path] = string(b)
+		}
+		return nil
+	})
+	names, _ := e.vault.List("")
+	for _, name := range names {
+		v, _ := e.vault.Get(name)
+		hay["vault "+name] = string(v)
+	}
+	for where, text := range hay {
+		for _, n := range needles {
+			if strings.Contains(text, n) {
+				t.Fatalf("credential material in %s", where)
+			}
+		}
 	}
 }
 
@@ -402,47 +425,17 @@ func TestCredentialNeverLeavesThroughAnythingButTheReply(t *testing.T) {
 			needles = append(needles, l[:24])
 		}
 	}
-	var st control.Status
-	_ = e.call(t, control.CmdStatus, nil, control.KindStatus, &st)
-	stJSON, _ := json.Marshal(st)
 	// A refused request's Problem.
 	e.asCLI(fake.KubectlProc(), fake.Proc{Path: "/tmp/fake-nazar"})
 	_, refused := e.credential(t, "hydra", e.ok(t))
-	hay := map[string]string{
-		"audit":   strings.Join(e.sink.Lines(), "\n"),
-		"logs":    e.logs.String(),
-		"status":  string(stJSON),
-		"problem": refused.Message,
-		"config":  e.readConfig(t),
-	}
-	_ = filepath.Walk(e.home, func(path string, info os.FileInfo, err error) error {
-		if err == nil && info.Mode().IsRegular() {
-			b, _ := os.ReadFile(path)
-			hay["file "+path] = string(b)
-		}
-		return nil
-	})
-	names, _ := e.vault.List("")
-	for _, name := range names {
-		v, _ := e.vault.Get(name)
-		hay["vault "+name] = string(v)
-	}
-	for where, text := range hay {
-		for _, n := range needles {
-			if strings.Contains(text, n) || bytes.Contains([]byte(text), []byte(n)) {
-				t.Fatalf("credential material in %s", where)
-			}
-		}
-	}
+	wantNowhere(t, e.env, e.logs, refused.Message, needles)
 }
 
 // A CA record this agent can't use is refused before any prompt, with the
 // spec 9 fix, as an error (exit 1), and audited.
 func TestK8sCredentialRefusesAnUnusableCA(t *testing.T) {
 	e := startAdmin(t)
-	if _, p := e.caCreate(t, "hydra"); p != nil {
-		t.Fatal(p)
-	}
+	e.mustCACreate(t, "hydra")
 	e.approved(t, k8sConfig(e.pin.Server, e.pin.CASHA256))
 	e.vault.lock("k8s-ca/hydra")
 	e.asCLI(fake.KubectlProc("get", "pods"), credCLI("hydra"))

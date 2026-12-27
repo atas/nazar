@@ -7,6 +7,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"net"
 	"os"
 	"strconv"
 	"strings"
@@ -57,7 +58,7 @@ type app struct {
 	// readAuditFile reads an audit file from offset on, for `nazar log` on
 	// Linux, and says which file it read (nil = readAuditFrom).
 	readAuditFile func(path string, offset int64) ([]byte, os.FileInfo, error)
-	verifier      control.PeerVerifier // nil = a.defaultVerifier()
+	verifier      func(*net.UnixConn) error // nil = a.defaultVerifier()
 	// executable returns the CLI's own path with symlinks resolved, and
 	// plistProgram ProgramArguments[0] of a LaunchAgent plist; together
 	// they locate the nazar-agent.app to trust (appident.go).
@@ -300,6 +301,19 @@ var topCommands = map[string]func(*app, []string) int{
 	"ui":         (*app).ui,
 	"install":    (*app).install,
 	"uninstall":  (*app).uninstall,
+}
+
+// dispatch runs the subcommand args[0] names, on the arguments after it.
+// missing is the usage error without one; unknown is the format of the
+// usage error for a name subs lacks.
+func (a *app) dispatch(args []string, missing, unknown string, subs map[string]func([]string) int) int {
+	if len(args) == 0 {
+		return a.usageError("%s", missing)
+	}
+	if run, ok := subs[args[0]]; ok {
+		return run(args[1:])
+	}
+	return a.usageError(unknown, args[0])
 }
 
 // run executes one command line and returns the exit code.

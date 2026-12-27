@@ -82,9 +82,7 @@ func TestPrepare(t *testing.T) {
 	if err := os.Rename(Root(home), moved); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Symlink(moved, Root(home)); err != nil {
-		t.Fatal(err)
-	}
+	testutil.Symlink(t, moved, Root(home))
 	if err := Prepare(home); err == nil {
 		t.Error("a link at ~/.nazar was accepted")
 	}

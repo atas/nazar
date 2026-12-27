@@ -6,6 +6,7 @@ import (
 
 	"github.com/atas/nazar/core/config"
 	"github.com/atas/nazar/core/platform/fake"
+	"github.com/atas/nazar/internal/testutil"
 )
 
 // K8s design 3, as built: a k8s context is classified like an ssh
@@ -106,9 +107,7 @@ func TestClassifyK8s(t *testing.T) {
 func TestReaddedK8sContextIsStaged(t *testing.T) {
 	s, _, _ := open(t)
 	s.Observe(src(k8sApps + base + k8sBase))
-	if ok, err := s.Approve("", yes); !ok || err != nil {
-		t.Fatal(ok, err)
-	}
+	mustApprove(t, s)
 	if r := s.Observe(src(k8sApps + base)); !r.Applied {
 		t.Fatalf("removing the context applies at once: %+v", r)
 	}
@@ -122,11 +121,7 @@ func TestReaddedK8sContextIsStaged(t *testing.T) {
 		t.Fatalf("a context added back must be staged: %+v", r)
 	}
 	text := findingsText(r.Diff) + "\n" + strings.Join(r.Diff.Changes, "\n")
-	for _, want := range []string{"evil.example", "O=evil", "ttl_cert"} {
-		if !strings.Contains(text, want) {
-			t.Errorf("the prompt must show %q:\n%s", want, text)
-		}
-	}
+	testutil.WantAll(t, "the prompt", text, "evil.example", "O=evil", "ttl_cert")
 }
 
 // The clients: list is gone (k8s design 2.1, "no client list"): any
@@ -138,14 +133,7 @@ func TestReaddedK8sContextIsStaged(t *testing.T) {
 func TestK8sLeftoverClientsLineTurnsTheContextOff(t *testing.T) {
 	withClients := strings.Replace(k8sBase, "      gate: block\n", "      clients: [kubectl, helm, k9s]\n      gate: block\n", 1)
 	// The approved config of an older version, with the line.
-	v := fake.NewVault()
-	if err := v.Put(ApprovedVaultItem, src(k8sApps+base+withClients)); err != nil {
-		t.Fatal(err)
-	}
-	s, err := Open(env, v, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
+	s, _ := openWith(t, src(k8sApps+base+withClients))
 	approved := s.Active()
 	if approved.K8s["hydra"] == nil || !approved.K8s["hydra"].LeftoverClients || len(approved.SSHAgent.Keys) == 0 {
 		t.Fatalf("the approved config stays in force, its context off: %+v", approved.K8s["hydra"])
@@ -185,9 +173,7 @@ func TestTighteningBesideK8sAppliesAtOnce(t *testing.T) {
 	}
 	s, _, _ := open(t)
 	s.Observe(src(k8sApps + base + k8sBase))
-	if ok, err := s.Approve("", yes); !ok || err != nil {
-		t.Fatal(ok, err)
-	}
+	mustApprove(t, s)
 	if r := s.Observe(src(k8sApps + tightBase + k8sBase)); !r.Applied || r.Staged {
 		t.Fatalf("must apply at once: %+v", r)
 	}
@@ -210,9 +196,7 @@ func TestPlantedK8sContextIsStagedNotApproved(t *testing.T) {
 `
 	s, v, _ := open(t)
 	s.Observe(src(k8sApps + base + k8sBase))
-	if ok, err := s.Approve("", yes); !ok || err != nil {
-		t.Fatal(ok, err)
-	}
+	mustApprove(t, s)
 	h := s.Active().Hash
 	before, _ := v.Get(ApprovedVaultItem)
 	for name, body := range map[string]string{
@@ -265,9 +249,7 @@ func TestK8sRuleAppMatchersArePinned(t *testing.T) {
 	if p, ok := pinFor(r.Diff, itermID); !ok || p.Team != itermTm {
 		t.Fatalf("the k8s rule's app: matcher must be pinned: %+v", r.Diff.Pins)
 	}
-	if ok, err := pe.s.Approve("", yes); !ok || err != nil {
-		t.Fatal(ok, err)
-	}
+	mustApprove(t, pe.s)
 	if team, ok := pe.pin(itermID); !ok || team != itermTm {
 		t.Fatalf("approval must record the pin: %q %v", team, ok)
 	}

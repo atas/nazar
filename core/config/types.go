@@ -2,8 +2,6 @@
 package config
 
 import (
-	"crypto/sha256"
-	"encoding/hex"
 	"fmt"
 	"maps"
 	"regexp"
@@ -176,8 +174,7 @@ func (r Rule) ID() string {
 // ShortHash is the first four bytes of s's SHA-256, in hex: the hash in a
 // rule id.
 func ShortHash(s string) string {
-	sum := sha256.Sum256([]byte(s))
-	return hex.EncodeToString(sum[:4])
+	return hexsum.Of([]byte(s))[:8]
 }
 
 // atoms joins the matchers' Canonical forms, sorted. Each element is quoted
@@ -265,12 +262,7 @@ func (c *Config) Policies(key string) []Policy {
 // for a session or an app's lifetime, so a login gate with scope session or
 // app would fail once that lapses).
 func (c *Config) PresenceFits(key string) bool {
-	for _, p := range c.Policies(key) {
-		if !ChipPresenceFits(p) {
-			return false
-		}
-	}
-	return true
+	return !slices.ContainsFunc(c.Policies(key), func(p Policy) bool { return !ChipPresenceFits(p) })
 }
 
 // NeedsUserPresence reports whether key is created with Secure Enclave
@@ -280,15 +272,9 @@ func (c *Config) PresenceFits(key string) bool {
 // added later do (Milestone 7): with presence, the first dialog or
 // session rule would need the key re-created.
 func (c *Config) NeedsUserPresence(key string) bool {
-	if !c.PresenceFits(key) {
-		return false
-	}
-	for _, p := range c.Policies(key) {
-		if p.Gate == GateLogin && p.Scope == ScopeUse {
-			return true
-		}
-	}
-	return false
+	return c.PresenceFits(key) && slices.ContainsFunc(c.Policies(key), func(p Policy) bool {
+		return p.Gate == GateLogin && p.Scope == ScopeUse
+	})
 }
 
 // ChipPresenceFits reports whether a policy works with a user-presence key:

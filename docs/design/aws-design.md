@@ -158,9 +158,9 @@ type Leaf struct { Cert *x509.Certificate; Key *ecdsa.PrivateKey }
 func (ca *CA) Issue(p platform.Platform, spec LeafSpec, now time.Time, ref platform.ApprovalRef) (Leaf, error)
 ```
 
-Errors are values of the kind, so `errors.Is(err, k8s.ErrNotFound)` keeps working: core/k8s sets
-`var ErrNotFound = kind.ErrNotFound()` and so on, and the text of every error is what it is
-today. The two locked-Mac messages (`<tag>: the Mac is locked; …`) and the CA validity message
+Errors are values of the kind, so callers use `errors.Is(err, k8s.Errors.NotFound)`: core/k8s
+sets `var Errors = kind.Errors()`, and the text of every error is what it is today. The two
+locked-Mac messages (`<tag>: the Mac is locked; …`) and the CA validity message
 (`<tag>: the CA of <name> is not valid now …`) take the tag the same way.
 
 ### 2.3 Never a raw signing entry point

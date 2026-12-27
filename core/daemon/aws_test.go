@@ -6,7 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -302,14 +302,10 @@ func TestAWSCredentialRefusesAnOutputThatDoesNotGoStraightToTheProgram(t *testin
 // The stdout check runs again at mint time: a pipe that passed before the
 // prompt and fails after it gets nothing, and AWS is never called.
 func TestAWSCredentialChecksTheOutputAgainAtMint(t *testing.T) {
-	var mu sync.Mutex
-	calls := 0
+	var calls atomic.Int32
 	e := startAWSWith(t, func(f *fake.Fake) {
 		f.StdoutFunc = func(platform.ProcessRef, platform.ProcessRef) (bool, error) {
-			mu.Lock()
-			defer mu.Unlock()
-			calls++
-			return calls == 1, nil
+			return calls.Add(1) == 1, nil
 		}
 	})
 	e.f.SetDefaults(fake.Answer{Allow: true}, fake.Answer{Allow: true})
@@ -322,10 +318,8 @@ func TestAWSCredentialChecksTheOutputAgainAtMint(t *testing.T) {
 	if e.f.SignCalls() != signs || len(e.fake.Seen()) != 0 {
 		t.Fatal("nothing may be signed or sent")
 	}
-	mu.Lock()
-	defer mu.Unlock()
-	if calls != 2 {
-		t.Fatalf("%d checks, want one before the prompt and one at mint", calls)
+	if n := calls.Load(); n != 2 {
+		t.Fatalf("%d checks, want one before the prompt and one at mint", n)
 	}
 }
 
@@ -404,16 +398,7 @@ func TestAWSCredentialChecksAgainAtMint(t *testing.T) {
 			done := e.callInBackground(t, control.CmdAWSCredential, map[string]string{"name": "dev"}, control.KindAWSCredential, &c)
 			waitFor(t, func() bool { return e.f.CountShown(fake.KindConfirm) == 1 })
 			signs := e.f.SignCalls()
-			body := edit(awsConfig)
-			e.f.SetDefaults(fake.Answer{Allow: true}, fake.Answer{})
-			e.writeConfig(t, body)
-			waitFor(t, func() bool {
-				if string(e.d.stager.Active().Raw) == body {
-					return true
-				}
-				_, _ = e.apply(t)
-				return string(e.d.stager.Active().Raw) == body
-			})
+			e.approved(t, edit(awsConfig))
 			close(hold)
 			p := <-done
 			if p == nil || c.SecretAccessKey != "" || e.f.SignCalls() != signs || len(e.fake.Seen()) != 0 {
@@ -440,30 +425,7 @@ func TestAWSCredentialLeavesOnlyThroughTheReply(t *testing.T) {
 	}
 	e.fake.Fail(403, "AccessDeniedException", "denied")
 	_, refused := e.credential(t, "dev")
-	var st control.Status
-	_ = e.call(t, control.CmdStatus, nil, control.KindStatus, &st)
-	stJSON, _ := json.Marshal(st)
-	hay := map[string]string{
-		"audit":   strings.Join(e.sink.Lines(), "\n"),
-		"logs":    e.logs.String(),
-		"status":  string(stJSON),
-		"problem": refused.Message,
-		"config":  e.readConfig(t),
-	}
-	_ = filepath.Walk(e.home, func(path string, info os.FileInfo, err error) error {
-		if err == nil && info.Mode().IsRegular() {
-			b, _ := os.ReadFile(path)
-			hay["file "+path] = string(b)
-		}
-		return nil
-	})
-	for where, text := range hay {
-		for _, n := range []string{awstest.AccessKeyID, awstest.SecretAccessKey, awstest.SessionToken, awstest.SecretAccessKey[:16], awstest.SessionToken[:16]} {
-			if strings.Contains(text, n) {
-				t.Fatalf("credential material in %s", where)
-			}
-		}
-	}
+	wantNowhere(t, e.env, e.logs, refused.Message, []string{awstest.AccessKeyID, awstest.SecretAccessKey, awstest.SessionToken, awstest.SecretAccessKey[:16], awstest.SessionToken[:16]})
 }
 
 // --- ca create, show, list, forget, rules ---
@@ -497,21 +459,15 @@ func TestAWSCACreate(t *testing.T) {
 	if p != nil {
 		t.Fatal(p)
 	}
-	if e.logins() != logins+1 {
-		t.Fatal("one login prompt")
-	}
+	e.wantLogins(t, logins+1, "one login prompt")
 	if !o.Configured || o.State != control.AWSStateNotConnected || o.Identity == nil || o.Identity.User != "dev-nazar" || o.CA == nil ||
 		!o.CA.WhileLocked || !strings.HasPrefix(o.CA.CertPEM, "-----BEGIN CERTIFICATE-----") || o.Duration != "1h" ||
 		!strings.Contains(o.Remedy, "not connected yet") {
 		t.Fatalf("%+v", o)
 	}
 	text := testkit.PromptText(e.f.Shown()[len(e.f.Shown())-1].Prompt)
-	for _, want := range []string{`Set up AWS entry "dev"?`, "identity: CN=dev-nazar", "not connected yet",
-		"the program that runs credential_process (the AWS CLI, an SDK, terraform …) gets the credential when the rules allow whoever ran it"} {
-		if !strings.Contains(text, want) {
-			t.Errorf("prompt lacks %q:\n%s", want, text)
-		}
-	}
+	testutil.WantAll(t, "prompt", text, `Set up AWS entry "dev"?`, "identity: CN=dev-nazar", "not connected yet",
+		"the program that runs credential_process (the AWS CLI, an SDK, terraform …) gets the credential when the rules allow whoever ran it")
 	for _, never := range []string{"clients", "trust /", "cdhash", "apps.aws"} {
 		if strings.Contains(text, never) {
 			t.Errorf("no program is pinned: the prompt must not show %q:\n%s", never, text)
@@ -567,9 +523,7 @@ func TestAWSCACreateRefusals(t *testing.T) {
 			t.Errorf("%s: %+v", name, p)
 		}
 	}
-	if e.logins() != logins {
-		t.Fatal("no prompt for a refused create")
-	}
+	e.wantLogins(t, logins, "no prompt for a refused create")
 	if l, _ := e.d.awsCA.List(); len(l) != 0 {
 		t.Fatal("nothing made")
 	}
@@ -639,10 +593,7 @@ func TestAWSAdvice(t *testing.T) {
 	if err := e.d.awsCA.Delete("dev"); err != nil {
 		t.Fatal(err)
 	}
-	var st control.Status
-	if err := e.call(t, control.CmdStatus, nil, control.KindStatus, &st); err != nil {
-		t.Fatal(err)
-	}
+	st := e.status(t)
 	found := false
 	for _, p := range st.Problems {
 		if p.Path == "aws.dev" && strings.Contains(p.Message, "has no CA") {

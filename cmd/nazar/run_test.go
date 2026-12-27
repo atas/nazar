@@ -91,10 +91,7 @@ func TestRunSendsTheCommandAndExecsThePlan(t *testing.T) {
 	h := newHarness(t)
 	f := newRunFixture(t, h)
 	h.serveRun(t, func() control.RunPlan { return f.plan }, nil)
-	code := h.run("run", "--secret", "API_KEY", "--", "npx", "-y", "@brave/brave-search-mcp-server", "--json", "--yes", "--")
-	if code != control.ExitError || !strings.Contains(h.errb.String(), "stub exec") {
-		t.Fatalf("exit %d, stderr %q", code, h.errb.String())
-	}
+	h.failsWith(t, control.ExitError, []string{"run", "--secret", "API_KEY", "--", "npx", "-y", "@brave/brave-search-mcp-server", "--json", "--yes", "--"}, "stub exec")
 	reqs := h.requests()
 	if len(reqs) != 1 || reqs[0].Command != control.CmdSecretRun {
 		t.Fatalf("requests %+v", reqs)
@@ -153,10 +150,8 @@ func TestRunRefusalFromTheAgent(t *testing.T) {
 	h := newHarness(t)
 	f := newRunFixture(t, h)
 	h.serveRun(t, nil, control.NewProblem(control.CodeRefused, "refused: to: mismatch"))
-	if code := h.run("run", "--secret", "API_KEY", "--", "node", f.srv); code != control.ExitRefused {
-		t.Fatalf("exit %d", code)
-	}
-	if h.execed != nil || f.resets != 0 || !strings.Contains(h.errb.String(), "to: mismatch") {
+	h.failsWith(t, control.ExitRefused, []string{"run", "--secret", "API_KEY", "--", "node", f.srv}, "to: mismatch")
+	if h.execed != nil || f.resets != 0 {
 		t.Fatalf("exec %q, stderr %q", h.execed, h.errb.String())
 	}
 }
@@ -222,9 +217,7 @@ func TestRunWithoutTheResetRefuses(t *testing.T) {
 	if code := h.run("run", "--secret", "API_KEY", "--", "node", f.srv); code != control.ExitError || h.execed != nil {
 		t.Fatalf("exit %d, exec %q", code, h.execed)
 	}
-	if len(h.requests()) != 0 {
-		t.Fatal("a CLI that can't exec must not ask the agent (a prompt for nothing)")
-	}
+	h.sentNothing(t, "a CLI that can't exec must not ask the agent (a prompt for nothing)")
 }
 
 // Cases a review found.
@@ -233,12 +226,8 @@ func TestRunUsageReview(t *testing.T) {
 	h := newHarness(t)
 	newRunFixture(t, h)
 	h.serveRun(t, func() control.RunPlan { t.Error("no request expected"); return control.RunPlan{} }, nil)
-	if code := h.run("run", "--secret", "bad name", "--", "node", "x"); code != control.ExitUsage || !strings.Contains(h.errb.String(), "run: invalid secret name") {
-		t.Fatalf("exit %d, stderr %q", code, h.errb.String())
-	}
-	if len(h.requests()) != 0 {
-		t.Fatal("sent")
-	}
+	h.failsWith(t, control.ExitUsage, []string{"run", "--secret", "bad name", "--", "node", "x"}, "run: invalid secret name")
+	h.sentNothing(t, "a usage error")
 }
 
 // An environment too large to send is refused before anything is sent,
@@ -267,12 +256,8 @@ func TestRunCallerEnvironment(t *testing.T) {
 	f2 := newRunFixture(t, h2)
 	h2.serveRun(t, func() control.RunPlan { return f2.plan }, nil)
 	h2.a.environ = func() []string { return []string{"BIG=" + strings.Repeat("x", 200*1024)} }
-	if code := h2.run("run", "--secret", "API_KEY", "--", "node", f2.srv); code != control.ExitError || !strings.Contains(h2.errb.String(), "environment") {
-		t.Fatalf("exit %d, stderr %q", code, h2.errb.String())
-	}
-	if len(h2.requests()) != 0 {
-		t.Fatal("a request that can't fit was sent")
-	}
+	h2.failsWith(t, control.ExitError, []string{"run", "--secret", "API_KEY", "--", "node", f2.srv}, "environment")
+	h2.sentNothing(t, "a request that can't fit")
 }
 
 // --json: a refusal is one Problem object on stdout, nothing on stderr.
@@ -280,14 +265,8 @@ func TestRunJSONProblem(t *testing.T) {
 	h := newHarness(t)
 	f := newRunFixture(t, h)
 	h.serveRun(t, nil, control.NewProblem(control.CodeRefused, "refused: to: mismatch"))
-	h.out.Reset()
-	h.errb.Reset()
-	if code := h.a.run([]string{"--json", "run", "--secret", "API_KEY", "--", "node", f.srv}); code != control.ExitRefused {
-		t.Fatalf("exit %d", code)
-	}
-	objs := jsonLines(t, h.out.String())
-	if len(objs) != 1 || objs[0]["kind"] != control.KindProblem || h.errb.Len() != 0 {
-		t.Fatalf("stdout %q, stderr %q", h.out.String(), h.errb.String())
+	if h.failsJSON(t, control.ExitRefused, "run", "--secret", "API_KEY", "--", "node", f.srv); h.errb.Len() != 0 {
+		t.Fatalf("stderr %q", h.errb.String())
 	}
 }
 

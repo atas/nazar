@@ -13,6 +13,7 @@ import (
 	"github.com/atas/nazar/bridge/cbridge/cfake"
 	"github.com/atas/nazar/core/platform"
 	"github.com/atas/nazar/core/platform/fake"
+	"github.com/atas/nazar/internal/testutil"
 )
 
 // platform.Exec through the C ABI. The three exec callbacks are optional
@@ -41,13 +42,7 @@ func TestExecIsOptional(t *testing.T) {
 
 func recvExec(t *testing.T, ch <-chan platform.ProcessInfo) platform.ProcessInfo {
 	t.Helper()
-	select {
-	case p := <-ch:
-		return p
-	case <-time.After(5 * time.Second):
-		t.Fatal("no exec event")
-	}
-	return platform.ProcessInfo{}
+	return testutil.Recv(t, ch, 5*time.Second, "no exec event")
 }
 
 func TestExecEventsThroughTheCABI(t *testing.T) {
@@ -88,11 +83,7 @@ func TestExecEventsThroughTheCABI(t *testing.T) {
 	for tok := uint64(0); tok < 1000; tok++ {
 		cbridge.ProcessExecd(tok, []byte("{}")) // forged tokens run nothing
 	}
-	select {
-	case p := <-got:
-		t.Fatalf("event after cancel: %+v", p)
-	case <-time.After(100 * time.Millisecond):
-	}
+	testutil.NoRecv(t, got, 100*time.Millisecond, "event after cancel")
 	// Refs that name no single instance never reach C.
 	for _, bad := range []platform.ProcessRef{{}, {PID: ref.PID}, {PID: -1, Generation: 1}, {PID: 1 << 40, Generation: 1}} {
 		if _, err := x.OnProcessExec(bad, func(platform.ProcessInfo) {}); !errors.Is(err, platform.ErrNoProcess) {
@@ -121,11 +112,7 @@ func TestExecEventsDoNotBlockThePlatform(t *testing.T) {
 		h.F.Exec(ref, fake.Proc{Path: "/b", Cwd: "/"}, nil)
 		close(done)
 	}()
-	select {
-	case <-done:
-	case <-time.After(5 * time.Second):
-		t.Fatal("the platform's event handler waited for fn")
-	}
+	testutil.Recv(t, done, 5*time.Second, "the platform's event handler waited for fn")
 	close(release)
 	if a, b := <-order, <-order; a != "/a" || b != "/b" {
 		t.Fatalf("order %s, %s", a, b)

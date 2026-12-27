@@ -11,10 +11,7 @@ func TestAddSSHKeyToSpecExample(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	c, probs := Parse(out, env)
-	if probs.HasErrors() {
-		t.Fatalf("%s\n%s", probs.Error(), out)
-	}
+	c := parsed(t, out)
 	k := c.SSHAgent.Keys["work"]
 	if k == nil || k.Own == nil || k.Own.Gate != GateLogin || len(k.Rules) != 0 {
 		t.Fatalf("work = %+v", k)

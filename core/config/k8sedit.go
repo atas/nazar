@@ -6,6 +6,7 @@ import (
 
 	yaml "go.yaml.in/yaml/v3"
 
+	"github.com/atas/nazar/core/hexsum"
 	"github.com/atas/nazar/core/k8s/cluster"
 )
 
@@ -37,7 +38,7 @@ func AddK8sContext(src []byte, s K8sContextSpec) ([]byte, error) {
 			return nil, errors.New("config: invalid identity group")
 		}
 	}
-	if norm, err := cluster.NormalizeServer(s.Cluster.Server); err != nil || norm != s.Cluster.Server || !caSHA256RE.MatchString(s.Cluster.CASHA256) {
+	if norm, err := cluster.NormalizeServer(s.Cluster.Server); err != nil || norm != s.Cluster.Server || !hexsum.Valid(s.Cluster.CASHA256) {
 		return nil, errors.New("config: invalid cluster")
 	}
 	if (s.Cluster.TLSServerName != "" && !tlsNameRE.MatchString(s.Cluster.TLSServerName)) || (s.Cluster.ProxyURL != "" && !validProxyURL(s.Cluster.ProxyURL)) {

@@ -11,6 +11,7 @@ import (
 	"github.com/atas/nazar/core/control"
 	"github.com/atas/nazar/core/platform"
 	"github.com/atas/nazar/core/platform/fake"
+	"github.com/atas/nazar/internal/testutil"
 )
 
 // The vault record of an open prompt survives the end of the
@@ -82,8 +83,7 @@ func TestOpenPromptRecordSurvivesLateDeleteOfPreviousPrompt(t *testing.T) {
 		t.Run(via, func(t *testing.T) {
 			var gate *gatedDeleteVault
 			e := startWith(t, func(f *fake.Fake, o *Options) {
-				o.Now = f.Now
-				o.GateTimeout = func() time.Duration { return 30 * time.Second }
+				withGate(30*time.Second)(f, o)
 				gate = newGatedDeleteVault(o.Vault)
 				o.Vault = gate
 			})
@@ -107,11 +107,7 @@ func TestOpenPromptRecordSurvivesLateDeleteOfPreviousPrompt(t *testing.T) {
 				t.Fatalf("setup: prompt A's record must cool down: %+v", r)
 			}
 			releaseA()
-			select {
-			case <-gate.started:
-			case <-time.After(3 * time.Second):
-				t.Fatal("setup: the approved prompt A must delete its record")
-			}
+			testutil.Recv(t, gate.started, 3*time.Second, "setup: the approved prompt A must delete its record")
 
 			// Prompt B, claimed in that window: a second trust, or the
 			// automatic prompt for the next loosening (A's applied config
@@ -128,13 +124,8 @@ func TestOpenPromptRecordSurvivesLateDeleteOfPreviousPrompt(t *testing.T) {
 			close(gate.proceed)
 			waitFor(t, func() bool { return e.logins() == 2 })
 			if via == "trust" {
-				select {
-				case p := <-doneA:
-					if p != nil {
-						t.Fatalf("the approved trust must complete: %+v", p)
-					}
-				case <-time.After(3 * time.Second):
-					t.Fatal("the approved trust must complete")
+				if p := testutil.Recv(t, doneA, 3*time.Second, "the approved trust must complete"); p != nil {
+					t.Fatalf("the approved trust must complete: %+v", p)
 				}
 			} else {
 				waitFor(t, func() bool { return len(e.configAudit(t, audit.Approved)) == 1 })
@@ -165,16 +156,12 @@ func TestOpenPromptRecordSurvivesLateDeleteOfPreviousPrompt(t *testing.T) {
 				}
 				e.stage(t, rules, false)
 				settle()
-				if got := e.logins(); got != 2 {
-					t.Fatalf("a relaunch during prompt B must inherit its cooldown, no prompt may open: %d", got)
-				}
+				e.wantLogins(t, 2, "a relaunch during prompt B must inherit its cooldown, no prompt may open")
 				return
 			}
 			e.stage(t, loose, false) // already on disk; waits for the new process to stage it
 			settle()
-			if got := e.logins(); got != 2 {
-				t.Fatalf("a relaunch during config prompt B must inherit its suppression, no automatic prompt may open: %d", got)
-			}
+			e.wantLogins(t, 2, "a relaunch during config prompt B must inherit its suppression, no automatic prompt may open")
 			if got := len(e.contentBlocked(t)); got < 1 {
 				t.Fatal("the relaunched process must report the staged change blocked")
 			}
@@ -187,9 +174,7 @@ func TestOpenPromptRecordSurvivesLateDeleteOfPreviousPrompt(t *testing.T) {
 			blocked := len(e.contentBlocked(t))
 			e.stage(t, rev(loose, 1), false)
 			settle()
-			if got := e.logins(); got != 2 {
-				t.Fatalf("after the cooldown, the relaunch during config prompt B must still suppress automatic prompts: %d", got)
-			}
+			e.wantLogins(t, 2, "after the cooldown, the relaunch during config prompt B must still suppress automatic prompts")
 			if got := len(e.contentBlocked(t)); got != blocked+1 {
 				t.Fatalf("the content staged after the cooldown must get one blocked line: %d (was %d)", got, blocked)
 			}

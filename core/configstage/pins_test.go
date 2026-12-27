@@ -144,9 +144,7 @@ func TestStagedChangeShowsThePinItWillCreate(t *testing.T) {
 	if _, ok := pe.pin(itermID); ok {
 		t.Fatal("staging must not pin")
 	}
-	if ok, err := pe.s.Approve("", yes); !ok || err != nil {
-		t.Fatal(ok, err)
-	}
+	mustApprove(t, pe.s)
 	if team, ok := pe.pin(itermID); !ok || team != itermTm {
 		t.Fatalf("approval must record the pin shown, got %q %v", team, ok)
 	}
@@ -392,9 +390,7 @@ func TestNewBundleIDForcesTheGateEvenWhenRulesOnlyTighten(t *testing.T) {
         - apps: [claude]
           gate: dialog
 `))
-	if ok, err := pe.s.Approve("", yes); !ok || err != nil {
-		t.Fatal(ok, err)
-	}
+	mustApprove(t, pe.s)
 	if _, ok := pe.pin(itermID); ok {
 		t.Fatal("the approved config has no app: matcher, so nothing to pin yet")
 	}
@@ -430,9 +426,7 @@ func TestNewBundleIDForcesTheGateEvenWhenRulesOnlyTighten(t *testing.T) {
 	if len(pe.s.Active().SSHAgent.Keys["github"].Rules) != 1 {
 		t.Fatal("the block rule must not be active before the gate")
 	}
-	if ok, err := pe.s.Approve("", yes); !ok || err != nil {
-		t.Fatal(ok, err)
-	}
+	mustApprove(t, pe.s)
 	if team, ok := pe.pin(itermID); !ok || team != itermTm {
 		t.Fatalf("approval must record the pin shown, got %q %v", team, ok)
 	}
@@ -678,9 +672,7 @@ func TestApprovalStringsQuoteUntrustedValues(t *testing.T) {
 	pe2.f.InstalledAppFunc = nil
 	// pe approved the evil pin above (the user chose to); the installed app
 	// then changes to the real team, so the pin no longer matches.
-	if ok, err := pe.s.Approve("", yes); !ok || err != nil {
-		t.Fatal(ok, err)
-	}
+	mustApprove(t, pe.s)
 	if team, _ := pe.pin(itermID); team != evilTeam {
 		t.Fatalf("the raw team is what gets pinned, got %q", team)
 	}

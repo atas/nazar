@@ -35,12 +35,11 @@ type kubeWorld struct {
 	kc, body  string // the kubeconfig and what it held
 	clusterCA []byte
 	adminCert []byte
-	kubectl   string
 }
 
 // kubeHarness is a harness with a kubeconfig at $KUBECONFIG holding the
 // hydra context (the current one), its cluster and an admin user with a
-// client certificate, a key and a token; kubectl on $PATH.
+// client certificate, a key and a token.
 func kubeHarness(t *testing.T) *kubeWorld {
 	t.Helper()
 	h := newHarness(t)
@@ -66,12 +65,7 @@ contexts:
 current-context: hydra
 `
 	testutil.WriteFile(t, w.kc, w.body, 0o600)
-	bin := filepath.Join(t.TempDir(), "bin")
-	w.kubectl = filepath.Join(bin, "kubectl")
-	_ = os.MkdirAll(bin, 0o755)
-	testutil.Script(t, w.kubectl)
 	h.env["KUBECONFIG"] = w.kc
-	h.env["PATH"] = "relative/bin:" + bin + ":/nonexistent"
 	h.a.selfPath = func() (string, error) { return "/Users/u/.local/bin/nazar", nil }
 	return w
 }
@@ -94,10 +88,15 @@ func setUpReply(t *testing.T, name string) control.K8sContext {
 			CertFile: "/Users/u/.nazar/keys/k8s-ca-" + name + ".crt", CertPEM: string(testutil.CertPEM(t, "nazar k8s CA "+name, nil, true))}}
 }
 
-// serveSetUp answers every request with setUpReply.
+// serveSetUp answers k8s forget with the bare context and every other
+// request with setUpReply.
 func (w *kubeWorld) serveSetUp(t *testing.T) {
 	t.Helper()
 	w.serve(t, func(_ context.Context, req control.Request, out control.Emitter) {
+		if req.Command == control.CmdK8sForget {
+			_ = out.Emit(control.K8sContext{TypeMeta: control.Meta(control.KindK8sContext), Name: req.Args["name"]})
+			return
+		}
 		_ = out.Emit(setUpReply(t, req.Args["name"]))
 	})
 }
@@ -105,9 +104,9 @@ func (w *kubeWorld) serveSetUp(t *testing.T) {
 // createHydraNazar is the command line the ca create tests run.
 var createHydraNazar = []string{"k8s", "ca", "create", "hydra-nazar", "https://hydra.example:16443"}
 
-// create runs it, after any leading flags such as --json.
-func (w *kubeWorld) create(flags ...string) int {
-	return w.run(append(flags, createHydraNazar...)...)
+// create runs it and returns the exit code.
+func (w *kubeWorld) create() int {
+	return w.run(createHydraNazar...)
 }
 
 // noCredential fails if s carries the kubeconfig's credential in any form.
@@ -178,6 +177,12 @@ func (w *kubeWorld) onlyAdded(t *testing.T, name string) {
 	}
 }
 
+// unchanged fails unless the kubeconfig is byte for byte its old body.
+func (w *kubeWorld) unchanged(t *testing.T, what string) {
+	t.Helper()
+	testutil.WantFile(t, w.kc, w.body, what+": the kubeconfig changed")
+}
+
 func dirFiles(t *testing.T, dir string) []string {
 	t.Helper()
 	es, err := os.ReadDir(dir)
@@ -197,9 +202,7 @@ func TestK8sCACreateNeedsNoKubectl(t *testing.T) {
 	w := kubeHarness(t)
 	w.env["PATH"] = "/nonexistent"
 	w.serveSetUp(t)
-	if code := w.create(); code != control.ExitOK {
-		t.Fatalf("exit %d\n%s", code, w.errb)
-	}
+	w.mustRun(t, createHydraNazar...)
 	if strings.Contains(w.out.String(), "is its client") {
 		t.Fatalf("no client is named:\n%s", w.out)
 	}
@@ -208,9 +211,7 @@ func TestK8sCACreateNeedsNoKubectl(t *testing.T) {
 func TestK8sCACreateWithoutATerminal(t *testing.T) {
 	w := kubeHarness(t)
 	w.serveSetUp(t)
-	if code := w.create(); code != control.ExitOK {
-		t.Fatalf("exit %d\n%s", code, w.errb)
-	}
+	w.mustRun(t, createHydraNazar...)
 	reqs := w.requests()
 	if len(reqs) != 1 || reqs[0].Command != control.CmdK8sCACreate {
 		t.Fatalf("one request: %+v", reqs)
@@ -230,36 +231,26 @@ func TestK8sCACreateWithoutATerminal(t *testing.T) {
 	if len(backups) != 1 {
 		t.Fatalf("one backup: %v", dirFiles(t, filepath.Dir(w.kc)))
 	}
-	if b, _ := os.ReadFile(backups[0]); string(b) != w.body {
-		t.Fatal("the backup is the old file")
-	}
+	testutil.WantFile(t, backups[0], w.body, "the backup is not the old file")
 	if fi, _ := os.Stat(w.kc); fi.Mode().Perm() != 0o600 {
 		t.Fatal("the kubeconfig is 0600")
 	}
 	out := w.out.String()
-	for _, s := range []string{"hydra-nazar is set up", "Added the context hydra-nazar and the cluster and user nazar-hydra-nazar to " + w.kc,
+	testutil.WantAll(t, "the output", out, "hydra-nazar is set up", "Added the context hydra-nazar and the cluster and user nazar-hydra-nazar to "+w.kc,
 		backups[0], "/var/snap/microk8s/current/certs/nazar-ca-hydra-nazar.crt", "sudo snap restart microk8s.daemon-kubelite",
 		"kubectl --context hydra create clusterrolebinding dev-nazar --clusterrole=cluster-admin --user=dev-nazar",
-		"kubectl --context hydra-nazar get pods"} {
-		if !strings.Contains(out, s) {
-			t.Errorf("the output must say %q:\n%s", s, out)
-		}
-	}
+		"kubectl --context hydra-nazar get pods")
 	if w.errb.Len() != 0 {
 		t.Errorf("nothing on stderr without a terminal: %s", w.errb)
 	}
 	w.noCredentialAnywhere(t)
 	// --json: a K8sSetup.
-	w.out.Reset()
 	w2 := kubeHarness(t)
 	w2.serveSetUp(t)
-	if code := w2.create("--json"); code != control.ExitOK {
-		t.Fatalf("exit %d\n%s", code, w2.out)
-	}
-	var s control.K8sSetup
-	if err := json.Unmarshal(w2.out.Bytes(), &s); err != nil || s.Kind != control.KindK8sSetup || !s.Added || s.Kubeconfig != w2.kc ||
+	w2.mustJSON(t, control.KindK8sSetup, createHydraNazar...)
+	if s := decodeOut[control.K8sSetup](t, w2.harness); !s.Added || s.Kubeconfig != w2.kc ||
 		!strings.HasPrefix(s.Backup, w2.kc+".nazar-backup-") || s.Context.Name != "hydra-nazar" {
-		t.Fatalf("%+v %v", s, err)
+		t.Fatalf("%+v", s)
 	}
 }
 
@@ -287,11 +278,10 @@ func TestK8sCACreateArgumentsWithoutATerminal(t *testing.T) {
 		}
 		w.noCredential(t, name, w.errb.String()+w.out.String())
 	}
-	if len(w.requests()) != 0 {
-		t.Fatal("a refusal sends nothing")
-	}
-	if b, _ := os.ReadFile(w.kc); string(b) != w.body || len(dirFiles(t, filepath.Dir(w.kc))) != 1 {
-		t.Fatal("a refusal changes nothing, leaves no file")
+	w.sentNothing(t, "a refusal")
+	w.unchanged(t, "a refusal")
+	if len(dirFiles(t, filepath.Dir(w.kc))) != 1 {
+		t.Fatal("a refusal leaves no file")
 	}
 }
 
@@ -304,12 +294,8 @@ func TestK8sCACreateRefusals(t *testing.T) {
 		if got := w.run(args...); got != code || !strings.Contains(w.errb.String(), says) {
 			t.Fatalf("exit %d, want %d with %q\n%s", got, code, says, w.errb)
 		}
-		if len(w.requests()) != 0 {
-			t.Fatal("nothing sent")
-		}
-		if b, _ := os.ReadFile(w.kc); string(b) != w.body {
-			t.Fatal("the kubeconfig is as it was")
-		}
+		w.sentNothing(t, "a refusal")
+		w.unchanged(t, "the refusal")
 		w.noCredential(t, "the refusal", w.errb.String())
 	}
 	t.Run("insecure cluster", func(t *testing.T) {
@@ -351,9 +337,7 @@ func TestK8sCACreateWritesTheKubeconfigOnlyAfterYes(t *testing.T) {
 		if code := w.create(); code != reply.ExitCode() {
 			t.Fatalf("%s: exit %d", name, code)
 		}
-		if b, _ := os.ReadFile(w.kc); string(b) != w.body {
-			t.Fatalf("%s: the kubeconfig must be byte-identical", name)
-		}
+		w.unchanged(t, name)
 		if files := dirFiles(t, filepath.Dir(w.kc)); len(files) != 1 {
 			t.Fatalf("%s: no temp or backup file left: %v", name, files)
 		}
@@ -363,8 +347,9 @@ func TestK8sCACreateWritesTheKubeconfigOnlyAfterYes(t *testing.T) {
 	if code := w.create(); code != control.ExitUnavailable {
 		t.Fatalf("not running: exit %d", code)
 	}
-	if b, _ := os.ReadFile(w.kc); string(b) != w.body || len(dirFiles(t, filepath.Dir(w.kc))) != 1 {
-		t.Fatal("not running: nothing changed")
+	w.unchanged(t, "not running")
+	if len(dirFiles(t, filepath.Dir(w.kc))) != 1 {
+		t.Fatal("not running: no file left")
 	}
 	// A kubeconfig nazar can't write fails before anything is asked.
 	w2 := kubeHarness(t)
@@ -381,9 +366,7 @@ func TestK8sCACreateWritesTheKubeconfigOnlyAfterYes(t *testing.T) {
 func TestK8sCACreateAlreadySetUp(t *testing.T) {
 	w := kubeHarness(t)
 	w.serveSetUp(t)
-	if code := w.create(); code != control.ExitOK {
-		t.Fatal(code)
-	}
+	w.mustRun(t, createHydraNazar...)
 	before, _ := os.ReadFile(w.kc)
 	if code := w.create(); code != control.ExitOK || !strings.Contains(w.out.String(), "already has nazar's entries for hydra-nazar") {
 		t.Fatalf("exit %d\n%s", code, w.out)
@@ -391,9 +374,7 @@ func TestK8sCACreateAlreadySetUp(t *testing.T) {
 	if r := w.requests(); len(r) != 2 || r[1].Args["kubeconfig"] != "" {
 		t.Fatalf("asked again (nazar-agent answers at once when it is set up), with no kubeconfig to change: %+v", r)
 	}
-	if after, _ := os.ReadFile(w.kc); string(after) != string(before) {
-		t.Fatal("nothing rewritten")
-	}
+	testutil.WantFile(t, w.kc, string(before), "rewritten")
 	// Another nazar's entry of that name: refused, never "set up".
 	testutil.WriteFile(t, w.kc, strings.Replace(string(before), `command: "/Users/u/.local/bin/nazar"`, `command: "/opt/homebrew/bin/nazar"`, 1), 0o600)
 	if code := w.create(); code != control.ExitError || !strings.Contains(w.errb.String(), "nazar never changes an entry it did not write") {
@@ -406,23 +387,16 @@ func TestK8sCACreateAlreadySetUp(t *testing.T) {
 func TestK8sCACreateAtATerminal(t *testing.T) {
 	w := kubeHarness(t)
 	w.serveSetUp(t)
-	w.a.stdinTerminal = func() bool { return true }
-	w.a.stdin = strings.NewReader("\n\n\n")
-	if code := w.run("k8s", "ca", "create"); code != control.ExitOK {
-		t.Fatalf("exit %d\n%s", code, w.errb)
-	}
+	w.typeIn("\n\n\n")
+	w.mustRun(t, "k8s", "ca", "create")
 	fp := fingerprints(w.clusterCA)
 	if len(fp) != 1 || !strings.HasPrefix(fp[0], "sha256 Fingerprint=") || len(fp[0]) != len("sha256 Fingerprint=")+32*3-1 || strings.ToUpper(fp[0][19:]) != fp[0][19:] {
 		t.Fatalf("the fingerprint as openssl prints it: %q", fp)
 	}
 	asked := w.errb.String()
-	for _, s := range []string{"kubectl config get-contexts", "kubectl config view --minify --context hydra -o jsonpath='{.clusters[0].cluster.server}'",
-		"Context name [hydra-nazar]: ", "Server [https://hydra.example:16443]: ", "Server CA [" + fp[0] + "]",
-		"sudo openssl x509 -in /var/snap/microk8s/current/certs/ca.crt -noout -fingerprint -sha256"} {
-		if !strings.Contains(asked, s) {
-			t.Errorf("the questions must show %q:\n%s", s, asked)
-		}
-	}
+	testutil.WantAll(t, "the questions", asked, "kubectl config get-contexts", "kubectl config view --minify --context hydra -o jsonpath='{.clusters[0].cluster.server}'",
+		"Context name [hydra-nazar]: ", "Server [https://hydra.example:16443]: ", "Server CA ["+fp[0]+"]",
+		"sudo openssl x509 -in /var/snap/microk8s/current/certs/ca.crt -noout -fingerprint -sha256")
 	r := w.requests()
 	if len(r) != 1 || r[0].Args["name"] != "hydra-nazar" || r[0].Args["server"] != "https://hydra.example:16443" || r[0].Args["caSHA256"] != w.caHash(t) {
 		t.Fatalf("%+v", r)
@@ -435,7 +409,6 @@ func TestK8sCACreateAtATerminal(t *testing.T) {
 func TestK8sCACreateAtATerminalWithACAFile(t *testing.T) {
 	w := kubeHarness(t)
 	w.serveSetUp(t)
-	w.a.stdinTerminal = func() bool { return true }
 	other := testutil.CertPEM(t, "node CA", nil, true)
 	caFile := filepath.Join(t.TempDir(), "ca.crt")
 	// Text around the PEM block (a security review nit) never reaches the
@@ -443,10 +416,8 @@ func TestK8sCACreateAtATerminalWithACAFile(t *testing.T) {
 	_ = os.WriteFile(caFile, append(append([]byte("BESIDE-1 written by hand\n"), other...), "BESIDE-2\n"...), 0o600)
 	// Another server: no default CA in the kubeconfig, so the file is asked
 	// for; the context name is given as an argument.
-	w.a.stdin = strings.NewReader("https://10.0.0.5:16443\n" + caFile + "\n")
-	if code := w.run("k8s", "ca", "create", "lab"); code != control.ExitOK {
-		t.Fatalf("exit %d\n%s", code, w.errb)
-	}
+	w.typeIn("https://10.0.0.5:16443\n" + caFile + "\n")
+	w.mustRun(t, "k8s", "ca", "create", "lab")
 	asked := w.errb.String()
 	if !strings.Contains(asked, "Context name: lab") || !strings.Contains(asked, "the kubeconfig has none for this server") ||
 		!strings.Contains(asked, fingerprints(other)[0]) {
@@ -463,25 +434,22 @@ func TestK8sCACreateAtATerminalWithACAFile(t *testing.T) {
 	// No CA at all: refused, saying where the file is on the node.
 	w2 := kubeHarness(t)
 	w2.serveSetUp(t)
-	w2.a.stdinTerminal = func() bool { return true }
-	w2.a.stdin = strings.NewReader("lab\nhttps://10.0.0.5:16443\n\n")
+	w2.typeIn("lab\nhttps://10.0.0.5:16443\n\n")
 	if code := w2.run("k8s", "ca", "create"); code != control.ExitUsage || !strings.Contains(w2.errb.String(), "copy /var/snap/microk8s/current/certs/ca.crt from the node") || len(w2.requests()) != 0 {
 		t.Fatalf("exit %d\n%s", code, w2.errb)
 	}
 	// Not a certificate (a key, say): refused, its content never shown.
 	w3 := kubeHarness(t)
-	w3.a.stdinTerminal = func() bool { return true }
 	keyFile := filepath.Join(t.TempDir(), "key")
 	testutil.WriteFile(t, keyFile, "-----BEGIN EC PRIVATE KEY-----\n"+hydraKeyData+"\n-----END EC PRIVATE KEY-----\n", 0o600)
-	w3.a.stdin = strings.NewReader("lab\nhttps://10.0.0.5:16443\n" + keyFile + "\n")
+	w3.typeIn("lab\nhttps://10.0.0.5:16443\n" + keyFile + "\n")
 	if code := w3.run("k8s", "ca", "create"); code != control.ExitError || strings.Contains(w3.errb.String(), hydraKeyData) {
 		t.Fatalf("exit %d\n%s", code, w3.errb)
 	}
 	// A server that is not https (an empty one is the same): refused before
 	// the CA is asked for.
 	w5 := kubeHarness(t)
-	w5.a.stdinTerminal = func() bool { return true }
-	w5.a.stdin = strings.NewReader("lab\nhydra.example:16443\n")
+	w5.typeIn("lab\nhydra.example:16443\n")
 	if code := w5.run("k8s", "ca", "create"); code != control.ExitUsage || !strings.Contains(w5.errb.String(), "must start with https://") ||
 		strings.Contains(w5.errb.String(), "Server CA") || len(w5.requests()) != 0 {
 		t.Fatalf("exit %d\n%s", code, w5.errb)
@@ -489,8 +457,7 @@ func TestK8sCACreateAtATerminalWithACAFile(t *testing.T) {
 	// An answer with an escape sequence, or no answer at all: refused.
 	for _, in := range []string{"\x1b[200~hydra\n", ""} {
 		w4 := kubeHarness(t)
-		w4.a.stdinTerminal = func() bool { return true }
-		w4.a.stdin = strings.NewReader(in)
+		w4.typeIn(in)
 		if code := w4.run("k8s", "ca", "create"); code != control.ExitUsage || len(w4.requests()) != 0 {
 			t.Fatalf("%q: exit %d", in, code)
 		}
@@ -503,48 +470,33 @@ func TestK8sCACreateAtATerminalWithACAFile(t *testing.T) {
 func TestK8sCACreateNeverTakesAYesForAnApproval(t *testing.T) {
 	w := kubeHarness(t)
 	w.serveSetUp(t)
-	w.a.stdinTerminal = func() bool { return true }
-	w.a.stdin = strings.NewReader("y\nyes\ny\n")
+	w.typeIn("y\nyes\ny\n")
 	if code := w.run("k8s", "ca", "create"); code == control.ExitOK || len(w.requests()) != 0 {
 		t.Fatalf("exit %d, %d requests", code, len(w.requests()))
 	}
-	if b, _ := os.ReadFile(w.kc); string(b) != w.body {
-		t.Fatal("nothing written")
-	}
+	w.unchanged(t, "a yes on stdin")
 }
 
 // Security review: a relative $KUBECONFIG entry is the file kubectl
 // reads, relative to the working directory; nazar-agent gets it absolute.
 func TestK8sCACreateWithARelativeKubeconfig(t *testing.T) {
 	w := kubeHarness(t)
-	w.serve(t, func(_ context.Context, req control.Request, out control.Emitter) {
-		if req.Command == control.CmdK8sForget {
-			_ = out.Emit(control.K8sContext{TypeMeta: control.Meta(control.KindK8sContext), Name: req.Args["name"]})
-			return
-		}
-		_ = out.Emit(setUpReply(t, req.Args["name"]))
-	})
+	w.serveSetUp(t)
 	wd, _ := os.Getwd()
 	rel, err := filepath.Rel(wd, w.kc)
 	if err != nil || filepath.IsAbs(rel) {
 		t.Fatal(rel, err)
 	}
 	w.env["KUBECONFIG"] = rel
-	if code := w.create(); code != control.ExitOK {
-		t.Fatalf("exit %d %s", code, w.errb)
-	}
+	w.mustRun(t, createHydraNazar...)
 	w.onlyAdded(t, "hydra-nazar")
-	if code := w.run("k8s", "forget", "hydra-nazar"); code != control.ExitOK {
-		t.Fatalf("exit %d %s", code, w.errb)
-	}
+	w.mustRun(t, "k8s", "forget", "hydra-nazar")
 	for _, r := range w.requests() {
 		if r.Args["kubeconfig"] != w.kc {
 			t.Fatalf("%s: kubeconfig %q", r.Command, r.Args["kubeconfig"])
 		}
 	}
-	if b, _ := os.ReadFile(w.kc); string(b) != w.body {
-		t.Fatal("forget removed the entries")
-	}
+	w.unchanged(t, "forget")
 }
 
 // Security review: the temp file (a whole copy of the kubeconfig) is
@@ -579,9 +531,7 @@ func TestK8sTempFileGoesOnASignal(t *testing.T) {
 	if _, err := os.Stat(p.TempPath()); !os.IsNotExist(err) {
 		t.Fatal("the temp file is removed")
 	}
-	if b, _ := os.ReadFile(w.kc); string(b) != w.body {
-		t.Fatal("the kubeconfig is as it was")
-	}
+	w.unchanged(t, "the interrupt")
 	// Stopped before any signal: nothing happens.
 	p2, _ := kubeconfig.PrepareChange(ch)
 	sigs2 := make(chan os.Signal, 1)
@@ -598,22 +548,15 @@ func TestK8sTempFileGoesOnASignal(t *testing.T) {
 // The kubeconfig of a new Mac: none yet. ~/.kube/config is made, 0600.
 func TestK8sCACreateMakesAKubeconfig(t *testing.T) {
 	h := newHarness(t)
-	bin := filepath.Join(t.TempDir(), "bin")
-	_ = os.MkdirAll(bin, 0o755)
-	testutil.Script(t, filepath.Join(bin, "kubectl"))
-	h.env["PATH"] = bin
 	h.a.selfPath = func() (string, error) { return "/Users/u/.local/bin/nazar", nil }
 	h.serve(t, func(_ context.Context, req control.Request, out control.Emitter) {
 		_ = out.Emit(setUpReply(t, req.Args["name"]))
 	})
-	h.a.stdinTerminal = func() bool { return true }
 	ca := testutil.CertPEM(t, "node CA", nil, true)
 	caFile := filepath.Join(t.TempDir(), "ca.crt")
 	_ = os.WriteFile(caFile, ca, 0o600)
-	h.a.stdin = strings.NewReader("lab\nhttps://10.0.0.5:16443\n" + caFile + "\n")
-	if code := h.run("k8s", "ca", "create"); code != control.ExitOK {
-		t.Fatalf("exit %d\n%s", code, h.errb)
-	}
+	h.typeIn("lab\nhttps://10.0.0.5:16443\n" + caFile + "\n")
+	h.mustRun(t, "k8s", "ca", "create")
 	kc := filepath.Join(h.home, ".kube", "config")
 	if fi, err := os.Stat(kc); err != nil || fi.Mode().Perm() != 0o600 {
 		t.Fatalf("%v", err)
@@ -637,35 +580,19 @@ func TestK8sCACommands(t *testing.T) {
 	if code := h.run("k8s", "ca", "show", "hydra"); code != control.ExitOK || h.out.String() != caPEM {
 		t.Fatalf("show prints the PEM and nothing else: %d %q", code, h.out)
 	}
-	h.out.Reset()
-	if code := h.run("k8s", "ca", "show", "hydra", "--microk8s"); code != control.ExitOK {
-		t.Fatal(code)
-	}
-	steps := h.out.String()
+	steps := h.mustRun(t, "k8s", "ca", "show", "hydra", "--microk8s")
 	// The bundle takes every nazar CA, so a second
 	// context does not drop the first.
-	for _, want := range []string{caPEM, "/var/snap/microk8s/current/certs/nazar-ca-hydra.crt", "/var/snap/microk8s/current/certs/nazar-ca-*.crt > /var/snap/microk8s/current/certs/client-ca.crt", "--client-ca-file=${SNAP_DATA}/certs/client-ca.crt",
-		"args/kube-apiserver", "sudo snap restart microk8s.daemon-kubelite", "refresh-certs", "nazar never touches the cluster"} {
-		if !strings.Contains(steps, want) {
-			t.Errorf("the microk8s steps must contain %q:\n%s", want, steps)
-		}
-	}
+	testutil.WantAll(t, "the microk8s steps", steps, caPEM, "/var/snap/microk8s/current/certs/nazar-ca-hydra.crt", "/var/snap/microk8s/current/certs/nazar-ca-*.crt > /var/snap/microk8s/current/certs/client-ca.crt", "--client-ca-file=${SNAP_DATA}/certs/client-ca.crt",
+		"args/kube-apiserver", "sudo snap restart microk8s.daemon-kubelite", "refresh-certs", "nazar never touches the cluster")
 	if strings.Contains(steps, "microk8s stop") {
 		t.Errorf("the steps restart the control plane, never microk8s as a whole (microk8s stop stops every pod):\n%s", steps)
 	}
-	h.out.Reset()
-	if code := h.run("--json", "k8s", "ca", "show", "hydra"); code != control.ExitOK {
-		t.Fatal(code)
+	h.mustRun(t, "--json", "k8s", "ca", "show", "hydra")
+	if ca := decodeOut[control.K8sCA](t, h); ca.CertPEM != caPEM {
+		t.Fatalf("%+v", ca)
 	}
-	var ca control.K8sCA
-	if err := json.Unmarshal(h.out.Bytes(), &ca); err != nil || ca.CertPEM != caPEM {
-		t.Fatalf("%v %+v", err, ca)
-	}
-	for _, bad := range [][]string{{"k8s", "ca"}, {"k8s", "ca", "rotate", "hydra"}, {"k8s", "import", "hydra"}, {"k8s", "ca", "show"}} {
-		if code := h.run(bad...); code != control.ExitUsage {
-			t.Errorf("%v: exit %d", bad, code)
-		}
-	}
+	h.usageErrors(t, [][]string{{"k8s", "ca"}, {"k8s", "ca", "rotate", "hydra"}, {"k8s", "import", "hydra"}, {"k8s", "ca", "show"}})
 }
 
 func TestK8sListAndForget(t *testing.T) {
@@ -688,24 +615,13 @@ func TestK8sListAndForget(t *testing.T) {
 			_ = out.Emit(control.K8sContext{TypeMeta: control.Meta(control.KindK8sContext), Name: "hydra"})
 		}
 	})
-	if code := h.run("k8s", "list"); code != control.ExitOK {
-		t.Fatal(code)
-	}
-	out := h.out.String()
-	for _, want := range []string{"hydra", "CN=dev-nazar", "warning: clients: no longer used; remove the line", "loose", "security delete-generic-password -s dev.nazar -a k8s-ca/loose",
-		"not in config.yaml: nazar k8s forget old, then nazar k8s ca create old"} {
-		if !strings.Contains(out, want) {
-			t.Errorf("list must show %q:\n%s", want, out)
-		}
-	}
+	out := h.mustRun(t, "k8s", "list")
+	testutil.WantAll(t, "list", out, "hydra", "CN=dev-nazar", "warning: clients: no longer used; remove the line", "loose", "security delete-generic-password -s dev.nazar -a k8s-ca/loose",
+		"not in config.yaml: nazar k8s forget old, then nazar k8s ca create old")
 	if strings.ContainsAny(out, "\x1b\u202e") || strings.Contains(out, "import") {
 		t.Fatalf("raw control runes, or import:\n%q", out)
 	}
-	h.out.Reset()
-	if code := h.run("k8s", "forget", "hydra"); code != control.ExitOK {
-		t.Fatal(code)
-	}
-	if out := h.out.String(); !strings.Contains(out, "forgot") {
+	if out := h.mustRun(t, "k8s", "forget", "hydra"); !strings.Contains(out, "forgot") {
 		t.Fatalf("forget output:\n%s", out)
 	}
 	if r := h.requests(); r[len(r)-1].Command != control.CmdK8sForget || r[len(r)-1].Args["name"] != "hydra" || r[len(r)-1].Args["kubeconfig"] != "" {
@@ -729,57 +645,35 @@ func TestK8sForgetRemovesNazarsKubeconfigEntries(t *testing.T) {
 		}
 		_ = out.Emit(setUpReply(t, req.Args["name"]))
 	})
-	if code := w.create(); code != control.ExitOK {
-		t.Fatal(code)
-	}
+	w.mustRun(t, createHydraNazar...)
 	set, _ := os.ReadFile(w.kc)
 	// Denied: nothing removed.
-	if code := w.run("k8s", "forget", "hydra-nazar"); code != control.ExitRefused {
-		t.Fatal(code)
-	}
-	if b, _ := os.ReadFile(w.kc); string(b) != string(set) {
-		t.Fatal("a denied forget changes nothing")
-	}
+	w.failsWith(t, control.ExitRefused, []string{"k8s", "forget", "hydra-nazar"})
+	testutil.WantFile(t, w.kc, string(set), "a denied forget changed the kubeconfig")
 	forgetReply = nil
-	if code := w.run("k8s", "forget", "hydra-nazar"); code != control.ExitOK {
-		t.Fatalf("exit %d %s", code, w.errb)
-	}
+	w.mustRun(t, "k8s", "forget", "hydra-nazar")
 	if r := w.requests(); r[len(r)-1].Args["kubeconfig"] != w.kc {
 		t.Fatalf("the prompt names the kubeconfig: %+v", r[len(r)-1])
 	}
-	if b, _ := os.ReadFile(w.kc); string(b) != w.body {
-		t.Fatalf("the kubeconfig is as it was before ca create:\n%s", b)
-	}
+	w.unchanged(t, "forget")
 	if out := w.out.String(); !strings.Contains(out, "Removed nazar's entries for hydra-nazar from "+w.kc) {
 		t.Fatalf("%s", out)
 	}
 	// An entry changed by hand stays, named; the user's own context is
 	// never touched.
 	w2 := kubeHarness(t)
-	w2.serve(t, func(_ context.Context, req control.Request, out control.Emitter) {
-		if req.Command == control.CmdK8sForget {
-			_ = out.Emit(control.K8sContext{TypeMeta: control.Meta(control.KindK8sContext), Name: req.Args["name"]})
-			return
-		}
-		_ = out.Emit(setUpReply(t, req.Args["name"]))
-	})
-	if code := w2.create(); code != control.ExitOK {
-		t.Fatal(code)
-	}
+	w2.serveSetUp(t)
+	w2.mustRun(t, createHydraNazar...)
 	b, _ := os.ReadFile(w2.kc)
 	changed := strings.Replace(string(b), "    user: \"nazar-hydra-nazar\"\n", "    user: \"nazar-hydra-nazar\"\n    namespace: prod\n", 1)
 	testutil.WriteFile(t, w2.kc, changed, 0o600)
-	if code := w2.run("k8s", "forget", "hydra-nazar"); code != control.ExitOK {
-		t.Fatal(code)
-	}
+	w2.mustRun(t, "k8s", "forget", "hydra-nazar")
 	after, _ := os.ReadFile(w2.kc)
 	if !strings.Contains(string(after), "namespace: prod") || strings.Contains(string(after), "credential") ||
 		!strings.Contains(w2.out.String(), "kubectl config delete-context hydra-nazar") {
 		t.Fatalf("%s\n%s", after, w2.out)
 	}
-	if code := w2.run("k8s", "forget", "hydra"); code != control.ExitOK || !strings.Contains(w2.out.String(), "kubectl config delete-context hydra") {
-		t.Fatalf("%s", w2.out)
-	}
+	testutil.WantAll(t, "k8s forget", w2.mustRun(t, "k8s", "forget", "hydra"), "kubectl config delete-context hydra")
 	if b, _ := os.ReadFile(w2.kc); !strings.Contains(string(b), "- name: hydra\n  context: {cluster: hydra-cluster, user: hydra-admin}") {
 		t.Fatal("the user's own context stays")
 	}

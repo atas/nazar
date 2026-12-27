@@ -12,6 +12,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/atas/nazar/internal/testutil"
 )
 
 var env = Env{Home: "/Users/u"}
@@ -232,11 +234,7 @@ k8s:
   contexts: {}
 `)
 	text := probs.Error()
-	for _, want := range []string{"rules[2]", "can never match: rule 1"} {
-		if !strings.Contains(text, want) {
-			t.Errorf("warnings missing %q:\n%s", want, text)
-		}
-	}
+	testutil.WantAll(t, "warnings", text, "rules[2]", "can never match: rule 1")
 	if strings.Contains(text, "secrets section") {
 		t.Errorf("the secrets section is implemented now:\n%s", text)
 	}
@@ -246,24 +244,6 @@ k8s:
 	}
 	if len(c.Unimplemented) != 0 || c.Secrets["X"] == nil || c.K8s == nil || len(c.K8s) != 0 {
 		t.Fatalf("Unimplemented %v, secrets %v, k8s %v", c.Unimplemented, c.Secrets, c.K8s)
-	}
-}
-
-func TestDefault(t *testing.T) {
-	c := Default(env)
-	if len(c.SSHAgent.Keys) != 0 || c.Defaults.Fallback.Gate != GateBlock || c.SSHAgent.Socket != "/Users/u/.nazar/run/agent.sock" {
-		t.Fatalf("default %+v", c)
-	}
-}
-
-func TestRuleIDChangesWithMeaning(t *testing.T) {
-	a, _ := mustParse(t, specExample)
-	b, _ := mustParse(t, strings.Replace(specExample, "gate: dialog", "gate: login", 1))
-	if a.SSHAgent.Keys["github"].Rules[0].ID() == b.SSHAgent.Keys["github"].Rules[0].ID() {
-		t.Fatal("rule ID must change when the rule changes")
-	}
-	if a.SSHAgent.Keys["github"].Rules[1].ID() != b.SSHAgent.Keys["github"].Rules[1].ID() {
-		t.Fatal("unchanged rule must keep its ID")
 	}
 }
 
@@ -397,11 +377,7 @@ func TestAllErrorsReported(t *testing.T) {
 	if n := len(errorsOf(probs)); n < 2 {
 		t.Fatalf("want at least 2 errors, got %d: %v", n, probs)
 	}
-	for _, want := range []string{"positive", "redacted or none"} {
-		if !strings.Contains(probs.Error(), want) {
-			t.Errorf("errors missing %q:\n%s", want, probs.Error())
-		}
-	}
+	testutil.WantAll(t, "errors", probs.Error(), "positive", "redacted or none")
 }
 
 // A repeated key must never silently override the first, at any depth: a
@@ -622,11 +598,7 @@ ssh_agent:
 	// Every refused matcher in a list is reported, so one fix doesn't reveal the next.
 	_, probs := Parse([]byte(rule("[applezsh, applesigned, iterm, {signed: {team: apple}}]", "none")), env)
 	text := probs.Error()
-	for _, want := range []string{"applezsh is refused", "applesigned is refused", `signed:"apple":"" is refused`} {
-		if !strings.Contains(text, want) {
-			t.Errorf("missing %q in:\n%s", want, text)
-		}
-	}
+	testutil.WantAll(t, "warnings", text, "applezsh is refused", "applesigned is refused", `signed:"apple":"" is refused`)
 	if strings.Contains(text, "iterm is refused") {
 		t.Errorf("iterm (app:) must not be refused:\n%s", text)
 	}
@@ -771,7 +743,7 @@ func TestParseDurationEdges(t *testing.T) {
 			t.Errorf("ParseDuration(%q) = %v, %v", in, got, err)
 		}
 	}
-	for _, bad := range []string{"0", "0s", "0h0m", " ", "1.5d", "-1d", "+-1d", "1d1h", "1D", "１d", "NaNd", "1e3d",
+	for _, bad := range []string{"0", "0s", "0h0m", " ", "1.5d", "-1d", "+1d", "+-1d", "1d1h", "1D", "１d", "NaNd", "1e3d",
 		"106752d", "9223372036854775807d", "99999999999999h", "9223372036854775808ns"} {
 		if got, err := ParseDuration(bad); err == nil {
 			t.Errorf("ParseDuration(%q) = %v, want error", bad, got)
@@ -1084,6 +1056,7 @@ func TestRuleIDTracksMeaning(t *testing.T) {
 		"named app's team redefined": {"team: Q6L2SF6YDW", "team: AAAAAAAAAA"},
 		"named app's id redefined":   {"id: com.anthropic.claude-code", "id: com.evil.claude-code"},
 		"scope changed":              {"          scope: session\n          gate: dialog", "          scope: app\n          gate: dialog"},
+		"gate changed":               {"gate: dialog", "gate: login"},
 		"to: added":                  {"        - apps: [claude]\n", "        - apps: [claude]\n          to: [{signed: {team: apple, id: com.apple.openssh}}]\n"},
 	}
 	for name, e := range edits {

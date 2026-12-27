@@ -210,9 +210,7 @@ func TestListenRefusesNonSocketFile(t *testing.T) {
 	if _, err := Listen(p); err == nil || !strings.Contains(err.Error(), "not a socket") {
 		t.Fatalf("want not-a-socket error, got %v", err)
 	}
-	if b, _ := os.ReadFile(p); string(b) != "x" {
-		t.Fatal("regular file was modified")
-	}
+	testutil.WantFile(t, p, "x", "regular file was modified")
 }
 
 // A planted symlink at the socket path is never followed, removed or
@@ -220,9 +218,7 @@ func TestListenRefusesNonSocketFile(t *testing.T) {
 func TestListenRefusesSymlinkAtSocketPath(t *testing.T) {
 	dir := privateDir(t)
 	victim := filepath.Join(dir, "victim")
-	if err := os.WriteFile(victim, []byte("keep"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.WriteFile(t, victim, "keep", 0o600)
 	other := privateDir(t)
 	live := filepath.Join(other, "live.sock")
 	ll, err := net.ListenUnix("unix", &net.UnixAddr{Name: live, Net: "unix"})
@@ -251,9 +247,7 @@ func TestListenRefusesSymlinkAtSocketPath(t *testing.T) {
 			t.Errorf("%s: symlink was replaced or removed (readlink=%q, %v)", name, dst, err)
 		}
 	}
-	if b, _ := os.ReadFile(victim); string(b) != "keep" {
-		t.Fatal("symlink target was modified")
-	}
+	testutil.WantFile(t, victim, "keep", "symlink target was modified")
 	if fi, err := os.Lstat(live); err != nil || fi.Mode().Type() != fs.ModeSocket {
 		t.Fatalf("live socket behind the symlink was disturbed: %v", err)
 	}
@@ -289,15 +283,11 @@ func TestListenRefusesOtherFileTypes(t *testing.T) {
 func TestListenRefusesParentThatIsAFile(t *testing.T) {
 	dir := privateDir(t)
 	f := filepath.Join(dir, "file")
-	if err := os.WriteFile(f, []byte("x"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.WriteFile(t, f, "x", 0o600)
 	if _, err := Listen(filepath.Join(f, "a.sock")); err == nil {
 		t.Fatal("want error when the socket folder is a regular file")
 	}
-	if b, _ := os.ReadFile(f); string(b) != "x" {
-		t.Fatal("file was modified")
-	}
+	testutil.WantFile(t, f, "x", "file was modified")
 }
 
 func TestListenReplacesStaleSocket(t *testing.T) {
@@ -605,11 +595,7 @@ func TestPeerUIDIsCurrentUser(t *testing.T) {
 		defer c.Close()
 		done <- RequireSameUser(c)
 	}()
-	c, err := net.Dial("unix", p)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer c.Close()
+	testutil.Dial(t, p)
 	if err := <-done; err != nil {
 		t.Fatal(err)
 	}
@@ -683,6 +669,19 @@ func TestPeerUIDFailsClosedOnClosedConn(t *testing.T) {
 	}
 	if err := RequireSameUser(srv); err == nil {
 		t.Fatal("RequireSameUser passed on a closed conn")
+	}
+}
+
+// Without a check of its own, a server's gate is RequireSameUser: it passes a
+// live same-user conn and refuses one whose peer cannot be read.
+func TestCheckPeerDefaultFailsClosed(t *testing.T) {
+	srv, _ := connPair(t)
+	if err := CheckPeer(srv, nil); err != nil {
+		t.Fatalf("a same-user peer was refused: %v", err)
+	}
+	srv.Close()
+	if err := CheckPeer(srv, nil); err == nil {
+		t.Fatal("the default peer check passed a closed conn")
 	}
 }
 
@@ -899,9 +898,7 @@ func TestListenSharedStaleAndLive(t *testing.T) {
 	} else if !strings.Contains(err.Error(), "in use") {
 		t.Fatalf("want in use, got %v", err)
 	}
-	if err := os.WriteFile(filepath.Join(dir, "f.sock"), nil, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.WriteFile(t, filepath.Join(dir, "f.sock"), "", 0o600)
 	if l3, err := ListenShared(filepath.Join(dir, "f.sock")); err == nil {
 		l3.Close()
 		t.Fatal("a regular file was replaced")

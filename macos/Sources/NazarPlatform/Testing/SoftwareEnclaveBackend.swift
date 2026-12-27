@@ -5,6 +5,7 @@ import Foundation
 /// private scalar plus one byte recording the purpose.
 public final class SoftwareEnclaveBackend: EnclaveBackend, @unchecked Sendable {
     private let lock = NSLock()
+    private var _creates: [Bool] = []
     private var _signCalls = 0
     private var _agreeCalls = 0
     private var _contexts: [AuthContext?] = []
@@ -12,6 +13,11 @@ public final class SoftwareEnclaveBackend: EnclaveBackend, @unchecked Sendable {
     private var _unlockedOnly = Set<Data>()
 
     public init() {}
+
+    /// The userPresence of each create, in order (tests).
+    public var creates: [Bool] {
+        lock.withLock { _creates }
+    }
 
     public var signCalls: Int {
         lock.withLock { _signCalls }
@@ -27,6 +33,7 @@ public final class SoftwareEnclaveBackend: EnclaveBackend, @unchecked Sendable {
     }
 
     public func create(purpose: KeyPurpose, userPresence: Bool, whileLocked: Bool) throws -> (blob: Data, publicKey: Data) {
+        lock.withLock { _creates.append(userPresence) }
         // As on the chip: no when-unlocked key is made while locked.
         if !whileLocked && locked { throw PlatformError.locked }
         let blob: Data, pub: Data

@@ -16,9 +16,8 @@ const maxDays = 3650
 // fractions of a day and mixed forms such as "1d1h" are refused.
 func ParseDuration(s string) (time.Duration, error) {
 	if strings.HasSuffix(s, "d") {
-		digits := strings.TrimSuffix(s, "d")
-		n, err := strconv.Atoi(digits)
-		if err != nil || !isASCIIDigits(digits) || n <= 0 || n > maxDays {
+		n, err := strconv.ParseUint(strings.TrimSuffix(s, "d"), 10, 32) // refuses signs, unlike Atoi
+		if err != nil || n == 0 || n > maxDays {
 			return 0, fmt.Errorf("invalid duration %q (days are 1d to %dd)", s, maxDays)
 		}
 		return time.Duration(n) * 24 * time.Hour, nil
@@ -31,18 +30,4 @@ func ParseDuration(s string) (time.Duration, error) {
 		return 0, fmt.Errorf("duration %q must be positive", s)
 	}
 	return d, nil
-}
-
-// isASCIIDigits rejects signs ("+1d", "-1d") and anything strconv might
-// otherwise accept in front of the day count.
-func isASCIIDigits(s string) bool {
-	if s == "" {
-		return false
-	}
-	for i := 0; i < len(s); i++ {
-		if s[i] < '0' || s[i] > '9' {
-			return false
-		}
-	}
-	return true
 }

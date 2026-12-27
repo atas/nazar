@@ -129,58 +129,46 @@ func (s *Server) logf(format string, args ...any) {
 	}
 }
 
-// checkPeer runs the UID gate: CheckPeer when set, else
-// unixsock.RequireSameUser, which refuses a peer whose UID cannot be read.
-func (s *Server) checkPeer(c *net.UnixConn) error {
-	return unixsock.CheckPeer(c, s.CheckPeer)
-}
-
 // Serve accepts connections until l is closed; that is the only way it
 // returns. It then closes every connection it is still serving, which
-// cancels the running handlers' ctx, waits for their goroutines to finish
-// and returns nil: after Serve returns nothing it started is still running,
-// so a handler must return once its ctx is cancelled. Any other accept
-// error (EMFILE, ECONNABORTED, ...) is logged and retried with back-off,
-// because the socket stays bound while Serve is not accepting and clients
-// would hang on it. Peers running as another user are dropped before
+// cancels the running handlers' ctx, and waits for their goroutines to
+// finish: after Serve returns nothing it started is still running, so a
+// handler must return once its ctx is cancelled. Any other accept error
+// (EMFILE, ECONNABORTED, ...) is logged and retried with back-off, because
+// the socket stays bound while Serve is not accepting and clients would
+// hang on it. Peers running as another user are dropped before
 // anything is read. Serve must not run twice at once on one Server.
-func (s *Server) Serve(l *net.UnixListener) error {
-	err := unixsock.AcceptLoop(l, func(err error, delay time.Duration) {
+func (s *Server) Serve(l *net.UnixListener) {
+	unixsock.AcceptLoop(l, func(err error, delay time.Duration) {
 		s.logf("control: accept: %v; retrying in %v", err, delay)
 	}, func(c *net.UnixConn) {
 		s.track(c)
 		go func() {
 			defer s.untrack(c)
-			if err := s.checkPeer(c); err != nil {
+			if err := unixsock.CheckPeer(c, s.CheckPeer); err != nil {
 				s.logf("control: refusing connection: %v", err)
 				return
 			}
-			s.serveConn(c, func(req Request, peer *caller.Chain) bool { return s.isCLI(c, req, peer) }, func() *caller.Chain {
-				if s.Resolve == nil {
-					return nil
-				}
-				var peer *caller.Chain
-				if err := unixsock.WithFD(c, func(fd int) error {
-					peer = s.Resolve(fd)
-					return nil
-				}); err != nil {
-					s.logf("control: resolving peer: %v", err)
-				}
-				return peer
-			})
+			s.serveConn(c)
 		}()
 	})
 	s.closeConns()
 	s.wg.Wait()
-	return err
 }
 
-// ServeConn reads one request from c and serves it with the given peer. It
-// returns when the handler does and does not close c.
-// A peer served this way is never the nazar CLI (PeerIsNazarCLI): there
-// is no socket to check.
-func (s *Server) ServeConn(c net.Conn, peer *caller.Chain) {
-	s.serveConn(c, func(Request, *caller.Chain) bool { return false }, func() *caller.Chain { return peer })
+// resolve is c's peer as Resolve finds it, nil without one.
+func (s *Server) resolve(c *net.UnixConn) *caller.Chain {
+	if s.Resolve == nil {
+		return nil
+	}
+	var peer *caller.Chain
+	if err := unixsock.WithFD(c, func(fd int) error {
+		peer = s.Resolve(fd)
+		return nil
+	}); err != nil {
+		s.logf("control: resolving peer: %v", err)
+	}
+	return peer
 }
 
 // peerIsCLIKey marks a handler's context when VerifyCLI accepted the peer.
@@ -238,7 +226,9 @@ func (e *emitter) Emit(v any) error {
 	return e.enc.Encode(v)
 }
 
-func (s *Server) serveConn(c net.Conn, isCLI func(Request, *caller.Chain) bool, resolve func() *caller.Chain) {
+// serveConn reads one request from c and serves it. It returns when the
+// handler does and does not close c.
+func (s *Server) serveConn(c *net.UnixConn) {
 	out := &emitter{conn: c, enc: json.NewEncoder(c)}
 	req, p := readRequest(c, s.ConfigCommands)
 	if p != nil {
@@ -249,7 +239,7 @@ func (s *Server) serveConn(c net.Conn, isCLI func(Request, *caller.Chain) bool, 
 		// So the reply is ended first, and the rest of what the client
 		// sends is read and dropped until it closes or the request
 		// deadline passes.
-		if hc, ok := c.(interface{ CloseWrite() error }); ok && hc.CloseWrite() == nil {
+		if c.CloseWrite() == nil {
 			_, _ = io.Copy(io.Discard, c)
 		}
 		return
@@ -258,11 +248,11 @@ func (s *Server) serveConn(c net.Conn, isCLI func(Request, *caller.Chain) bool, 
 		_ = out.Emit(NewProblem(CodeError, "control: no handler"))
 		return
 	}
-	peer := resolve()
+	peer := s.resolve(c)
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	if isCLI(req, peer) {
+	if s.isCLI(c, req, peer) {
 		ctx = context.WithValue(ctx, peerIsCLIKey{}, true)
 	}
 	// Anything the client sends after its request is discarded; the read

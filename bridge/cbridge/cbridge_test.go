@@ -3,6 +3,7 @@ package cbridge_test
 import (
 	"bytes"
 	"errors"
+	"fmt"
 	"strconv"
 	"sync"
 	"testing"
@@ -14,6 +15,7 @@ import (
 	"github.com/atas/nazar/core/platform"
 	"github.com/atas/nazar/core/platform/conformance"
 	"github.com/atas/nazar/core/platform/fake"
+	"github.com/atas/nazar/internal/testutil"
 )
 
 // newHarness puts one fake behind the C table, with the conformance hooks.
@@ -148,20 +150,12 @@ func TestExitTokensFireOnce(t *testing.T) {
 	fired := make(chan struct{}, 4)
 	b.OnProcessExit(ref, func() { fired <- struct{}{} })
 	h.F.Exit(ref)
-	select {
-	case <-fired:
-	case <-time.After(5 * time.Second):
-		t.Fatal("exit callback did not run")
-	}
+	testutil.Recv(t, fired, 5*time.Second, "exit callback did not run")
 	// A duplicate or forged token runs nothing.
 	for tok := uint64(0); tok < 1000; tok++ {
 		cbridge.ProcessExited(tok)
 	}
-	select {
-	case <-fired:
-		t.Fatal("exit callback ran twice")
-	case <-time.After(100 * time.Millisecond):
-	}
+	testutil.NoRecv(t, fired, 100*time.Millisecond, "exit callback ran twice")
 }
 
 func TestNewRefusesBadTables(t *testing.T) {
@@ -341,18 +335,10 @@ func TestScreenLockTokens(t *testing.T) {
 	b.OnScreenLock(func() { fired <- struct{}{} })
 	cbridge.ScreenLocked(0)
 	cbridge.ScreenLocked(^uint64(0))
-	select {
-	case <-fired:
-		t.Fatal("a forged screen-lock token ran the callback")
-	case <-time.After(100 * time.Millisecond):
-	}
+	testutil.NoRecv(t, fired, 100*time.Millisecond, "a forged screen-lock token ran the callback")
 	for i := 0; i < 2; i++ {
 		h.F.LockScreen()
-		select {
-		case <-fired:
-		case <-time.After(5 * time.Second):
-			t.Fatalf("lock %d: callback did not run", i+1)
-		}
+		testutil.Recv(t, fired, 5*time.Second, fmt.Sprintf("lock %d: callback did not run", i+1))
 	}
 }
 
@@ -373,11 +359,7 @@ func TestExitCallbackDoesNotRunOnTheCallersThread(t *testing.T) {
 		t.Fatal("ProcessExited blocked on the Go callback (it must run on its own goroutine)")
 	}
 	close(release)
-	select {
-	case <-done:
-	case <-time.After(5 * time.Second):
-		t.Fatal("exit callback never ran")
-	}
+	testutil.Recv(t, done, 5*time.Second, "exit callback never ran")
 }
 
 // Warnings and prompts arrive intact (lines included) on the other side.

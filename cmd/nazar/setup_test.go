@@ -17,6 +17,7 @@ import (
 
 	"golang.org/x/crypto/ssh"
 
+	"github.com/atas/nazar/core/control"
 	"github.com/atas/nazar/core/layout"
 	"github.com/atas/nazar/core/ssh/agentproto"
 	"github.com/atas/nazar/internal/testutil"
@@ -124,7 +125,7 @@ func TestStatusChecksTheClientSide(t *testing.T) {
 	sock := defaultSock(h)
 	h.serve(t, statusWith(sock))
 	sshDir := filepath.Join(h.home, ".ssh")
-	for _, d := range []string{filepath.Dir(sock), filepath.Join(sshDir, "conf.d"), filepath.Join(h.home, ".local", "bin")} {
+	for _, d := range []string{filepath.Dir(sock), filepath.Join(h.home, ".local", "bin")} {
 		if err := os.MkdirAll(d, 0o700); err != nil {
 			t.Fatal(err)
 		}
@@ -148,35 +149,29 @@ func TestStatusChecksTheClientSide(t *testing.T) {
 		"/usr/bin/ssh -T -G -- work":       sshGText("work", "none", "no", "false", "~/.ssh/id_ed25519"),
 	})
 	out := h.mustRun(t, "status")
-	for _, want := range []string{
+	testutil.WantAll(t, "status", out,
 		// A host naming nazar's key needs only IdentitiesOnly; one naming
 		// no key of nazar's needs the IdentityFile too, or IdentitiesOnly
 		// alone would drop nazar's keys.
 		"setup: warning: ~/.ssh/config: github.com goes through nazar without `IdentitiesOnly yes`, so ssh also offers every other key it finds, each with its own prompt; add `IdentitiesOnly yes` to its Host block\n",
 		"setup: warning: ~/.ssh/config: bare goes through nazar without `IdentitiesOnly yes`, so ssh also offers every other key it finds, each with its own prompt; add `IdentityFile ~/.nazar/keys/<name>.pub` and `IdentitiesOnly yes` to its Host block\n",
-		"setup: error: ~/.ssh/config: old names nazar's key old (IdentityFile) but ssh asks $SSH_AUTH_SOCK (" + apple + ") for it; add `IdentityAgent " + sock + "` to its Host block",
+		"setup: error: ~/.ssh/config: old names nazar's key old (IdentityFile) but ssh asks $SSH_AUTH_SOCK ("+apple+") for it; add `IdentityAgent "+sock+"` to its Host block",
 		"setup: warning: ~/.ssh/config: cm goes through nazar with ControlMaster auto",
 		"set `ControlMaster no` for it",
 		"setup: error: git config --global: git signs with nazar's key github but gpg.ssh.program is `nazar-sign-git`, a name found through $PATH",
-		"set it with `git config --global gpg.ssh.program " + link + "`",
-		"setup: warning: SSH_AUTH_SOCK: another agent at " + apple + " holds 2 key(s): ssh-ed25519 SHA256:",
+		"set it with `git config --global gpg.ssh.program "+link+"`",
+		"setup: warning: SSH_AUTH_SOCK: another agent at "+apple+" holds 2 key(s): ssh-ed25519 SHA256:",
 		"(old laptop key)", "unload them with `ssh-add -D`",
-	} {
-		if !strings.Contains(out, want) {
-			t.Errorf("status lacks %q:\n%s", want, out)
-		}
-	}
+	)
 	if strings.Contains(out, " work ") || strings.Contains(out, "example.com") || strings.Contains(out, "bastion") {
 		t.Errorf("a host that is not nazar's, or a pattern, was reported:\n%s", out)
 	}
 	if n := conns.Load(); n != 1 {
 		t.Errorf("the other agent got %d connections, want 1", n)
 	}
-	h.mustRun(t, "--json", "status")
-	objs := jsonLines(t, h.out.String())
-	setup, _ := objs[0]["setup"].([]any)
+	setup, _ := h.mustJSON(t, control.KindStatus, "status")["setup"].([]any)
 	if len(setup) != 6 {
-		t.Fatalf("--json setup: %v", objs[0]["setup"])
+		t.Fatalf("--json setup: %v", setup)
 	}
 	if first, _ := setup[0].(map[string]any); first["severity"] != "warning" || first["path"] != "~/.ssh/config" || first["message"] == "" {
 		t.Fatalf("--json setup[0]: %v", setup[0])
@@ -199,8 +194,7 @@ func TestStatusChecksTheClientSide(t *testing.T) {
 	if code := h.run("status"); code != 0 || strings.Contains(h.out.String(), "setup:") {
 		t.Fatalf("all well: exit %d\n%s", code, h.out)
 	}
-	h.mustRun(t, "--json", "status")
-	if _, has := jsonLines(t, h.out.String())[0]["setup"]; has {
+	if _, has := h.mustJSON(t, control.KindStatus, "status")["setup"]; has {
 		t.Fatalf("all well: --json has a setup field:\n%s", h.out)
 	}
 	if n := nazar.Load(); n != 0 {
@@ -311,9 +305,6 @@ func TestStatusSetupBudgetIsSilence(t *testing.T) {
 	}
 
 	h.serve(t, statusWith(sock))
-	if err := os.MkdirAll(filepath.Join(h.home, ".ssh"), 0o700); err != nil {
-		t.Fatal(err)
-	}
 	testutil.WriteFile(t, filepath.Join(h.home, ".ssh", "config"), "Host one\nHost two\n", 0o600)
 	h.a.output = fakeOutput(t, map[string]string{
 		"/usr/bin/ssh -T -G -- one":        sshGText("one", "", "no", "false", "~/.ssh/id_ed25519"),
@@ -335,9 +326,6 @@ func TestStatusSSHChecksOnlyInTheAccountsHome(t *testing.T) {
 	h := newHarness(t)
 	sock := defaultSock(h)
 	h.serve(t, statusWith(sock))
-	if err := os.MkdirAll(filepath.Join(h.home, ".ssh"), 0o700); err != nil {
-		t.Fatal(err)
-	}
 	testutil.WriteFile(t, filepath.Join(h.home, ".ssh", "config"), "Host one\n", 0o600)
 	table := map[string]string{
 		"/usr/bin/ssh -T -G -- one":        sshGText("one", "", "no", "false", "~/.nazar/keys/one.pub"),
@@ -433,9 +421,6 @@ func TestStatusSetupEscapesHostileText(t *testing.T) {
 func TestSSHConfigHosts(t *testing.T) {
 	home := t.TempDir()
 	d := filepath.Join(home, ".ssh", "conf.d")
-	if err := os.MkdirAll(d, 0o700); err != nil {
-		t.Fatal(err)
-	}
 	cfg := filepath.Join(home, ".ssh", "config")
 	testutil.WriteFile(t, cfg, "# comment\nHost github.com GitHub.com gitlab.com\n  User git\nHost *.example.com !bastion ? \"a b\"\nHost \"quoted\"\nHost=eq\n\tHost my_server\nInclude conf.d/* ~/other missing-*\nMatch host nope\nHost -oProxyCommand=x --flag\n", 0o600)
 	testutil.WriteFile(t, filepath.Join(d, "a"), "Host a1 a2\nInclude config\n", 0o600) // a loop: bounded by depth
@@ -557,12 +542,10 @@ func TestStatusNamesTheOldLayout(t *testing.T) {
 	h := newHarness(t)
 	sock := defaultSock(h)
 	h.serve(t, statusWith(sock))
-	for _, d := range []string{filepath.Join(h.home, ".ssh"), filepath.Join(h.home, ".local", "bin"), filepath.Join(layout.OldConfigDir(h.home), "keys")} {
-		if err := os.MkdirAll(d, 0o700); err != nil {
-			t.Fatal(err)
-		}
-	}
 	link := filepath.Join(h.home, ".local", "bin", signGitName)
+	if err := os.MkdirAll(filepath.Dir(link), 0o700); err != nil {
+		t.Fatal(err)
+	}
 	testutil.Symlink(t, h.app.CLI, link)
 	sshConfig := "Host github.com work\n  IdentityAgent ~/.nazar/agent.sock\n  IdentityFile ~/.config/nazar/keys/github.pub\n  IdentitiesOnly yes\nHost plain\n"
 	testutil.WriteFile(t, filepath.Join(h.home, ".ssh", "config"), sshConfig, 0o600)
@@ -584,11 +567,7 @@ func TestStatusNamesTheOldLayout(t *testing.T) {
 		"setup: error: SSH_AUTH_SOCK: " + old + " is nazar's old socket; where you set it, replace it with `export SSH_AUTH_SOCK=$HOME/.nazar/run/agent.sock`\n",
 		"setup: warning: ~/.config/nazar: nazar no longer reads it: its files are in ~/.nazar now, and what is left here was not moved; compare it with ~/.nazar and remove it\n",
 	}
-	for _, w := range want {
-		if !strings.Contains(out, w) {
-			t.Errorf("status lacks %q:\n%s", w, out)
-		}
-	}
+	testutil.WantAll(t, "status", out, want...)
 	if n := strings.Count(out, "setup:"); n != len(want) {
 		t.Errorf("%d setup lines, want %d:\n%s", n, len(want), out)
 	}

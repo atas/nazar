@@ -64,10 +64,7 @@ func TestLinuxConfigWithSignedIsInvalid(t *testing.T) {
 	e.approved(t, linuxApproved)
 	active := e.d.stager.Active().Hash
 	e.writeConfig(t, strings.Replace(linuxApproved, "{app: com.googlecode.iterm2}", "{signed: {team: Q6L2SF6YDW, id: com.anthropic.claude-code}}", 1))
-	var res control.ConfigCheck
-	if err := e.call(t, control.CmdConfigCheck, nil, control.KindConfigCheck, &res); err != nil {
-		t.Fatal(err)
-	}
+	res := e.check(t)
 	if res.Valid {
 		t.Fatalf("a signed: matcher must be invalid on Linux: %+v", res)
 	}

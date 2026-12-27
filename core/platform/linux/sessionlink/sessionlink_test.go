@@ -23,6 +23,7 @@ import (
 
 	"github.com/atas/nazar/core/platform"
 	"github.com/atas/nazar/core/ssh/knownhosts"
+	"github.com/atas/nazar/core/unixsock"
 	"github.com/atas/nazar/internal/testutil"
 	"golang.org/x/sys/unix"
 )
@@ -83,11 +84,7 @@ type raw struct {
 func (w *world) dial() *raw {
 	w.t.Helper()
 	before, gen := w.seen.Load(), w.s.generation()
-	conn, err := net.Dial("unix", w.path)
-	if err != nil {
-		w.t.Fatal(err)
-	}
-	w.t.Cleanup(func() { conn.Close() })
+	conn := testutil.Dial(w.t, w.path)
 	h := &raw{t: w.t, conn: conn, r: bufio.NewReaderSize(conn, 64<<10)}
 	if !testutil.Poll(5*time.Second, time.Millisecond, func() bool {
 		return w.seen.Load() > before && (w.refuse.Load() || w.s.generation() > gen)
@@ -150,15 +147,19 @@ func (w *world) confirm(p platform.Prompt) chan confirmed {
 	return ch
 }
 
+// confirmLong is confirm with a prompt that waits a minute, and the request
+// h reads for it.
+func (w *world) confirmLong(h *raw) (request, chan confirmed) {
+	w.t.Helper()
+	long := prompt
+	long.Timeout = time.Minute
+	ch := w.confirm(long)
+	return h.next(), ch
+}
+
 func wait(t *testing.T, ch chan confirmed) confirmed {
 	t.Helper()
-	select {
-	case c := <-ch:
-		return c
-	case <-time.After(10 * time.Second):
-		t.Fatal("Confirm did not return")
-	}
-	return confirmed{}
+	return testutil.Recv(t, ch, 10*time.Second, "Confirm did not return")
 }
 
 // wantError: an error and not true. A (false, nil) would be logged as the
@@ -230,10 +231,7 @@ func TestHelperAnswers(t *testing.T) {
 func TestHelperLeavesMidPrompt(t *testing.T) {
 	w := newWorld(t)
 	h := w.dial()
-	long := prompt
-	long.Timeout = time.Minute
-	ch := w.confirm(long)
-	h.next()
+	_, ch := w.confirmLong(h)
 	start := time.Now()
 	h.conn.Close()
 	wantError(t, wait(t, ch), "the helper left")
@@ -342,10 +340,7 @@ func TestNonBooleanAllow(t *testing.T) {
 		t.Run(line, func(t *testing.T) {
 			w := newWorld(t)
 			h := w.dial()
-			long := prompt
-			long.Timeout = time.Minute
-			ch := w.confirm(long)
-			h.next()
+			_, ch := w.confirmLong(h)
 			h.send(line)
 			wantError(t, wait(t, ch), line)
 			if !h.closed() {
@@ -360,10 +355,7 @@ func TestNonBooleanAllow(t *testing.T) {
 func TestOversizedLine(t *testing.T) {
 	w := newWorld(t)
 	h := w.dial()
-	long := prompt
-	long.Timeout = time.Minute
-	ch := w.confirm(long)
-	m := h.next()
+	m, ch := w.confirmLong(h)
 	junk := strings.Repeat("x", 64<<10)
 	go func() {
 		// {"id":N,"allow":true,"pad":"xxxx…"}: valid JSON, were it read whole.
@@ -388,10 +380,7 @@ func TestOversizedLine(t *testing.T) {
 func TestLineUnderTheCap(t *testing.T) {
 	w := newWorld(t)
 	h := w.dial()
-	long := prompt
-	long.Timeout = time.Minute
-	ch := w.confirm(long)
-	m := h.next()
+	m, ch := w.confirmLong(h)
 	head := fmt.Sprintf(`{"id":%d,"allow":true,"pad":"`, m.ID)
 	h.send(head + strings.Repeat("x", maxLine-len(head)-3) + `"}`)
 	if c := wait(t, ch); !c.ok || c.err != nil {
@@ -404,10 +393,7 @@ func TestLineUnderTheCap(t *testing.T) {
 func TestReplacedHelper(t *testing.T) {
 	w := newWorld(t)
 	old := w.dial()
-	long := prompt
-	long.Timeout = time.Minute
-	ch := w.confirm(long)
-	m := old.next()
+	m, ch := w.confirmLong(old)
 	fresh := w.dial()
 	wantError(t, wait(t, ch), "a prompt open on the replaced helper")
 	if !old.closed() {
@@ -481,19 +467,10 @@ func TestVerifyComesBeforeAnyRead(t *testing.T) {
 	}
 	go s.Serve(l)
 	t.Cleanup(func() { l.Close(); s.Close() })
-	conn, err := net.Dial("unix", l.Addr().String())
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer conn.Close()
+	conn := testutil.Dial(t, l.Addr().String())
 	conn.Write(sent)
-	select {
-	case n := <-unread:
-		if n != len(sent) {
-			t.Fatalf("%d bytes were unread when Verify ran, want all %d", n, len(sent))
-		}
-	case <-time.After(5 * time.Second):
-		t.Fatal("Verify was not called")
+	if n := testutil.Recv(t, unread, 5*time.Second, "Verify was not called"); n != len(sent) {
+		t.Fatalf("%d bytes were unread when Verify ran, want all %d", n, len(sent))
 	}
 }
 
@@ -507,11 +484,7 @@ func TestNoVerifyRefusesEveryone(t *testing.T) {
 	}
 	go s.Serve(l)
 	t.Cleanup(func() { l.Close(); s.Close() })
-	conn, err := net.Dial("unix", l.Addr().String())
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer conn.Close()
+	conn := testutil.Dial(t, l.Addr().String())
 	h := &raw{t: t, conn: conn, r: bufio.NewReader(conn)}
 	if !h.closed() || s.Connected() {
 		t.Fatal("a server with no Verify took a helper")
@@ -624,10 +597,7 @@ func TestLongLineOnlyAnswersKnownHosts(t *testing.T) {
 	w := newWorld(t)
 	w.s.hostsWait = 30 * time.Second
 	h := w.dial()
-	long := prompt
-	long.Timeout = time.Minute
-	ch := w.confirm(long)
-	m := h.next()
+	m, ch := w.confirmLong(h)
 	hosts := make(chan bool, 1)
 	go func() { _, ok := w.s.KnownHosts(); hosts <- ok }()
 	h.next()
@@ -663,10 +633,7 @@ func TestRunServesTheAgent(t *testing.T) {
 	}
 	file := []byte("example.org ssh-ed25519 AAAA\n")
 	hostsErr := atomic.Bool{}
-	conn, err := net.Dial("unix", w.path)
-	if err != nil {
-		t.Fatal(err)
-	}
+	conn := testutil.Dial(t, w.path)
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
 	go func() {
@@ -729,13 +696,8 @@ func TestRunServesTheAgent(t *testing.T) {
 	}
 
 	cancel()
-	select {
-	case err := <-done:
-		if !errors.Is(err, context.Canceled) {
-			t.Errorf("Run = %v, want context.Canceled", err)
-		}
-	case <-time.After(5 * time.Second):
-		t.Fatal("Run did not return when its context ended")
+	if err := testutil.Recv(t, done, 5*time.Second, "Run did not return when its context ended"); !errors.Is(err, context.Canceled) {
+		t.Errorf("Run = %v, want context.Canceled", err)
 	}
 }
 
@@ -743,10 +705,7 @@ func TestRunServesTheAgent(t *testing.T) {
 // fails closed; an op it does not know is an error too.
 func TestRunWithoutHandlers(t *testing.T) {
 	w := newWorld(t)
-	conn, err := net.Dial("unix", w.path)
-	if err != nil {
-		t.Fatal(err)
-	}
+	conn := testutil.Dial(t, w.path)
 	done := make(chan error, 1)
 	go func() { done <- Run(context.Background(), conn, Handlers{}) }()
 	w.waitConnected()
@@ -760,13 +719,8 @@ func TestRunWithoutHandlers(t *testing.T) {
 	}
 	// The agent's end closing ends Run.
 	w.s.Close()
-	select {
-	case err := <-done:
-		if err == nil {
-			t.Error("Run = nil after the agent closed the link")
-		}
-	case <-time.After(5 * time.Second):
-		t.Fatal("Run did not return when the agent closed the link")
+	if err := testutil.Recv(t, done, 5*time.Second, "Run did not return when the agent closed the link"); err == nil {
+		t.Error("Run = nil after the agent closed the link")
 	}
 }
 
@@ -794,13 +748,8 @@ func TestRunAgainstABrokenAgent(t *testing.T) {
 
 	_, agent, done = pair()
 	go agent.conn.Write([]byte(strings.Repeat("x", maxLine+1) + "\n"))
-	select {
-	case err := <-done:
-		if !errors.Is(err, errLineTooLong) {
-			t.Fatalf("Run = %v, want errLineTooLong", err)
-		}
-	case <-time.After(10 * time.Second):
-		t.Fatal("Run kept reading a line past the cap")
+	if err := testutil.Recv(t, done, 10*time.Second, "Run kept reading a line past the cap"); !errors.Is(err, errLineTooLong) {
+		t.Fatalf("Run = %v, want errLineTooLong", err)
 	}
 }
 
@@ -826,14 +775,11 @@ func TestPromptTooLargeIsAnError(t *testing.T) {
 // pendingBytes is how many bytes wait unread in c's socket.
 func pendingBytes(t *testing.T, c *net.UnixConn) int {
 	t.Helper()
-	rc, err := c.SyscallConn()
-	if err != nil {
-		t.Fatal(err)
-	}
 	n := -1
 	buf := make([]byte, 4096)
-	if err := rc.Control(func(fd uintptr) {
-		n, _, err = unix.Recvfrom(int(fd), buf, unix.MSG_PEEK|unix.MSG_DONTWAIT)
+	if err := unixsock.WithFD(c, func(fd int) error {
+		n, _, _ = unix.Recvfrom(fd, buf, unix.MSG_PEEK|unix.MSG_DONTWAIT)
+		return nil
 	}); err != nil {
 		t.Fatal(err)
 	}

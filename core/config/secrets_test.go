@@ -5,6 +5,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/atas/nazar/internal/testutil"
 )
 
 // The secrets section (secrets design 4): deliver, and rules, scope,
@@ -176,15 +178,11 @@ func TestSecretRuleWarnings(t *testing.T) {
         gate: dialog
 `)
 	text := probs.Error()
-	for _, want := range []string{
+	testutil.WantAll(t, "warnings", text,
 		"secrets.X.rules[1].to: no to:",
 		"secrets.X.rules[2]: can never match: rule 1",
 		"secrets.X.rules[4]: to: of rule 3 only restricts its receivers",
-	} {
-		if !strings.Contains(text, want) {
-			t.Errorf("warnings missing %q:\n%s", want, text)
-		}
-	}
+	)
 	if n := strings.Count(text, "no to:"); n != 1 {
 		t.Errorf("only rule 1 lacks to:, got %d warnings:\n%s", n, text)
 	}

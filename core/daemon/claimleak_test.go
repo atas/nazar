@@ -156,9 +156,7 @@ func claimSites() []claimSite {
 			after: func(t *testing.T, e *env) {
 				e.vault.SetFailPut(nil)
 				e.f.ScriptAuth(fake.Answer{Allow: true})
-				if diff, p := e.apply(t); p != nil || !diff.Applied {
-					t.Fatalf("config apply once the vault works: %+v %+v", diff, p)
-				}
+				e.mustApply(t)
 			},
 		},
 		{
@@ -179,9 +177,7 @@ func claimSites() []claimSite {
 			after: func(t *testing.T, e *env) {
 				e.vault.SetFailPut(nil)
 				e.f.ScriptAuth(fake.Answer{Allow: true})
-				if diff, p := e.apply(t); p != nil || !diff.Applied {
-					t.Fatalf("config apply once the vault works: %+v %+v", diff, p)
-				}
+				e.mustApply(t)
 			},
 		},
 	}
@@ -195,10 +191,7 @@ func claimSites() []claimSite {
 func TestFailureAfterApprovalEndsTheClaim(t *testing.T) {
 	for _, s := range claimSites() {
 		t.Run(s.name, func(t *testing.T) {
-			e := startWith(t, func(f *fake.Fake, o *Options) {
-				o.Now = f.Now
-				o.GateTimeout = func() time.Duration { return 10 * time.Second }
-			})
+			e := startWith(t, withGate(10*time.Second))
 			s.setup(t, e)
 			base := e.logins()
 			release := e.holdLogin(t, true) // the user WILL approve
@@ -218,9 +211,7 @@ func TestFailureAfterApprovalEndsTheClaim(t *testing.T) {
 			if p == nil || p.ExitCode() != control.ExitRefused || strings.Contains(p.Message, "already open") || !cooldownMsg.MatchString(p.Message) {
 				t.Fatalf("trust right after the failure: want exit %d for the cooldown, got %+v", control.ExitRefused, p)
 			}
-			if got := e.logins(); got != base+1 {
-				t.Fatalf("the refusal must not prompt: %d", got-base)
-			}
+			e.wantLogins(t, base+1, "the refusal must not prompt")
 			var errs []string
 			for _, l := range e.auditFor(t, s.target) {
 				if l["decision"] == string(audit.Error) && strings.Contains(l["reason"], "approved, but") {
@@ -237,15 +228,11 @@ func TestFailureAfterApprovalEndsTheClaim(t *testing.T) {
 			if p := e.probeLogin(t); p != nil {
 				t.Fatalf("trust after the cooldown: %+v", p)
 			}
-			if got := e.logins(); got != base+2 {
-				t.Fatalf("trust after the cooldown shows exactly one prompt: %d", got-base)
-			}
+			e.wantLogins(t, base+2, "trust after the cooldown shows exactly one prompt")
 			// ...and so does the failed command itself (an approved trust
 			// starts no cooldown).
 			s.after(t, e)
-			if got := e.logins(); got != base+3 {
-				t.Fatalf("the failed command after the cooldown shows exactly one prompt: %d", got-base)
-			}
+			e.wantLogins(t, base+3, "the failed command after the cooldown shows exactly one prompt")
 		})
 	}
 }

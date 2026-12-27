@@ -6,14 +6,6 @@ import Testing
 // CLI's recorded output. Nothing is run and nothing is put on screen.
 @MainActor
 @Suite(.serialized) struct ModelTests {
-    /// A KeysModel that has read the recorded `ssh-key list`.
-    func loadedKeys() async throws -> (FakeCLIRunner, KeysModel) {
-        let (r, m) = world(KeysModel.init)
-        r.on(["ssh-key", "list"], try Fixture.result("ssh-key-list", exit: 0))
-        await m.refresh()
-        return (r, m)
-    }
-
     /// The window ran no `config apply` and waits for nothing.
     func expectNoApply(_ r: FakeCLIRunner, _ ch: ChangeRunner, sourceLocation: SourceLocation = #_sourceLocation) {
         #expect(!r.calls.contains { $0.contains("apply") }, sourceLocation: sourceLocation)
@@ -21,7 +13,7 @@ import Testing
     }
 
     @Test func keysRefreshShowsKeysAndWhyOneIsUnusable() async throws {
-        let (r, m) = try await loadedKeys()
+        let (r, m) = try await loaded(KeysModel.init, "ssh-key")
         #expect(m.keys.map(\.name) == ["github", "old", "prod"] && m.error == nil)
         #expect(!m.keys[1].usable && m.keys[1].remedy != nil)
         #expect(r.calls == [["--json", "ssh-key", "list"]])
@@ -59,7 +51,7 @@ import Testing
     /// ConfigEdit, then the ConfigDiff). The window runs no `config apply`
     /// and never answers the gate itself.
     @Test func addRuleIsApprovedInOneRun() async throws {
-        let (r, m) = try await loadedKeys()
+        let (r, m) = try await loaded(KeysModel.init, "ssh-key")
         r.on(["ssh-key", "rule", "add"], try Fixture.result("config-edit-approved", exit: 0))
         let rule = RuleDraft(apps: ["app:com.googlecode.iterm2"], scope: "use", gate: "none")
         let res = await m.addRule(to: m.keys[0], rule)
@@ -75,7 +67,7 @@ import Testing
     /// says so with the CLI's words, and runs no `config apply` for it (the
     /// banner's Approve… is the person's choice).
     @Test func deniedEditKeepsTheChangeStaged() async throws {
-        let (r, m) = try await loadedKeys()
+        let (r, m) = try await loaded(KeysModel.init, "ssh-key")
         r.on(["ssh-key", "rule", "add"], try Fixture.result("config-edit-denied", exit: 3))
         let res = await m.addRule(to: m.keys[0], RuleDraft(apps: ["iterm"], gate: "none"))
         guard case .notApproved(let why) = res else { Issue.record("\(res)"); return }
@@ -85,7 +77,7 @@ import Testing
 
     /// A tightening is in force at once: no config apply.
     @Test func removeRuleNeedsNoApproval() async throws {
-        let (r, m) = try await loadedKeys()
+        let (r, m) = try await loaded(KeysModel.init, "ssh-key")
         r.on(["ssh-key", "rule", "remove"], try Fixture.result("config-edit-applied", exit: 0))
         #expect(await m.removeRule(of: m.keys[0], index: 1) == .done("Rule 1 of github removed"))
         #expect(!r.calls.contains { $0.contains("apply") })
@@ -93,13 +85,13 @@ import Testing
     }
 
     @Test func deleteDeniedIsReported() async throws {
-        let (r, m) = try await loadedKeys()
+        let (r, m) = try await loaded(KeysModel.init, "ssh-key")
         r.on(["ssh-key", "delete"], try Fixture.result("ssh-key-delete-denied", exit: 3))
         #expect(await m.delete(m.keys[0]) == .notApproved("not deleted: user denied"))
     }
 
     @Test func publicKeyForTheClipboard() async throws {
-        let (r, m) = try await loadedKeys()
+        let (r, m) = try await loaded(KeysModel.init, "ssh-key")
         r.on(["ssh-key", "pubkey"], try Fixture.result("ssh-key-pubkey", exit: 0))
         #expect(await m.publicKey(m.keys[0])?.hasPrefix("ecdsa-sha2-nistp256 ") == true)
     }
@@ -231,7 +223,7 @@ import Testing
         let (r, c, ch) = world()
         r.on(["log", "--since"], try Fixture.result("log", exit: 0))
         r.exitOnStop = true // the streams run until stopped, as the real ones do
-        var approvals: ApprovalsModel? = ApprovalsModel(client: c, changes: ch)
+        var approvals: ApprovalsModel? = ApprovalsModel(changes: ch)
         var activity: ActivityModel? = ActivityModel(client: c)
         weak var approvalsGone = approvals, activityGone = activity
         approvals?.start()
@@ -305,7 +297,7 @@ import Testing
     /// --if-hash). The window reports it, runs no config apply and reads the
     /// keys again.
     @Test func staleEditFailsWithoutApply() async throws {
-        let (r, m) = try await loadedKeys()
+        let (r, m) = try await loaded(KeysModel.init, "ssh-key")
         r.on(["ssh-key", "rule", "set"], Fixture.problem(exit: 1, message: "config.yaml changed since it was read"))
         let rule = RuleDraft(try #require(m.keys[0].policy?.rules[1]))
         let res = await m.updateRule(of: m.keys[0], index: 2, rule)
@@ -320,7 +312,7 @@ import Testing
     /// A key's own gate is an edit like the others: --if-hash and
     /// --allow-loosen-access, approved in the one run.
     @Test func setKeyGateSendsTheHash() async throws {
-        let (r, m) = try await loadedKeys()
+        let (r, m) = try await loaded(KeysModel.init, "ssh-key")
         r.on(["ssh-key", "set"], try Fixture.result("config-edit-applied", exit: 0))
         #expect(await m.setKeyGate(of: m.keys[0], scope: "session", gate: "login", expire: "8h") == .done("Gate of github changed"))
         #expect(r.calls[1] == ["--json", "ssh-key", "set", "github", "--scope", "session", "--gate", "login", "--expire", "8h", "--if-hash", "HASH", "--allow-loosen-access"])
@@ -332,7 +324,7 @@ import Testing
     /// (exit 4: the ConfigEdit, then the Problem); the window says so with
     /// the CLI's words and runs no `config apply` on its own.
     @Test func editThatCannotAskYetLeavesItStaged() async throws {
-        let (r, m) = try await loadedKeys()
+        let (r, m) = try await loaded(KeysModel.init, "ssh-key")
         r.on(["ssh-key", "rule", "add"], try Fixture.result("config-edit-staged", exit: 4))
         let res = await m.addRule(to: m.keys[0], RuleDraft(apps: ["iterm"], gate: "none"))
         guard case .stillStaged(let why) = res else { Issue.record("\(res)"); return }
@@ -342,7 +334,7 @@ import Testing
 
     /// nazar-agent stopping between the list and the edit: a failure, never done.
     @Test func editWhileUnavailableFails() async throws {
-        let (r, m) = try await loadedKeys()
+        let (r, m) = try await loaded(KeysModel.init, "ssh-key")
         r.on(["ssh-key", "rule", "remove"], try Fixture.result("unavailable", exit: 5))
         let res = await m.removeRule(of: m.keys[0], index: 1)
         guard case .failed(let why) = res else { Issue.record("\(res)"); return }
@@ -374,7 +366,7 @@ import Testing
     /// is reported as staged with the window's own words; nothing is
     /// approved or retried.
     @Test func bareStagedReplyRunsNoApply() async throws {
-        let (r, m) = try await loadedKeys()
+        let (r, m) = try await loaded(KeysModel.init, "ssh-key")
         r.on(["ssh-key", "rule", "add"], CLIResult(exitCode: 4))
         let res = await m.addRule(to: m.keys[0], RuleDraft(apps: ["iterm"], gate: "none"))
         #expect(res == .stillStaged("the change is staged; run nazar config apply to approve it"))

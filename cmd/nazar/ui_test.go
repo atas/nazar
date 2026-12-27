@@ -26,9 +26,7 @@ func uiHarness(t *testing.T, path string, err error) (*harness, *[]string) {
 
 func TestUIOpensNazarUIByBundleID(t *testing.T) {
 	h, opened := uiHarness(t, "/Applications/Nazar UI.app", nil)
-	h.mustRun(t, "--json", "ui")
-	objs := jsonLines(t, h.out.String())
-	if len(objs) != 1 || objs[0]["kind"] != control.KindUI || objs[0]["app"] != "/Applications/Nazar UI.app" || objs[0]["opened"] != true {
+	if ui := h.mustJSON(t, control.KindUI, "ui"); ui["app"] != "/Applications/Nazar UI.app" || ui["opened"] != true {
 		t.Fatalf("stdout %q", h.out)
 	}
 	if code := h.run("ui"); code != 0 || h.out.String() != "opened /Applications/Nazar UI.app\n" {
@@ -37,23 +35,15 @@ func TestUIOpensNazarUIByBundleID(t *testing.T) {
 	if strings.Join(*opened, ",") != "dev.nazar.ui,dev.nazar.ui" {
 		t.Fatalf("opened %q", *opened)
 	}
-	if r := h.requests(); len(r) != 0 {
-		t.Fatalf("nazar ui talked to the agent: %+v", r)
-	}
+	h.sentNothing(t, "nazar ui")
 }
 
 // Not installed: exit 1 with how to install it (the app is optional), as
 // a Problem object under --json.
 func TestUINotInstalled(t *testing.T) {
 	h, _ := uiHarness(t, "", errUINotInstalled)
-	if code := h.run("ui"); code != control.ExitError || !strings.Contains(h.errb.String(), "brew install --cask atas/tap/nazar-ui") {
-		t.Fatalf("exit %d %q", code, h.errb)
-	}
-	if code := h.run("--json", "ui"); code != control.ExitError {
-		t.Fatalf("--json: exit %d", code)
-	}
-	objs := jsonLines(t, h.out.String())
-	if len(objs) != 1 || objs[0]["kind"] != control.KindProblem || !strings.Contains(objs[0]["message"].(string), "not installed") {
+	h.failsWith(t, control.ExitError, []string{"ui"}, "brew install --cask atas/tap/nazar-ui")
+	if p := h.failsJSON(t, control.ExitError, "ui"); !strings.Contains(p.Message, "not installed") {
 		t.Fatalf("stdout %q", h.out)
 	}
 }
@@ -62,9 +52,7 @@ func TestUINotInstalled(t *testing.T) {
 // extra arguments are a usage error and open nothing.
 func TestUIRefusals(t *testing.T) {
 	h, opened := uiHarness(t, "", errors.New("LSOpen failed\x1b[2J"))
-	if code := h.run("ui"); code != control.ExitError || !strings.Contains(h.errb.String(), "LSOpen failed") {
-		t.Fatalf("exit %d %q", code, h.errb)
-	}
+	h.failsWith(t, control.ExitError, []string{"ui"}, "LSOpen failed")
 	if strings.Contains(h.errb.String(), "\x1b") {
 		t.Fatalf("unescaped error text: %q", h.errb)
 	}
@@ -73,9 +61,7 @@ func TestUIRefusals(t *testing.T) {
 		t.Fatalf("extra argument: exit %d, opened %q", code, *opened)
 	}
 	h.a.openUI = nil
-	if code := h.run("ui"); code != control.ExitError {
-		t.Fatalf("no seam: exit %d", code)
-	}
+	h.failsWith(t, control.ExitError, []string{"ui"})
 }
 
 // The only program the CLI opens through Launch Services is Nazar UI.app,
@@ -140,9 +126,7 @@ func TestUIEscapesTheAppPath(t *testing.T) {
 	if s := h.out.String(); strings.ContainsAny(s, "\x1b\x07") || strings.Count(s, "\n") != 1 || !strings.HasPrefix(s, "opened ") || !strings.Contains(s, "/Users/x/Nazar") {
 		t.Fatalf("unescaped path: %q", s)
 	}
-	h.mustRun(t, "--json", "ui")
-	objs := jsonLines(t, h.out.String())
-	if len(objs) != 1 || objs[0]["app"] != hostile {
+	if ui := h.mustJSON(t, control.KindUI, "ui"); ui["app"] != hostile {
 		t.Fatalf("stdout %q", h.out)
 	}
 }
@@ -150,11 +134,7 @@ func TestUIEscapesTheAppPath(t *testing.T) {
 // Flags `nazar ui` does not have are usage errors, and open nothing.
 func TestUIFlagsAreUsageErrors(t *testing.T) {
 	h, opened := uiHarness(t, "/Applications/Nazar UI.app", nil)
-	for _, args := range [][]string{{"ui", "--bin-dir", "/tmp"}, {"ui", "-b", "com.example.other"}, {"ui", "--", "dev.nazar.ui"}} {
-		if code := h.run(args...); code != control.ExitUsage {
-			t.Errorf("%q: exit %d", args, code)
-		}
-	}
+	h.usageErrors(t, [][]string{{"ui", "--bin-dir", "/tmp"}, {"ui", "-b", "com.example.other"}, {"ui", "--", "dev.nazar.ui"}})
 	if len(*opened) != 0 {
 		t.Fatalf("opened %q", *opened)
 	}

@@ -126,10 +126,7 @@ func TestK8sListCarriesPolicyStateAndWarnings(t *testing.T) {
 	if lo.State != control.CAStateCAUnusable || !lo.CABroken || lo.CA != nil || !strings.Contains(lo.Remedy, "security delete-generic-password -s dev.nazar -a k8s-ca/loose") {
 		t.Fatalf("unreadable CA: %+v", lo)
 	}
-	var st control.Status
-	if err := e.call(t, control.CmdStatus, nil, control.KindStatus, &st); err != nil {
-		t.Fatal(err)
-	}
+	st := e.status(t)
 	found := false
 	for _, v := range st.Vault {
 		if v.Item == "k8s-ca/loose" {
@@ -144,9 +141,7 @@ func TestK8sListCarriesPolicyStateAndWarnings(t *testing.T) {
 	if err := e.vault.Put("k8s-ca/a:b", []byte("x")); err != nil {
 		t.Fatal(err)
 	}
-	if err := e.call(t, control.CmdStatus, nil, control.KindStatus, &st); err != nil {
-		t.Fatal(err)
-	}
+	st = e.status(t)
 	found = false
 	for _, v := range st.Vault {
 		if v.Item == `"k8s-ca/a:b"` {
@@ -186,10 +181,7 @@ func TestK8sListCarriesNoCredential(t *testing.T) {
 	if err := e.call(t, control.CmdK8sList, nil, control.KindK8sContextList, &l); err != nil {
 		t.Fatal(err)
 	}
-	var st control.Status
-	if err := e.call(t, control.CmdStatus, nil, control.KindStatus, &st); err != nil {
-		t.Fatal(err)
-	}
+	st := e.status(t)
 	for name, v := range map[string]any{"k8s list": l, "status": st} {
 		b, err := json.Marshal(v)
 		if err != nil {
@@ -234,18 +226,14 @@ func TestK8sRuleEditIsStagedLikeAKey(t *testing.T) {
 		t.Fatal("a loosening applied without approval")
 	}
 	time.Sleep(10 * e.o.PollInterval) // the poller would have prompted by now
-	if e.logins() != logins {
-		t.Fatal("an edit must not open a prompt of its own")
-	}
+	e.wantLogins(t, logins, "an edit must not open a prompt of its own")
 	if lines := e.configAudit(t, audit.Blocked); len(lines) == 0 || !strings.Contains(lines[len(lines)-1]["reason"], "rule.add k8s:hydra") {
 		t.Fatalf("audit %v", lines)
 	}
 	if shown := e.k8sList(t)["hydra"].Policy; shown == nil || !shown.Staged || len(shown.Rules) != 2 || shown.Rules[0].Apps[0].Ref != "signed:TOOLTEAM01:dev.example.tool" {
 		t.Fatalf("shown after the edit: %+v", shown)
 	}
-	if diff, p := e.apply(t); p != nil || !diff.Applied {
-		t.Fatalf("apply: %+v %+v", diff, p)
-	}
+	e.mustApply(t)
 	c := e.d.stager.Active()
 	if e.logins() != logins+1 || len(c.K8s["hydra"].Rules) != 2 {
 		t.Fatal("config apply must show one prompt and apply the rule")
@@ -271,7 +259,6 @@ func TestK8sRuleEditIsStagedLikeAKey(t *testing.T) {
 
 func TestK8sRuleEditRefusals(t *testing.T) {
 	e := startK8sEdit(t)
-	before := e.readConfig(t)
 	add := func(kv ...string) map[string]string {
 		m := map[string]string{"op": control.EditRuleAdd, "context": "hydra", "apps": refs("signed:TOOLTEAM01:dev.example.tool"), "gate": "login"}
 		for i := 0; i+1 < len(kv); i += 2 {
@@ -279,12 +266,7 @@ func TestK8sRuleEditRefusals(t *testing.T) {
 		}
 		return m
 	}
-	cases := []struct {
-		name string
-		args map[string]string
-		code int
-		msg  string
-	}{
+	cases := []editRefusal{
 		{"key and context", add("key", "hydra"), control.ExitUsage, "not both"},
 		{"secret and context", add("secret", "hydra"), control.ExitUsage, "not both"},
 		{"bad name", add("context", "a/b"), control.ExitUsage, "invalid context name"},
@@ -302,15 +284,7 @@ func TestK8sRuleEditRefusals(t *testing.T) {
 		{"no such rule", map[string]string{"op": control.EditRuleRemove, "context": "hydra", "index": "9"}, control.ExitError, "k8s.contexts.hydra"},
 		{"stale hash", add("ifHash", "0000"), control.ExitError, "nazar k8s list"},
 	}
-	for _, c := range cases {
-		_, p := e.edit(t, c.args)
-		if p.ExitCode() != c.code || !strings.Contains(p.Message, c.msg) {
-			t.Errorf("%s: %+v, want exit %d with %q", c.name, p, c.code, c.msg)
-		}
-		if e.readConfig(t) != before {
-			t.Fatalf("%s changed config.yaml", c.name)
-		}
-	}
+	e.wantRefusals(t, cases)
 	_, p := e.edit(t, add("apps", refs("kubectl")))
 	if !strings.Contains(strings.Join(p.Details, "\n"), "names kubectl") {
 		t.Fatalf("the parse error must be in the details: %+v", p)
@@ -336,9 +310,7 @@ func TestK8sCACreateWithoutATerminalNamesTheRuleCommand(t *testing.T) {
 	uiCode := platform.CodeIdentity{Signed: true, TeamID: "ABCDE12345", SigningID: "dev.nazar.ui", CDHash: []byte{0xd1}}
 	ui := e.f.Launch(platform.ProcessRef{}, fake.Proc{Path: "/Applications/Nazar UI.app/Contents/MacOS/NazarUI", Code: uiCode, App: &fake.App{BundleID: "dev.nazar.ui", Name: "Nazar UI"}})
 	e.f.SetDefaultPeer(e.f.Launch(ui, fake.NazarCLIProc("--json", "k8s", "ca", "create", "hydra", e.pin.Server)))
-	if _, p := e.caCreate(t, "hydra"); p != nil {
-		t.Fatal(p)
-	}
+	e.mustCACreate(t, "hydra")
 	prompt := e.f.Shown()[len(e.f.Shown())-1].Prompt
 	if lines := strings.Join(prompt.Lines, "\n"); !strings.Contains(lines, "no rule yet: every caller is blocked until one is added (nazar k8s rule add hydra …)") {
 		t.Fatalf("prompt %q", lines)

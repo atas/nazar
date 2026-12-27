@@ -102,11 +102,6 @@ func (k *Keys) Close() error {
 	return nil
 }
 
-// parent is the SRK as a command's authorized parent handle.
-func (k *Keys) parent() tpm2.AuthHandle {
-	return tpm2.AuthHandle{Handle: k.srk.Handle, Name: k.srk.Name, Auth: tpm2.PasswordAuth(nil)}
-}
-
 // checkLocked refuses a when-unlocked key while the screen is locked, or
 // when nobody can say: the locked error is worded for Linux, never the
 // bare Mac one, and errors.Is(err, platform.ErrLocked) holds.
@@ -156,7 +151,7 @@ func (k *Keys) CreateKey(purpose platform.Purpose, auth platform.AuthPolicy, acc
 		return nil, nil, errClosed
 	}
 	rsp, err := tpm2.Create{
-		ParentHandle: k.parent(),
+		ParentHandle: authorized(k.srk),
 		InPublic:     tpm2.New2B(template),
 	}.Execute(k.tpm)
 	if err != nil {
@@ -239,7 +234,7 @@ func (k *Keys) load(b blob, fn func(tr transport.TPM, obj tpm2.NamedHandle) erro
 		return errClosed
 	}
 	rsp, err := tpm2.Load{
-		ParentHandle: k.parent(),
+		ParentHandle: authorized(k.srk),
 		InPrivate:    tpm2.TPM2BPrivate{Buffer: b.private},
 		InPublic:     tpm2.BytesAs2B[tpm2.TPMTPublic](b.public),
 	}.Execute(k.tpm)
@@ -250,8 +245,8 @@ func (k *Keys) load(b blob, fn func(tr transport.TPM, obj tpm2.NamedHandle) erro
 	return fn(k.tpm, tpm2.NamedHandle{Handle: rsp.ObjectHandle, Name: rsp.Name})
 }
 
-// authorized is a loaded key as a command's authorized handle (its auth
-// value is empty).
+// authorized is a loaded key, or the SRK, as a command's authorized handle
+// (its auth value is empty).
 func authorized(obj tpm2.NamedHandle) tpm2.AuthHandle {
 	return tpm2.AuthHandle{Handle: obj.Handle, Name: obj.Name, Auth: tpm2.PasswordAuth(nil)}
 }

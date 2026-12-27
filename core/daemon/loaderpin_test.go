@@ -12,6 +12,7 @@ import (
 	"github.com/atas/nazar/core/control"
 	"github.com/atas/nazar/core/platform"
 	"github.com/atas/nazar/core/platform/fake"
+	"github.com/atas/nazar/internal/testutil"
 	"github.com/atas/nazar/loaders"
 )
 
@@ -23,13 +24,9 @@ import (
 // receiver, stores the secret, and returns the Python command line.
 func (r *runEnv) pyReady(t *testing.T) []string {
 	t.Helper()
-	if err := os.WriteFile(filepath.Join(r.bin, "python3"), []byte(elfNode+" python"), 0o755); err != nil {
-		t.Fatal(err)
-	}
+	testutil.WriteFile(t, filepath.Join(r.bin, "python3"), elfNode+" python", 0o755)
 	app := filepath.Join(r.root, "srv/app.py")
-	if err := os.WriteFile(app, []byte("print(1)\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
+	testutil.WriteFile(t, app, "print(1)\n", 0o644)
 	cfg := strings.Replace(r.config(strings.Replace(itermRule, "to: [srv, brave-mcp]", "to: [srv, py]", 1)),
 		"apps:\n", "apps:\n  py: {command: [python3, "+fmt.Sprintf("%q", app)+"]}\n", 1)
 	r.approved(t, cfg)
@@ -177,11 +174,7 @@ func TestRunLoaderChangedDuringTheRunIsNeverServed(t *testing.T) {
 			} else {
 				r.ready(t, itermRule)
 			}
-			cli := r.asCLI(fake.NazarCLIProc("run"))
-			plan, p := r.run(t, argv, nil, nil)
-			if p != nil {
-				t.Fatal(p)
-			}
+			cli, plan := r.started(t, argv...)
 			loaderTick()
 			if tc.beforeExec {
 				tc.mod(t, r.loaders)

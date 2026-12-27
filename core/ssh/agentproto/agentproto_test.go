@@ -313,25 +313,6 @@ func TestMarshalIdentitiesManyDecodes(t *testing.T) {
 	}
 }
 
-func TestMarshalSignResponseDecodes(t *testing.T) {
-	sig := &ssh.Signature{Format: ssh.KeyAlgoECDSA256, Blob: []byte("blob")}
-	b := MarshalSignResponse(sig)
-	if b[0] != MsgSignResponse {
-		t.Fatalf("type byte %d", b[0])
-	}
-	l := binary.BigEndian.Uint32(b[1:])
-	if int(l) != len(b)-5 {
-		t.Fatalf("signature string length %d, body has %d", l, len(b)-5)
-	}
-	var got ssh.Signature
-	if err := ssh.Unmarshal(b[5:], &got); err != nil {
-		t.Fatal(err)
-	}
-	if got.Format != sig.Format || !bytes.Equal(got.Blob, sig.Blob) {
-		t.Fatalf("decoded %+v", got)
-	}
-}
-
 // ---------------------------------------------------------------------------
 // Interop: the real x/crypto agent client against a minimal server built
 // only from this package's primitives.

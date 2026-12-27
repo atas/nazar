@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/atas/nazar/core/hexsum"
+	"github.com/atas/nazar/internal/testutil"
 )
 
 const (
@@ -117,9 +118,7 @@ func TestDamagedRecord(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			d := own(t)
-			if err := os.WriteFile(File(d.Path), []byte(body), 0o644); err != nil {
-				t.Fatal(err)
-			}
+			testutil.WriteFile(t, File(d.Path), body, 0o644)
 			r, err := Read(d)
 			if err == nil || errors.Is(err, ErrNotInstalled) {
 				t.Fatalf("Read = %+v, %v; want an error that is not ErrNotInstalled", r, err)
@@ -152,9 +151,7 @@ func TestReadRefusesLink(t *testing.T) {
 	if err := os.Rename(File(d.Path), real); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Symlink(real, File(d.Path)); err != nil {
-		t.Fatal(err)
-	}
+	testutil.Symlink(t, real, File(d.Path))
 	if r, err := Read(d); err == nil || errors.Is(err, ErrNotInstalled) {
 		t.Fatalf("Read through a link = %+v, %v", r, err)
 	}
@@ -164,9 +161,7 @@ func TestReadRefusesLink(t *testing.T) {
 		t.Fatal(err)
 	}
 	link := filepath.Join(t.TempDir(), "lib")
-	if err := os.Symlink(d2.Path, link); err != nil {
-		t.Fatal(err)
-	}
+	testutil.Symlink(t, d2.Path, link)
 	if r, err := Read(Dir{Path: link, Owner: d2.Owner}); err == nil || errors.Is(err, ErrNotInstalled) {
 		t.Fatalf("Read in a folder that is a link = %+v, %v", r, err)
 	}
@@ -242,9 +237,7 @@ func TestReadRefusesAnotherOwnerOrWritable(t *testing.T) {
 func TestHashFile(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "abc")
-	if err := os.WriteFile(path, []byte("abc"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.WriteFile(t, path, "abc", 0o600)
 	got, err := HashFile(path)
 	if err != nil {
 		t.Fatal(err)

@@ -21,34 +21,38 @@ final class Counter: Sendable {
 @Suite(.serialized) struct ExitWatcherTests {
     let w = ExitWatcher()
 
-    // MARK: core behaviour
-
-    @Test func firesOnceAfterExit() throws {
-        let s = try Sleeper()
+    /// A watch on r fires within 2 s, and exactly once.
+    func expectFiresOnce(_ r: ProcessRef, sourceLocation: SourceLocation = #_sourceLocation) {
         let c = Counter()
-        w.watch(try liveRef(s.pid)) { c.hit() }
-        Thread.sleep(forTimeInterval: 0.05)
-        #expect(c.count == 0)
-        s.kill()
-        #expect(c.wait(for: 1))
+        w.watch(r) { c.hit() }
+        #expect(c.wait(for: 1, timeout: 2), "ref \(r)", sourceLocation: sourceLocation)
         Thread.sleep(forTimeInterval: 0.1)
-        #expect(c.count == 1 && w.pending == 0)
+        #expect(c.count == 1, "ref \(r)", sourceLocation: sourceLocation)
     }
 
-    @Test func firesPromptlyForGoneMismatchedAndPIDOnlyRefs() throws {
-        let s = try Sleeper()
-        let live = try liveRef(s.pid)
-        let gone = try Sleeper()
-        let goneRef = try liveRef(gone.pid)
+    // MARK: core behaviour
+
+    /// Refs that name no live process each fire exactly once, promptly, and
+    /// leave no pending watch: a process that is gone; a recycled PID, whose
+    /// ref names an older or newer instance than its new occupant (the watch
+    /// never waits on that one); a PID without a generation; and PIDs no
+    /// process can have (never a kqueue watch on pid -1 or 0).
+    @Test func refsThatNameNoLiveProcessFirePromptly() throws {
+        let s = try Sleeper(), gone = try Sleeper()
+        let live = try liveRef(s.pid), goneRef = try liveRef(gone.pid)
         gone.kill()
-        for r in [goneRef, ProcessRef(pid: .max, generation: 1), ProcessRef(pid: live.pid, generation: live.generation + 1),
-                  ProcessRef(pid: live.pid, generation: 0), ProcessRef(pid: 0, generation: 0)] {
-            let c = Counter()
-            w.watch(r) { c.hit() }
-            #expect(c.wait(for: 1), "ref \(r)")
-            Thread.sleep(forTimeInterval: 0.05)
-            #expect(c.count == 1)
+        let recycled = [live.generation + 1, live.generation - 1, 1, .max, 0].map { ProcessRef(pid: live.pid, generation: $0) }
+        for r in [goneRef] + recycled + [
+            ProcessRef(pid: 1, generation: 1), // launchd, wrong instance
+            ProcessRef(pid: 0, generation: 0), ProcessRef(pid: 0, generation: 1),
+            ProcessRef(pid: -1, generation: 0), ProcessRef(pid: -1, generation: 7), ProcessRef(pid: .min, generation: .max),
+            ProcessRef(pid: .max, generation: 0), ProcessRef(pid: .max, generation: 1),
+        ] {
+            expectFiresOnce(r)
         }
+        #expect(w.pending == 0)
+        // The live process is untouched and still running.
+        #expect(KernelProc.info(s.pid).map { !$0.zombie && $0.generation == live.generation } == true)
         s.kill()
     }
 
@@ -92,63 +96,22 @@ final class Counter: Sendable {
         #expect(c.count == 0 && w.pending == 1)
     }
 
-    /// Recycled PID: the ref names an older (or newer) instance than the
-    /// process now holding that PID. The ref's process is gone, so the watch
-    /// fires promptly instead of waiting on the PID's new occupant.
-    @Test func recycledPIDFiresPromptlyNotOnTheNewOccupant() throws {
-        let s = try Sleeper()
-        let live = try liveRef(s.pid)
-        for r in [ProcessRef(pid: live.pid, generation: live.generation - 1),
-                  ProcessRef(pid: live.pid, generation: 1),
-                  ProcessRef(pid: live.pid, generation: .max),
-                  ProcessRef(pid: 1, generation: 1)] { // launchd, wrong instance
-            let c = Counter()
-            w.watch(r) { c.hit() }
-            #expect(c.wait(for: 1, timeout: 2), "ref \(r)")
-            Thread.sleep(forTimeInterval: 0.05)
-            #expect(c.count == 1, "ref \(r)")
-        }
-        #expect(w.pending == 0)
-        // The live process is untouched and still running.
-        #expect(KernelProc.info(s.pid).map { !$0.zombie && $0.generation == live.generation } == true)
-        s.kill()
-    }
-
-    /// Refs that can never name a process: zero, negative and minimum PIDs,
-    /// with or without a generation. Each fires exactly once, promptly, and
-    /// leaves no pending watch (never a kqueue watch on pid -1 or 0).
-    @Test func impossiblePIDsFirePromptlyAndLeaveNothingPending() {
-        let refs = [ProcessRef(pid: 0, generation: 1), ProcessRef(pid: -1, generation: 0), ProcessRef(pid: -1, generation: 7),
-                    ProcessRef(pid: .min, generation: .max), ProcessRef(pid: .max, generation: 0)]
-        for r in refs {
-            let c = Counter()
-            w.watch(r) { c.hit() }
-            #expect(c.wait(for: 1, timeout: 2), "ref \(r)")
-            Thread.sleep(forTimeInterval: 0.05)
-            #expect(c.count == 1, "ref \(r)")
-        }
-        #expect(w.pending == 0)
-    }
-
     /// A session root that has exited but not been reaped by its parent is
     /// a zombie: it is gone, so the watch fires promptly.
     @Test func zombieCountsAsExited() throws {
-        let child = try RawChild()
+        let child = try ExecChild()
         defer { child.reap() }
         let r = try liveRef(child.pid)
         child.killKeepingZombie()
         #expect(child.waitUntilZombie())
-        let c = Counter()
-        w.watch(r) { c.hit() }
-        #expect(c.wait(for: 1, timeout: 2))
-        Thread.sleep(forTimeInterval: 0.1)
-        #expect(c.count == 1 && w.pending == 0)
+        expectFiresOnce(r)
+        #expect(w.pending == 0)
     }
 
     /// NOTE_EXIT fires at exit, not when the parent reaps: a watch on a
     /// process whose parent never waits for it still fires.
     @Test func firesAtExitBeforeTheParentReaps() throws {
-        let child = try RawChild()
+        let child = try ExecChild()
         defer { child.reap() }
         let c = Counter()
         w.watch(try liveRef(child.pid)) { c.hit() }

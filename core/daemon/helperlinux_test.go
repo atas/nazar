@@ -1,7 +1,6 @@
 package daemon
 
 import (
-	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -10,6 +9,7 @@ import (
 	"github.com/atas/nazar/core/control"
 	"github.com/atas/nazar/core/platform"
 	"github.com/atas/nazar/core/platform/fake"
+	"github.com/atas/nazar/internal/testutil"
 )
 
 // Secrets design 6.1 on a platform without code signatures (Linux): git
@@ -44,9 +44,7 @@ secrets:
 func transportFile(t *testing.T) string {
 	t.Helper()
 	p := filepath.Join(t.TempDir(), "git-remote-http")
-	if err := os.WriteFile(p, []byte("#!/bin/sh\n"), 0o755); err != nil {
-		t.Fatal(err)
-	}
+	testutil.Script(t, p)
 	return p
 }
 
@@ -78,9 +76,7 @@ func startLinuxHelper(t *testing.T, mod func(f *fake.Fake, o *Options)) (*env, s
 	e.approved(t, helperLinuxConfig(path))
 	e.asCLI(fake.NazarCLIProc("secret", "add", "GH_TOKEN"))
 	e.f.SetDefaults(fake.Answer{Allow: true}, fake.Answer{Allow: true})
-	if _, p := e.addSecret(t, "GH_TOKEN", testValue); p != nil {
-		t.Fatal(p)
-	}
+	e.mustAddSecret(t, "GH_TOKEN", testValue)
 	e.f.SetDefaults(fake.Answer{}, fake.Answer{Allow: true})
 	return e, path
 }

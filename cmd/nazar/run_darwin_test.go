@@ -3,7 +3,6 @@
 package main
 
 import (
-	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -14,10 +13,12 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"golang.org/x/sys/unix"
 
 	"github.com/atas/nazar/core/control"
+	"github.com/atas/nazar/internal/testutil"
 )
 
 // nazar run's reset on macOS (runreset_darwin.go), read back from
@@ -40,16 +41,6 @@ func compileProbe(t *testing.T, dir string) string {
 		t.Fatal(err)
 	}
 	return real
-}
-
-// signHardened signs bin ad hoc with the hardened runtime (never a real
-// identity).
-func signHardened(t *testing.T, bin string, args ...string) {
-	t.Helper()
-	argv := append(append([]string{"--force", "--sign", "-", "--options", "runtime"}, args...), bin)
-	if out, err := exec.Command("/usr/bin/codesign", argv...).CombinedOutput(); err != nil {
-		t.Fatalf("codesign: %v\n%s", err, out)
-	}
 }
 
 // probeReport runs argv in dir and returns the probe's key=value lines.
@@ -86,17 +77,11 @@ func sigList(keep func(unix.Signal) bool) string {
 func TestRunResetsTheProcessBeforeExecOnMacOS(t *testing.T) {
 	h := newHarness(t)
 	nazar := buildNazar(t, h.home)
-	signHardened(t, nazar, "--identifier", "dev.nazar.cli") // as make agent signs it
+	testutil.SignAdHoc(t, nazar, "--options", "runtime", "--identifier", "dev.nazar.cli") // as make agent signs it
 	probe := compileProbe(t, h.home)
 	hardened := filepath.Join(filepath.Dir(probe), "runprobe-hardened")
-	b, err := os.ReadFile(probe)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(hardened, b, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	signHardened(t, hardened)
+	testutil.CopyFile(t, probe, hardened)
+	testutil.SignAdHoc(t, hardened, "--options", "runtime")
 	dev, ino := rootIdentity(t)
 	var mu sync.Mutex // plan is read by the server's goroutine
 	var plan control.RunPlan
@@ -164,12 +149,9 @@ func TestRunWithoutCgoRefuses(t *testing.T) {
 	h.serveRun(t, func() control.RunPlan { t.Error("no request expected"); return control.RunPlan{} }, nil)
 	cmd := exec.Command(bin, "run", "--secret", "API_KEY", "--", "node", "x")
 	cmd.Env = []string{"HOME=" + h.home, "PATH=/usr/bin:/bin", "NAZAR_CONTROL_SOCKET=" + h.env["NAZAR_CONTROL_SOCKET"], "NAZAR_TEST_PEER=same-user"}
-	out, err := cmd.CombinedOutput()
-	var ee *exec.ExitError
-	if !errors.As(err, &ee) || ee.ExitCode() != control.ExitError || !strings.Contains(string(out), "run: not available in this build yet") {
-		t.Fatalf("err %v, output %q", err, out)
+	out, code := testutil.RunCombined(t, cmd, 30*time.Second)
+	if code != control.ExitError || !strings.Contains(out, "run: not available in this build yet") {
+		t.Fatalf("exit %d, output %q", code, out)
 	}
-	if n := len(h.requests()); n != 0 {
-		t.Fatalf("%d requests: a CLI that can't exec must not ask the agent", n)
-	}
+	h.sentNothing(t, "a CLI that can't exec must not ask the agent")
 }

@@ -246,13 +246,9 @@ func (p *parser) required(f map[string]*yaml.Node, n *yaml.Node, path, field, fo
 // mapping checks n is a mapping whose keys are all in allowed and returns
 // key → value node. A non-mapping yields nil after an error.
 func (p *parser) mapping(n *yaml.Node, path string, allowed ...string) map[string]*yaml.Node {
-	ok := map[string]bool{}
-	for _, a := range allowed {
-		ok[a] = true
-	}
 	out := map[string]*yaml.Node{}
 	for _, kv := range p.pairs(n, path) {
-		if !ok[kv[0].Value] {
+		if !slices.Contains(allowed, kv[0].Value) {
 			p.errorf(kv[0], join(path, kv[0].Value), "unknown field %q", kv[0].Value)
 			continue
 		}
@@ -320,16 +316,31 @@ func (p *parser) matching(n *yaml.Node, path string, valid func(string) bool, fo
 	return s
 }
 
-// entries reads the named entries of section n at path: each name must be
-// valid (badName says what a name is) and differ from the others in more
-// than letter case (dupName, a format that takes the earlier name); f reads
-// the entry.
-func (p *parser) entries(n *yaml.Node, path string, valid func(string) bool, badName, dupName string, f func(name string, v *yaml.Node, path string)) {
+// oneOf reads an optional scalar that must be one of allowed (want lists
+// them): "" when it is absent or wrong (reported).
+func oneOf[T ~string](p *parser, n *yaml.Node, path, want string, allowed ...T) T {
+	s, ok := p.text(n, path)
+	if n == nil || !ok {
+		return ""
+	}
+	if !slices.Contains(allowed, T(s)) {
+		p.errorf(n, path, "must be %s, not %q", want, s)
+		return ""
+	}
+	return T(s)
+}
+
+// readEntries reads the named entries of n, the section of kind, into into:
+// each name must be valid (badName says what a name is) and differ from the
+// others in more than letter case (dupName, a format that takes the earlier
+// name); read reads an entry, nil when it is wrong (reported).
+func readEntries[T any](p *parser, n *yaml.Node, c *Config, kind entryKind, into map[string]*T, read func(name string, v *yaml.Node, path string, c *Config) *T, badName, dupName string) {
+	path := strings.Join(kinds[kind].section, ".")
 	seenFold := map[string]string{}
 	for _, kv := range p.pairs(n, path) {
 		k, v := kv[0], kv[1]
 		at := path + "." + k.Value
-		if !valid(k.Value) {
+		if !kinds[kind].valid(k.Value) {
 			p.errorf(k, at, "%s", badName)
 			continue
 		}
@@ -339,7 +350,9 @@ func (p *parser) entries(n *yaml.Node, path string, valid func(string) bool, bad
 			continue
 		}
 		seenFold[fold] = k.Value
-		f(k.Value, v, at)
+		if e := read(k.Value, v, at, c); e != nil {
+			into[k.Value] = e
+		}
 	}
 }
 
@@ -473,17 +486,8 @@ func (p *parser) audit(n *yaml.Node, c *Config) {
 	if f == nil {
 		return
 	}
-	if a := f["args"]; a != nil {
-		t, ok := p.text(a, "audit.args")
-		if !ok {
-			return
-		}
-		switch v := ArgsMode(t); v {
-		case ArgsRedacted, ArgsNone:
-			c.Audit.Args = v
-		default:
-			p.errorf(a, "audit.args", "must be redacted or none, not %q", v)
-		}
+	if v := oneOf(p, f["args"], "audit.args", "redacted or none", ArgsRedacted, ArgsNone); v != "" {
+		c.Audit.Args = v
 	}
 }
 
@@ -503,27 +507,10 @@ func (p *parser) policy(n *yaml.Node, path string) (Policy, bool) {
 func (p *parser) policyFields(f map[string]*yaml.Node, n *yaml.Node, path string) (Policy, bool) {
 	pol := Policy{Scope: ScopeUse}
 	before := len(p.probs)
-	if g := f["gate"]; g != nil {
-		t, ok := p.text(g, join(path, "gate"))
-		switch v := Gate(t); {
-		case !ok:
-		case v == GateLogin, v == GateDialog, v == GateNone, v == GateBlock:
-			pol.Gate = v
-		default:
-			p.errorf(g, join(path, "gate"), "must be login, dialog, none or block, not %q", v)
-		}
-	} else {
-		p.errorf(n, join(path, "gate"), "missing gate (login, dialog, none or block)")
-	}
-	if s := f["scope"]; s != nil {
-		t, ok := p.text(s, join(path, "scope"))
-		switch v := Scope(t); {
-		case !ok:
-		case v == ScopeUse, v == ScopeSession, v == ScopeApp:
-			pol.Scope = v
-		default:
-			p.errorf(s, join(path, "scope"), "must be use, session or app, not %q", v)
-		}
+	gate := p.required(f, n, path, "gate", "missing gate (login, dialog, none or block)")
+	pol.Gate = oneOf(p, gate, join(path, "gate"), "login, dialog, none or block", GateLogin, GateDialog, GateNone, GateBlock)
+	if v := oneOf(p, f["scope"], join(path, "scope"), "use, session or app", ScopeUse, ScopeSession, ScopeApp); v != "" {
+		pol.Scope = v
 	}
 	if e := f["expire"]; e != nil {
 		pol.Expire = p.duration(e, join(path, "expire"))
@@ -649,17 +636,12 @@ func (p *parser) pathMatcher(n *yaml.Node, path string) Matcher {
 
 // commandMatcher reads {command: [argv…]}.
 func (p *parser) commandMatcher(n *yaml.Node, path string) Matcher {
-	if n.Kind != yaml.SequenceNode || len(n.Content) == 0 {
-		p.errorf(n, join(path, "command"), "must be a non-empty list of arguments")
-		return Matcher{}
-	}
+	path = join(path, "command")
 	before := len(p.probs)
 	m := Matcher{Kind: MatchCommand}
-	for _, a := range n.Content {
-		m.Command = append(m.Command, p.str(a, join(path, "command")))
-	}
+	p.list(n, path, "must be a non-empty list of arguments", func(_ *yaml.Node, a string) { m.Command = append(m.Command, a) })
 	if !p.errorsSince(before) {
-		p.command(n, join(path, "command"), m.Command)
+		p.command(n, path, m.Command)
 	}
 	return m
 }
@@ -790,14 +772,9 @@ func (p *parser) sshAgent(n *yaml.Node, c *Config) {
 	// Key names become keys/<name>.pub on a case-insensitive APFS home, so
 	// "Github" and "github" would share one file while staying two Secure
 	// Enclave keys with different policies (whichever exports last wins).
-	p.entries(kn, "ssh_agent.keys", ValidKeyName,
+	readEntries(p, kn, c, entryKey, c.SSHAgent.Keys, p.key,
 		fmt.Sprintf("key names must match %s (they become file names)", keyNameRE),
-		"key names must differ in more than letter case (keys/<name>.pub lives on a case-insensitive file system; %q already defined)",
-		func(name string, v *yaml.Node, path string) {
-			if key := p.key(name, v, path, c); key != nil {
-				c.SSHAgent.Keys[name] = key
-			}
-		})
+		"key names must differ in more than letter case (keys/<name>.pub lives on a case-insensitive file system; %q already defined)")
 }
 
 // entryKind says whose rules are read: ssh keys, secrets and k8s contexts
@@ -893,14 +870,9 @@ func (p *parser) entry(f map[string]*yaml.Node, n *yaml.Node, path string, c *Co
 // ValidSecretName and, like key names, must differ in more than letter
 // case: the store compares names case-insensitively.
 func (p *parser) secrets(n *yaml.Node, c *Config) {
-	p.entries(n, "secrets", ValidSecretName,
+	readEntries(p, n, c, entrySecret, c.Secrets, p.secret,
 		"secret names are letters, digits, _ . - and /, at most 64 bytes",
-		"secret names must differ in more than letter case (%q already defined)",
-		func(name string, v *yaml.Node, path string) {
-			if s := p.secret(name, v, path, c); s != nil {
-				c.Secrets[name] = s
-			}
-		})
+		"secret names must differ in more than letter case (%q already defined)")
 	// One secret per host: git asks by host, so two would be a guess.
 	hosts := map[string]string{}
 	for _, kv := range p.pairs(n, "secrets") {

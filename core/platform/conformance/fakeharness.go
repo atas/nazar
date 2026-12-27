@@ -64,10 +64,35 @@ func (h *FakeHarness) Peer() (fd, pid int) {
 	return fd, ref.PID
 }
 
-// Execer is Env.Execer: the fake's ExecScript.
+// Execer is Env.Execer: a process in "/" that execs the next of three
+// images on cue, as NazarExecProbe does on macOS: the probe, the probe
+// again, then /bin/sleep, whose environment is hidden as an Apple platform
+// binary's is. The probe's code hash is scripted, so CodeHash and the
+// exec's record agree.
 func (h *FakeHarness) Execer(env []string) Execer {
-	ref, next := h.F.ExecScript(env)
-	return Execer{Ref: ref, Next: func() Image { return Image(next()) }}
+	const probe = "/opt/nazar-test/exec-probe"
+	h.F.SetCodeHash(probe, []byte("exec-probe code hash"))
+	ref := h.F.Launch(platform.ProcessRef{}, fake.Proc{Path: probe, Args: []string{probe, probe, probe, "/bin/sleep", "600"}, Cwd: "/"})
+	steps := []Image{
+		{Path: probe, Args: []string{probe, probe, "/bin/sleep", "600"}},
+		{Path: probe, Args: []string{probe, "/bin/sleep", "600"}},
+		{Path: "/bin/sleep", Args: []string{"/bin/sleep", "600"}, Hidden: true},
+	}
+	var mu sync.Mutex
+	return Execer{Ref: ref, Next: func() Image {
+		mu.Lock()
+		s := steps[0]
+		steps = steps[1:]
+		mu.Unlock()
+		code := platform.CodeIdentity{Signed: true, Apple: true, CDHash: []byte("sleep")}
+		if !s.Hidden {
+			ch, _ := h.F.CodeHash(s.Path)
+			code = platform.CodeIdentity{AdHoc: true, CDHash: ch}
+		}
+		h.F.SetEnvironmentUnreadable(ref, s.Hidden)
+		h.F.Exec(ref, fake.Proc{Path: s.Path, Args: s.Args, Cwd: "/", Code: code}, env)
+		return s
+	}}
 }
 
 // Env is the Env of the platform p in front of the fake, with every hook

@@ -230,9 +230,9 @@ users:
   `NAZAR_CONFIG` and `HOME` (`cmd/nazar/app.go`); **`k8s credential` ignores all three**: it
   resolves the control socket as `<passwd home of getuid()>/.nazar/run/control.sock` (`getpwuid`,
   never `$HOME`), reads no config file, and verifies the socket peer with the CLI's own agent
-  check (`agentRequirement`, the code requirement of nazar-agent), never `SameUserVerifier` and
-  never `NAZAR_TEST_PEER` (M12: that variable is ignored by `k8s credential` too). The only environment
-  variable it reads is `KUBERNETES_EXEC_INFO`, and that is untrusted data checked by the daemon
+  check (`agentRequirement`, the code requirement of nazar-agent), never
+  `unixsock.RequireSameUser` alone and never `NAZAR_TEST_PEER` (M12: that variable is ignored by
+  `k8s credential` too). The only environment variable it reads is `KUBERNETES_EXEC_INFO`, and that is untrusted data checked by the daemon
   (check 2). `nazar k8s audit` reports an exec entry with an `env:` block as `exec-env` (error)
   and `import --write` removes it. Injection into the CLI through `DYLD_INSERT_LIBRARIES` and
   friends is stopped by the **hardened runtime** on the CLI binary (section 1.5).
@@ -444,7 +444,7 @@ Milestone 8 (secrets design 7.3) and reused unchanged for `k8s.credential`:
   code (`-ldflags -X main.devCLIPin`, in the code rather than `Info.plist`, so the kernel
   holds it to the agent's signature) in an ad-hoc build. The process it vouched for must be
   the resolved chain's peer. The team is the agent's own, never read from config.
-- **Fails closed.** Without a verifier (the fake, `ServeConn`) no peer is ever the CLI. On Linux
+- **Fails closed.** Without a verifier (the fake) no peer is ever the CLI. On Linux
   the verifier is `peertrust.CLIVerifier`: the peer runs as the served uid and its image has the
   CLI hash of the root-owned install record (main spec 15.3).
   A peer that fails is refused by `daemon.Serve` before the command's handler runs:
@@ -1741,7 +1741,7 @@ true of the code on `main` today; these are the changes, each small, each with i
 
 | Package | Today | Change |
 |---|---|---|
-| `core/control` | `PeerVerifier` is UID-only (`SameUserVerifier`); the server's peer check is `unixsock.RequireSameUser` | M3's signature verifier in the CLI; a per-request `RequireBundledCLI` on the server (check 0) backed by `platform.CodeIdentity(auditToken)` |
+| `core/control` | `Client.Verifier` is UID-only (`unixsock.RequireSameUser`); the server's peer check is `unixsock.RequireSameUser` | M3's signature verifier in the CLI; a per-request `RequireBundledCLI` on the server (check 0) backed by `platform.CodeIdentity(auditToken)` |
 | `core/policy` | `EvaluateSSH(key, chain)`; `Target` hard-wired to `ssh:`; `Outcome.Receiver` set only for rules with `to:`; `LiveRuleIDs` walks `SSHAgent.Keys` only | `EvaluateK8s(ctx *config.K8sContext, view *caller.Chain, receiver string)` sharing the rule loop with `EvaluateSSH` through an internal `evaluate(target, rules, fallback, view)`; `Receiver` always set from the argument; `LiveRuleIDs` adds `k8s:<ctx>|<rule>` for every context so `RetainRules` on a config reload keeps k8s approvals instead of dropping them all |
 | `core/caller` | One `Chain` per peer | `Chain.From(i int) *Chain`: the caller view that starts at `chain[i]` and keeps `Session`, `App`, `Unknown`, `Truncated` |
 | `core/match` | `Apps` matches `app:` against the chain's app; `Receiver` requires `App.Ref == peer` | `Client(ms []config.Matcher, p *caller.Process) (identity string, ok bool)`: path/cdhash, non-Apple signature, or signed helper inside the bundle (2.1) |

@@ -115,10 +115,7 @@ func startAfterRebuildWith(t *testing.T, mod func(*fake.Fake, *Options), cfg fun
 // trust store, approved config, keys); nothing fails open.
 func TestStartsWithItemsOfAnotherBuild(t *testing.T) {
 	e, _ := startAfterRebuild(t)
-	var st control.Status
-	if err := e.call(t, control.CmdStatus, nil, control.KindStatus, &st); err != nil {
-		t.Fatal(err)
-	}
+	st := e.status(t)
 	var items []string
 	for _, p := range st.Vault {
 		items = append(items, p.Item)
@@ -141,13 +138,8 @@ func TestStartsWithItemsOfAnotherBuild(t *testing.T) {
 	if len(e.d.stager.Active().SSHAgent.Keys) != 0 || st.Staged == nil || !st.Staged.Loosens {
 		t.Fatalf("want the default active and config.yaml staged: active %+v staged %+v", e.d.stager.Active().SSHAgent.Keys, st.Staged)
 	}
-	if e.logins() != 0 {
-		t.Fatal("no prompt may open while the prompt record can't be written")
-	}
-	var list control.SSHKeyList
-	if err := e.call(t, control.CmdSSHKeyList, nil, control.KindSSHKeyList, &list); err != nil {
-		t.Fatal(err)
-	}
+	e.wantLogins(t, 0, "no prompt may open while the prompt record can't be written")
+	list := e.sshKeys(t)
 	if len(list.Items) != 1 || list.Items[0].Usable || !strings.Contains(list.Items[0].UnusableReason, "another signature of the agent") ||
 		!strings.Contains(list.Items[0].Remedy, "nazar ssh-key create github") {
 		t.Fatalf("%+v", list.Items)
@@ -171,9 +163,7 @@ func TestRemediesInOrderRecover(t *testing.T) {
 	e.f.Advance(configApplyCooldown + time.Second)
 	v.securityDelete(trust.VaultItem)
 	v.securityDelete(configstage.ApprovedVaultItem)
-	if diff, p := e.apply(t); p != nil || !diff.Applied {
-		t.Fatalf("apply after deleting config/approved: %+v %+v", diff, p)
-	}
+	e.mustApply(t)
 	if e.d.stager.Active().SSHAgent.Keys["github"] == nil {
 		t.Fatal("config not in force")
 	}
@@ -192,8 +182,7 @@ func TestRemediesInOrderRecover(t *testing.T) {
 	if e.readConfig(t) != keyConfig {
 		t.Fatalf("re-creating must keep config.yaml as it is:\n%s", e.readConfig(t))
 	}
-	var st control.Status
-	e.call(t, control.CmdStatus, nil, control.KindStatus, &st)
+	st := e.status(t)
 	if len(st.Vault) != 0 {
 		t.Fatalf("still reported: %+v", st.Vault)
 	}
@@ -261,11 +250,7 @@ func (e *env) followStep(t *testing.T, v *otherBuildVault, item, step string) {
 	t.Helper()
 	switch m := []string(nil); {
 	case step == retrust:
-		var apps control.AppList
-		if err := e.call(t, control.CmdAppsList, nil, control.KindAppList, &apps); err != nil {
-			t.Fatalf("%s: apps list: %v", item, err)
-		}
-		for _, a := range apps.Items {
+		for _, a := range e.apps(t).Items {
 			if a.Fix == "" {
 				continue
 			}
@@ -328,28 +313,19 @@ func TestRemediesListedInOrderRecoverWithMatchers(t *testing.T) {
 	if team, ok := e.d.trust.PinnedTeam("com.googlecode.iterm2"); !ok || team != fake.ITermCode.Team() {
 		t.Fatalf("iTerm not pinned again: %q %v", team, ok)
 	}
-	var apps control.AppList
-	if err := e.call(t, control.CmdAppsList, nil, control.KindAppList, &apps); err != nil {
-		t.Fatal(err)
-	}
-	for _, a := range apps.Items {
+	for _, a := range e.apps(t).Items {
 		if a.Problem != "" {
 			t.Fatalf("matcher %s still unusable: %s (fix %s)", a.Name, a.Problem, a.Fix)
 		}
 	}
-	var list control.SSHKeyList
-	if err := e.call(t, control.CmdSSHKeyList, nil, control.KindSSHKeyList, &list); err != nil {
-		t.Fatal(err)
-	}
+	list := e.sshKeys(t)
 	if len(list.Items) != 1 || !list.Items[0].Usable {
 		t.Fatalf("ssh-key list %+v", list.Items)
 	}
 	// prompts: config apply, key create; nothing was refused,
 	// so no cooldown was ever started. The key needs no delete prompt: its
 	// item is removed by hand.
-	if n := e.logins(); n != 2 {
-		t.Fatalf("%d login prompts, want 2 (config apply, key create)", n)
-	}
+	e.wantLogins(t, 2, "config apply, key create")
 }
 
 // Why state/trust comes before config/approved: approving a config with an
@@ -387,9 +363,7 @@ func TestTrustRemedyStandsAlone(t *testing.T) {
 	v.securityDelete(configstage.ApprovedVaultItem)
 	v.securityDelete(keys.VaultPrefix + "github")
 	// keyConfig has no app: matcher, so the apply needs no pin.
-	if diff, p := e.apply(t); p != nil || !diff.Applied {
-		t.Fatalf("apply: %+v %+v", diff, p)
-	}
+	e.mustApply(t)
 	st := e.status(t)
 	if len(st.Vault) != 1 || st.Vault[0].Item != trust.VaultItem || st.Vault[0].Remedy != deleteItem(trust.VaultItem)+", then "+retrust {
 		t.Fatalf("vault problems %+v", st.Vault)
@@ -426,8 +400,8 @@ func TestRecreateRefusals(t *testing.T) {
 	if _, p := e.sshKeyCreate(t, "github"); p.ExitCode() != control.ExitError || !strings.Contains(p.Message, "delete it first") {
 		t.Fatalf("existing key: %+v", p)
 	}
-	if err := e.call(t, control.CmdSSHKeyDelete, map[string]string{"name": "github"}, control.KindSSHKey, &control.SSHKey{}); err != nil {
-		t.Fatal(err)
+	if p := e.deleteKey(t, "github"); p != nil {
+		t.Fatal(p)
 	}
 	k, p := e.sshKeyCreate(t, "github")
 	if p != nil || !k.Usable || k.UserPresence {
@@ -436,9 +410,7 @@ func TestRecreateRefusals(t *testing.T) {
 	if e.readConfig(t) != written {
 		t.Fatal("re-creating must not edit config.yaml")
 	}
-	if n := e.f.CountShown(fake.KindAuthenticate); n != 3 {
-		t.Fatalf("%d login prompts, want 3 (create, delete, create again)", n)
-	}
+	e.wantLogins(t, 3, "create, delete, create again")
 }
 
 // hostile are planted ssh-key/ accounts no remedy may put in a command:
@@ -466,17 +438,11 @@ func TestForeignKeyItemWithHostileNameGetsNoCommand(t *testing.T) {
 			if err := e.vault.Put(keys.VaultPrefix+name, []byte("planted")); err != nil {
 				t.Fatal(err)
 			}
-			var st control.Status
-			if err := e.call(t, control.CmdStatus, nil, control.KindStatus, &st); err != nil {
-				t.Fatal(err)
-			}
+			st := e.status(t)
 			if len(st.Vault) != 1 {
 				t.Fatalf("vault problems %+v", st.Vault)
 			}
-			var list control.SSHKeyList
-			if err := e.call(t, control.CmdSSHKeyList, nil, control.KindSSHKeyList, &list); err != nil {
-				t.Fatal(err)
-			}
+			list := e.sshKeys(t)
 			if len(list.Items) != 1 || list.Items[0].Usable {
 				t.Fatalf("ssh-key list %+v", list.Items)
 			}
@@ -577,8 +543,8 @@ func TestRecreateDeniedIsRefused(t *testing.T) {
 	e := start(t)
 	e.f.SetDefaults(fake.Answer{Allow: true}, fake.Answer{})
 	e.mustCreateKey(t, "github")
-	if err := e.call(t, control.CmdSSHKeyDelete, map[string]string{"name": "github"}, control.KindSSHKey, &control.SSHKey{}); err != nil {
-		t.Fatal(err)
+	if p := e.deleteKey(t, "github"); p != nil {
+		t.Fatal(p)
 	}
 	written := e.readConfig(t)
 	before := len(e.sink.Lines())
@@ -587,13 +553,8 @@ func TestRecreateDeniedIsRefused(t *testing.T) {
 	if p.ExitCode() != control.ExitRefused || !strings.Contains(p.Message, "not created") {
 		t.Fatalf("denied re-create: %+v", p)
 	}
-	if n := e.logins(); n != 3 {
-		t.Fatalf("%d login prompts, want 3 (create, delete, create again)", n)
-	}
-	var list control.SSHKeyList
-	if err := e.call(t, control.CmdSSHKeyList, nil, control.KindSSHKeyList, &list); err != nil {
-		t.Fatal(err)
-	}
+	e.wantLogins(t, 3, "create, delete, create again")
+	list := e.sshKeys(t)
 	if len(list.Items) != 0 {
 		t.Fatalf("a key was created on a denied prompt: %+v", list.Items)
 	}
@@ -633,14 +594,8 @@ func TestForeignKeyItemWithNULGetsNoCommand(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	var st control.Status
-	if err := e.call(t, control.CmdStatus, nil, control.KindStatus, &st); err != nil {
-		t.Fatal(err)
-	}
-	var list control.SSHKeyList
-	if err := e.call(t, control.CmdSSHKeyList, nil, control.KindSSHKeyList, &list); err != nil {
-		t.Fatal(err)
-	}
+	st := e.status(t)
+	list := e.sshKeys(t)
 	if len(st.Vault) != 3 {
 		t.Fatalf("vault problems %+v, want the three planted items", st.Vault)
 	}
@@ -681,15 +636,13 @@ func TestDeleteOfAnUnreadableKeyIsRefusedWithTheFix(t *testing.T) {
 	if err := v.securityDelete(PromptsVaultItem); err != nil {
 		t.Fatal(err)
 	}
-	p := control.AsProblem(e.call(t, control.CmdSSHKeyDelete, map[string]string{"name": "github"}, control.KindSSHKey, &control.SSHKey{}))
+	p := e.deleteKey(t, "github")
 	want := "SSH key github can't be deleted by this nazar-agent: its Keychain item belongs to another signature of the agent, " +
 		"or the login keychain is locked; nothing was changed. To fix it: " + keyRemedy("github")
 	if p.ExitCode() != control.ExitError || p.Message != want {
 		t.Fatalf("delete of an unreadable key: %+v\nwant %q", p, want)
 	}
-	if n := e.logins(); n != 0 {
-		t.Fatalf("%d login prompts: the refusal comes before any prompt", n)
-	}
+	e.wantLogins(t, 0, "the refusal comes before any prompt")
 	if _, err := v.Vault.Get(keys.VaultPrefix + "github"); err != nil || !v.isForeign(keys.VaultPrefix+"github") {
 		t.Fatalf("the item changed: %v", err)
 	}
@@ -698,17 +651,13 @@ func TestDeleteOfAnUnreadableKeyIsRefusedWithTheFix(t *testing.T) {
 	// key's entry lives in is in force again).
 	v.securityDelete(trust.VaultItem)
 	v.securityDelete(configstage.ApprovedVaultItem)
-	if diff, p := e.apply(t); p != nil || !diff.Applied {
-		t.Fatalf("apply: %+v %+v", diff, p)
-	}
+	e.mustApply(t)
 	v.securityDelete(keys.VaultPrefix + "github")
 	k, err := e.sshKeyCreate(t, "github")
 	if err != nil || !k.Usable {
 		t.Fatalf("create after the fix: %+v %v", k, err)
 	}
-	if n := e.logins(); n != 2 {
-		t.Fatalf("%d login prompts, want 2 (config apply, key create)", n)
-	}
+	e.wantLogins(t, 2, "config apply, key create")
 }
 
 // After the item was removed by hand, the old fix's first step (`nazar
@@ -722,19 +671,14 @@ func TestDeleteOfAGoneKeyNamesCreate(t *testing.T) {
 		t.Fatal(err)
 	}
 	before := e.logins()
-	del := func(name string) *control.Problem {
-		return control.AsProblem(e.call(t, control.CmdSSHKeyDelete, map[string]string{"name": name}, control.KindSSHKey, &control.SSHKey{}))
-	}
-	if p := del("github"); p.ExitCode() != control.ExitError ||
+	if p := e.deleteKey(t, "github"); p.ExitCode() != control.ExitError ||
 		p.Message != `no SSH key named "github"; config.yaml keeps its entry: nazar ssh-key create github makes a key for it` {
 		t.Fatalf("delete of a gone key with an entry: %+v", p)
 	}
-	if p := del("nope"); p.ExitCode() != control.ExitError || p.Message != `no SSH key named "nope"` {
+	if p := e.deleteKey(t, "nope"); p.ExitCode() != control.ExitError || p.Message != `no SSH key named "nope"` {
 		t.Fatalf("delete of a name with no entry: %+v", p)
 	}
-	if e.logins() != before {
-		t.Fatal("a delete of no key showed a prompt")
-	}
+	e.wantLogins(t, before, "a delete of no key showed a prompt")
 	k, err := e.sshKeyCreate(t, "github")
 	if err != nil || !k.Usable || !k.Configured {
 		t.Fatalf("the step it names: %+v %v", k, err)
@@ -752,18 +696,14 @@ func TestUnreadableKeyRemedyWorksTopToBottom(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if diff, p := e.apply(t); p != nil || !diff.Applied { // keyConfig has no app: matcher: no re-trust step
-		t.Fatalf("apply: %+v %+v", diff, p)
-	}
+	e.mustApply(t) // keyConfig has no app: matcher: no re-trust step
 	st := e.status(t)
 	if len(st.Vault) != 1 || st.Vault[0].Item != keys.VaultPrefix+"github" || st.Vault[0].Remedy != keyRemedy("github") {
 		t.Fatalf("vault problems %+v", st.Vault)
 	}
 	before := e.logins()
 	e.followRemedies(t, v, st.Vault)
-	if n := e.logins() - before; n != 1 {
-		t.Fatalf("%d login prompts, want 1 (create)", n)
-	}
+	e.wantLogins(t, before+1, "create")
 	if st := e.status(t); len(st.Vault) != 0 {
 		t.Fatalf("still reported: %+v", st.Vault)
 	}

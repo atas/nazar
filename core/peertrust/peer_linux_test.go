@@ -91,16 +91,6 @@ func startPeer(t *testing.T, dir string) peer {
 // the test runs as it.
 const agentUID = 61995
 
-// home is a folder for the record, with this test's user as its owner.
-func home(t *testing.T) Dir {
-	t.Helper()
-	dir := t.TempDir()
-	if err := os.Chmod(dir, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	return Dir{Path: dir, Owner: os.Getuid()}
-}
-
 // record writes a record whose CLI and agent are the given files.
 func record(t *testing.T, d Dir, cli, agent string) {
 	t.Helper()
@@ -142,7 +132,7 @@ func verifyPeer(t *testing.T, p peer, v func(fd int) (platform.ProcessRef, error
 }
 
 func TestCLIVerifierAcceptsRecordedBinary(t *testing.T) {
-	dir, home := testutil.ShortDir(t), home(t)
+	dir, home := testutil.ShortDir(t), own(t)
 	p := startPeer(t, dir)
 	record(t, home, p.exe, other(t, dir, p.exe))
 	var logged []string
@@ -160,7 +150,7 @@ func TestCLIVerifierAcceptsRecordedBinary(t *testing.T) {
 }
 
 func TestCLIVerifierRefusesOtherBinary(t *testing.T) {
-	dir, home := testutil.ShortDir(t), home(t)
+	dir, home := testutil.ShortDir(t), own(t)
 	p := startPeer(t, dir)
 	record(t, home, other(t, dir, p.exe), p.exe) // the peer is recorded as the agent, not the CLI
 	var logged []string
@@ -178,7 +168,7 @@ func TestCLIVerifierRefusesOtherBinary(t *testing.T) {
 }
 
 func TestCLIVerifierRefusesOtherUID(t *testing.T) {
-	dir, home := testutil.ShortDir(t), home(t)
+	dir, home := testutil.ShortDir(t), own(t)
 	p := startPeer(t, dir)
 	record(t, home, p.exe, other(t, dir, p.exe))
 	ref, err := verifyPeer(t, p, CLIVerifier(home, procfs.New(), os.Getuid()+1, nil))
@@ -191,7 +181,7 @@ func TestCLIVerifierRefusesOtherUID(t *testing.T) {
 }
 
 func TestCLIVerifierRefusesWithoutRecord(t *testing.T) {
-	dir, home := testutil.ShortDir(t), home(t)
+	dir, home := testutil.ShortDir(t), own(t)
 	p := startPeer(t, dir)
 	ref, err := verifyPeer(t, p, CLIVerifier(home, procfs.New(), os.Getuid(), nil))
 	if !errors.Is(err, ErrNotInstalled) {
@@ -205,7 +195,7 @@ func TestCLIVerifierRefusesWithoutRecord(t *testing.T) {
 // The record is read on every check: a re-run nazar install applies to
 // the next connection, and so does the record's loss.
 func TestCLIVerifierReadsTheRecordEveryTime(t *testing.T) {
-	dir, home := testutil.ShortDir(t), home(t)
+	dir, home := testutil.ShortDir(t), own(t)
 	p := startPeer(t, dir)
 	o := other(t, dir, p.exe)
 	v := CLIVerifier(home, procfs.New(), os.Getuid(), nil)
@@ -226,7 +216,7 @@ func TestCLIVerifierReadsTheRecordEveryTime(t *testing.T) {
 }
 
 func TestCLIVerifierBadSocket(t *testing.T) {
-	home := home(t)
+	home := own(t)
 	v := CLIVerifier(home, procfs.New(), os.Getuid(), nil)
 	if ref, err := v(-1); err == nil || ref != (platform.ProcessRef{}) {
 		t.Fatalf("fd -1: %+v, %v", ref, err)
@@ -254,7 +244,7 @@ func TestCheckAgentAcceptsTheRecordedUser(t *testing.T) {
 	if os.Getuid() == 0 {
 		t.Skip("as root the listener would be root, which is never accepted")
 	}
-	dir, home := testutil.ShortDir(t), home(t)
+	dir, home := testutil.ShortDir(t), own(t)
 	p := startPeer(t, dir)
 	recordFor(t, home, p.exe, p.exe, os.Getuid())
 	if err := asAgent(p, home, os.Getuid()+1); err != nil {
@@ -265,7 +255,7 @@ func TestCheckAgentAcceptsTheRecordedUser(t *testing.T) {
 // A listener that runs as the caller's own user is never the agent, even
 // when the record names that uid: any program of the user could listen.
 func TestCheckAgentRefusesOwnUser(t *testing.T) {
-	dir, home := testutil.ShortDir(t), home(t)
+	dir, home := testutil.ShortDir(t), own(t)
 	p := startPeer(t, dir)
 	recordFor(t, home, p.exe, p.exe, os.Getuid())
 	err := unixsock.WithFD(p.conn, func(fd int) error { return CheckAgent(fd, home, os.Getuid()) })
@@ -277,7 +267,7 @@ func TestCheckAgentRefusesOwnUser(t *testing.T) {
 // A listener of any uid but the record's is refused, and the message ends
 // with the fix.
 func TestCheckAgentRefusesAnotherUser(t *testing.T) {
-	dir, home := testutil.ShortDir(t), home(t)
+	dir, home := testutil.ShortDir(t), own(t)
 	p := startPeer(t, dir)
 	record(t, home, p.exe, p.exe) // the nazar user is agentUID, the listener is not
 	err := asAgent(p, home, os.Getuid()+1)
@@ -294,7 +284,7 @@ func TestCheckAgentRefusesAnotherUser(t *testing.T) {
 // A record with no nazar user, or with root as it, accepts no listener: a
 // record from before the system agent, or a damaged one.
 func TestCheckAgentRefusesRecordWithoutUser(t *testing.T) {
-	dir, home := testutil.ShortDir(t), home(t)
+	dir, home := testutil.ShortDir(t), own(t)
 	p := startPeer(t, dir)
 	recordFor(t, home, p.exe, p.exe, 0)
 	// Whatever the caller says its own uid is.
@@ -306,7 +296,7 @@ func TestCheckAgentRefusesRecordWithoutUser(t *testing.T) {
 }
 
 func TestCheckAgentWithoutRecord(t *testing.T) {
-	dir, home := testutil.ShortDir(t), home(t)
+	dir, home := testutil.ShortDir(t), own(t)
 	p := startPeer(t, dir)
 	err := asAgent(p, home, os.Getuid()+1)
 	if !errors.Is(err, ErrNotInstalled) || !strings.HasSuffix(err.Error(), " install --system") {
@@ -320,7 +310,7 @@ func TestCheckAgentWithoutRecord(t *testing.T) {
 // A record the user could have written is no record: the listener is
 // refused though its uid is the one the file names.
 func TestCheckAgentRefusesRecordOfAnotherOwner(t *testing.T) {
-	dir, home := testutil.ShortDir(t), home(t)
+	dir, home := testutil.ShortDir(t), own(t)
 	p := startPeer(t, dir)
 	recordFor(t, home, p.exe, p.exe, os.Getuid())
 	notOwner := Dir{Path: home.Path, Owner: os.Getuid() + 1}
@@ -338,7 +328,7 @@ func TestCheckAgentRefusesRecordOfAnotherOwner(t *testing.T) {
 // The helper's check on the agent's side: the served uid and the record's
 // agent hash.
 func TestHelperVerifier(t *testing.T) {
-	dir, home := testutil.ShortDir(t), home(t)
+	dir, home := testutil.ShortDir(t), own(t)
 	p := startPeer(t, dir)
 	o := other(t, dir, p.exe)
 	var logged []string
@@ -368,7 +358,7 @@ func TestHelperVerifier(t *testing.T) {
 
 // The CLI's check of itself: the image it runs is this test binary.
 func TestCheckSelfAcceptsRecordedCLI(t *testing.T) {
-	dir, home := testutil.ShortDir(t), home(t)
+	dir, home := testutil.ShortDir(t), own(t)
 	self, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
@@ -382,7 +372,7 @@ func TestCheckSelfAcceptsRecordedCLI(t *testing.T) {
 // An upgrade the record has not seen: this CLI differs from the record's,
 // whatever the agent is.
 func TestCheckSelfMismatchNamesInstall(t *testing.T) {
-	dir, home := testutil.ShortDir(t), home(t)
+	dir, home := testutil.ShortDir(t), own(t)
 	self, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
@@ -399,7 +389,7 @@ func TestCheckSelfMismatchNamesInstall(t *testing.T) {
 }
 
 func TestCheckSelfWithoutRecord(t *testing.T) {
-	if err := CheckSelf(home(t)); !errors.Is(err, ErrNotInstalled) {
+	if err := CheckSelf(own(t)); !errors.Is(err, ErrNotInstalled) {
 		t.Fatalf("err %v, want ErrNotInstalled", err)
 	}
 }

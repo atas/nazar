@@ -2,15 +2,15 @@ package daemon
 
 import (
 	"bytes"
-	"crypto/sha256"
-	"encoding/hex"
 	"os"
 	"strings"
 	"testing"
 
 	"github.com/atas/nazar/core/config"
 	"github.com/atas/nazar/core/configstage"
+	"github.com/atas/nazar/core/hexsum"
 	"github.com/atas/nazar/core/layout"
+	"github.com/atas/nazar/internal/testutil"
 )
 
 // legacyRules writes apps: and to: as one matcher each, as builds before
@@ -33,11 +33,6 @@ ssh_agent:
       gate: block
 `
 
-func sum(b []byte) string {
-	s := sha256.Sum256(b)
-	return hex.EncodeToString(s[:])
-}
-
 // upgradeFrom stops the daemon and leaves what an older build left: the
 // approved config in the vault (with its path: record when paths) and
 // body as config.yaml.
@@ -49,7 +44,7 @@ func upgradeFrom(t *testing.T, e *env, approved, body string, paths bool) {
 		t.Fatal(err)
 	}
 	if paths {
-		e.vault.Put(configstage.PathsApprovedVaultItem, []byte(sum([]byte(approved))))
+		e.vault.Put(configstage.PathsApprovedVaultItem, []byte(hexsum.Of([]byte(approved))))
 	}
 	e.writeConfig(t, body)
 }
@@ -84,9 +79,7 @@ func TestLegacyApprovedConfigIsRewrittenAndStaysApproved(t *testing.T) {
 		t.Fatal("a comment was lost")
 	}
 	bak := layout.ConfigFile(e.home) + ".bak"
-	if b, err := os.ReadFile(bak); err != nil || string(b) != legacyRules {
-		t.Fatalf("backup: %q %v", b, err)
-	}
+	testutil.WantFile(t, bak, legacyRules, "the backup")
 	if fi, err := os.Stat(bak); err != nil || fi.Mode().Perm() != 0o600 {
 		t.Fatalf("backup mode: %v %v", fi, err)
 	}
@@ -96,24 +89,20 @@ func TestLegacyApprovedConfigIsRewrittenAndStaysApproved(t *testing.T) {
 	if item, _ := e.vault.Get(configstage.ApprovedVaultItem); !bytes.Equal(item, want) {
 		t.Fatalf("approved item:\n%s", item)
 	}
-	if mark, _ := e.vault.Get(configstage.PathsApprovedVaultItem); string(mark) != sum(want) {
+	if mark, _ := e.vault.Get(configstage.PathsApprovedVaultItem); string(mark) != hexsum.Of(want) {
 		t.Fatalf("approved-paths names %q", mark)
 	}
 	if _, staged := e.pending(); staged || e.stillStaged() {
 		t.Fatal("the rewritten file is staged")
 	}
-	if n := e.logins() - logins; n != 0 {
-		t.Fatalf("%d prompts, want none", n)
-	}
+	e.wantLogins(t, logins, "nothing may prompt")
 
 	// A second start finds nothing to do: the backup keeps the old file.
 	e.relaunch(t)
 	if got := e.readConfig(t); got != string(want) {
 		t.Fatalf("config.yaml changed on the second start:\n%s", got)
 	}
-	if b, _ := os.ReadFile(bak); string(b) != legacyRules {
-		t.Fatalf("the backup was replaced: %q", b)
-	}
+	testutil.WantFile(t, bak, legacyRules, "the backup was replaced")
 	if _, staged := e.pending(); staged || e.logins() != logins {
 		t.Fatal("the second start staged or prompted")
 	}
@@ -139,9 +128,7 @@ func TestLegacyUnapprovedFileStaysStaged(t *testing.T) {
 	if got := e.readConfig(t); got != string(wantFile) {
 		t.Fatalf("config.yaml:\n%s", got)
 	}
-	if b, _ := os.ReadFile(layout.ConfigFile(e.home) + ".bak"); string(b) != forged {
-		t.Fatalf("backup: %q", b)
-	}
+	testutil.WantFile(t, layout.ConfigFile(e.home)+".bak", forged, "the backup")
 	if !bytes.Equal(e.d.stager.Active().Raw, wantApproved) {
 		t.Fatalf("active:\n%s", e.d.stager.Active().Raw)
 	}

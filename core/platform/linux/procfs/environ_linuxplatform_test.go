@@ -11,7 +11,6 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
-	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -33,11 +32,8 @@ func startWithEnv(t *testing.T, env []string) int {
 	t.Helper()
 	cmd := exec.Command(testutil.SleepPath(), "600")
 	cmd.Env = env
-	if err := cmd.Start(); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { cmd.Process.Kill(); cmd.Wait() })
-	waitExe(t, cmd.Process.Pid, testutil.SleepPath())
+	testutil.StartKilled(t, cmd)
+	testutil.WaitExe(t, cmd.Process.Pid, testutil.RealPath(t, testutil.SleepPath()))
 	return cmd.Process.Pid
 }
 
@@ -53,16 +49,6 @@ func settled(t *testing.T, pid int) []string {
 		return env != nil
 	})
 	return env
-}
-
-// waitExe waits until pid runs the file at exe.
-func waitExe(t *testing.T, pid int, exe string) {
-	t.Helper()
-	want, err := filepath.EvalSymlinks(exe)
-	if err != nil {
-		t.Fatal(err)
-	}
-	testutil.WaitExe(t, pid, want)
 }
 
 // What environ reads is what /proc/<pid>/environ shows: every variable,
@@ -107,11 +93,8 @@ func TestEnvironAfterExecIsTheNewImages(t *testing.T) {
 	inContainer(t)
 	cmd := exec.Command("/usr/bin/env", "-i", "X=new", "Y=image", testutil.SleepPath(), "600")
 	cmd.Env = []string{"OLD=1", "X=old"}
-	if err := cmd.Start(); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { cmd.Process.Kill(); cmd.Wait() })
-	waitExe(t, cmd.Process.Pid, testutil.SleepPath())
+	testutil.StartKilled(t, cmd)
+	testutil.WaitExe(t, cmd.Process.Pid, testutil.RealPath(t, testutil.SleepPath()))
 	want := []string{"X=new", "Y=image"}
 	if got := settled(t, cmd.Process.Pid); !slices.Equal(got, want) {
 		t.Fatalf("environ after the exec = %q, want %q", got, want)
@@ -177,20 +160,8 @@ func TestEnvironRefusesOddRanges(t *testing.T) {
 // chain. A manager of another user is just a parent.
 func TestUserManagerIsTheServedUsers(t *testing.T) {
 	inContainer(t)
-	dir := t.TempDir()
-	manager := filepath.Join(dir, "systemd")
-	self, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
-	testutil.CopyFile(t, self, manager)
-	cmd, line := startChild(t, manager, "manager", []string{"--user"})
-	var sleepPID int
-	if _, err := fmt.Sscan(line, &sleepPID); err != nil {
-		t.Fatalf("manager printed %q", line)
-	}
-	t.Cleanup(func() { exec.Command("kill", "-9", fmt.Sprint(sleepPID)).Run() })
-	ref := fullRef(t, sleepPID)
+	manager := copyManager(t)
+	cmd, ref := startManager(t, manager, "--user")
 
 	mine := NewFor(os.Geteuid())
 	mine.managerExes = []string{manager}

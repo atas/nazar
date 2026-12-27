@@ -3,7 +3,6 @@
 package main
 
 import (
-	"crypto/rand"
 	"encoding/hex"
 	"os"
 	"os/exec"
@@ -23,14 +22,11 @@ import (
 // real dev.nazar label and the real HOME are never touched.
 func TestInstallWithRealLaunchd(t *testing.T) {
 	home := testutil.ShortDir(t)
-	var n [4]byte
-	rand.Read(n[:])
-	label := "dev.nazar.test." + hex.EncodeToString(n[:])
+	label := "dev.nazar.test." + hex.EncodeToString(testutil.RandomBytes(t, 4))
 	uid := strconv.Itoa(os.Getuid())
 	defer exec.Command("/bin/launchctl", "bootout", "gui/"+uid+"/"+label).Run() // whatever happens
 
 	macos := filepath.Join(home, "Nazar.app", "Contents", "MacOS")
-	os.MkdirAll(macos, 0o755)
 	testutil.WriteFile(t, filepath.Join(macos, appExeName), "#!/bin/sh\nexec /bin/sleep 600\n", 0o755)
 	cli := filepath.Join(macos, "nazar")
 	if err := testutil.BuildBinaries(testutil.RepoRoot(), macos, testutil.Binary{Name: "nazar", Pkg: "./cmd/nazar"}); err != nil {

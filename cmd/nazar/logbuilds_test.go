@@ -1,7 +1,6 @@
 package main
 
 import (
-	"context"
 	"encoding/json"
 	"strings"
 	"testing"
@@ -62,24 +61,18 @@ func TestFromNazarAcceptsEveryBuildAtTheInstalledPath(t *testing.T) {
 // bundle's path are shown, a forger's are not.
 func TestLogShowsEntriesOfEarlierBuilds(t *testing.T) {
 	h := newHarness(t)
-	entry := func(msg, uuid, path string) string {
-		b, _ := json.Marshal(map[string]string{"timestamp": "2026-10-11 00:00:00.000000+0000", "eventMessage": msg,
-			"processImageUUID": uuid, "senderImageUUID": uuid, "processImagePath": path, "senderImagePath": path})
-		return string(b)
-	}
-	mixed := func(msg, puuid, suuid, path string) string {
+	entry := func(msg, puuid, suuid, path string) string {
 		b, _ := json.Marshal(map[string]string{"timestamp": "2026-10-11 00:00:00.000000+0000", "eventMessage": msg,
 			"processImageUUID": puuid, "senderImageUUID": suuid, "processImagePath": path, "senderImagePath": path})
 		return string(b)
 	}
-	h.a.runLog = func(_ context.Context, _ []string, line func([]byte)) error {
-		line([]byte(entry("decision=allowed target=ssh:github app=com.old.build", "AAAAAAAA-1111-2222-3333-444444444444", h.app.MainExe)))
-		line([]byte(entry("decision=allowed target=ssh:github app=com.today", testAppUUID, h.app.MainExe)))
-		line([]byte(entry("decision=allowed target=ssh:github app=com.evil", "BBBBBBBB-1111-2222-3333-444444444444", "/tmp/forger")))
-		line([]byte(entry("decision=allowed target=ssh:github app=com.evil.sibling", "CCCCCCCC-1111-2222-3333-444444444444", h.app.MainExe+"2")))
-		line([]byte(mixed("decision=allowed target=ssh:github app=com.evil.dylib", "AAAAAAAA-1111-2222-3333-444444444444", "DDDDDDDD-1111-2222-3333-444444444444", h.app.MainExe)))
-		return nil
-	}
+	h.a.runLog = logLines(
+		entry("decision=allowed target=ssh:github app=com.old.build", "AAAAAAAA-1111-2222-3333-444444444444", "AAAAAAAA-1111-2222-3333-444444444444", h.app.MainExe),
+		entry("decision=allowed target=ssh:github app=com.today", testAppUUID, testAppUUID, h.app.MainExe),
+		entry("decision=allowed target=ssh:github app=com.evil", "BBBBBBBB-1111-2222-3333-444444444444", "BBBBBBBB-1111-2222-3333-444444444444", "/tmp/forger"),
+		entry("decision=allowed target=ssh:github app=com.evil.sibling", "CCCCCCCC-1111-2222-3333-444444444444", "CCCCCCCC-1111-2222-3333-444444444444", h.app.MainExe+"2"),
+		entry("decision=allowed target=ssh:github app=com.evil.dylib", "AAAAAAAA-1111-2222-3333-444444444444", "DDDDDDDD-1111-2222-3333-444444444444", h.app.MainExe),
+	)
 	out := h.mustRun(t, "--json", "log")
 	if !strings.Contains(out, "com.old.build") || !strings.Contains(out, "com.today") || strings.Contains(out, "com.evil") {
 		t.Fatalf("log output:\n%s", out)

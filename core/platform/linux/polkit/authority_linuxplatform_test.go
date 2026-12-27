@@ -20,6 +20,7 @@ import (
 	"github.com/atas/nazar/core/platform/linux/polkit"
 	"github.com/atas/nazar/internal/linuxtest/dbustest"
 	"github.com/atas/nazar/internal/linuxtest/fakepolkitd"
+	"github.com/atas/nazar/internal/testutil"
 )
 
 const sessionPath = dbus.ObjectPath("/org/freedesktop/login1/session/c2")
@@ -45,6 +46,17 @@ func authorityReturning[R any](calls *atomic.Int32, fn func() R) handler {
 		calls.Add(1)
 		return fn(), nil
 	}}
+}
+
+// busRefusing is a private bus whose authority answers CheckAuthorization
+// with a D-Bus error, and returns the connection Check uses.
+func busRefusing(t *testing.T, errName, text string) *dbus.Conn {
+	t.Helper()
+	server, client := privateBus(t)
+	fakepolkitd.Serve(t, server, handler{"CheckAuthorization": func(polkit.Subject, string, map[string]string, uint32, string) (reply, *dbus.Error) {
+		return reply{}, dbus.NewError(errName, []any{text})
+	}})
+	return client
 }
 
 // serveLogindManager answers GetSession on server as logind: session c2 is
@@ -159,10 +171,7 @@ func TestAuthorityErrors(t *testing.T) {
 		{"any other", "org.freedesktop.DBus.Error.NoMemory", "out of memory"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			server, client := privateBus(t)
-			fakepolkitd.Serve(t, server, handler{"CheckAuthorization": func(polkit.Subject, string, map[string]string, uint32, string) (reply, *dbus.Error) {
-				return reply{}, dbus.NewError(tc.errName, []any{tc.text})
-			}})
+			client := busRefusing(t, tc.errName, tc.text)
 			wantFailsClosed(t, checkWith(client, ownProcessSubject()), tc.text)
 		})
 	}
@@ -171,19 +180,13 @@ func TestAuthorityErrors(t *testing.T) {
 // A user who is not an owner of the action is told the one command that
 // fixes it; the check still fails closed.
 func TestNotOwnerNamesInstall(t *testing.T) {
-	server, client := privateBus(t)
-	fakepolkitd.Serve(t, server, handler{"CheckAuthorization": func(polkit.Subject, string, map[string]string, uint32, string) (reply, *dbus.Error) {
-		return reply{}, dbus.NewError("org.freedesktop.PolicyKit1.Error.NotAuthorized", []any{"Only trusted callers (e.g. uid 0 or an action owner) can use CheckAuthorization() and pass details"})
-	}})
+	client := busRefusing(t, "org.freedesktop.PolicyKit1.Error.NotAuthorized", "Only trusted callers (e.g. uid 0 or an action owner) can use CheckAuthorization() and pass details")
 	wantFailsClosed(t, checkWith(client, ownProcessSubject()), `sudo "$(command -v nazar)" install --system`)
 }
 
 // Another NotAuthorized is not about ownership and names no fix.
 func TestOtherNotAuthorizedNamesNoFix(t *testing.T) {
-	server, client := privateBus(t)
-	fakepolkitd.Serve(t, server, handler{"CheckAuthorization": func(polkit.Subject, string, map[string]string, uint32, string) (reply, *dbus.Error) {
-		return reply{}, dbus.NewError("org.freedesktop.PolicyKit1.Error.NotAuthorized", []any{"Not authorized"})
-	}})
+	client := busRefusing(t, "org.freedesktop.PolicyKit1.Error.NotAuthorized", "Not authorized")
 	err := checkWith(client, ownProcessSubject())
 	wantFailsClosed(t, err, "Not authorized")
 	if strings.Contains(err.Error(), "install --system") {
@@ -192,10 +195,7 @@ func TestOtherNotAuthorizedNamesNoFix(t *testing.T) {
 }
 
 func TestCancelledByPolkitIsDenied(t *testing.T) {
-	server, client := privateBus(t)
-	fakepolkitd.Serve(t, server, handler{"CheckAuthorization": func(polkit.Subject, string, map[string]string, uint32, string) (reply, *dbus.Error) {
-		return reply{}, dbus.NewError("org.freedesktop.PolicyKit1.Error.Cancelled", []any{"Authentication dialog was dismissed by the user"})
-	}})
+	client := busRefusing(t, "org.freedesktop.PolicyKit1.Error.Cancelled", "Authentication dialog was dismissed by the user")
 	if err := checkWith(client, ownProcessSubject()); !errors.Is(err, platform.ErrDenied) {
 		t.Fatalf("Check = %v, want ErrDenied", err)
 	}
@@ -267,24 +267,15 @@ func TestWedgedPolkitDoesNotHang(t *testing.T) {
 	done := make(chan error, 1)
 	start := time.Now()
 	go func() { done <- auth.Check(prompt(time.Second)) }()
-	select {
-	case err := <-done:
-		if !errors.Is(err, platform.ErrDenied) {
-			t.Fatalf("Check = %v, want ErrDenied", err)
-		}
-	case <-time.After(10 * time.Second):
-		t.Fatal("Check still blocked after 10 s, with a 1 s timeout and a 5 s grace")
+	if err := testutil.Recv(t, done, 10*time.Second, "Check still blocked after 10 s, with a 1 s timeout and a 5 s grace"); !errors.Is(err, platform.ErrDenied) {
+		t.Fatalf("Check = %v, want ErrDenied", err)
 	}
 	if took := time.Since(start); took < time.Second {
 		t.Fatalf("Check returned after %v, before its timeout", took)
 	}
-	select {
-	case got := <-cancelID:
-		if want := <-checkID; got != want {
-			t.Fatalf("cancelled %q, the check was %q", got, want)
-		}
-	case <-time.After(time.Second):
-		t.Fatal("the check was not cancelled")
+	got := testutil.Recv(t, cancelID, time.Second, "the check was not cancelled")
+	if want := <-checkID; got != want {
+		t.Fatalf("cancelled %q, the check was %q", got, want)
 	}
 }
 
@@ -394,12 +385,8 @@ func TestSessionSubjectWedgedLogind(t *testing.T) {
 	dbustest.OwnName(t, server, "org.freedesktop.login1")
 	done := make(chan error, 1)
 	go func() { done <- checkWith(client, polkit.SessionSubject("c2")) }()
-	select {
-	case err := <-done:
-		wantFailsClosed(t, err, "polkit: subject: session c2")
-	case <-time.After(5 * time.Second):
-		t.Fatal("Check still blocked after 5 s on a logind that does not answer")
-	}
+	err = testutil.Recv(t, done, 5*time.Second, "Check still blocked after 5 s on a logind that does not answer")
+	wantFailsClosed(t, err, "polkit: subject: session c2")
 }
 
 // A session whose user is not (uo) names nobody.

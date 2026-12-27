@@ -14,6 +14,7 @@ import (
 	"errors"
 	"math/big"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -71,10 +72,7 @@ func TestPinCARecordJSON(t *testing.T) {
 		{"bot", platform.AccessAfterFirstUnlock,
 			`{"version":1,"name":"bot","handle":"<base64>","publicKey":"<base64>","created":"2026-10-18T00:00:00Z","certDER":"<base64>","access":1}`},
 	} {
-		ca, err := s.Create(c.name, c.access)
-		if err != nil {
-			t.Fatal(err)
-		}
+		ca := mustCreate(t, s, c.name, c.access)
 		raw, err := v.Vault.Get("k8s-ca/" + c.name)
 		if err != nil {
 			t.Fatal(err)
@@ -156,25 +154,10 @@ func exts(c *x509.Certificate) []ext {
 	return out
 }
 
-func sameExts(a, b []ext) bool {
-	if len(a) != len(b) {
-		return false
-	}
-	for i := range a {
-		if a[i] != b[i] {
-			return false
-		}
-	}
-	return true
-}
-
 // The CA certificate's template, field by field, and the leaf's.
 func TestPinCertificateProfiles(t *testing.T) {
 	s, p, _ := newStore(t)
-	ca, err := s.Create("hydra", platform.AccessWhenUnlocked)
-	if err != nil {
-		t.Fatal(err)
-	}
+	ca := mustCreate(t, s, "hydra", platform.AccessWhenUnlocked)
 	c := ca.Cert
 	subject, _ := asn1.Marshal(pkix.Name{CommonName: "nazar k8s CA hydra"}.ToRDNSequence())
 	ski := sha256.Sum256(ca.PublicKey)
@@ -183,7 +166,7 @@ func TestPinCertificateProfiles(t *testing.T) {
 		!bytes.Equal(c.SubjectKeyId, ski[:20]) || len(c.AuthorityKeyId) != 0 || c.SerialNumber.BitLen() != 127 {
 		t.Fatalf("CA certificate: v%d subject %x ski %x aki %x serial %d bits", c.Version, c.RawSubject, c.SubjectKeyId, c.AuthorityKeyId, c.SerialNumber.BitLen())
 	}
-	if want := []ext{{"2.5.29.15", true}, {"2.5.29.19", true}, {"2.5.29.14", false}}; !sameExts(exts(c), want) {
+	if want := []ext{{"2.5.29.15", true}, {"2.5.29.19", true}, {"2.5.29.14", false}}; !slices.Equal(exts(c), want) {
 		t.Fatalf("CA extensions %v, want %v", exts(c), want)
 	}
 	if !c.NotBefore.Equal(t0.Add(-time.Minute)) || !c.NotAfter.Equal(t0.AddDate(10, 0, 0)) {
@@ -201,7 +184,7 @@ func TestPinCertificateProfiles(t *testing.T) {
 		!bytes.Equal(leaf.AuthorityKeyId, c.SubjectKeyId) || leaf.SerialNumber.BitLen() != 127 {
 		t.Fatalf("leaf: v%d subject %x ski %x aki %x serial %d bits", leaf.Version, leaf.RawSubject, leaf.SubjectKeyId, leaf.AuthorityKeyId, leaf.SerialNumber.BitLen())
 	}
-	if want := []ext{{"2.5.29.15", true}, {"2.5.29.37", false}, {"2.5.29.19", true}, {"2.5.29.35", false}}; !sameExts(exts(leaf), want) {
+	if want := []ext{{"2.5.29.15", true}, {"2.5.29.37", false}, {"2.5.29.19", true}, {"2.5.29.35", false}}; !slices.Equal(exts(leaf), want) {
 		t.Fatalf("leaf extensions %v, want %v", exts(leaf), want)
 	}
 	if !leaf.NotBefore.Equal(t0.Add(89*time.Minute)) || !leaf.NotAfter.Equal(t0.Add(105*time.Minute)) || !cred.NotAfter.Equal(leaf.NotAfter) {
@@ -215,11 +198,11 @@ func TestPinCertificateProfiles(t *testing.T) {
 // Every error text core/k8s's CA code returns, by the path that returns it.
 func TestPinErrorTexts(t *testing.T) {
 	for err, want := range map[error]string{
-		ErrExists:      "k8s: a CA of that name exists",
-		ErrNotFound:    "k8s: no CA of that name",
-		ErrInvalidName: "k8s: invalid context name",
-		ErrUnreadable:  "k8s: the vault refused to return the CA record",
-		ErrBroken:      "k8s: the CA record is unusable",
+		Errors.Exists:      "k8s: a CA of that name exists",
+		Errors.NotFound:    "k8s: no CA of that name",
+		Errors.InvalidName: "k8s: invalid context name",
+		Errors.Unreadable:  "k8s: the vault refused to return the CA record",
+		Errors.Broken:      "k8s: the CA record is unusable",
 	} {
 		if err.Error() != want {
 			t.Errorf("%q, want %q", err, want)
@@ -236,19 +219,14 @@ func TestPinErrorTexts(t *testing.T) {
 	addPrefix := func(err error, want string) { cases = append(cases, got{err, want, true, nil}) }
 
 	s, p, v := newStore(t)
-	hydra, err := s.Create("hydra", platform.AccessWhenUnlocked)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := s.Create("other", platform.AccessWhenUnlocked); err != nil {
-		t.Fatal(err)
-	}
-	_, err = s.Create("a/b", platform.AccessWhenUnlocked)
-	add(err, "k8s: invalid context name", ErrInvalidName)
+	hydra := mustCreate(t, s, "hydra", platform.AccessWhenUnlocked)
+	mustCreate(t, s, "other", platform.AccessWhenUnlocked)
+	_, err := s.Create("a/b", platform.AccessWhenUnlocked)
+	add(err, "k8s: invalid context name", Errors.InvalidName)
 	_, err = s.Create("x", platform.Access(3))
 	add(err, "k8s: unknown access access(3)", nil)
 	_, err = s.Create("Hydra", platform.AccessWhenUnlocked)
-	add(err, "k8s: a CA of that name exists", ErrExists)
+	add(err, "k8s: a CA of that name exists", Errors.Exists)
 	_, err = NewCAStore(p, &fake.SpyVault{Vault: fake.NewVault(), FailList: errors.New("boom")}, nil).Create("x", platform.AccessWhenUnlocked)
 	add(err, "k8s: listing CA records: boom", nil)
 	badPub := fake.NewSpy(t, t0)
@@ -265,17 +243,17 @@ func TestPinErrorTexts(t *testing.T) {
 	add(err, "k8s: the Mac is locked; a CA that signs only while it's unlocked can't be made now", platform.ErrLocked)
 
 	_, err = s.Get("a:b")
-	add(err, "k8s: invalid context name", ErrInvalidName)
+	add(err, "k8s: invalid context name", Errors.InvalidName)
 	_, err = s.Get("nope")
-	add(err, "k8s: no CA of that name", ErrNotFound)
+	add(err, "k8s: no CA of that name", Errors.NotFound)
 	v.FailGetOf = map[string]error{"k8s-ca/other": errors.New("errSecInteractionNotAllowed")}
 	_, err = s.Get("other")
-	add(err, "k8s: the vault refused to return the CA record: k8s-ca/other: errSecInteractionNotAllowed", ErrUnreadable)
+	add(err, "k8s: the vault refused to return the CA record: k8s-ca/other: errSecInteractionNotAllowed", Errors.Unreadable)
 	err = s.Delete("other")
-	add(err, "k8s: the vault refused to return the CA record: k8s-ca/other: errSecInteractionNotAllowed", ErrUnreadable)
+	add(err, "k8s: the vault refused to return the CA record: k8s-ca/other: errSecInteractionNotAllowed", Errors.Unreadable)
 	v.FailGetOf = nil
-	add(s.Delete("a:b"), "k8s: no CA of that name", ErrNotFound)
-	add(s.Delete("nope"), "k8s: no CA of that name", ErrNotFound)
+	add(s.Delete("a:b"), "k8s: no CA of that name", Errors.NotFound)
+	add(s.Delete("nope"), "k8s: no CA of that name", Errors.NotFound)
 
 	// Broken records, one per reason.
 	edCA := func() []byte {
@@ -324,7 +302,7 @@ func TestPinErrorTexts(t *testing.T) {
 		"swapped":  "holds a certificate of another key",
 	} {
 		_, err := s.Get(name)
-		add(err, "k8s: the CA record is unusable: k8s-ca/"+name+" "+why, ErrBroken)
+		add(err, "k8s: the CA record is unusable: k8s-ca/"+name+" "+why, Errors.Broken)
 	}
 	_ = v.Vault.Put("k8s-ca/a:b", []byte("{}"))
 	list, err := s.List()
@@ -364,7 +342,7 @@ func TestPinErrorTexts(t *testing.T) {
 	_, err = IssueCACert(s, p, IssueInput{Now: t0})
 	add(err, "k8s: not a ca-cert context", nil)
 	_, err = IssueCACert(s, p, IssueInput{Context: &config.K8sContext{Name: "nope", Credential: config.CredentialCACert}, Now: t0})
-	add(err, "k8s: no CA of that name", ErrNotFound)
+	add(err, "k8s: no CA of that name", Errors.NotFound)
 
 	for i, c := range cases {
 		switch {

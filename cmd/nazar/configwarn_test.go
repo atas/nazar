@@ -8,6 +8,7 @@ import (
 
 	"github.com/atas/nazar/core/config"
 	"github.com/atas/nazar/core/control"
+	"github.com/atas/nazar/internal/testutil"
 )
 
 // `nazar config check` shows nazar-agent's problems too (unpinned
@@ -44,11 +45,7 @@ func jsonCheck(t *testing.T, h *harness) control.ConfigCheck {
 	if len(objs) != 1 || objs[0]["kind"] != control.KindConfigCheck {
 		t.Fatalf("want one ConfigCheck object: %s", h.out)
 	}
-	var c control.ConfigCheck
-	if err := json.Unmarshal([]byte(strings.TrimSpace(h.out.String())), &c); err != nil {
-		t.Fatal(err)
-	}
-	return c
+	return decodeOut[control.ConfigCheck](t, h)
 }
 
 func countMessages(ps []control.ConfigProblem, msg string) int {
@@ -68,23 +65,15 @@ func TestConfigCheckShowsDaemonProblems(t *testing.T) {
 		control.ConfigProblem{Severity: "warning", Message: appProblemMsg},
 		control.ConfigProblem{Severity: "warning", Path: "ssh_agent.keys.hydra", Line: 4, Message: keyProblemMsg},
 	)
-	if code := h.run("config", "check"); code != control.ExitOK {
-		t.Fatalf("warnings never change the exit code: exit %d\n%s", code, h.out)
-	}
-	out := h.out.String()
-	for _, want := range []string{
-		"warning: " + appProblemMsg,
-		"warning: line 4: ssh_agent.keys.hydra: " + keyProblemMsg,
+	// Warnings never change the exit code.
+	out := h.mustRun(t, "config", "check")
+	testutil.WantAll(t, "config check", out,
+		"warning: "+appProblemMsg,
+		"warning: line 4: ssh_agent.keys.hydra: "+keyProblemMsg,
 		"is valid",
-	} {
-		if !strings.Contains(out, want) {
-			t.Errorf("config check must print %q:\n%s", want, out)
-		}
-	}
+	)
 
-	if code := h.run("--json", "config", "check"); code != control.ExitOK {
-		t.Fatalf("--json: exit %d\n%s", code, h.out)
-	}
+	h.mustRun(t, "--json", "config", "check")
 	c := jsonCheck(t, h)
 	if !c.Valid || countMessages(c.Problems, appProblemMsg) != 1 || countMessages(c.Problems, keyProblemMsg) != 1 {
 		t.Fatalf("--json must carry Nazar.app's problems once each: %+v", c.Problems)
@@ -109,10 +98,7 @@ func TestConfigCheckShowsEachProblemOnce(t *testing.T) {
 	remote = append(remote, control.ConfigProblem{Severity: "warning", Message: appProblemMsg})
 	serveCheck(t, h, nil, remote...)
 
-	if code := h.run("config", "check"); code != control.ExitOK {
-		t.Fatalf("exit %d\n%s", code, h.out)
-	}
-	out := h.out.String()
+	out := h.mustRun(t, "config", "check")
 	for _, p := range local {
 		if n := strings.Count(out, p.Message); n != 1 {
 			t.Errorf("%q printed %d times, want once:\n%s", p.Message, n, out)
@@ -122,9 +108,7 @@ func TestConfigCheckShowsEachProblemOnce(t *testing.T) {
 		t.Errorf("Nazar.app's own problem printed %d times, want once:\n%s", n, out)
 	}
 
-	if code := h.run("--json", "config", "check"); code != control.ExitOK {
-		t.Fatalf("--json: exit %d\n%s", code, h.out)
-	}
+	h.mustRun(t, "--json", "config", "check")
 	c := jsonCheck(t, h)
 	for _, p := range local {
 		if n := countMessages(c.Problems, p.Message); n != 1 {
@@ -142,9 +126,7 @@ func TestConfigCheckShowsDaemonProblemsWhileStaged(t *testing.T) {
 	writeConfig(t, h, cleanCfg)
 	serveCheck(t, h, &control.ConfigDiff{TypeMeta: control.Meta(control.KindConfigDiff), Loosens: true, Changes: []string{"ssh:hydra: added rule 2"}},
 		control.ConfigProblem{Severity: "warning", Path: "ssh_agent.keys.hydra", Message: keyProblemMsg})
-	if code := h.run("config", "check"); code != control.ExitStaged {
-		t.Fatalf("exit %d, want %d\n%s", code, control.ExitStaged, h.out)
-	}
+	h.failsWith(t, control.ExitStaged, []string{"config", "check"})
 	if !strings.Contains(h.out.String(), keyProblemMsg) || !strings.Contains(h.out.String(), "ssh:hydra: added rule 2") {
 		t.Fatalf("staged diff and Nazar.app's problem must both show:\n%s", h.out)
 	}
@@ -173,9 +155,7 @@ func TestConfigCheckCleanPrintsNoWarning(t *testing.T) {
 	h := newHarness(t)
 	writeConfig(t, h, cleanCfg)
 	serveCheck(t, h, nil)
-	if code := h.run("config", "check"); code != control.ExitOK {
-		t.Fatalf("exit %d\n%s", code, h.out)
-	}
+	h.mustRun(t, "config", "check")
 	if strings.Contains(h.out.String(), "warning") || strings.Contains(h.out.String(), "error") {
 		t.Fatalf("clean config: %s", h.out)
 	}
@@ -193,9 +173,7 @@ func TestStatusShowsKeyAdvice(t *testing.T) {
 		out.Emit(control.Status{TypeMeta: control.Meta(control.KindStatus), Approvals: []control.Approval{},
 			Problems: []control.ConfigProblem{{Severity: "warning", Path: "ssh_agent.keys.hydra", Message: keyProblemMsg}}})
 	})
-	if code := h.run("status"); code != control.ExitOK {
-		t.Fatalf("exit %d", code)
-	}
+	h.mustRun(t, "status")
 	if !strings.Contains(h.out.String(), keyProblemMsg) {
 		t.Fatalf("status must show the advice:\n%s", h.out)
 	}

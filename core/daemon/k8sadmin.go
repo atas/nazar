@@ -2,7 +2,6 @@ package daemon
 
 import (
 	"slices"
-	"strings"
 
 	"github.com/atas/nazar/core/caller"
 	"github.com/atas/nazar/core/config"
@@ -93,7 +92,7 @@ func (d *Daemon) k8sCACreate(args map[string]string, peer *caller.Chain, out con
 				// Security review: the whole fingerprint, as `openssl x509
 				// -fingerprint -sha256` prints it on the node (for one certificate
 				// the pinned hash is its SHA-256).
-				"server CA: sha256 Fingerprint=" + colonHex(s.Cluster.CASHA256),
+				"server CA: " + cluster.Fingerprint(s.Cluster.CASHA256),
 			}
 			if s.Cluster.TLSServerName != "" {
 				lines = append(lines, "tls-server-name: "+s.Cluster.TLSServerName)
@@ -115,26 +114,12 @@ func (d *Daemon) k8sCACreate(args map[string]string, peer *caller.Chain, out con
 	}, peer, out)
 }
 
-// colonHex renders a hex hash as openssl does: upper case, a colon
-// between bytes.
-func colonHex(h string) string {
-	h = strings.ToUpper(h)
-	var b strings.Builder
-	for i := 0; i+1 < len(h); i += 2 {
-		if i > 0 {
-			b.WriteByte(':')
-		}
-		b.WriteString(h[i : i+2])
-	}
-	return b.String()
-}
-
 // k8sObj describes context name as c configures it and its CA as stored,
 // with its state and the remedy for it. Its policy and warnings are the
 // config the window shows and edits (the staged change when there is one),
 // as for a key or a secret; a context with no entry there has no
 // policy: it is refused to every caller. setup is ca create's reply, whose
-// CA carries the certificate (caStatus.reply).
+// CA carries the certificate (caStatus).
 func (d *Daemon) k8sObj(name string, c *config.Config, setup bool) control.K8sContext {
 	o := control.K8sContext{TypeMeta: control.Meta(control.KindK8sContext), Name: name, Rules: []string{}, Warnings: []string{}}
 	if pol, warnings := d.shownPolicy(config.K8sEntry(name), (*config.Config).K8sNames); pol.Configured {
@@ -146,8 +131,8 @@ func (d *Daemon) k8sObj(name string, c *config.Config, setup bool) control.K8sCo
 		o.Cluster = &control.K8sCluster{Server: k.Cluster.Server, CASHA256: k.Cluster.CASHA256, TLSServerName: k.Cluster.TLSServerName, ProxyURL: k.Cluster.ProxyURL}
 		o.Rules = c.EntryPolicy(config.K8sEntry(name)).Lines()
 	}
-	st := d.caStatus(k8sKind, name, o.Configured)
-	o.CA, o.State, o.CABroken, o.UnusableReason, o.Remedy = st.reply(setup), st.state, st.broken, st.reason, st.remedy
+	st := d.caStatus(k8sKind, name, o.Configured, setup)
+	o.CA, o.State, o.CABroken, o.UnusableReason, o.Remedy = st.ca, st.state, st.broken, st.reason, st.remedy
 	return o
 }
 

@@ -78,10 +78,7 @@ func newK8sWorld(t *testing.T, b *cbridge.Bridge, kubectl string) *k8sWorld {
 	if cli == "" {
 		t.Fatal("NAZAR_TEST_CLI is not set: make integration-run sets it to the nazartest CLI it built")
 	}
-	cli, err := filepath.EvalSymlinks(cli)
-	if err != nil {
-		t.Fatal(err)
-	}
+	cli = testutil.RealPath(t, cli)
 	// Only the nazartest build may run here: the release CLI's k8s
 	// credential dials the account's own nazar-agent, whatever the
 	// environment says.
@@ -120,9 +117,7 @@ func newK8sWorld(t *testing.T, b *cbridge.Bridge, kubectl string) *k8sWorld {
 func (w *k8sWorld) createHydraCA(t *testing.T, kubectl string) *x509.Certificate {
 	t.Helper()
 	seed := filepath.Join(w.tmp, "seed-kubeconfig")
-	if err := os.WriteFile(seed, []byte(w.srv.SeedKubeconfig()), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.WriteFile(t, seed, w.srv.SeedKubeconfig(), 0o600)
 	cmd := w.command(w.cli, "--json", "k8s", "ca", "create", "hydra", w.srv.URL)
 	cmd.Env = append(cmd.Env, "KUBECONFIG="+seed, "PATH="+filepath.Dir(kubectl)+":/usr/bin:/bin")
 	out, errs, code := testutil.RunCmd(t, cmd, time.Minute)
@@ -156,9 +151,7 @@ func (w *k8sWorld) kubeconfig(t *testing.T, command string, args ...string) stri
 	body := k8stest.Kubeconfig(k8stest.ExecEntry{Name: "hydra", Server: w.srv.URL, CAPEM: w.srv.CAPEM,
 		Command: command, Args: args, ProvideClusterInfo: true, Env: []string{"NAZAR_TEST_CONTROL_SOCKET=" + w.sock}})
 	p := filepath.Join(t.TempDir(), "kubeconfig")
-	if err := os.WriteFile(p, []byte(body), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.WriteFile(t, p, body, 0o600)
 	return p
 }
 
@@ -265,15 +258,6 @@ func mkdir(t *testing.T, dir string) {
 	}
 }
 
-// signAdHoc re-signs path ad hoc (never an identity) as id, with no
-// options: another signature, so another cdhash.
-func signAdHoc(t *testing.T, path, id string) {
-	t.Helper()
-	if out, err := exec.Command("/usr/bin/codesign", "--force", "--sign", "-", "--identifier", id, path).CombinedOutput(); err != nil {
-		t.Fatalf("codesign %s: %v\n%s", path, err, out)
-	}
-}
-
 // testK8sRealKubectl is TestNazarK8sRealKubectl.
 func testK8sRealKubectl(t *testing.T, b *cbridge.Bridge) {
 	kubectl, err := exec.LookPath("kubectl")
@@ -307,7 +291,7 @@ func (w *k8sWorld) movedKubectl(t *testing.T) {
 	w.minted(t, cp, w.plugin)
 	next := filepath.Join(filepath.Dir(cp), ".kubectl.next")
 	testutil.CopyFile(t, cp, next)
-	signAdHoc(t, next, "dev.nazar.test.kubectl")
+	testutil.SignAdHoc(t, next, "--identifier", "dev.nazar.test.kubectl")
 	if cdhashOf(t, next) == cdhashOf(t, cp) {
 		t.Fatal("re-signing did not change the cdhash")
 	}
@@ -345,9 +329,7 @@ func (w *k8sWorld) orphanedCLI(t *testing.T) {
 	if k, err := unix.SysctlKinfoProc("kern.proc.pid", pid); err != nil || k.Eproc.Ppid != 1 {
 		t.Fatalf("the shell is not launchd's child: %v", err)
 	}
-	if err := os.WriteFile(gate, nil, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.WriteFile(t, gate, "", 0o600)
 	stdout.SetReadDeadline(time.Now().Add(time.Minute))
 	out, err := io.ReadAll(stdout) // EOF once the CLI, which holds the write end, has exited
 	if err != nil || len(out) != 0 {
@@ -429,7 +411,7 @@ func (w *k8sWorld) otherBuild(t *testing.T) {
 	other := filepath.Join(w.tmp, "other", "nazar")
 	mkdir(t, filepath.Dir(other))
 	testutil.CopyFile(t, w.cli, other)
-	signAdHoc(t, other, "dev.nazar.cli")
+	testutil.SignAdHoc(t, other, "--identifier", "dev.nazar.cli")
 	if cdhashOf(t, other) == w.pin {
 		t.Fatal("re-signing did not change the cdhash")
 	}

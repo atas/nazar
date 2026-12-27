@@ -12,14 +12,11 @@ public let apiVersion = "nazar/v1"
 public enum Kind {
     public static let sshKey = "SSHKey"
     public static let sshKeyList = "SSHKeyList"
-    public static let sshKeyRules = "SSHKeyRules"
     public static let approval = "Approval"
     public static let status = "Status"
     public static let configCheck = "ConfigCheck"
     public static let configDiff = "ConfigDiff"
-    public static let configEdit = "ConfigEdit"
     public static let appList = "AppList"
-    public static let revokeResult = "RevokeResult"
     public static let auditEvent = "AuditEvent"
     public static let secret = "Secret"
     public static let secretList = "SecretList"
@@ -37,11 +34,9 @@ public struct TypeMeta: Decodable, Equatable, Sendable {
 public struct Problem: Decodable, Equatable, Sendable {
     public var code: String
     public var message: String
-    public var details: [String]?
-    public init(code: String, message: String, details: [String]? = nil) {
+    public init(code: String, message: String) {
         self.code = code
         self.message = message
-        self.details = details
     }
 }
 
@@ -84,16 +79,8 @@ public struct SSHKeyRules: Decodable, Equatable, Sendable {
     public var fallbackSource: String
 }
 
-public struct KeyUse: Decodable, Equatable, Sendable {
-    public var time: Date
-    public var decision: String
-    public var app: String?
-    public var chain: String?
-}
-
 public struct SSHKey: Decodable, Equatable, Sendable, Identifiable {
     public var name: String
-    public var type: String?
     public var fingerprint: String?
     public var publicKey: String?
     public var broken: Bool
@@ -111,7 +98,6 @@ public struct SSHKey: Decodable, Equatable, Sendable, Identifiable {
     public var unusableReason: String?
     public var remedy: String?
     public var warnings: [String]
-    public var lastUsed: KeyUse?
     public var policy: SSHKeyRules?
     public var id: String { name }
 }
@@ -153,7 +139,6 @@ public struct ConfigDiff: Decodable, Equatable, Sendable {
 public struct ConfigProblem: Decodable, Equatable, Sendable {
     public var severity: String
     public var path: String?
-    public var line: Int?
     public var message: String
 }
 
@@ -166,7 +151,6 @@ public struct VaultProblem: Decodable, Equatable, Sendable {
 
 public struct Status: Decodable, Equatable, Sendable {
     public var staged: ConfigDiff?
-    public var problems: [ConfigProblem]?
     public var vault: [VaultProblem]?
     public var approvals: [Approval]
     public var agentSocket: String
@@ -184,21 +168,6 @@ public struct ConfigCheck: Decodable, Equatable, Sendable {
     public var staged: ConfigDiff?
 }
 
-public struct ConfigEdit: Decodable, Equatable, Sendable {
-    public var op: String
-    public var key: String
-    /// The secret a `secret rule` edit changed; `key` is then empty.
-    public var secret: String?
-    /// The context a `k8s rule` edit changed; `key` is then empty.
-    public var context: String?
-    public var path: String
-    public var hash: String
-    public var changed: Bool
-    public var applied: Bool
-    public var staged: ConfigDiff?
-    public var problems: [ConfigProblem]
-}
-
 public struct AppEntry: Decodable, Equatable, Sendable {
     public var name: String
     public var matcher: MatcherInfo
@@ -210,10 +179,6 @@ public struct AppList: Decodable, Equatable, Sendable {
     public var staged: Bool
     public var configHash: String
     public var items: [AppEntry]
-}
-
-public struct RevokeResult: Decodable, Equatable, Sendable {
-    public var revoked: Int
 }
 
 /// A secret as `nazar --json secret list` shows it: never a value (the

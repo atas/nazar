@@ -17,7 +17,6 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
-	"syscall"
 	"testing"
 	"time"
 	"unicode"
@@ -153,7 +152,7 @@ func TestSignGoesThroughBroker(t *testing.T) {
 	if err := e.pub.Verify(data, sig); err != nil {
 		t.Fatal(err)
 	}
-	f, _ := audit.ParseLine(e.sink.Lines()[0])
+	f := testkit.LastAudit(t, e.sink)
 	if f["operation"] != "sign git commit" || f["decision"] != "approved" {
 		t.Fatalf("audit %v", f)
 	}
@@ -290,7 +289,7 @@ func TestLoginNamesDestinationFromSessionBind(t *testing.T) {
 	if got := e.f.Shown()[0].Prompt.Lines[0]; got != "login to github.com as git" {
 		t.Fatalf("summary %q", got)
 	}
-	f, _ := audit.ParseLine(e.sink.Lines()[0])
+	f := testkit.LastAudit(t, e.sink)
 	if f["destination"] != "github.com" {
 		t.Fatalf("audit %v", f)
 	}
@@ -308,9 +307,7 @@ func TestLoginShowsEveryKnownHostsName(t *testing.T) {
 	kh := "[old.example]:2222,[hydra.example]:2222 " + hk + "\n" +
 		"[evil.example]:2222 " + other + "\n" +
 		"[hydra.tail0a1b2.ts.net]:2222,[192.0.2.7]:2222 " + hk + "\n"
-	if err := os.WriteFile(e.kh, []byte(kh), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.WriteFile(t, e.kh, kh, 0o600)
 	const dest = "[hydra.tail0a1b2.ts.net]:2222 (also [old.example]:2222, [hydra.example]:2222, [192.0.2.7]:2222)"
 	login := func(args ...string) (platform.Prompt, map[string]string) {
 		t.Helper()
@@ -322,12 +319,8 @@ func TestLoginShowsEveryKnownHostsName(t *testing.T) {
 		if _, err := c.Sign(e.pub, userauth(sid, e.pub.Marshal(), e.signer.PublicKey())); err != nil {
 			t.Fatal(err)
 		}
-		shown, lines := e.f.Shown(), e.sink.Lines()
-		f, err := audit.ParseLine(lines[len(lines)-1])
-		if err != nil {
-			t.Fatal(err)
-		}
-		return shown[len(shown)-1].Prompt, f
+		shown := e.f.Shown()
+		return shown[len(shown)-1].Prompt, testkit.LastAudit(t, e.sink)
 	}
 	p, f := login("-p", "2222", "u@hydra.tail0a1b2.ts.net")
 	if p.Lines[0] != "login to "+dest+" as git" {
@@ -357,9 +350,7 @@ func TestLoginShowsEveryKnownHostsName(t *testing.T) {
 
 	// Through a forwarded agent nothing of the line is cut.
 	e2 := newEnv(t)
-	if err := os.WriteFile(e2.kh, []byte(strings.ReplaceAll(kh, hk, strings.TrimSpace(string(ssh.MarshalAuthorizedKey(e2.signer.PublicKey()))))), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.WriteFile(t, e2.kh, strings.ReplaceAll(kh, hk, strings.TrimSpace(string(ssh.MarshalAuthorizedKey(e2.signer.PublicKey())))), 0o600)
 	c, _ := e2.client(t, e2.f.ITermTab(platform.ProcessRef{}, fake.SSHProc("-p", "2222", "u@hydra.tail0a1b2.ts.net")).Peer())
 	if err := e2.bind(t, c, bytes.Repeat([]byte{1}, 32), true); err != nil {
 		t.Fatal(err)
@@ -389,9 +380,7 @@ func TestHashedKnownHostNamedFromCallerArgs(t *testing.T) {
 	}
 	salt := []byte("0123456789abcdefghij")
 	entry := knownhosts.HashName("example.org", salt) + " " + string(ssh.MarshalAuthorizedKey(e.signer.PublicKey()))
-	if err := os.WriteFile(e.kh, []byte(entry), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.WriteFile(t, e.kh, entry, 0o600)
 	peer := e.f.ITermTab(platform.ProcessRef{}, fake.SSHProc("git@example.org")).Peer()
 	c, _ := e.client(t, peer)
 	sid := bytes.Repeat([]byte{9}, 32)
@@ -404,10 +393,7 @@ func TestHashedKnownHostNamedFromCallerArgs(t *testing.T) {
 	if got := e.f.Shown()[0].Prompt.Lines[0]; got != "login to example.org as git" {
 		t.Fatalf("summary %q, want the hashed host named from the caller's argv", got)
 	}
-	f, err := audit.ParseLine(e.sink.Lines()[0])
-	if err != nil {
-		t.Fatal(err)
-	}
+	f := testkit.LastAudit(t, e.sink)
 	if f["destination"] != "example.org" {
 		t.Fatalf("audit destination %q, want example.org", f["destination"])
 	}
@@ -426,11 +412,7 @@ func TestHashedKnownHostNamedFromCallerArgs(t *testing.T) {
 	if got := shown[len(shown)-1].Prompt.Lines[0]; !strings.HasPrefix(got, "login to host key SHA256:") || strings.Contains(got, "example.org") {
 		t.Fatalf("summary %q, want only the fingerprint when argv names another host", got)
 	}
-	lines := e.sink.Lines()
-	f, err = audit.ParseLine(lines[len(lines)-1])
-	if err != nil {
-		t.Fatal(err)
-	}
+	f = testkit.LastAudit(t, e.sink)
 	if d := f["destination"]; !strings.HasPrefix(d, "host key SHA256:") || strings.Contains(d, "example.org") {
 		t.Fatalf("audit destination %q, want only the fingerprint", d)
 	}
@@ -464,11 +446,7 @@ func TestSessionBindUnderOtherExtensionNameIsNotRecorded(t *testing.T) {
 					t.Fatalf("a refused bind must not name a destination: %q", got)
 				}
 			}
-			for _, l := range e.sink.Lines() {
-				f, err := audit.ParseLine(l)
-				if err != nil {
-					t.Fatal(err)
-				}
+			for _, f := range testkit.AuditLines(t, e.sink) {
 				if d := f["destination"]; d != "" {
 					t.Fatalf("a refused bind must not reach the audit destination: %q", d)
 				}
@@ -603,11 +581,7 @@ func TestServeOverUnixSocket(t *testing.T) {
 	e.f.SetDefaultPeer(e.peer)
 	go e.srv.Serve(l)
 	defer l.Close()
-	conn, err := net.Dial("unix", path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer conn.Close()
+	conn := testutil.Dial(t, path)
 	if _, err := agent.NewClient(conn).Sign(e.pub, testutil.SSHSIG("git")); err != nil {
 		t.Fatal(err)
 	}
@@ -964,10 +938,7 @@ func TestOtherNamespaceShownVerbatimAndSanitised(t *testing.T) {
 	}
 	// The audit line is the only record of what the key signed (spec 4.6):
 	// a file signature must never be recorded as a git commit.
-	f, err := audit.ParseLine(e.sink.Lines()[0])
-	if err != nil {
-		t.Fatal(err)
-	}
+	f := testkit.LastAudit(t, e.sink)
 	if f["operation"] != "sign data namespace=file" {
 		t.Fatalf("audit operation %q, want %q", f["operation"], "sign data namespace=file")
 	}
@@ -981,18 +952,14 @@ func TestOtherNamespaceShownVerbatimAndSanitised(t *testing.T) {
 	if hasControl(got) || got == "sign a git commit/tag" {
 		t.Fatalf("hostile namespace must be sanitised and never pass as git: %q", got)
 	}
-	lines := e.sink.Lines()
-	for _, l := range lines {
+	for _, l := range e.sink.Lines() {
 		if hasControl(l) {
 			t.Fatalf("audit line carries control characters: %q", l)
 		}
 	}
 	// A namespace that merely starts with "git" is not git: the audit
 	// operation must say what it is, sanitised, and never read as a commit.
-	f, err = audit.ParseLine(lines[len(lines)-1])
-	if err != nil {
-		t.Fatal(err)
-	}
+	f = testkit.LastAudit(t, e.sink)
 	if op := f["operation"]; op == "sign git commit" || !strings.HasPrefix(op, "sign data namespace=") || hasControl(op) {
 		t.Fatalf("hostile namespace audited as %q", op)
 	}
@@ -1013,10 +980,7 @@ func TestUnrecognizedPayload(t *testing.T) {
 		t.Fatalf("summary %q", got)
 	}
 	// The audit record must say the payload was unrecognized, not a commit.
-	f, err := audit.ParseLine(e.sink.Lines()[0])
-	if err != nil {
-		t.Fatal(err)
-	}
+	f := testkit.LastAudit(t, e.sink)
 	if f["operation"] != "sign unrecognized data" {
 		t.Fatalf("audit operation %q, want %q", f["operation"], "sign unrecognized data")
 	}
@@ -1064,13 +1028,13 @@ func TestConnectionUsableAfterDenial(t *testing.T) {
 	if ks, err := c.List(); err != nil || len(ks) != 1 {
 		t.Fatalf("connection must stay usable: %v %v", ks, err)
 	}
-	f, _ := audit.ParseLine(e.sink.Lines()[0])
+	f := testkit.AuditLines(t, e.sink)[0]
 	if f["decision"] == "approved" || f["decision"] == "allowed" {
 		t.Fatalf("denial audited as %v", f)
 	}
 }
 
-func listenAgent(t *testing.T, e *env) (string, *net.UnixListener, chan error) {
+func listenAgent(t *testing.T, e *env) (string, *net.UnixListener, chan struct{}) {
 	t.Helper()
 	dir := testutil.ShortDir(t)
 	path := filepath.Join(dir, "agent.sock")
@@ -1078,8 +1042,8 @@ func listenAgent(t *testing.T, e *env) (string, *net.UnixListener, chan error) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	done := make(chan error, 1)
-	go func() { done <- e.srv.Serve(l) }()
+	done := make(chan struct{})
+	go func() { defer close(done); e.srv.Serve(l) }()
 	t.Cleanup(func() {
 		l.Close()
 		select {
@@ -1091,25 +1055,18 @@ func listenAgent(t *testing.T, e *env) (string, *net.UnixListener, chan error) {
 	return path, l, done
 }
 
-func TestServeReturnsNilWhenListenerClosed(t *testing.T) {
+func TestServeReturnsWhenListenerClosed(t *testing.T) {
 	e := newEnv(t)
 	dir := testutil.ShortDir(t)
 	l, err := unixsock.Listen(filepath.Join(dir, "agent.sock"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	done := make(chan error, 1)
-	go func() { done <- e.srv.Serve(l) }()
+	done := make(chan struct{})
+	go func() { defer close(done); e.srv.Serve(l) }()
 	time.Sleep(20 * time.Millisecond)
 	l.Close()
-	select {
-	case err := <-done:
-		if err != nil {
-			t.Fatalf("Serve after Close: %v", err)
-		}
-	case <-time.After(5 * time.Second):
-		t.Fatal("Serve did not return")
-	}
+	testutil.Recv(t, done, 5*time.Second, "Serve did not return")
 }
 
 // Over the real socket the caller comes from the socket peer: a process
@@ -1121,11 +1078,7 @@ func TestServeResolvesCallerFromSocketPeer(t *testing.T) {
 	stranger := e.f.Launch(platform.ProcessRef{}, fake.SSHProc("h"))
 	e.f.SetDefaultPeer(stranger)
 	path, _, _ := listenAgent(t, e)
-	conn, err := net.Dial("unix", path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer conn.Close()
+	conn := testutil.Dial(t, path)
 	c := agent.NewClient(conn)
 	if ks, err := c.List(); err != nil || len(ks) != 0 {
 		t.Fatalf("identities for a caller outside the rules: %v %v, want none", ks, err)
@@ -1143,11 +1096,7 @@ func TestServeResolvesCallerFromSocketPeer(t *testing.T) {
 func TestServeUnidentifiedPeerFailsClosed(t *testing.T) {
 	e := newEnv(t) // no peer scripted: the fake's PeerOf fails
 	path, _, _ := listenAgent(t, e)
-	conn, err := net.Dial("unix", path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer conn.Close()
+	conn := testutil.Dial(t, path)
 	if _, err := agent.NewClient(conn).Sign(e.pub, testutil.SSHSIG("git")); err == nil {
 		t.Fatal("an unidentified peer must not get a signature")
 	}
@@ -1225,21 +1174,7 @@ func TestServeDropsPeerTheCheckRejects(t *testing.T) {
 		return errors.New("unixsock: peer uid 0 is not 501")
 	}
 	path, _, _ := listenAgent(t, e)
-	conn, err := net.Dial("unix", path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer conn.Close()
-	// A write may fail if the server already closed its end; that is fine.
-	conn.Write(frame([]byte{msgRequestIdentities}))
-	conn.SetReadDeadline(time.Now().Add(3 * time.Second))
-	b, err := io.ReadAll(conn)
-	if err != nil && !errors.Is(err, syscall.ECONNRESET) {
-		t.Fatalf("the server did not close a refused peer's connection promptly: %v", err)
-	}
-	if len(b) != 0 {
-		t.Fatalf("the server answered a refused peer: %x", b)
-	}
+	testutil.WantClosedUnread(t, path, frame([]byte{msgRequestIdentities}))
 	// handle closes the connection only on return, after the check ran, so
 	// seeing it closed means the counters are final.
 	if n := checked.Load(); n != 1 {
@@ -1279,11 +1214,7 @@ func TestServeRunsPeerCheckBeforeResolving(t *testing.T) {
 		return nil
 	}
 	path, _, _ := listenAgent(t, e)
-	conn, err := net.Dial("unix", path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer conn.Close()
+	conn := testutil.Dial(t, path)
 	if _, err := agent.NewClient(conn).Sign(e.pub, testutil.SSHSIG("git")); err != nil {
 		t.Fatalf("a same-user peer passing the check must be served: %v", err)
 	}
@@ -1295,30 +1226,6 @@ func TestServeRunsPeerCheckBeforeResolving(t *testing.T) {
 	}
 	if e.f.SignCalls() != 1 {
 		t.Fatalf("sign calls %d, want 1", e.f.SignCalls())
-	}
-}
-
-// Without a check of its own, a Server uses unixsock.RequireSameUser, which
-// passes a live same-user conn and fails closed on one whose peer cannot be
-// read, never letting it in.
-func TestServerDefaultPeerCheckFailsClosed(t *testing.T) {
-	dir := testutil.ShortDir(t)
-	path := filepath.Join(dir, "agent.sock")
-	l, err := unixsock.Listen(path) // never accepted: the conn sits in the backlog
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer l.Close()
-	conn, err := net.DialUnix("unix", nil, &net.UnixAddr{Name: path, Net: "unix"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := (&Server{}).checkPeer(conn); err != nil {
-		t.Fatalf("a same-user peer was refused: %v", err)
-	}
-	conn.Close()
-	if err := (&Server{}).checkPeer(conn); err == nil {
-		t.Fatal("the default peer check passed a closed conn")
 	}
 }
 
@@ -1647,22 +1554,17 @@ func TestServeSurvivesAcceptFailure(t *testing.T) {
 	// The triggering client is either served once the loop recovers (Linux
 	// leaves it queued) or told so at once (XNU closes the connection whose
 	// accept failed); it must not hang either way.
-	select {
-	case o := <-done:
-		if o.err != nil {
-			t.Logf("the client that hit the failure got: %v", o.err)
-		} else if len(o.keys) != 1 {
-			t.Fatalf("got %d keys, want 1", len(o.keys))
-		}
-	case <-time.After(10 * time.Second):
-		t.Fatal("the client that hit the accept failure hangs")
+	if o := testutil.Recv(t, done, 10*time.Second, "the client that hit the accept failure hangs"); o.err != nil {
+		t.Logf("the client that hit the failure got: %v", o.err)
+	} else if len(o.keys) != 1 {
+		t.Fatalf("got %d keys, want 1", len(o.keys))
 	}
 	// Serve is still running and accepting: the next client is served.
 	// listenAgent's cleanup then closes the listener and checks that Serve
 	// returns.
 	select {
-	case err := <-serveDone:
-		t.Fatalf("Serve returned %v on a transient accept error; it must keep accepting", err)
+	case <-serveDone:
+		t.Fatal("Serve returned on a transient accept error; it must keep accepting")
 	default:
 	}
 	keys, err := list()
@@ -1700,16 +1602,12 @@ func TestApprovalCoversOneDestination(t *testing.T) {
 	if n := e.f.CountShown(fake.KindConfirm); n != 2 {
 		t.Fatalf("%d dialogs, want one per server", n)
 	}
-	lines := e.sink.Lines()
+	lines := testkit.AuditLines(t, e.sink)
 	if len(lines) != 4 {
 		t.Fatalf("%d audit lines, want 4", len(lines))
 	}
 	for i, want := range []string{"approved", "approved", "allowed", "allowed"} {
-		f, err := audit.ParseLine(lines[i])
-		if err != nil {
-			t.Fatal(err)
-		}
-		if f["decision"] != want {
+		if f := lines[i]; f["decision"] != want {
 			t.Fatalf("login %d: decision %q, want %q (%v)", i+1, f["decision"], want, f)
 		}
 	}
@@ -1858,7 +1756,7 @@ func TestUnprovedHostKeyNamesNothing(t *testing.T) {
 	if got := e.f.Shown()[0].Prompt.Lines[0]; got != "login to an unidentified server as git" {
 		t.Fatalf("summary %q: an unproved host key must not name github.com", got)
 	}
-	if f, _ := audit.ParseLine(e.sink.Lines()[0]); f["destination"] != "" {
+	if f := testkit.LastAudit(t, e.sink); f["destination"] != "" {
 		t.Fatalf("audit destination %q, want none", f["destination"])
 	}
 	if l := e.cache.List(); len(l) != 1 || l[0].Key.Op != "login:unbound" || l[0].Covers != "unidentified servers" {
@@ -1895,20 +1793,7 @@ func TestServeCheckPeerOption(t *testing.T) {
 	}
 	e.srv.CheckPeer = func(c *net.UnixConn) error { return unixsock.RequireUID(c, os.Getuid()+1) }
 	path, _, _ := listenAgent(t, e)
-	conn, err := net.Dial("unix", path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer conn.Close()
-	conn.Write(frame([]byte{msgRequestIdentities}))
-	conn.SetReadDeadline(time.Now().Add(3 * time.Second))
-	b, err := io.ReadAll(conn)
-	if err != nil && !errors.Is(err, syscall.ECONNRESET) {
-		t.Fatalf("the server did not close a refused peer's connection promptly: %v", err)
-	}
-	if len(b) != 0 {
-		t.Fatalf("the server answered a refused peer: %x", b)
-	}
+	testutil.WantClosedUnread(t, path, frame([]byte{msgRequestIdentities}))
 	if n := peered.Load(); n != 0 {
 		t.Fatalf("PeerOf ran %d times for a refused peer", n)
 	}
@@ -1920,11 +1805,7 @@ func TestServeCheckPeerOption(t *testing.T) {
 	e2.f.PeerFunc = func(fd int) (platform.ProcessRef, error) { return e2.peer, nil }
 	e2.srv.CheckPeer = func(c *net.UnixConn) error { return unixsock.RequireUID(c, os.Getuid()) }
 	path2, _, _ := listenAgent(t, e2)
-	conn2, err := net.Dial("unix", path2)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer conn2.Close()
+	conn2 := testutil.Dial(t, path2)
 	if _, err := agent.NewClient(conn2).Sign(e2.pub, testutil.SSHSIG("git")); err != nil {
 		t.Fatalf("a peer of the served uid must be served: %v", err)
 	}

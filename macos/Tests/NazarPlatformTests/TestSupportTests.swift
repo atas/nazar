@@ -10,27 +10,6 @@ import Testing
 // real Secure Enclave to create a key that would need a person to sign.
 // Nothing here touches a Keychain, a prompt or a window.
 
-/// Wraps a software backend and records what it was asked to create.
-final class RecordingBackend: EnclaveBackend, @unchecked Sendable {
-    let inner = SoftwareEnclaveBackend()
-    private let lock = NSLock()
-    private var _creates: [Bool] = []
-    var creates: [Bool] { lock.lock(); defer { lock.unlock() }; return _creates }
-    func create(purpose: KeyPurpose, userPresence: Bool, whileLocked: Bool) throws -> (blob: Data, publicKey: Data) {
-        lock.lock()
-        _creates.append(userPresence)
-        lock.unlock()
-        return try inner.create(purpose: purpose, userPresence: userPresence, whileLocked: whileLocked)
-    }
-    func isKey(_ blob: Data, purpose: KeyPurpose) -> Bool { inner.isKey(blob, purpose: purpose) }
-    func sign(blob: Data, message: Data, context: AuthContext?) throws -> Data {
-        try inner.sign(blob: blob, message: message, context: context)
-    }
-    func agree(blob: Data, peer: P256.KeyAgreement.PublicKey, context: AuthContext?) throws -> Data {
-        try inner.agree(blob: blob, peer: peer, context: context)
-    }
-}
-
 @Suite struct NoUserPresenceBackendTests {
     @Test func refusesPresenceKeysAndPassesTheRest() throws {
         let s = EnclaveStore(backend: NoUserPresenceBackend(SoftwareEnclaveBackend()), approvals: ApprovalStore())
@@ -42,7 +21,7 @@ final class RecordingBackend: EnclaveBackend, @unchecked Sendable {
     /// The refusal happens before the wrapped backend is asked: the real
     /// Secure Enclave never even sees a user-presence request.
     @Test func innerBackendNeverSeesAPresenceRequest() throws {
-        let rec = RecordingBackend()
+        let rec = SoftwareEnclaveBackend()
         let b = NoUserPresenceBackend(rec)
         for purpose in [KeyPurpose.sign, .keyAgreement] {
             #expect(throws: PlatformError.invalid("user-presence keys are disabled in automated runs")) {
@@ -145,7 +124,7 @@ final class RecordingBackend: EnclaveBackend, @unchecked Sendable {
         let p = SwiftPlatform.testPlatform(backend: SoftwareEnclaveBackend(), login: login, dialog: confirm)
         let (h, _) = try p.enclave.createKey(purpose: 1, auth: 1, access: 0)
         #expect(throws: PlatformError.authRequired) { try p.enclave.sign(handle: h, data: Data("x".utf8), approval: 1) }
-        login.push(true)
+        login.answers.push(true)
         let ref = try p.login.authenticate(policy: 1, prompt: PromptSpec(title: "t", reason: "r", timeoutMillis: 2000))
         #expect(p.approvals.liveCount == 1)
         _ = try p.enclave.sign(handle: h, data: Data("x".utf8), approval: ref)
@@ -163,7 +142,7 @@ final class RecordingBackend: EnclaveBackend, @unchecked Sendable {
         let p = SwiftPlatform.testPlatform(backend: SoftwareEnclaveBackend(), login: login, dialog: confirm, warnings: w)
         #expect(p.dialog === confirm)
         #expect(p.warnings === w)
-        confirm.push(true)
+        confirm.answers.push(true)
         #expect(try p.dialog.answer(PromptSpec(title: "c")) == .allowed)
         #expect(confirm.prompts.map(\.title) == ["c"])
         p.warnings.show(WarningSpec(id: "i", title: "t"))
@@ -202,16 +181,5 @@ final class RecordingBackend: EnclaveBackend, @unchecked Sendable {
         #expect(p.enclave === enclave && p.approvals === approvals && p.login === login && p.dialog === dialog)
         #expect(p.resolver === resolver && p.installed === installed && p.exits === exits && p.screenLocks === locks)
         #expect(p.warnings === warnings)
-    }
-
-    /// The production parts satisfy the bridge's protocols (compile-time;
-    /// nothing is constructed, so no Keychain, log or window is touched).
-    @Test func productionPartsConform() {
-        func vault<T: VaultStore>(_: T.Type) -> Bool { true }
-        func audit<T: AuditWriter>(_: T.Type) -> Bool { true }
-        func shower<T: WarningShower>(_: T.Type) -> Bool { true }
-        #expect(vault(KeychainVault.self) && vault(MemoryVault.self))
-        #expect(audit(OSLogAuditSink.self) && audit(MemoryAudit.self))
-        #expect(shower(WarningCenter.self) && shower(RecordedWarnings.self))
     }
 }

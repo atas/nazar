@@ -2,7 +2,6 @@ package daemon
 
 import (
 	"bytes"
-	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -179,12 +178,11 @@ func TestShippedCLIRunsRun(t *testing.T) {
 	}
 	run := exec.Command(cli, "run", "--secret", "API", "--", "/bin/true")
 	run.Env = []string{"HOME=" + t.TempDir(), "PATH=" + os.Getenv("PATH")}
-	out, err := run.CombinedOutput()
-	var exit *exec.ExitError
-	if !errors.As(err, &exit) || exit.ExitCode() != 5 {
-		t.Fatalf("err %v, want exit 5 (no agent):\n%s", err, out)
+	out, code := testutil.RunCombined(t, run, 30*time.Second)
+	if code != 5 {
+		t.Fatalf("exit %d, want 5 (no agent):\n%s", code, out)
 	}
-	if strings.Contains(string(out), "not available on Linux") || !strings.Contains(string(out), "nazar-agent") {
+	if strings.Contains(out, "not available on Linux") || !strings.Contains(out, "nazar-agent") {
 		t.Fatalf("the shipped CLI did not ask nazar-agent:\n%s", out)
 	}
 }

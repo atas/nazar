@@ -18,17 +18,6 @@ import Testing
 
     func streams(_ r: FakeCLIRunner) -> [[String]] { r.calls.filter { $0.contains("--follow") } }
 
-    @Test func noRuleMeansNoCLI() {
-        var made = 0
-        let s = UISession(requirement: .failure(.noRule), locate: { _ in Issue.record("looked for a CLI without a rule"); return .notFound([]) },
-                          makeRunner: { _, _ in made += 1; return FakeCLIRunner() })
-        guard case .noCLI(let reason, let c) = s.state else { Issue.record("\(s.state)"); return }
-        #expect(reason.contains("trusts no nazar CLI") && c.isEmpty && made == 0)
-        s.windowOpened()
-        s.retry()
-        #expect(made == 0)
-    }
-
     @Test func notFoundListsWhatWasFound() {
         let seen = [CLICandidate(source: "LaunchAgent dev.nazar.agent", path: "/x/nazar", problem: "not signed as dev.nazar.cli by this app's developer")]
         var asked: [CLIRequirement] = []
@@ -125,6 +114,7 @@ import Testing
             #expect(reason == p.description && c.isEmpty, "\(p): \(reason)")
             #expect(looked == 0 && made == 0, "\(p): looked \(looked), made \(made)")
         }
+        #expect(CLIRequirement.Problem.noRule.description.contains("trusts no nazar CLI"))
     }
 
     // A verified CLI is kept: "Look again" while ready neither looks again

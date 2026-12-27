@@ -90,11 +90,5 @@ func Shown(t testing.TB, controller, terminal *os.File) string {
 		}
 		got <- string(out)
 	}()
-	select {
-	case s := <-got:
-		return strings.ReplaceAll(s, marker, "")
-	case <-time.After(30 * time.Second):
-		t.Fatal("the terminal's output never reached the marker")
-		return ""
-	}
+	return strings.ReplaceAll(testutil.Recv(t, got, 30*time.Second, "the terminal's output never reached the marker"), marker, "")
 }

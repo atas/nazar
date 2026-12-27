@@ -43,11 +43,6 @@ func TestAgentRequirementOfAnAdHocCLIIsItsOwnBundle(t *testing.T) {
 // nothing: no request is ever sent then.
 func TestAgentRequirementRefuses(t *testing.T) {
 	for name, set := range map[string]func(h *harness){
-		"ad hoc, outside a bundle (even with a LaunchAgent naming one)": func(h *harness) {
-			h.a.selfTeam = func() (string, error) { return "", nil }
-			h.a.executable = func() (string, error) { return "/usr/local/bin/nazar", nil }
-			h.a.plistProgram = func(string) (string, error) { return h.app.MainExe, nil }
-		},
 		"ad hoc, the agent's own executable, not the CLI": func(h *harness) {
 			h.a.selfTeam = func() (string, error) { return "", nil }
 			h.a.executable = func() (string, error) { return h.app.MainExe, nil }
@@ -80,9 +75,7 @@ func TestAgentRequirementRefuses(t *testing.T) {
 			if code := h.run("status"); code == 0 {
 				t.Fatalf("status passed: %q", h.out)
 			}
-			if r := h.requests(); len(r) != 0 {
-				t.Fatalf("requests reached an unverified peer: %+v", r)
-			}
+			h.sentNothing(t, "an unverified peer")
 		})
 	}
 }
@@ -101,7 +94,5 @@ func TestTeamCLIRefusesAnAdHocPeer(t *testing.T) {
 	if !strings.Contains(h.errb.String(), "is not") {
 		t.Fatalf("stderr %q", h.errb)
 	}
-	if r := h.requests(); len(r) != 0 {
-		t.Fatalf("requests reached the peer: %+v", r)
-	}
+	h.sentNothing(t, "an unverified peer")
 }

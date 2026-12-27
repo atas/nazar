@@ -20,6 +20,7 @@ import (
 type Stat struct {
 	PPID       int
 	StartTicks uint64 // field 22: clock ticks after boot when the process started
+	Flags      uint64 // field 9: the kernel's PF_ bits
 	State      byte   // R, S, D, T, t, Z (zombie), X (dead), ...
 	EUID       int
 }
@@ -154,11 +155,15 @@ func parseStat(data []byte) (Stat, error) {
 	if err != nil {
 		return Stat{}, fmt.Errorf("procfs: stat ppid: %w", err)
 	}
+	flags, err := strconv.ParseUint(string(fields[6]), 10, 64)
+	if err != nil {
+		return Stat{}, fmt.Errorf("procfs: stat flags: %w", err)
+	}
 	start, err := strconv.ParseUint(string(fields[19]), 10, 64)
 	if err != nil {
 		return Stat{}, fmt.Errorf("procfs: stat starttime: %w", err)
 	}
-	return Stat{PPID: ppid, StartTicks: start, State: fields[0][0]}, nil
+	return Stat{PPID: ppid, StartTicks: start, Flags: flags, State: fields[0][0]}, nil
 }
 
 // envRange is where the startup environment of pid lies in its memory:

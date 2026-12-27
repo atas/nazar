@@ -582,19 +582,6 @@ func TestAppMatchingNeedsNoVaultWrites(t *testing.T) {
 	}
 }
 
-func TestAppExplicitTeamMatches(t *testing.T) {
-	en := newEnv(t)
-	tab := en.f.ITermTab(platform.ProcessRef{}, fake.SSHProc("h"))
-	right := config.Matcher{Kind: config.MatchApp, ID: "com.googlecode.iterm2", Team: "H7V7XYVQ7D"}
-	if !en.e.Apps([]config.Matcher{right}, en.r.Resolve(tab.Peer())) {
-		t.Fatal("explicit matching team must match")
-	}
-	evil := en.f.Launch(platform.ProcessRef{}, fake.Proc{Path: "/tmp/Evil.app/x", Code: platform.CodeIdentity{Signed: true, TeamID: "EVILTEAM00", SigningID: "com.googlecode.iterm2"}, App: &fake.App{BundleID: "com.googlecode.iterm2"}})
-	if en.e.Apps([]config.Matcher{right}, en.r.Resolve(en.f.Launch(evil, fake.SSHProc("h")))) {
-		t.Fatal("explicit team must reject another team")
-	}
-}
-
 // to: checks the receiver (the socket peer) only, for every matcher kind.
 func TestReceiverKinds(t *testing.T) {
 	en := newEnv(t)

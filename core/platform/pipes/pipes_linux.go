@@ -19,7 +19,7 @@ import (
 )
 
 // pfKernelThread is PF_KTHREAD (include/linux/sched.h): the flags bit of a
-// kernel thread, in field 9 of /proc/<pid>/stat.
+// kernel thread (procfs.Stat.Flags).
 const pfKernelThread = 0x00200000
 
 // A task whose fds cannot be read and that the check cannot skip is read
@@ -67,9 +67,9 @@ var readFDs = listFDs
 // check what an older kernel writes there.
 var readInfoFile = os.ReadFile
 
-// readStatFile reads /proc/<pid>/stat. A variable so the tests can show the
-// check a kernel thread's record, which a container does not list.
-var readStatFile = func(pid int) ([]byte, error) { return os.ReadFile(procfs.Path(pid, "stat")) }
+// readStat reads a process's stat record. A variable so the tests can show
+// the check a kernel thread's, which a container does not list.
+var readStat = procfs.ReadStat
 
 // StdoutReadBy: both refs are checked live before and after the reads, so
 // the answer is about the instances they name, never a recycled PID's.
@@ -337,17 +337,14 @@ func unreadable(pid, tid int, err error, cutoff uint64) error {
 	if !errors.Is(err, fs.ErrPermission) {
 		return fmt.Errorf("pipes: list fds of %d: %w", pid, err)
 	}
-	st, serr := procfs.ReadStat(pid)
+	st, serr := readStat(pid)
 	if errors.Is(serr, platform.ErrNoProcess) {
 		return nil
 	}
 	if serr != nil {
 		return fmt.Errorf("pipes: %w", serr)
 	}
-	if st.StartTicks < cutoff {
-		return nil
-	}
-	if kt, kerr := kernelThread(pid); kerr == nil && kt {
+	if st.StartTicks < cutoff || st.Flags&pfKernelThread != 0 {
 		return nil
 	}
 	state, serr := taskState(pid, tid)
@@ -367,9 +364,9 @@ func taskState(pid, tid int) (byte, error) {
 	if err != nil {
 		return 0, err
 	}
-	fields, err := statFields(data)
-	if err != nil {
-		return 0, err
+	fields, err := procfs.StatFields(data)
+	if err != nil || len(fields) < 7 || len(fields[0]) != 1 {
+		return 0, errors.New("pipes: malformed stat")
 	}
 	return fields[0][0], nil
 }
@@ -422,80 +419,36 @@ func readFDInfo(path string) (fdInfo, error) {
 // file. All three must be there: one without an ino line is errOldFDInfo.
 func parseFDInfo(data []byte) (fdInfo, error) {
 	var info fdInfo
-	var haveFlags, haveMnt, haveIno bool
+	seen := map[string]bool{} // the first line of each name counts
 	for _, line := range bytes.Split(data, []byte("\n")) {
 		name, value, ok := bytes.Cut(line, []byte(":"))
-		if !ok {
+		if !ok || seen[string(name)] {
 			continue
 		}
+		seen[string(name)] = true
 		v := string(bytes.TrimSpace(value))
 		var err error
 		switch string(name) {
 		case "flags":
-			if haveFlags {
-				continue
-			}
 			info.flags, err = strconv.ParseUint(v, 8, 64)
-			haveFlags = true
 		case "mnt_id":
-			if haveMnt {
-				continue
-			}
 			info.mnt, err = strconv.ParseInt(v, 10, 64)
-			haveMnt = true
 		case "ino":
-			if haveIno {
-				continue
-			}
 			info.ino, err = strconv.ParseUint(v, 10, 64)
-			haveIno = true
 		}
 		if err != nil {
 			return fdInfo{}, fmt.Errorf("pipes: fdinfo %s line: %w", name, err)
 		}
 	}
 	switch {
-	case !haveFlags:
+	case !seen["flags"]:
 		return fdInfo{}, errors.New("pipes: fdinfo has no flags line")
-	case !haveMnt:
+	case !seen["mnt_id"]:
 		return fdInfo{}, errors.New("pipes: fdinfo has no mnt_id line")
-	case !haveIno:
+	case !seen["ino"]:
 		return fdInfo{}, errOldFDInfo
 	}
 	return info, nil
-}
-
-// kernelThread reports whether pid is a kernel thread.
-func kernelThread(pid int) (bool, error) {
-	data, err := readStatFile(pid)
-	if err != nil {
-		return false, err
-	}
-	return kernelThreadStat(data)
-}
-
-// statFields are procfs.StatFields of a record that has its state and its
-// flags: state(3) is at index 0, flags(9) at 6.
-func statFields(data []byte) ([][]byte, error) {
-	fields, err := procfs.StatFields(data)
-	if err != nil || len(fields) < 7 || len(fields[0]) != 1 {
-		return nil, errors.New("pipes: malformed stat")
-	}
-	return fields, nil
-}
-
-// kernelThreadStat reads PF_KTHREAD from the flags field (9) of a
-// /proc/<pid>/stat record.
-func kernelThreadStat(data []byte) (bool, error) {
-	fields, err := statFields(data)
-	if err != nil {
-		return false, err
-	}
-	flags, err := strconv.ParseUint(string(fields[6]), 10, 64)
-	if err != nil {
-		return false, fmt.Errorf("pipes: stat flags: %w", err)
-	}
-	return flags&pfKernelThread != 0, nil
 }
 
 // live checks that every ref names a live process (procfs.Live): a full

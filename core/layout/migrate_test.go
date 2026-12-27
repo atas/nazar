@@ -9,20 +9,9 @@ import (
 	"strings"
 	"syscall"
 	"testing"
-)
 
-func write(t *testing.T, p, body string, mode fs.FileMode) {
-	t.Helper()
-	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(p, []byte(body), mode); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Chmod(p, mode); err != nil {
-		t.Fatal(err)
-	}
-}
+	"github.com/atas/nazar/internal/testutil"
+)
 
 func wantFile(t *testing.T, p, body string, mode fs.FileMode) {
 	t.Helper()
@@ -34,9 +23,7 @@ func wantFile(t *testing.T, p, body string, mode fs.FileMode) {
 	if !fi.Mode().IsRegular() || fi.Mode().Perm() != mode {
 		t.Errorf("%s: mode %v, want a regular file %o", p, fi.Mode(), mode)
 	}
-	if b, _ := os.ReadFile(p); string(b) != body {
-		t.Errorf("%s holds %q, want %q", p, b, body)
-	}
+	testutil.WantFile(t, p, body, "the file")
 }
 
 func wantGone(t *testing.T, p string) {
@@ -61,10 +48,10 @@ func wantLine(t *testing.T, lines []string, sub string) {
 func oldInstall(t *testing.T, home string) (old string) {
 	t.Helper()
 	old = OldConfigDir(home)
-	write(t, filepath.Join(old, "config.yaml"), "config\n", 0o600)
-	write(t, filepath.Join(old, "config.yaml.bak"), "backup\n", 0o640)
-	write(t, filepath.Join(old, "keys", "github.pub"), "ecdsa github\n", 0o644)
-	write(t, filepath.Join(old, "keys", "k8s-ca-hydra.crt"), "ca\n", 0o600)
+	testutil.WriteFile(t, filepath.Join(old, "config.yaml"), "config\n", 0o600)
+	testutil.WriteFile(t, filepath.Join(old, "config.yaml.bak"), "backup\n", 0o640)
+	testutil.WriteFile(t, filepath.Join(old, "keys", "github.pub"), "ecdsa github\n", 0o644)
+	testutil.WriteFile(t, filepath.Join(old, "keys", "k8s-ca-hydra.crt"), "ca\n", 0o600)
 	return old
 }
 
@@ -77,8 +64,8 @@ func TestMigrateNothingToDo(t *testing.T) {
 		t.Fatalf("Migrate made %v in an empty home", ents)
 	}
 	// Already in the new layout: nothing moves, nothing is said.
-	write(t, ConfigFile(home), "config\n", 0o600)
-	write(t, filepath.Join(KeysDir(home), "github.pub"), "ecdsa\n", 0o644)
+	testutil.WriteFile(t, ConfigFile(home), "config\n", 0o600)
+	testutil.WriteFile(t, filepath.Join(KeysDir(home), "github.pub"), "ecdsa\n", 0o644)
 	if l := Migrate(home); l != nil {
 		t.Fatalf("new layout: %q", l)
 	}
@@ -122,7 +109,7 @@ func TestMigrateMovesAll(t *testing.T) {
 // no keys folder is made.
 func TestMigrateKeysDirMissing(t *testing.T) {
 	home := fakeHome(t)
-	write(t, filepath.Join(OldConfigDir(home), "config.yaml"), "config\n", 0o600)
+	testutil.WriteFile(t, filepath.Join(OldConfigDir(home), "config.yaml"), "config\n", 0o600)
 	Migrate(home)
 	wantFile(t, ConfigFile(home), "config\n", 0o600)
 	wantGone(t, KeysDir(home))
@@ -133,7 +120,7 @@ func TestMigrateKeysDirMissing(t *testing.T) {
 func TestMigrateConfigInBothPlaces(t *testing.T) {
 	home := fakeHome(t)
 	old := oldInstall(t, home)
-	write(t, ConfigFile(home), "new\n", 0o600)
+	testutil.WriteFile(t, ConfigFile(home), "new\n", 0o600)
 	lines := Migrate(home)
 	wantFile(t, ConfigFile(home), "new\n", 0o600)
 	wantFile(t, filepath.Join(old, "config.yaml"), "config\n", 0o600)
@@ -147,8 +134,8 @@ func TestMigrateConfigInBothPlaces(t *testing.T) {
 func TestMigrateNeverOverwritesAFile(t *testing.T) {
 	home := fakeHome(t)
 	old := oldInstall(t, home)
-	write(t, filepath.Join(KeysDir(home), "github.pub"), "other\n", 0o644)
-	write(t, filepath.Join(ConfigDir(home), "config.yaml.bak"), "other\n", 0o600)
+	testutil.WriteFile(t, filepath.Join(KeysDir(home), "github.pub"), "other\n", 0o644)
+	testutil.WriteFile(t, filepath.Join(ConfigDir(home), "config.yaml.bak"), "other\n", 0o600)
 	lines := Migrate(home)
 	wantFile(t, filepath.Join(KeysDir(home), "github.pub"), "other\n", 0o644)
 	wantFile(t, filepath.Join(old, "keys", "github.pub"), "ecdsa github\n", 0o644)
@@ -166,7 +153,7 @@ func TestMigrateNeverOverwritesAFile(t *testing.T) {
 func TestMigrateLeavesLinks(t *testing.T) {
 	outside := func(t *testing.T, home string) string {
 		p := filepath.Join(home, "elsewhere", "target")
-		write(t, p, "target\n", 0o600)
+		testutil.WriteFile(t, p, "target\n", 0o600)
 		return p
 	}
 	wantLink := func(t *testing.T, p string) {
@@ -182,9 +169,7 @@ func TestMigrateLeavesLinks(t *testing.T) {
 		target := outside(t, home)
 		cfg := filepath.Join(old, "config.yaml")
 		os.Remove(cfg)
-		if err := os.Symlink(target, cfg); err != nil {
-			t.Fatal(err)
-		}
+		testutil.Symlink(t, target, cfg)
 		lines := Migrate(home)
 		wantLink(t, cfg)
 		wantFile(t, target, "target\n", 0o600)
@@ -197,9 +182,7 @@ func TestMigrateLeavesLinks(t *testing.T) {
 		old := oldInstall(t, home)
 		target := outside(t, home)
 		link := filepath.Join(old, "keys", "evil.pub")
-		if err := os.Symlink(target, link); err != nil {
-			t.Fatal(err)
-		}
+		testutil.Symlink(t, target, link)
 		lines := Migrate(home)
 		wantLink(t, link)
 		wantFile(t, target, "target\n", 0o600)
@@ -211,12 +194,10 @@ func TestMigrateLeavesLinks(t *testing.T) {
 
 	t.Run("keys/", func(t *testing.T) {
 		home := fakeHome(t)
-		write(t, filepath.Join(OldConfigDir(home), "config.yaml"), "config\n", 0o600)
+		testutil.WriteFile(t, filepath.Join(OldConfigDir(home), "config.yaml"), "config\n", 0o600)
 		target := outside(t, home)
 		link := filepath.Join(OldConfigDir(home), "keys")
-		if err := os.Symlink(filepath.Dir(target), link); err != nil {
-			t.Fatal(err)
-		}
+		testutil.Symlink(t, filepath.Dir(target), link)
 		lines := Migrate(home)
 		wantLink(t, link)
 		wantFile(t, target, "target\n", 0o600)
@@ -228,13 +209,11 @@ func TestMigrateLeavesLinks(t *testing.T) {
 	t.Run("~/.config/nazar", func(t *testing.T) {
 		home := fakeHome(t)
 		real := filepath.Join(home, "dotfiles", "nazar")
-		write(t, filepath.Join(real, "config.yaml"), "config\n", 0o600)
+		testutil.WriteFile(t, filepath.Join(real, "config.yaml"), "config\n", 0o600)
 		if err := os.MkdirAll(filepath.Join(home, ".config"), 0o755); err != nil {
 			t.Fatal(err)
 		}
-		if err := os.Symlink(real, OldConfigDir(home)); err != nil {
-			t.Fatal(err)
-		}
+		testutil.Symlink(t, real, OldConfigDir(home))
 		lines := Migrate(home)
 		wantLink(t, OldConfigDir(home))
 		wantFile(t, filepath.Join(real, "config.yaml"), "config\n", 0o600)
@@ -282,9 +261,7 @@ func TestMigrateOldSockets(t *testing.T) {
 	// A link named control.sock, to a socket: not followed, not removed.
 	target := filepath.Join(home, "t.sock")
 	stale(target)
-	if err := os.Symlink(target, ctl); err != nil {
-		t.Fatal(err)
-	}
+	testutil.Symlink(t, target, ctl)
 	Migrate(home)
 	if fi, err := os.Lstat(ctl); err != nil || fi.Mode().Type() != fs.ModeSymlink {
 		t.Errorf("the link is gone (%v)", err)
@@ -294,7 +271,7 @@ func TestMigrateOldSockets(t *testing.T) {
 	}
 	os.Remove(ctl)
 	// A regular file of that name stays.
-	write(t, ctl, "not a socket\n", 0o600)
+	testutil.WriteFile(t, ctl, "not a socket\n", 0o600)
 	Migrate(home)
 	wantFile(t, ctl, "not a socket\n", 0o600)
 }
@@ -304,8 +281,8 @@ func TestMigrateOldSockets(t *testing.T) {
 func TestRenameNoReplace(t *testing.T) {
 	dir := t.TempDir()
 	a, b := filepath.Join(dir, "a"), filepath.Join(dir, "b")
-	write(t, a, "a\n", 0o600)
-	write(t, b, "b\n", 0o600)
+	testutil.WriteFile(t, a, "a\n", 0o600)
+	testutil.WriteFile(t, b, "b\n", 0o600)
 	if err := renameNoReplace(a, b); !errors.Is(err, syscall.EEXIST) || !errors.Is(err, fs.ErrExist) {
 		t.Fatalf("err %v, want EEXIST", err)
 	}

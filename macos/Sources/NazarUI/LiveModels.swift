@@ -62,8 +62,8 @@ final class FollowStream {
 /// nazar-agent runs without). Revoke one or all.
 @MainActor
 public final class ApprovalsModel: ObservableObject {
-    public let client: CLIClient
     public let changes: ChangeRunner
+    public var client: CLIClient { changes.client }
     @Published public private(set) var approvals: [Approval] = []
     @Published public private(set) var status: Status?
     @Published public private(set) var connected = false
@@ -76,10 +76,7 @@ public final class ApprovalsModel: ObservableObject {
     /// How many times start() ran (tests).
     public var starts: Int { stream.generation }
 
-    public init(client: CLIClient, changes: ChangeRunner) {
-        self.client = client
-        self.changes = changes
-    }
+    public init(changes: ChangeRunner) { self.changes = changes }
 
     public var count: Int { approvals.count }
 

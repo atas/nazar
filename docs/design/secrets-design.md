@@ -2150,7 +2150,7 @@ as `name`, `created` (when stored), `deliver[]`, `rules[]`, `userPresence`, `con
 `stored`, `broken`, `unusableReason`, `remedy` (`file` and `helper` join with their tasks).
 
 **Peer verification (the client side of the trust).** Today `Server.checkPeer` only requires
-the same uid (`unixsock.RequireSameUser`); the `PeerVerifier` built in Phase 1 is the CLI
+the same uid (`unixsock.RequireSameUser`); the `Client.Verifier` built in Phase 1 is the CLI
 verifying the *app*. That is not enough for commands that hand out plaintext or trust what the
 client says about its exec plan: a fake `nazar` earlier on `PATH` would otherwise be a valid
 peer. For the three **genuine CLI** rows nazar-agent resolves the peer with `LOCAL_PEERTOKEN` →

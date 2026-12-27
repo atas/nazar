@@ -1,10 +1,10 @@
 package sshagent
 
 import (
+	"slices"
 	"strings"
 	"testing"
 
-	"github.com/atas/nazar/core/audit"
 	"github.com/atas/nazar/core/platform"
 	"github.com/atas/nazar/core/platform/fake"
 	"github.com/atas/nazar/internal/testkit"
@@ -41,11 +41,11 @@ func TestIdentitiesOfferOnlyKeysTheCallerMayUse(t *testing.T) {
 	if _, err := e.reg.Create("work", platform.AuthNone, platform.AccessWhenUnlocked); err != nil {
 		t.Fatal(err)
 	}
-	if got := e.listNames(t, e.peer); !equalNames(got, "github") {
+	if got := e.listNames(t, e.peer); !slices.Equal(got, []string{"github"}) {
 		t.Fatalf("iTerm tab: identities %v, want [github]", got)
 	}
 	claude := e.f.ITermTab(platform.ProcessRef{}, fake.ClaudeProc(), fake.SSHProc("git@github.com")).Peer()
-	if got := e.listNames(t, claude); !equalNames(got, "github", "work") {
+	if got := e.listNames(t, claude); !slices.Equal(got, []string{"github", "work"}) {
 		t.Fatalf("Claude Code in a tab: identities %v, want [github work]", got)
 	}
 	if len(e.sink.Lines()) != 0 || len(e.f.Warnings()) != 0 || len(e.f.Shown()) != 0 {
@@ -53,7 +53,7 @@ func TestIdentitiesOfferOnlyKeysTheCallerMayUse(t *testing.T) {
 			e.sink.Lines(), len(e.f.Warnings()), len(e.f.Shown()))
 	}
 	e.reload(t, strings.Replace(twoKeysSrc, "- apps: [claude]", "- apps: [iterm, claude]", 1))
-	if got := e.listNames(t, e.peer); !equalNames(got, "github", "work") {
+	if got := e.listNames(t, e.peer); !slices.Equal(got, []string{"github", "work"}) {
 		t.Fatalf("after the rule for the tab: identities %v, want [github work]", got)
 	}
 }
@@ -74,15 +74,12 @@ func TestCallerOfferedNothingIsReported(t *testing.T) {
 	if ks, err := c.List(); err != nil || len(ks) != 0 {
 		t.Fatalf("a caller no rule matches: identities %v %v, want none", ks, err)
 	}
-	lines := e.sink.Lines()
+	lines := testkit.AuditLines(t, e.sink)
 	if len(lines) != 2 {
-		t.Fatalf("want one blocked line per withheld key, got %d:\n%s", len(lines), strings.Join(lines, "\n"))
+		t.Fatalf("want one blocked line per withheld key, got %d: %v", len(lines), lines)
 	}
 	for i, target := range []string{"ssh:github", "ssh:work"} {
-		f, err := audit.ParseLine(lines[i])
-		if err != nil {
-			t.Fatal(err)
-		}
+		f := lines[i]
 		if f["decision"] != "blocked" || f["target"] != target || f["operation"] != "list keys" || f["reason"] != "no rule matched" || f["chain"] == "" {
 			t.Fatalf("line %d: %v", i, f)
 		}

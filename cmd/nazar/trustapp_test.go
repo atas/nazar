@@ -32,9 +32,7 @@ func TestTrustAppMapsToControlRequest(t *testing.T) {
 		{"--json", "trust", "--app=" + appID},
 		{"trust", "--json", "--app", appID},
 	} {
-		if code := h.run(args...); code != control.ExitOK {
-			t.Fatalf("%v: exit %d stdout %q stderr %q", args, code, h.out, h.errb)
-		}
+		h.mustRun(t, args...)
 		reqs := h.requests()
 		if len(reqs) != i+1 {
 			t.Fatalf("%v: %d requests", args, len(reqs))
@@ -53,9 +51,7 @@ func TestTrustAppMapsToControlRequest(t *testing.T) {
 	}
 	// There is no path form (a path: rule needs no trust, spec 4.2): a
 	// usage error decided locally; nothing is sent.
-	if code := h.run("trust", "/opt/homebrew/bin/kubectl"); code != control.ExitUsage || !strings.Contains(h.errb.String(), "a path: rule needs no trust") {
-		t.Fatalf("trust <path>: exit %d %q", code, h.errb)
-	}
+	h.failsWith(t, control.ExitUsage, []string{"trust", "/opt/homebrew/bin/kubectl"}, "a path: rule needs no trust")
 	if n := len(h.requests()); n != 3 {
 		t.Fatalf("trust <path> reached Nazar.app: %d requests", n)
 	}
@@ -65,18 +61,14 @@ func TestTrustAppHumanOutput(t *testing.T) {
 	h := newHarness(t)
 	h.serve(t, replyFor)
 	h.mustRun(t, "trust", "--app", appID)
-	for _, want := range []string{appID, "TOOLTEAM01"} {
-		if !strings.Contains(h.out.String(), want) {
-			t.Errorf("human output lacks %q: %q", want, h.out)
-		}
-	}
+	testutil.WantAll(t, "human output", h.out.String(), appID, "TOOLTEAM01")
 }
 
 // Usage errors are decided locally and send nothing.
 func TestTrustAppUsageErrors(t *testing.T) {
 	h := newHarness(t)
 	h.serve(t, replyFor)
-	for _, args := range [][]string{
+	h.usageErrors(t, [][]string{
 		{"trust", "--app"},
 		{"trust", "--app", ""},
 		{"trust", "--app=", "x"},
@@ -86,27 +78,14 @@ func TestTrustAppUsageErrors(t *testing.T) {
 		{"trust"},
 		{"trust", "/bin/ls"},
 		{"trust", "bin/kubectl"},
-	} {
-		if code := h.run(args...); code != control.ExitUsage {
-			t.Errorf("%v: exit %d, want 2 (stderr %q)", args, code, h.errb)
-		}
-	}
-	if r := h.requests(); len(r) != 0 {
-		t.Fatalf("usage errors reached Nazar.app: %+v", r)
-	}
-	if code := h.run("--json", "trust", "--app"); code != control.ExitUsage {
-		t.Fatal(code)
-	}
-	if objs := jsonLines(t, h.out.String()); len(objs) != 1 || objs[0]["kind"] != control.KindProblem {
-		t.Fatalf("--json usage error: %q", h.out)
-	}
+	})
+	h.sentNothing(t, "usage errors")
+	h.failsJSON(t, control.ExitUsage, "trust", "--app")
 }
 
 func TestTrustAppExitCodes(t *testing.T) {
 	h := newHarness(t)
-	if code := h.run("trust", "--app", appID); code != control.ExitUnavailable {
-		t.Fatalf("not running: exit %d", code)
-	}
+	h.failsWith(t, control.ExitUnavailable, []string{"trust", "--app", appID})
 	h.serve(t, func(_ context.Context, req control.Request, out control.Emitter) {
 		switch req.Args["app"] {
 		case "denied":
@@ -115,15 +94,8 @@ func TestTrustAppExitCodes(t *testing.T) {
 			out.Emit(control.NewProblem(control.CodeError, "app %q can't be pinned: not installed", req.Args["app"]))
 		}
 	})
-	if code := h.run("trust", "--app", "denied"); code != control.ExitRefused {
-		t.Fatalf("denied: exit %d", code)
-	}
-	if code := h.run("--json", "trust", "--app", "missing"); code != control.ExitError {
-		t.Fatalf("missing: exit %d", code)
-	}
-	if objs := jsonLines(t, h.out.String()); len(objs) != 1 || objs[0]["kind"] != control.KindProblem {
-		t.Fatalf("%q", h.out)
-	}
+	h.failsWith(t, control.ExitRefused, []string{"trust", "--app", "denied"})
+	h.failsJSON(t, control.ExitError, "trust", "--app", "missing")
 }
 
 func TestHelpMentionsTrustApp(t *testing.T) {
@@ -193,27 +165,18 @@ func TestTrustAppAgainstDaemon(t *testing.T) {
 	f, _ := startDaemon(t, h)
 
 	// Not installed: exit 1, no prompt.
-	if code := h.run("--json", "trust", "--app", appID); code != control.ExitError {
-		t.Fatalf("not installed: exit %d %q", code, h.out)
-	}
-	if objs := jsonLines(t, h.out.String()); len(objs) != 1 || objs[0]["kind"] != control.KindProblem {
-		t.Fatalf("%q", h.out)
-	}
+	h.failsJSON(t, control.ExitError, "trust", "--app", appID)
 	// Ambiguous: two bundles with the id, signed by different teams.
 	f.InstallApp("/Applications/Two.app", "com.example.two", appCode)
 	f.InstallApp("/Users/u/Applications/Two.app", "com.example.two", platform.CodeIdentity{Signed: true, TeamID: "OTHERTEAM9", SigningID: "com.example.two"})
-	if code := h.run("trust", "--app", "com.example.two"); code != control.ExitError {
-		t.Fatalf("ambiguous: exit %d", code)
-	}
+	h.failsWith(t, control.ExitError, []string{"trust", "--app", "com.example.two"})
 	if len(f.Shown()) != 0 {
 		t.Fatal("unpinnable apps must be refused before any prompt")
 	}
 
 	f.InstallApp("/Applications/Tool.app", appID, appCode)
 	// Denied: exit 3.
-	if code := h.run("trust", "--app", appID); code != control.ExitRefused {
-		t.Fatalf("denied: exit %d %q", code, h.errb)
-	}
+	h.failsWith(t, control.ExitRefused, []string{"trust", "--app", appID})
 	// Right after a denial the prompt is not shown again: exit 3 with
 	// the cooldown left, and no second prompt.
 	f.SetDefaults(fake.Answer{Allow: true}, fake.Answer{})
@@ -229,16 +192,10 @@ func TestTrustAppAgainstDaemon(t *testing.T) {
 	if len(words) < 2 || words[0] != "nazar" {
 		t.Fatalf("fix %q", configstage.FixTrustApp(appID))
 	}
-	if code := h.run(append([]string{"--json"}, words[1:]...)...); code != control.ExitOK {
-		t.Fatalf("%v: exit %d %q %q", words, code, h.out, h.errb)
-	}
-	objs := jsonLines(t, h.out.String())
-	if len(objs) != 1 || objs[0]["kind"] != control.KindAppPin || objs[0]["team"] != "TOOLTEAM01" || objs[0]["bundleId"] != appID {
+	if pin := h.mustJSON(t, control.KindAppPin, words[1:]...); pin["team"] != "TOOLTEAM01" || pin["bundleId"] != appID {
 		t.Fatalf("%q", h.out)
 	}
 	// status shows the pin.
-	h.mustRun(t, "--json", "status")
-	if objs := jsonLines(t, h.out.String()); len(objs) != 1 || !strings.Contains(h.out.String(), `"`+appID+`":"TOOLTEAM01"`) {
-		t.Fatalf("status lacks the pin: %q", h.out)
-	}
+	h.mustJSON(t, control.KindStatus, "status")
+	testutil.WantAll(t, "status with the pin", h.out.String(), `"`+appID+`":"TOOLTEAM01"`)
 }

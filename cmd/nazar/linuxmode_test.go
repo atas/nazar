@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"encoding/json"
 	"os"
 	"path/filepath"
 	"slices"
@@ -56,9 +55,7 @@ func TestLinuxRunExecsThePlan(t *testing.T) {
 	h := linuxHarness(t)
 	f := newRunFixture(t, h)
 	h.serveRun(t, func() control.RunPlan { return f.plan }, nil)
-	if code := h.run("run", "--secret", "API_KEY", "--", "node", f.srv); code != control.ExitError || !strings.Contains(h.errb.String(), "stub exec") {
-		t.Fatalf("exit %d, stderr %q", code, h.errb.String())
-	}
+	h.failsWith(t, control.ExitError, []string{"run", "--secret", "API_KEY", "--", "node", f.srv}, "stub exec")
 	if r := h.requests(); len(r) != 1 || r[0].Command != control.CmdSecretRun || r[0].Args["name"] != "API_KEY" {
 		t.Fatalf("requests %+v", r)
 	}
@@ -98,9 +95,7 @@ func TestLinuxVersionSaysPreview(t *testing.T) {
 	if code := h.run("version"); code != 0 || h.out.String() != "nazar 1.2.3 (Linux preview)\n" {
 		t.Fatalf("exit %d, %q", code, h.out)
 	}
-	h.mustRun(t, "--json", "version")
-	objs := jsonLines(t, h.out.String())
-	if len(objs) != 1 || objs[0]["kind"] != "Version" || objs[0]["version"] != "1.2.3" || objs[0]["preview"] != "linux" {
+	if v := h.mustJSON(t, "Version", "version"); v["version"] != "1.2.3" || v["preview"] != "linux" {
 		t.Fatalf("%s", h.out)
 	}
 	// macOS: no preview, in either view.
@@ -121,12 +116,10 @@ func TestLinuxConfigCheckRefusesSigned(t *testing.T) {
 	if code := h.run("config", "check"); code != control.ExitError || !strings.Contains(h.out.String(), signedRefused) || !strings.Contains(h.out.String(), "isn't running") {
 		t.Fatalf("exit %d\n%s%s", code, h.out, h.errb)
 	}
-	if code := h.run("--json", "config", "check"); code != control.ExitError {
-		t.Fatalf("--json: exit %d\n%s", code, h.out)
-	}
-	var c control.ConfigCheck
-	if err := json.Unmarshal(h.out.Bytes(), &c); err != nil || c.Valid {
-		t.Fatalf("%s (%v)", h.out, err)
+	h.failsWith(t, control.ExitError, []string{"--json", "config", "check"})
+	c := decodeOut[control.ConfigCheck](t, h)
+	if c.Valid {
+		t.Fatalf("%s", h.out)
 	}
 	found := false
 	for _, p := range c.Problems {
@@ -193,15 +186,11 @@ func TestLinuxHelpWording(t *testing.T) {
 func TestLinuxHelpHasTheHiddenPrompt(t *testing.T) {
 	h := linuxHarness(t)
 	h.mustRun(t, "secret", "add", "--help")
-	for _, want := range []string{
+	testutil.WantAll(t, "secret add --help", h.out.String(),
 		"The value is read from stdin, or typed at a hidden prompt; it is never an argument",
 		"The prompt takes one line of at most about 1000 bytes",
 		"nazar secret add NOTES                  # typed at a hidden prompt",
-	} {
-		if !strings.Contains(h.out.String(), want) {
-			t.Errorf("secret add --help lacks %q:\n%s", want, h.out.String())
-		}
-	}
+	)
 	for _, bad := range []string{"no hidden prompt", "refuses and reads nothing", "Touch ID"} {
 		if strings.Contains(h.out.String(), bad) {
 			t.Errorf("secret add --help has %q:\n%s", bad, h.out.String())
@@ -209,9 +198,7 @@ func TestLinuxHelpHasTheHiddenPrompt(t *testing.T) {
 	}
 
 	h = linuxHarness(t)
-	if code := h.run(); code != control.ExitUsage {
-		t.Fatalf("no command: exit %d", code)
-	}
+	h.failsWith(t, control.ExitUsage, []string{})
 	if !strings.Contains(h.errb.String(), "(the value on stdin, or typed at a hidden prompt; never an argument)") {
 		t.Errorf("the usage on stderr lost the hidden prompt:\n%s", h.errb.String())
 	}
@@ -236,26 +223,29 @@ func TestLinuxHelpHasTheHiddenPrompt(t *testing.T) {
 func TestLinuxCLIMessages(t *testing.T) {
 	h := linuxHarness(t)
 	tr := h.a.traits()
-	if got := h.a.lockedLine(true); got != "works while the screen is locked too (enforced by nazar from the key's record)" {
-		t.Errorf("lockedLine(true) %q", got)
-	}
-	if got := h.a.lockedLine(false); got != "only when unlocked: nazar refuses it while the screen is locked (enforced by nazar from the key's record)" {
-		t.Errorf("lockedLine(false) %q", got)
-	}
-	if got := h.a.caLockedLine(true); got != "The CA signs while the screen is locked too (enforced by nazar from the key's record)." {
-		t.Errorf("caLockedLine(true) %q", got)
-	}
-	if got := h.a.caLockedLine(false); got != "The CA signs only while the screen is unlocked (enforced by nazar from the key's record)." {
-		t.Errorf("caLockedLine(false) %q", got)
-	}
-	// On Linux the choice is a byte of the key's record, which any program
-	// running as the user can rewrite (THREAT-MODEL 7.3, 7.11): the macOS
-	// promise is never made.
-	for _, got := range []string{h.a.lockedLine(true), h.a.lockedLine(false), h.a.caLockedLine(true), h.a.caLockedLine(false)} {
-		if strings.Contains(got, "fixed for its life") || strings.Contains(got, "chip") {
-			t.Errorf("Linux claims a chip's protection: %q", got)
+	for linux, want := range map[bool][4]string{
+		// On Linux the choice is a byte of the key's record, which any program
+		// running as the user can rewrite (THREAT-MODEL 7.3, 7.11): the macOS
+		// promise is never made.
+		true: {
+			"works while the screen is locked too (enforced by nazar from the key's record)",
+			"only when unlocked: nazar refuses it while the screen is locked (enforced by nazar from the key's record)",
+			"The CA signs while the screen is locked too (enforced by nazar from the key's record).",
+			"The CA signs only while the screen is unlocked (enforced by nazar from the key's record).",
+		},
+		false: { // macOS stays as it was
+			"works while the Mac is locked too, once you have logged in since it started (fixed for its life)",
+			"only when unlocked: the chip refuses it while the Mac is locked (fixed for its life)",
+			"The CA signs while the Mac is locked too, once you have logged in since it started (fixed for its life).",
+			"The CA signs only while the Mac is unlocked (fixed for its life).",
+		},
+	} {
+		h.a.linux = linux
+		if got := [4]string{h.a.lockedLine(true), h.a.lockedLine(false), h.a.caLockedLine(true), h.a.caLockedLine(false)}; got != want {
+			t.Errorf("linux %v: lockedLine and caLockedLine, true and false:\n%q\nwant\n%q", linux, got, want)
 		}
 	}
+	h.a.linux = true
 	if got := h.a.alwaysAskMark(); got != "asks every time (nazar)" {
 		t.Errorf("alwaysAskMark %q", got)
 	}
@@ -267,18 +257,6 @@ func TestLinuxCLIMessages(t *testing.T) {
 	}
 	// macOS stays as it was.
 	h.a.linux = false
-	if got := h.a.lockedLine(true); got != "works while the Mac is locked too, once you have logged in since it started (fixed for its life)" {
-		t.Errorf("macOS lockedLine(true) %q", got)
-	}
-	if got := h.a.lockedLine(false); got != "only when unlocked: the chip refuses it while the Mac is locked (fixed for its life)" {
-		t.Errorf("macOS lockedLine(false) %q", got)
-	}
-	if got := h.a.caLockedLine(true); got != "The CA signs while the Mac is locked too, once you have logged in since it started (fixed for its life)." {
-		t.Errorf("macOS caLockedLine(true) %q", got)
-	}
-	if got := h.a.caLockedLine(false); got != "The CA signs only while the Mac is unlocked (fixed for its life)." {
-		t.Errorf("macOS caLockedLine(false) %q", got)
-	}
 	if got := h.a.alwaysAskMark(); got != "asks every time (chip)" {
 		t.Errorf("macOS alwaysAskMark %q", got)
 	}
@@ -291,11 +269,7 @@ func TestLinuxSSHKeyCreateOutput(t *testing.T) {
 	h := linuxHarness(t)
 	h.serve(t, replyFor)
 	h.mustRun(t, "ssh-key", "create", "hydra", "--always-ask")
-	for _, want := range []string{"asks every time (nazar): your password on every use, enforced by nazar\n", "only when unlocked: nazar refuses it while the screen is locked (enforced by nazar from the key's record)\n"} {
-		if !strings.Contains(h.out.String(), want) {
-			t.Errorf("output lacks %q:\n%s", want, h.out)
-		}
-	}
+	testutil.WantAll(t, "output", h.out.String(), "asks every time (nazar): your password on every use, enforced by nazar\n", "only when unlocked: nazar refuses it while the screen is locked (enforced by nazar from the key's record)\n")
 	if strings.Contains(h.out.String(), "fixed for its life") || strings.Contains(h.out.String(), "chip") {
 		t.Errorf("Linux output claims a chip's protection:\n%s", h.out)
 	}

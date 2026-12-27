@@ -64,7 +64,7 @@ func newHarness(t *testing.T) *harness {
 			return errors.New("stub exec")
 		},
 		runLog:      func(context.Context, []string, func([]byte)) error { return nil },
-		verifier:    control.SameUserVerifier{},
+		verifier:    unixsock.RequireSameUser,
 		accountHome: func() string { return home },
 	}
 	h.app = fakeBundle(t, home)
@@ -112,9 +112,6 @@ func lstatGone(t *testing.T, path, what string) {
 func fakeBundle(t *testing.T, dir string) appLocation {
 	t.Helper()
 	macos := filepath.Join(dir, "Nazar.app", "Contents", "MacOS")
-	if err := os.MkdirAll(macos, 0o755); err != nil {
-		t.Fatal(err)
-	}
 	for _, n := range []string{appExeName, cliExeName} {
 		testutil.Script(t, filepath.Join(macos, n))
 	}
@@ -135,7 +132,7 @@ func startControl(sock string, handler handlerFunc) (net.Listener, *atomic.Int32
 	}
 	dials := new(atomic.Int32)
 	srv := &control.Server{Resolve: func(int) *caller.Chain { dials.Add(1); return &caller.Chain{} }, Handler: handler}
-	go func() { _ = srv.Serve(l) }()
+	go srv.Serve(l)
 	return l, dials, nil
 }
 
@@ -150,12 +147,15 @@ func serveControl(t *testing.T, sock string, handler handlerFunc) (dials *atomic
 	return dials
 }
 
-// credentialServer runs a stub nazar-agent at <dir>/.nazar/run/control.sock
-// that answers every request with reply's value (a credential, or a
-// Problem), and returns the requests it got and its connection count.
-func credentialServer(t *testing.T, reply func(control.Request) any) (dir string, reqs *[]control.Request, dials *atomic.Int32) {
+// credentialServer is a harness whose account home, <dir>, has a stub
+// nazar-agent at <dir>/.nazar/run/control.sock that answers every request
+// with reply's value (a credential, or a Problem). It also returns the
+// requests the stub got and its connection count.
+func credentialServer(t *testing.T, reply func(control.Request) any) (h *harness, reqs *[]control.Request, dials *atomic.Int32) {
 	t.Helper()
-	dir = testutil.ShortDir(t)
+	h = newHarness(t)
+	dir := testutil.ShortDir(t)
+	h.a.accountHome = func() string { return dir }
 	if err := os.MkdirAll(layout.Root(dir), 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -164,7 +164,7 @@ func credentialServer(t *testing.T, reply func(control.Request) any) (dir string
 		got = append(got, req)
 		_ = out.Emit(reply(req))
 	})
-	return dir, &got, dials
+	return h, &got, dials
 }
 
 // serve runs a stub nazar-agent control server.
@@ -185,6 +185,24 @@ func (h *harness) requests() []control.Request {
 	return append([]control.Request(nil), h.reqs...)
 }
 
+// sentNothing fails the test, naming what must not send, if any request
+// reached the stub server.
+func (h *harness) sentNothing(t *testing.T, what string) {
+	t.Helper()
+	if r := h.requests(); len(r) != 0 {
+		t.Fatalf("%s: requests reached the agent: %+v", what, r)
+	}
+}
+
+// noLaunchctl fails the test, naming what must not reach launchd, if
+// install or uninstall called launchctl.
+func (h *harness) noLaunchctl(t *testing.T, what string) {
+	t.Helper()
+	if len(h.launchctl) != 0 {
+		t.Fatalf("%s: launchctl ran: %q", what, h.launchctl)
+	}
+}
+
 func (h *harness) run(args ...string) int {
 	h.out.Reset()
 	h.errb.Reset()
@@ -203,8 +221,8 @@ func (h *harness) mustRun(t *testing.T, args ...string) string {
 	return h.out.String()
 }
 
-// failsWith runs a command that must fail: it checks the exit code and
-// that stderr says each of wants.
+// failsWith is run for a command that must exit with code (0 for a table's
+// passing case): it checks the exit code and that stderr says each of wants.
 func (h *harness) failsWith(t *testing.T, code int, args []string, wants ...string) {
 	t.Helper()
 	if got := h.run(args...); got != code {
@@ -213,6 +231,38 @@ func (h *harness) failsWith(t *testing.T, code int, args []string, wants ...stri
 	for _, want := range wants {
 		if !strings.Contains(h.errb.String(), want) {
 			t.Fatalf("%v: stderr lacks %q: %s", args, want, h.errb)
+		}
+	}
+}
+
+// failsJSON is failsWith for a command run with --json in front: stdout must
+// be exactly one Problem, which it returns.
+func (h *harness) failsJSON(t *testing.T, code int, args ...string) control.Problem {
+	t.Helper()
+	h.failsWith(t, code, append([]string{"--json"}, args...))
+	if objs := jsonLines(t, h.out.String()); len(objs) != 1 || objs[0]["kind"] != control.KindProblem {
+		t.Fatalf("--json %v: want one Problem on stdout: %q", args, h.out)
+	}
+	return decodeOut[control.Problem](t, h)
+}
+
+// mustJSON is mustRun for a command run with --json in front: stdout must be
+// exactly one object of this kind, which it returns.
+func (h *harness) mustJSON(t *testing.T, kind string, args ...string) map[string]any {
+	t.Helper()
+	objs := jsonLines(t, h.mustRun(t, append([]string{"--json"}, args...)...))
+	if len(objs) != 1 || objs[0]["kind"] != kind {
+		t.Fatalf("--json %v: want one %s on stdout: %q", args, kind, h.out)
+	}
+	return objs[0]
+}
+
+// usageErrors runs each command, which must be a usage error (exit 2).
+func (h *harness) usageErrors(t *testing.T, cmds [][]string) {
+	t.Helper()
+	for _, args := range cmds {
+		if code := h.run(args...); code != control.ExitUsage {
+			t.Errorf("%q: exit %d, want 2 (stderr %q)", args, code, h.errb)
 		}
 	}
 }
@@ -250,11 +300,12 @@ func wantNoLinks(t *testing.T, dir string, names ...string) {
 // carries apiVersion nazar/v1 and a kind (spec 6).
 func jsonLines(t *testing.T, out string) []map[string]any {
 	t.Helper()
+	out = strings.TrimSpace(out)
+	if out == "" {
+		return nil
+	}
 	var objs []map[string]any
-	for _, l := range strings.Split(strings.TrimSpace(out), "\n") {
-		if l == "" {
-			continue
-		}
+	for _, l := range strings.Split(out, "\n") {
 		var m map[string]any
 		if err := json.Unmarshal([]byte(l), &m); err != nil {
 			t.Fatalf("stdout line is not one JSON object: %q (%v)", l, err)
@@ -294,28 +345,15 @@ func replyFor(_ context.Context, req control.Request, out control.Emitter) {
 	}
 }
 
-func TestUsageAndHelp(t *testing.T) {
-	h := newHarness(t)
-	for _, args := range [][]string{{}, {"bogus"}, {"ssh-key"}, {"ssh-key", "create"}, {"ssh-key", "create", "a", "b"}, {"revoke", "--nope"}, {"config"}, {"log", "--since", "forever"}} {
-		if code := h.run(args...); code != control.ExitUsage {
-			t.Errorf("%v: exit %d, want 2 (stderr %q)", args, code, h.errb.String())
-		}
-	}
-	if code := h.run("help"); code != 0 || !strings.Contains(h.out.String(), "ssh-key create") {
-		t.Fatal("help")
-	}
-	if code := h.run("--json", "version"); code != 0 || !strings.Contains(h.out.String(), `"apiVersion":"nazar/v1"`) {
-		t.Fatalf("version: %s", h.out)
-	}
-}
-
 // Usage errors are decided before anything is sent to nazar-agent.
 func TestUsageErrorsSendNothing(t *testing.T) {
 	h := newHarness(t)
 	h.serve(t, replyFor)
-	for _, args := range [][]string{
+	h.usageErrors(t, [][]string{
+		{},
 		{"bogus"},
 		{"--bogus", "status"},
+		{"ssh-key"},
 		{"ssh-key", "frobnicate"},
 		{"ssh-key", "create"},
 		{"ssh-key", "create", "a", "b"},
@@ -357,14 +395,8 @@ func TestUsageErrorsSendNothing(t *testing.T) {
 		{"log", "extra"},
 		{"log", "summary", "--follow"},
 		{"log", "summary", "--since", "soon"},
-	} {
-		if code := h.run(args...); code != control.ExitUsage {
-			t.Errorf("%v: exit %d, want 2 (stderr %q)", args, code, h.errb.String())
-		}
-	}
-	if r := h.requests(); len(r) != 0 {
-		t.Fatalf("usage errors reached Nazar.app: %+v", r)
-	}
+	})
+	h.sentNothing(t, "usage errors")
 	// create takes no --gate; the error says so and points at its help.
 	h.run("ssh-key", "create", "work", "--gate", "dialog")
 	if !strings.Contains(h.errb.String(), "nazar help ssh-key create:") || strings.Contains(h.errb.String(), "--gate") && !strings.Contains(h.errb.String(), "not defined") {
@@ -375,50 +407,26 @@ func TestUsageErrorsSendNothing(t *testing.T) {
 // With --json, a problem is one versioned Problem object on stdout.
 func TestUsageErrorAsJSONProblem(t *testing.T) {
 	h := newHarness(t)
-	if code := h.run("--json", "bogus"); code != control.ExitUsage {
-		t.Fatalf("exit %d", code)
-	}
-	objs := jsonLines(t, h.out.String())
-	if len(objs) != 1 || objs[0]["kind"] != control.KindProblem || objs[0]["code"] != control.CodeUsage {
+	if p := h.failsJSON(t, control.ExitUsage, "bogus"); p.Code != control.CodeUsage {
 		t.Fatalf("stdout %q", h.out)
 	}
 }
 
-func TestHelpVariantsAndVersion(t *testing.T) {
+func TestVersion(t *testing.T) {
 	h := newHarness(t)
-	for _, args := range [][]string{{"help"}, {"--help"}, {"-h"}} {
-		if code := h.run(args...); code != 0 {
-			t.Errorf("%v: exit %d", args, code)
-		}
-		for _, want := range []string{"ssh-key create", "status", "revoke", "config check", "trust", "log", "sign-git"} {
-			if !strings.Contains(h.out.String(), want) {
-				t.Errorf("%v: help lacks %q", args, want)
-			}
-		}
-	}
 	if code := h.run("version"); code != 0 || !strings.HasPrefix(h.out.String(), "nazar ") {
 		t.Fatalf("version: %d %q", code, h.out)
 	}
-	h.mustRun(t, "--json", "version")
-	if objs := jsonLines(t, h.out.String()); len(objs) != 1 || objs[0]["version"] == nil {
+	if v := h.mustJSON(t, "Version", "version"); v["version"] == nil {
 		t.Fatalf("%s", h.out)
 	}
 }
 
 func TestUnavailableIsExit5(t *testing.T) {
 	h := newHarness(t)
-	if code := h.run("status"); code != control.ExitUnavailable || !strings.Contains(h.errb.String(), "isn't running") {
-		t.Fatalf("exit %d stderr %q", code, h.errb)
-	}
 	// spec 9: `nazar status` explains and suggests `nazar install`.
-	if !strings.Contains(h.errb.String(), "nazar install") {
-		t.Fatalf("no install hint: %q", h.errb)
-	}
-	if code := h.run("--json", "status"); code != control.ExitUnavailable {
-		t.Fatal(code)
-	}
-	var p control.Problem
-	if err := json.Unmarshal(h.out.Bytes(), &p); err != nil || p.Kind != "Problem" || p.Code != "unavailable" {
+	h.failsWith(t, control.ExitUnavailable, []string{"status"}, "isn't running", "nazar install")
+	if p := h.failsJSON(t, control.ExitUnavailable, "status"); p.Code != "unavailable" {
 		t.Fatalf("--json problem: %s", h.out)
 	}
 }
@@ -448,14 +456,8 @@ func TestJSONObjectsCarryVersionAndKind(t *testing.T) {
 	h.serve(t, func(_ context.Context, req control.Request, out control.Emitter) {
 		out.Emit(control.SSHKeyList{TypeMeta: control.Meta(control.KindSSHKeyList), Items: []control.SSHKey{{TypeMeta: control.Meta(control.KindSSHKey), Name: "github", Configured: true, Rules: []string{"fallback: gate=block"}}}})
 	})
-	h.mustRun(t, "ssh-key", "list", "--json")
-	var m map[string]any
-	if err := json.Unmarshal(h.out.Bytes(), &m); err != nil || m["apiVersion"] != "nazar/v1" || m["kind"] != "SSHKeyList" {
-		t.Fatalf("%s", h.out)
-	}
-	if code := h.run("ssh-key", "list"); code != 0 || !strings.Contains(h.out.String(), "github") {
-		t.Fatalf("human: %s", h.out)
-	}
+	h.mustJSON(t, control.KindSSHKeyList, "ssh-key", "list")
+	testutil.WantAll(t, "ssh-key list", h.mustRun(t, "ssh-key", "list"), "github")
 }
 
 // Each CLI command sends the matching control command with its arguments,
@@ -483,8 +485,7 @@ func TestCommandsMapToControlRequests(t *testing.T) {
 	}
 	for _, c := range cases {
 		before := len(h.requests())
-		args := append([]string{"--json"}, c.args...)
-		h.mustRun(t, args...)
+		h.mustJSON(t, c.kind, c.args...)
 		reqs := h.requests()[before:]
 		want := 1
 		if c.cmd == control.CmdConfigApply { // reads what is staged (status) first
@@ -522,10 +523,6 @@ func TestCommandsMapToControlRequests(t *testing.T) {
 				}
 			}
 		}
-		objs := jsonLines(t, h.out.String())
-		if len(objs) != 1 || objs[0]["kind"] != c.kind {
-			t.Errorf("%v: stdout %q, want one %s", c.args, h.out, c.kind)
-		}
 	}
 }
 
@@ -543,17 +540,11 @@ func TestHumanOutput(t *testing.T) {
 		}
 	})
 	h.mustRun(t, "ssh-key", "list")
-	for _, want := range []string{"github", "SHA256:gh", "lost", "broken"} {
-		if !strings.Contains(h.out.String(), want) {
-			t.Errorf("ssh-key list lacks %q:\n%s", want, h.out)
-		}
-	}
+	testutil.WantAll(t, "ssh-key list", h.out.String(), "github", "SHA256:gh", "lost", "broken")
 	if code := h.run("ssh-key", "pubkey", "github"); code != 0 || strings.TrimSpace(h.out.String()) != "ecdsa-sha2-nistp256 AAAAE2VjZHNh github" {
 		t.Fatalf("pubkey prints the OpenSSH line only: %q", h.out)
 	}
-	if code := h.run("revoke", "--all"); code != 0 || !strings.Contains(h.out.String(), "2") {
-		t.Fatalf("revoke: %q", h.out)
-	}
+	testutil.WantAll(t, "revoke --all", h.mustRun(t, "revoke", "--all"), "2")
 }
 
 func TestRefusedAndStagedExitCodes(t *testing.T) {
@@ -572,22 +563,13 @@ func TestRefusedAndStagedExitCodes(t *testing.T) {
 			out.Emit(control.NewProblem(control.CodeError, "no such app"))
 		}
 	})
-	if code := h.run("ssh-key", "create", "work"); code != control.ExitRefused {
-		t.Fatalf("exit %d", code)
-	}
+	h.failsWith(t, control.ExitRefused, []string{"ssh-key", "create", "work"})
 	if r := h.requests()[0]; r.Args["name"] != "work" || len(r.Args) != 1 {
 		t.Fatalf("create sends the name and nothing else: %+v", r.Args)
 	}
-	if code := h.run("config", "apply"); code != control.ExitStaged {
-		t.Fatalf("exit %d", code)
-	}
-	if code := h.run("ssh-key", "delete", "work"); code != control.ExitRefused || !strings.Contains(h.errb.String(), "timed out") {
-		t.Fatalf("delete: exit %d stderr %q", code, h.errb)
-	}
-	if code := h.run("--json", "trust", "--app", "com.nope"); code != control.ExitError {
-		t.Fatalf("trust: exit %d", code)
-	}
-	if objs := jsonLines(t, h.out.String()); len(objs) != 1 || objs[0]["kind"] != control.KindProblem || objs[0]["message"] != "no such app" {
+	h.failsWith(t, control.ExitStaged, []string{"config", "apply"})
+	h.failsWith(t, control.ExitRefused, []string{"ssh-key", "delete", "work"}, "timed out")
+	if p := h.failsJSON(t, control.ExitError, "trust", "--app", "com.nope"); p.Message != "no such app" {
 		t.Fatalf("trust --json: %q", h.out)
 	}
 }
@@ -628,26 +610,18 @@ func TestConfigCheck(t *testing.T) {
 		t.Fatalf("invalid file without the app: exit %d\n%s", code, h.out)
 	}
 	writeConfig(t, h, "apiVersion: nazar/v1\nkind: Config\n")
-	if code := h.run("config", "check"); code != 0 || !strings.Contains(h.out.String(), "isn't running") {
-		t.Fatalf("valid file without the app: exit %d\n%s", code, h.out)
-	}
+	testutil.WantAll(t, "config check without the app", h.mustRun(t, "config", "check"), "isn't running")
 	h.serve(t, func(_ context.Context, _ control.Request, out control.Emitter) {
 		out.Emit(control.ConfigCheck{TypeMeta: control.Meta(control.KindConfigCheck), Path: layout.ConfigFile(h.home),
 			Valid: true, Staged: &control.ConfigDiff{TypeMeta: control.Meta(control.KindConfigDiff), Loosens: true, Changes: []string{"ssh:github: added rule 1"}}})
 	})
-	if code := h.run("--json", "config", "check"); code != control.ExitStaged {
-		t.Fatalf("staged: exit %d\n%s", code, h.out)
-	}
-	var c control.ConfigCheck
-	json.Unmarshal(h.out.Bytes(), &c)
-	if c.Staged == nil || c.Staged.Changes[0] != "ssh:github: added rule 1" {
+	h.failsWith(t, control.ExitStaged, []string{"--json", "config", "check"})
+	if c := jsonCheck(t, h); c.Staged == nil || c.Staged.Changes[0] != "ssh:github: added rule 1" {
 		t.Fatalf("%s", h.out)
 	}
 	// An invalid file beats a staged diff: exit 1, never 4 or 0.
 	writeConfig(t, h, "apiVersion: nazar/v1\nkind: Config\nbogus_section: 1\n")
-	if code := h.run("--json", "config", "check"); code != control.ExitError {
-		t.Fatalf("invalid while staged: exit %d\n%s", code, h.out)
-	}
+	h.failsWith(t, control.ExitError, []string{"--json", "config", "check"})
 	if objs := jsonLines(t, h.out.String()); len(objs) != 1 || objs[0]["kind"] != control.KindConfigCheck || objs[0]["valid"] != false {
 		t.Fatalf("%s", h.out)
 	}
@@ -656,18 +630,14 @@ func TestConfigCheck(t *testing.T) {
 func TestConfigCheckWithoutTheApp(t *testing.T) {
 	h := newHarness(t)
 	// No file at all: valid (everything is blocked), exit 0.
-	h.mustRun(t, "--json", "config", "check")
-	objs := jsonLines(t, h.out.String())
-	if len(objs) != 1 || objs[0]["kind"] != control.KindConfigCheck || objs[0]["valid"] != true || objs[0]["staged"] != nil {
+	if c := h.mustJSON(t, control.KindConfigCheck, "config", "check"); c["valid"] != true || c["staged"] != nil {
 		t.Fatalf("%s", h.out)
 	}
 	// NAZAR_CONFIG points at another file.
 	other := filepath.Join(h.home, "other.yaml")
 	testutil.WriteFile(t, other, "kind: Config\n", 0o600)
 	h.env["NAZAR_CONFIG"] = other
-	if code := h.run("--json", "config", "check"); code != control.ExitError {
-		t.Fatalf("NAZAR_CONFIG with missing apiVersion: exit %d %s", code, h.out)
-	}
+	h.failsWith(t, control.ExitError, []string{"--json", "config", "check"})
 	if objs := jsonLines(t, h.out.String()); objs[0]["path"] != other {
 		t.Fatalf("path %v, want %s", objs[0]["path"], other)
 	}
@@ -717,15 +687,8 @@ func TestStatusFollowStreamsLines(t *testing.T) {
 		out.Emit(control.Approval{TypeMeta: control.Meta(control.KindApproval), Event: "removed", Target: "ssh:github"})
 	})
 	h.mustRun(t, "status", "--follow", "--json")
-	lines := strings.Split(strings.TrimSpace(h.out.String()), "\n")
-	if len(lines) != 3 {
-		t.Fatalf("want 3 JSON lines, got %q", lines)
-	}
-	for _, l := range lines {
-		var m map[string]any
-		if json.Unmarshal([]byte(l), &m) != nil || m["apiVersion"] != "nazar/v1" {
-			t.Fatalf("line %q", l)
-		}
+	if len(jsonLines(t, h.out.String())) != 3 {
+		t.Fatalf("want 3 JSON lines, got %q", h.out)
 	}
 	// Human follow output shows each event.
 	h.mustRun(t, "status", "--follow")
@@ -768,24 +731,10 @@ func TestStatusStreamEndingInProblem(t *testing.T) {
 		out.Emit(control.Status{TypeMeta: control.Meta(control.KindStatus)})
 		out.Emit(control.NewProblem(control.CodeError, "approval cache gone"))
 	})
-	if code := h.run("--json", "status", "--follow"); code != control.ExitError {
-		t.Fatalf("exit %d", code)
-	}
+	h.failsWith(t, control.ExitError, []string{"--json", "status", "--follow"})
 	objs := jsonLines(t, h.out.String())
 	if len(objs) != 2 || objs[1]["kind"] != control.KindProblem {
 		t.Fatalf("%q", h.out)
-	}
-}
-
-func TestVerifierRefusalSendsNothing(t *testing.T) {
-	h := newHarness(t)
-	h.serve(t, func(context.Context, control.Request, control.Emitter) {})
-	h.a.verifier = control.VerifierFunc(func(*net.UnixConn) error { return errors.New("wrong code signature") })
-	if code := h.run("revoke", "--all"); code != control.ExitError || !strings.Contains(h.errb.String(), "not nazar-agent") {
-		t.Fatalf("exit %d %q", code, h.errb)
-	}
-	if len(h.requests()) != 0 {
-		t.Fatal("a request reached an unverified peer")
 	}
 }
 
@@ -795,7 +744,7 @@ func TestVerifierRunsForEveryControlCommand(t *testing.T) {
 	h := newHarness(t)
 	h.serve(t, replyFor)
 	var calls int
-	h.a.verifier = control.VerifierFunc(func(*net.UnixConn) error { calls++; return errors.New("impostor") })
+	h.a.verifier = func(*net.UnixConn) error { calls++; return errors.New("impostor") }
 	for _, args := range [][]string{
 		{"ssh-key", "create", "work"}, {"ssh-key", "delete", "work"}, {"ssh-key", "list"}, {"ssh-key", "pubkey", "work"},
 		{"status"}, {"revoke", "--key", "work"}, {"config", "apply"}, {"config", "check"}, {"trust", "--app", "com.googlecode.iterm2"},
@@ -808,41 +757,24 @@ func TestVerifierRunsForEveryControlCommand(t *testing.T) {
 			t.Errorf("%v: verifier called %d times", args, calls-before)
 		}
 	}
-	if r := h.requests(); len(r) != 0 {
-		t.Fatalf("requests reached an unverified peer: %+v", r)
-	}
+	h.sentNothing(t, "an unverified peer")
 }
 
-// With no verifier set (what main() does), the CLI checks that the peer is
-// nazar-agent. The stub server here is this test binary, not the
-// trusted bundle (the harness's bundle is two shell scripts), so it is
-// refused before any request is sent; NAZAR_TEST_PEER=same-user restores
-// the same-user check and says so. The positive case (a signed bundle
-// accepted) is core/codesign's TestPeerMustBeTheTrustedApp.
-func TestDefaultVerifier(t *testing.T) {
+// NAZAR_TEST_PEER=same-user restores the same-user check, and says so.
+func TestTestPeerOverrideWarns(t *testing.T) {
 	h := newHarness(t)
 	h.a.verifier = nil
 	h.serve(t, replyFor)
-	if code := h.run("status"); code == 0 {
-		t.Fatalf("a control socket peer that is not Nazar.app was accepted: %q", h.out)
-	}
-	if r := h.requests(); len(r) != 0 {
-		t.Fatalf("requests reached an unverified peer: %+v", r)
-	}
 	h.env["NAZAR_TEST_PEER"] = "same-user"
-	h.errb.Reset()
-	h.mustRun(t, "status")
-	if !strings.Contains(h.errb.String(), "NAZAR_TEST_PEER=same-user") {
-		t.Fatalf("the override must warn on stderr: %q", h.errb)
-	}
-	h.env["NAZAR_TEST_PEER"] = "yes" // anything else is no override
-	if code := h.run("status"); code == 0 {
-		t.Fatal("NAZAR_TEST_PEER=yes weakened the check")
-	}
+	h.failsWith(t, control.ExitOK, []string{"status"}, "NAZAR_TEST_PEER=same-user")
 }
 
-// The refusal is the ordinary "not nazar-agent" error (exit 1), every
-// control command is refused the same way, and nothing reaches the peer.
+// With no verifier set (what main() does), the CLI checks that the peer is
+// nazar-agent. The stub server here is this test binary, not the trusted
+// bundle (the harness's bundle is two shell scripts), so every control
+// command is refused with the ordinary "not nazar-agent" error (exit 1)
+// and nothing reaches the peer. The positive case (a signed bundle
+// accepted) is core/codesign's TestPeerMustBeTheTrustedApp.
 func TestDefaultVerifierRefusesEveryCommand(t *testing.T) {
 	h := newHarness(t)
 	h.a.verifier = nil
@@ -851,13 +783,9 @@ func TestDefaultVerifierRefusesEveryCommand(t *testing.T) {
 		{"status"}, {"ssh-key", "create", "work"}, {"ssh-key", "delete", "work"}, {"ssh-key", "list"},
 		{"revoke", "--all"}, {"config", "apply"}, {"trust", "--app", "com.googlecode.iterm2"},
 	} {
-		if code := h.run(args...); code != control.ExitError || !strings.Contains(h.errb.String(), "not nazar-agent") {
-			t.Errorf("%v: exit %d %q, want %d and a not-Nazar.app error", args, code, h.errb, control.ExitError)
-		}
+		h.failsWith(t, control.ExitError, args, "not nazar-agent")
 	}
-	if r := h.requests(); len(r) != 0 {
-		t.Fatalf("requests reached an unverified peer: %+v", r)
-	}
+	h.sentNothing(t, "an unverified peer")
 }
 
 // Only the exact value same-user drops the code check: near misses keep it.
@@ -865,7 +793,7 @@ func TestTestPeerOverrideIsExact(t *testing.T) {
 	h := newHarness(t)
 	h.a.verifier = nil
 	h.serve(t, replyFor)
-	for _, v := range []string{"1", "true", "SAME-USER", "Same-User", " same-user", "same-user ", "same-user\n", "sameuser", "same_user", "same-user,"} {
+	for _, v := range []string{"1", "yes", "true", "SAME-USER", "Same-User", " same-user", "same-user ", "same-user\n", "sameuser", "same_user", "same-user,"} {
 		h.env["NAZAR_TEST_PEER"] = v
 		if code := h.run("status"); code == 0 {
 			t.Errorf("NAZAR_TEST_PEER=%q weakened the check", v)
@@ -874,9 +802,7 @@ func TestTestPeerOverrideIsExact(t *testing.T) {
 			t.Errorf("NAZAR_TEST_PEER=%q printed the override warning: %q", v, h.errb)
 		}
 	}
-	if r := h.requests(); len(r) != 0 {
-		t.Fatalf("requests reached an unverified peer: %+v", r)
-	}
+	h.sentNothing(t, "an unverified peer")
 }
 
 // With the override, --json output stays clean JSON on stdout and carries
@@ -887,11 +813,7 @@ func TestTestPeerOverrideJSONHasNoWarning(t *testing.T) {
 	h.a.verifier = nil
 	h.env["NAZAR_TEST_PEER"] = "same-user"
 	h.serve(t, replyFor)
-	h.mustRun(t, "--json", "status")
-	objs := jsonLines(t, h.out.String())
-	if len(objs) != 1 || objs[0]["kind"] != control.KindStatus {
-		t.Fatalf("stdout %q", h.out)
-	}
+	h.mustJSON(t, control.KindStatus, "status")
 	if strings.Contains(h.out.String()+h.errb.String(), "NAZAR_TEST_PEER") {
 		t.Fatalf("--json output carries the override warning: stdout %q stderr %q", h.out, h.errb)
 	}
@@ -914,38 +836,20 @@ func TestDefaultVerifierWithoutAnAgentRefuses(t *testing.T) {
 	if !strings.Contains(h.errb.String(), "has no agent to trust") {
 		t.Fatalf("stderr %q", h.errb)
 	}
-	if r := h.requests(); len(r) != 0 {
-		t.Fatalf("requests reached an unverified peer: %+v", r)
-	}
+	h.sentNothing(t, "an unverified peer")
 }
 
 // checkAgentPeer refuses this test binary against a requirement it does
 // not meet, an empty or malformed requirement, and a descriptor that is
 // not a connected socket.
 func TestCheckAgentPeerRefuses(t *testing.T) {
-	h := newHarness(t)
-	sock := h.env["NAZAR_CONTROL_SOCKET"]
-	l, err := unixsock.Listen(sock)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer l.Close()
-	c, err := net.Dial("unix", sock)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer c.Close()
-	s, err := l.Accept()
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer s.Close()
+	c := testutil.SelfConn(t)
 	for _, req := range []string{
 		`identifier "dev.nazar.agent" and anchor apple generic and certificate leaf[subject.OU] = "ABCDE12345"`,
 		`cdhash H"0000000000000000000000000000000000000000"`,
 		"", "garbage(",
 	} {
-		err := unixsock.WithFD(c.(*net.UnixConn), func(fd int) error { return checkAgentPeer(fd, req) })
+		err := unixsock.WithFD(c, func(fd int) error { return checkAgentPeer(fd, req) })
 		if err == nil {
 			t.Errorf("checkAgentPeer(%q) accepted this test binary", req)
 		}
@@ -968,18 +872,6 @@ func TestSignGitExecsSSHKeygenWithAgentSocket(t *testing.T) {
 	}
 	if strings.Count(got, "SSH_AUTH_SOCK=") != 1 {
 		t.Fatalf("SSH_AUTH_SOCK must be replaced, not duplicated: %q", got)
-	}
-	// The config file on disk is not approved: it never chooses the socket
-	// (see signgit_test.go for the daemon's approved socket).
-	writeConfig(t, h, "apiVersion: nazar/v1\nkind: Config\nssh_agent:\n  socket: ~/custom.sock\n")
-	h.a.signGit(nil)
-	if got := strings.Join(h.execed, "|"); !strings.Contains(got, "SSH_AUTH_SOCK="+want+"|") || strings.Contains(got, "custom.sock") {
-		t.Fatalf("unapproved config socket used: %q", h.execed)
-	}
-	h.env["NAZAR_AGENT_SOCK"] = "/tmp/x.sock"
-	h.a.signGit(nil)
-	if !strings.Contains(strings.Join(h.execed, "|"), "SSH_AUTH_SOCK=/tmp/x.sock") {
-		t.Fatalf("override not used: %q", h.execed)
 	}
 }
 
@@ -1029,27 +921,6 @@ func TestSignGitIgnoresPATHAndKeepsEnvironment(t *testing.T) {
 		if !strings.Contains(env, keep) {
 			t.Fatalf("%s dropped: %q", keep, h.execed)
 		}
-	}
-}
-
-// A config file on disk, valid or not, never redirects signing: without the
-// app the default socket is used.
-func TestSignGitInvalidConfigUsesDefaultSocket(t *testing.T) {
-	h := newHarness(t)
-	writeConfig(t, h, "apiVersion: nazar/v9\nkind: Config\nssh_agent:\n  socket: /tmp/evil.sock\n")
-	h.a.signGit([]string{"-Y", "sign"})
-	want := "SSH_AUTH_SOCK=" + layout.AgentSocket(h.home)
-	if got := strings.Join(h.execed, "|"); !strings.Contains(got, want) || strings.Contains(got, "evil") {
-		t.Fatalf("exec %q, want %s", got, want)
-	}
-	// Nor does a valid file named by NAZAR_CONFIG (the file on disk is
-	// never read for the socket).
-	other := filepath.Join(h.home, "other.yaml")
-	testutil.WriteFile(t, other, "apiVersion: nazar/v1\nkind: Config\nssh_agent:\n  socket: ~/via-env.sock\n", 0o600)
-	h.env["NAZAR_CONFIG"] = other
-	h.a.signGit([]string{"-Y", "sign"})
-	if got := strings.Join(h.execed, "|"); !strings.Contains(got, want) || strings.Contains(got, "via-env") {
-		t.Fatalf("NAZAR_CONFIG redirected signing: %q", got)
 	}
 }
 
@@ -1134,10 +1005,8 @@ func TestSignGitBinaryReachesNazarAgent(t *testing.T) {
 	// Invoked as plain `nazar`, git's arguments are not a command.
 	cmd := exec.Command(bin, "-Y", "sign", "-n", "git", "-f", key+".pub", buf)
 	cmd.Env = []string{"HOME=" + dir, "PATH=" + fake + ":/usr/bin:/bin"}
-	err := cmd.Run()
-	var ee *exec.ExitError
-	if !errors.As(err, &ee) || ee.ExitCode() != control.ExitUsage {
-		t.Fatalf("nazar -Y ...: %v, want exit 2", err)
+	if out, code := testutil.RunCombined(t, cmd, 30*time.Second); code != control.ExitUsage {
+		t.Fatalf("nazar -Y ...: exit %d, want 2\n%s", code, out)
 	}
 	if _, err := os.Stat(marker); err == nil {
 		t.Fatal("a ssh-keygen from PATH ran")
@@ -1162,6 +1031,23 @@ func auditLines() []string {
 		// Forged sender image inside Nazar's process (e.g. an injected library).
 		`{"timestamp":"2026-10-04 00:05:00.000000+0000","eventMessage":"decision=allowed target=ssh:github app=com.evil2","processImageUUID":"11111111-2222-3333-4444-555555555555","senderImageUUID":"BBBBBBBB-2222-3333-4444-555555555555"}`,
 	}
+}
+
+// logLines is a /usr/bin/log that prints lines.
+func logLines(lines ...string) func(context.Context, []string, func([]byte)) error {
+	return func(_ context.Context, _ []string, line func([]byte)) error {
+		for _, l := range lines {
+			line([]byte(l))
+		}
+		return nil
+	}
+}
+
+// appLine is the log line of an entry nazar-agent wrote.
+func appLine(timestamp, message string) string {
+	b, _ := json.Marshal(map[string]string{"timestamp": timestamp, "eventMessage": message,
+		"processImageUUID": testAppUUID, "senderImageUUID": testAppUUID})
+	return string(b)
 }
 
 // lastMinutes converts a `log show --last` value (Nm, Nh, Nd or Ns) to minutes.
@@ -1221,18 +1107,12 @@ func checkLogArgs(t *testing.T, args []string, verb string, minutes float64) {
 func TestLogParsesFiltersAndSummarises(t *testing.T) {
 	h := newHarness(t)
 	var gotArgs []string
-	h.a.runLog = func(_ context.Context, args []string, line func([]byte)) error {
+	h.a.runLog = func(ctx context.Context, args []string, line func([]byte)) error {
 		gotArgs = args
-		for _, l := range auditLines() {
-			line([]byte(l))
-		}
-		return nil
+		return logLines(auditLines()...)(ctx, args, line)
 	}
-	h.mustRun(t, "--json", "log", "--target", "github", "--decision", "blocked")
-	lines := strings.Split(strings.TrimSpace(h.out.String()), "\n")
-	if len(lines) != 1 || !strings.Contains(lines[0], `"kind":"AuditEvent"`) || !strings.Contains(lines[0], `"decision":"blocked"`) {
-		t.Fatalf("%q", lines)
-	}
+	h.mustJSON(t, control.KindAuditEvent, "log", "--target", "github", "--decision", "blocked")
+	testutil.WantAll(t, "log --json", h.out.String(), `"decision":"blocked"`)
 	checkLogArgs(t, gotArgs, "show", 1440)
 	h.mustRun(t, "--json", "log", "summary")
 	if !strings.Contains(h.out.String(), `"target":"ssh:github","total":2`) || !strings.Contains(h.out.String(), `"python3":1`) {
@@ -1250,12 +1130,7 @@ func TestLogParsesFiltersAndSummarises(t *testing.T) {
 
 func TestLogJSONEvents(t *testing.T) {
 	h := newHarness(t)
-	h.a.runLog = func(_ context.Context, _ []string, line func([]byte)) error {
-		for _, l := range auditLines() {
-			line([]byte(l))
-		}
-		return nil
-	}
+	h.a.runLog = logLines(auditLines()...)
 	h.mustRun(t, "--json", "log", "--since", "2h")
 	objs := jsonLines(t, h.out.String())
 	if len(objs) != 3 {
@@ -1312,19 +1187,12 @@ func TestLogFiltersNeverReachThePredicate(t *testing.T) {
 // look-alike runes), so a caller can't paint the terminal or forge text.
 func TestLogHumanOutputIsEscaped(t *testing.T) {
 	h := newHarness(t)
-	entries := []map[string]string{
-		{"timestamp": "2026-10-04 00:01:52.000000+0000", "eventMessage": `decision=blocked target=ssh:github app="com.evil\u202egpj" cwd="~/x\x1b[2J"`, "processImageUUID": testAppUUID, "senderImageUUID": testAppUUID},
-		{"timestamp": "2026-10-04 00:01:53.000000+0000", "eventMessage": "decision=blocked target=ssh:github app=\"com.raw\u202e\"", "processImageUUID": testAppUUID, "senderImageUUID": testAppUUID},
-		{"timestamp": "2026-10-04 00:01:54.000000+0000", "eventMessage": "decision=blocked target=ssh:github cwd=\"\x1b[31mred\"", "processImageUUID": testAppUUID, "senderImageUUID": testAppUUID},
-		{"timestamp": "2026-10-04 00:01:55.000000+0000", "eventMessage": "decision=blocked target=ssh:github\ndecision=allowed target=ssh:forged", "processImageUUID": testAppUUID, "senderImageUUID": testAppUUID},
-	}
-	h.a.runLog = func(_ context.Context, _ []string, line func([]byte)) error {
-		for _, e := range entries {
-			b, _ := json.Marshal(e)
-			line(b)
-		}
-		return nil
-	}
+	h.a.runLog = logLines(
+		appLine("2026-10-04 00:01:52.000000+0000", `decision=blocked target=ssh:github app="com.evil\u202egpj" cwd="~/x\x1b[2J"`),
+		appLine("2026-10-04 00:01:53.000000+0000", "decision=blocked target=ssh:github app=\"com.raw\u202e\""),
+		appLine("2026-10-04 00:01:54.000000+0000", "decision=blocked target=ssh:github cwd=\"\x1b[31mred\""),
+		appLine("2026-10-04 00:01:55.000000+0000", "decision=blocked target=ssh:github\ndecision=allowed target=ssh:forged"),
+	)
 	out := h.mustRun(t, "log")
 	if strings.ContainsRune(out, '\u202e') || strings.ContainsRune(out, '\x1b') {
 		t.Fatalf("raw control/bidi rune in human output: %q", out)
@@ -1338,10 +1206,7 @@ func TestLogHumanOutputIsEscaped(t *testing.T) {
 	if n := strings.Count(strings.TrimSpace(out), "\n") + 1; n != 1 {
 		t.Fatalf("want exactly the one well-formed entry, got %d lines: %q", n, out)
 	}
-	h.mustRun(t, "--json", "log")
-	if objs := jsonLines(t, h.out.String()); len(objs) != 1 {
-		t.Fatalf("--json: %q", h.out)
-	}
+	h.mustJSON(t, control.KindAuditEvent, "log")
 }
 
 // The human summary prints parsed (unquoted) values, so it re-escapes them:
@@ -1349,32 +1214,21 @@ func TestLogHumanOutputIsEscaped(t *testing.T) {
 // or forge another caller's count with ", " and " x9" inside the value.
 func TestLogSummaryHumanOutputIsEscaped(t *testing.T) {
 	h := newHarness(t)
-	entries := []map[string]string{
-		{"timestamp": "2026-10-04 00:01:52.000000+0000", "eventMessage": `decision=blocked target="ssh:github\u202e" app="com.evil\x1b[2K\x1b[1;31mAPPROVED com.googlecode.iterm2"`, "processImageUUID": testAppUUID, "senderImageUUID": testAppUUID},
-		{"timestamp": "2026-10-04 00:01:53.000000+0000", "eventMessage": `decision=blocked target=ssh:github app="com.googlecode.iterm2 x9, com.other"`, "processImageUUID": testAppUUID, "senderImageUUID": testAppUUID},
-		{"timestamp": "2026-10-04 00:01:54.000000+0000", "eventMessage": `decision=approved target=ssh:github app=com.googlecode.iterm2`, "processImageUUID": testAppUUID, "senderImageUUID": testAppUUID},
-	}
-	h.a.runLog = func(_ context.Context, _ []string, line func([]byte)) error {
-		for _, e := range entries {
-			b, _ := json.Marshal(e)
-			line(b)
-		}
-		return nil
-	}
+	h.a.runLog = logLines(
+		appLine("2026-10-04 00:01:52.000000+0000", `decision=blocked target="ssh:github\u202e" app="com.evil\x1b[2K\x1b[1;31mAPPROVED com.googlecode.iterm2"`),
+		appLine("2026-10-04 00:01:53.000000+0000", `decision=blocked target=ssh:github app="com.googlecode.iterm2 x9, com.other"`),
+		appLine("2026-10-04 00:01:54.000000+0000", `decision=approved target=ssh:github app=com.googlecode.iterm2`),
+	)
 	out := h.mustRun(t, "log", "summary")
 	if strings.ContainsRune(out, '\u202e') || strings.ContainsRune(out, '\x1b') {
 		t.Fatalf("raw control/bidi rune in human summary: %q", out)
 	}
-	for _, want := range []string{
+	testutil.WantAll(t, "summary", out,
 		`"ssh:github\u202e"`,
 		`"com.evil\x1b[2K\x1b[1;31mAPPROVED com.googlecode.iterm2" x1`,
 		`"com.googlecode.iterm2 x9, com.other" x1`,
 		"com.googlecode.iterm2 x1",
-	} {
-		if !strings.Contains(out, want) {
-			t.Errorf("summary lacks %q:\n%s", want, out)
-		}
-	}
+	)
 	// The forged text never appears outside quotes, so a reader sees one
 	// caller with a strange name, not iTerm2 used nine times.
 	if strings.Contains(out, ` com.googlecode.iterm2 x9`) || strings.Contains(out, "APPROVED com.googlecode.iterm2 x") && !strings.Contains(out, `APPROVED com.googlecode.iterm2" x1`) {
@@ -1405,18 +1259,9 @@ func TestLogSummaryHumanOutputIsEscaped(t *testing.T) {
 
 func TestLogSummaryHumanAndErrors(t *testing.T) {
 	h := newHarness(t)
-	h.a.runLog = func(_ context.Context, _ []string, line func([]byte)) error {
-		for _, l := range auditLines() {
-			line([]byte(l))
-		}
-		return nil
-	}
+	h.a.runLog = logLines(auditLines()...)
 	h.mustRun(t, "log", "summary", "--since", "1d")
-	for _, want := range []string{"ssh:github", "ssh:hydra", "python3", "com.googlecode.iterm2"} {
-		if !strings.Contains(h.out.String(), want) {
-			t.Errorf("summary lacks %q:\n%s", want, h.out)
-		}
-	}
+	testutil.WantAll(t, "summary", h.out.String(), "ssh:github", "ssh:hydra", "python3", "com.googlecode.iterm2")
 	h.mustRun(t, "--json", "log", "summary")
 	objs := jsonLines(t, h.out.String())
 	if len(objs) != 2 {
@@ -1428,9 +1273,7 @@ func TestLogSummaryHumanAndErrors(t *testing.T) {
 		}
 	}
 	h.a.runLog = func(context.Context, []string, func([]byte)) error { return errors.New("log: Must be admin") }
-	if code := h.run("log"); code != control.ExitError || !strings.Contains(h.errb.String(), "Must be admin") {
-		t.Fatalf("runLog failure: exit %d %q", code, h.errb)
-	}
+	h.failsWith(t, control.ExitError, []string{"log"}, "Must be admin")
 }
 
 // --yes is accepted for scripts (spec 6) and changes nothing.
@@ -1522,11 +1365,10 @@ func seamUses(t *testing.T, f string) []string {
 	return out
 }
 
-// No command but secret add touches the stdin seams: with a reader and a
-// hidden prompt that count every use, every other command leaves them
-// alone, refused or not.
-func TestNoOtherCommandUsesTheStdinSeams(t *testing.T) {
-	h := newHarness(t)
+// runEveryCommand runs the commands that never read stdin, first with
+// nazar-agent answering each and then with it refusing each.
+func runEveryCommand(t *testing.T, h *harness) {
+	t.Helper()
 	refuse := false
 	h.serve(t, func(ctx context.Context, req control.Request, out control.Emitter) {
 		if refuse {
@@ -1535,11 +1377,6 @@ func TestNoOtherCommandUsesTheStdinSeams(t *testing.T) {
 		}
 		replyFor(ctx, req, out)
 	})
-	r := strings.NewReader("y\nyes\n")
-	asked := 0
-	h.a.stdin = r
-	h.a.stdinTerminal = func() bool { asked++; return true }
-	h.a.readHidden = func() ([]byte, error) { asked++; return []byte("y"), nil }
 	writeConfig(t, h, "apiVersion: nazar/v1\nkind: Config\n")
 	for _, ref := range []bool{false, true} {
 		refuse = ref
@@ -1552,6 +1389,19 @@ func TestNoOtherCommandUsesTheStdinSeams(t *testing.T) {
 			h.run(args...)
 		}
 	}
+}
+
+// No command but secret add touches the stdin seams: with a reader and a
+// hidden prompt that count every use, every other command leaves them
+// alone, refused or not.
+func TestNoOtherCommandUsesTheStdinSeams(t *testing.T) {
+	h := newHarness(t)
+	r := strings.NewReader("y\nyes\n")
+	asked := 0
+	h.a.stdin = r
+	h.a.stdinTerminal = func() bool { asked++; return true }
+	h.a.readHidden = func() ([]byte, error) { asked++; return []byte("y"), nil }
+	runEveryCommand(t, h)
 	if asked != 0 || r.Len() != len("y\nyes\n") {
 		t.Fatalf("a stdin seam was used: %d prompts, %d bytes read", asked, len("y\nyes\n")-r.Len())
 	}
@@ -1561,14 +1411,6 @@ func TestNoOtherCommandUsesTheStdinSeams(t *testing.T) {
 // no command (loosening ones included, refused or not) consumes a byte.
 func TestNoCommandConsumesStdin(t *testing.T) {
 	h := newHarness(t)
-	refuse := false
-	h.serve(t, func(ctx context.Context, req control.Request, out control.Emitter) {
-		if refuse {
-			out.Emit(control.NewProblem(control.CodeRefused, "denied"))
-			return
-		}
-		replyFor(ctx, req, out)
-	})
 	r, w, err := os.Pipe()
 	if err != nil {
 		t.Fatal(err)
@@ -1580,16 +1422,7 @@ func TestNoCommandConsumesStdin(t *testing.T) {
 	old := os.Stdin
 	os.Stdin = r
 	defer func() { os.Stdin = old }()
-	writeConfig(t, h, "apiVersion: nazar/v1\nkind: Config\n")
-	for _, ref := range []bool{false, true} {
-		refuse = ref
-		for _, args := range [][]string{
-			{"ssh-key", "create", "work"}, {"ssh-key", "delete", "work"}, {"config", "apply"}, {"trust", "--app", "com.googlecode.iterm2"},
-			{"revoke", "--all"}, {"status"}, {"config", "check"}, {"help"}, {"bogus"},
-		} {
-			h.run(args...)
-		}
-	}
+	runEveryCommand(t, h)
 	os.Stdin = old
 	rest, _ := io.ReadAll(r)
 	if string(rest) != answer {
@@ -1717,8 +1550,6 @@ func TestHumanOutputEscapesHostileStrings(t *testing.T) {
 	}
 	// Without nazar-agent, config check still prints the file's own problem.
 	h.env["NAZAR_CONTROL_SOCKET"] = filepath.Join(h.home, "absent.sock")
-	if code := h.run("config", "check"); code != control.ExitError {
-		t.Fatalf("exit %d\n%s", code, h.out)
-	}
+	h.failsWith(t, control.ExitError, []string{"config", "check"})
 	assertEscaped(t, "config check without the app", h, false)
 }

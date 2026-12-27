@@ -26,17 +26,12 @@ const execInfoJSON = `{"apiVersion":"client.authentication.k8s.io/v1","kind":"Ex
 
 var credExp = time.Date(2026, 10, 18, 0, 15, 0, 0, time.UTC)
 
-// k8sReply answers k8s.credential with reply (nil: a credential).
-func k8sReply(reply *control.Problem) func(control.Request) any {
-	return func(req control.Request) any {
-		if reply != nil {
-			return reply
-		}
-		return control.K8sCredential{TypeMeta: control.Meta(control.KindK8sCredential), Name: req.Args["name"],
-			ClientCertificateData: "-----BEGIN CERTIFICATE-----\nCERT\n-----END CERTIFICATE-----\n",
-			ClientKeyData:         "-----BEGIN EC PRIVATE KEY-----\nKEY\n-----END EC PRIVATE KEY-----\n",
-			ExpirationTimestamp:   credExp}
-	}
+// k8sReply answers k8s.credential with a credential.
+func k8sReply(req control.Request) any {
+	return control.K8sCredential{TypeMeta: control.Meta(control.KindK8sCredential), Name: req.Args["name"],
+		ClientCertificateData: "-----BEGIN CERTIFICATE-----\nCERT\n-----END CERTIFICATE-----\n",
+		ClientKeyData:         "-----BEGIN EC PRIVATE KEY-----\nKEY\n-----END EC PRIVATE KEY-----\n",
+		ExpirationTimestamp:   credExp}
 }
 
 // decoySocket listens where an attacker-written env: block points and
@@ -65,20 +60,17 @@ func decoySocket(t *testing.T, path string) *atomic.Int32 {
 	return &n
 }
 
-func credHarness(t *testing.T, reply *control.Problem) (*harness, *[]control.Request, *atomic.Int32) {
+// credHarness is credentialServer with kubectl's KUBERNETES_EXEC_INFO.
+func credHarness(t *testing.T, reply func(control.Request) any) (*harness, *[]control.Request, *atomic.Int32) {
 	t.Helper()
-	h := newHarness(t)
-	dir, reqs, dials := credentialServer(t, k8sReply(reply))
-	h.a.accountHome = func() string { return dir }
+	h, reqs, dials := credentialServer(t, reply)
 	h.env["KUBERNETES_EXEC_INFO"] = execInfoJSON
 	return h, reqs, dials
 }
 
 func TestK8sCredentialCLI(t *testing.T) {
-	h, reqs, _ := credHarness(t, nil)
-	if code := h.run("k8s", "credential", "hydra"); code != control.ExitOK {
-		t.Fatalf("exit %d\n%s", code, h.errb)
-	}
+	h, reqs, _ := credHarness(t, k8sReply)
+	h.mustRun(t, "k8s", "credential", "hydra")
 	want, err := k8s.EncodeExecCredential([]byte("-----BEGIN CERTIFICATE-----\nCERT\n-----END CERTIFICATE-----\n"),
 		[]byte("-----BEGIN EC PRIVATE KEY-----\nKEY\n-----END EC PRIVATE KEY-----\n"), credExp)
 	if err != nil {
@@ -104,7 +96,7 @@ func TestK8sCredentialCLI(t *testing.T) {
 		"--json":         {[]string{"--json", "k8s", "credential", "hydra"}, nil, control.ExitUsage},
 		"unknown option": {[]string{"k8s", "credential", "--x", "hydra"}, nil, control.ExitUsage},
 	} {
-		h, reqs, dials := credHarness(t, nil)
+		h, reqs, dials := credHarness(t, k8sReply)
 		for k, v := range tc.env {
 			h.env[k] = v
 		}
@@ -120,7 +112,9 @@ func TestK8sCredentialCLI(t *testing.T) {
 	}
 
 	// Refused by nazar-agent: exit 3, one line, nothing on stdout.
-	h, _, _ = credHarness(t, control.NewProblem(control.CodeRefused, "refused: the program that ran nazar can't be identified"))
+	h, _, _ = credHarness(t, func(control.Request) any {
+		return control.NewProblem(control.CodeRefused, "refused: the program that ran nazar can't be identified")
+	})
 	if code := h.run("k8s", "credential", "hydra"); code != control.ExitRefused || h.out.Len() != 0 || h.errb.String() != "nazar: refused: the program that ran nazar can't be identified\n" {
 		t.Fatalf("refused: exit %d, out %q, err %q", code, h.out, h.errb)
 	}
@@ -135,12 +129,9 @@ func TestK8sCredentialCLI(t *testing.T) {
 }
 
 func TestK8sCredentialRefusesAMalformedReply(t *testing.T) {
-	h := newHarness(t)
-	dir, _, _ := credentialServer(t, func(control.Request) any {
+	h, _, _ := credHarness(t, func(control.Request) any {
 		return control.K8sCredential{TypeMeta: control.Meta(control.KindK8sCredential), Name: "hydra", ClientKeyData: "KEY"}
 	})
-	h.a.accountHome = func() string { return dir }
-	h.env["KUBERNETES_EXEC_INFO"] = execInfoJSON
 	if code := h.run("k8s", "credential", "hydra"); code != control.ExitError || h.out.Len() != 0 {
 		t.Fatalf("a reply without a certificate: exit %d, out %q", code, h.out)
 	}
@@ -150,7 +141,7 @@ func TestK8sCredentialRefusesAMalformedReply(t *testing.T) {
 // HOME, NAZAR_CONTROL_SOCKET, NAZAR_CONFIG and NAZAR_TEST_PEER are
 // attacker-writable there: the plugin ignores them all (k8s design 1.1).
 func TestK8sCredentialIgnoresTheEnvironment(t *testing.T) {
-	h, reqs, dials := credHarness(t, nil)
+	h, reqs, dials := credHarness(t, k8sReply)
 	// A short dir: macOS limits a unix socket path to 104 bytes.
 	decoy := testutil.ShortDir(t)
 	homeDials := decoySocket(t, layout.ControlSocket(decoy))
@@ -159,16 +150,14 @@ func TestK8sCredentialIgnoresTheEnvironment(t *testing.T) {
 	h.env["NAZAR_CONTROL_SOCKET"] = filepath.Join(decoy, "sock")
 	h.env["NAZAR_CONFIG"] = filepath.Join(decoy, "config.yaml")
 	h.env["NAZAR_TEST_CONTROL_SOCKET"] = filepath.Join(decoy, "sock") // only the nazartest build reads it
-	if code := h.run("k8s", "credential", "hydra"); code != control.ExitOK {
-		t.Fatalf("exit %d\n%s", code, h.errb)
-	}
+	h.mustRun(t, "k8s", "credential", "hydra")
 	if dials.Load() != 1 || len(*reqs) != 1 || homeDials.Load() != 0 || sockDials.Load() != 0 {
 		t.Fatalf("the passwd home's socket must be dialled, and nothing else: %d %d %d", dials.Load(), homeDials.Load(), sockDials.Load())
 	}
 	// NAZAR_TEST_PEER=same-user does not drop the agent's signature check:
 	// without a test verifier the release check runs (and refuses off
 	// macOS), and no warning about the variable is printed.
-	h, reqs, _ = credHarness(t, nil)
+	h, reqs, _ = credHarness(t, k8sReply)
 	h.a.verifier = nil
 	h.env["NAZAR_TEST_PEER"] = "same-user"
 	if code := h.run("k8s", "credential", "hydra"); code == control.ExitOK || len(*reqs) != 0 || strings.Contains(h.errb.String(), "NAZAR_TEST_PEER") {
@@ -182,7 +171,7 @@ func TestK8sCredentialIgnoresTheEnvironment(t *testing.T) {
 		"failed":   func() string { return "" },
 		"relative": func() string { return "home/u" },
 	} {
-		h, reqs, dials := credHarness(t, nil)
+		h, reqs, dials := credHarness(t, k8sReply)
 		h.a.accountHome = look
 		h.env["HOME"] = decoy
 		if code := h.run("k8s", "credential", "hydra"); code != control.ExitError || len(*reqs) != 0 || dials.Load() != 0 ||
@@ -233,13 +222,10 @@ func TestReleaseBuildHasNoTestSocket(t *testing.T) {
 
 // Security review: a reply for another context is not passed on.
 func TestK8sCredentialRefusesAReplyForAnotherContext(t *testing.T) {
-	h := newHarness(t)
-	dir, _, _ := credentialServer(t, func(control.Request) any {
+	h, _, _ := credHarness(t, func(control.Request) any {
 		return control.K8sCredential{TypeMeta: control.Meta(control.KindK8sCredential), Name: "staging",
 			ClientCertificateData: "C", ClientKeyData: "K", ExpirationTimestamp: credExp}
 	})
-	h.a.accountHome = func() string { return dir }
-	h.env["KUBERNETES_EXEC_INFO"] = execInfoJSON
 	if code := h.run("k8s", "credential", "hydra"); code != control.ExitError || h.out.Len() != 0 {
 		t.Fatalf("exit %d, out %q", code, h.out)
 	}

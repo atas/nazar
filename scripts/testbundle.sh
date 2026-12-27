@@ -18,6 +18,21 @@ cc_program() {
     cc -arch arm64 -o "$bin/$name" "$@"
 }
 
+# The stand-in app, and the source of the stand-in CLI, which each suite
+# compiles with the VERSION it answers: cc_program cli -DVERSION='"1.2.3"' "$bin/cli.c".
+cat >"$bin/app.c" <<'C'
+int main(void) { return 0; }
+C
+cat >"$bin/cli.c" <<'C'
+#include <stdio.h>
+#include <string.h>
+int main(int argc, char **argv) {
+    if (argc > 1 && strcmp(argv[1], "version") == 0) { puts("nazar " VERSION); return 0; }
+    return 2;
+}
+C
+cc_program app "$bin/app.c"
+
 # write_plist <path> <identifier> <executable> [version]: a bundle's
 # smallest Info.plist.
 write_plist() {
@@ -62,9 +77,6 @@ sign_adhoc() {
 # repository holding the checker, and $B, the bundle its cases forge.
 check_suite() {
     checker=$1
-    cat >"$bin/app.c" <<'C'
-int main(void) { return 0; }
-C
     cat >"$bin/statusbar.m" <<'M'
 #import <AppKit/AppKit.h>
 int main(void) { return [NSStatusBar systemStatusBar] == nil; }
@@ -76,7 +88,6 @@ C
 int evil(void);
 int main(void) { return evil(); }
 C
-    cc_program app "$bin/app.c"
     cc -arch x86_64 -o "$bin/app-x86_64" "$bin/app.c"
     cc_program libevil.dylib -dynamiclib -install_name @rpath/libevil.dylib "$bin/evil.c"
     cc_program app-rpath "$bin/linksevil.c" -L"$bin" -levil -Wl,-rpath,@executable_path

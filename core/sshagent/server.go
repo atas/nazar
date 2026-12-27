@@ -7,8 +7,6 @@ package sshagent
 
 import (
 	"bytes"
-	"crypto/sha256"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -22,6 +20,7 @@ import (
 	"github.com/atas/nazar/core/caller"
 	"github.com/atas/nazar/core/config"
 	"github.com/atas/nazar/core/display"
+	"github.com/atas/nazar/core/hexsum"
 	"github.com/atas/nazar/core/keys"
 	"github.com/atas/nazar/core/platform"
 	"github.com/atas/nazar/core/ssh/agentproto"
@@ -61,23 +60,17 @@ func errText(err error) string {
 	return display.Printable(err.Error(), 200)
 }
 
-// checkPeer runs the UID gate: CheckPeer when set, else
-// unixsock.RequireSameUser, which refuses a peer whose UID cannot be read.
-func (s *Server) checkPeer(c *net.UnixConn) error {
-	return unixsock.CheckPeer(c, s.CheckPeer)
-}
-
 // Serve accepts connections until l is closed, each on its own goroutine;
-// that is the only way it returns, and it then returns nil. Any other
-// accept error (EMFILE, ECONNABORTED, ...) is logged and retried with
-// back-off (unixsock.AcceptLoop), as core/control does: the socket stays
-// bound while Serve is not accepting, so giving up would leave every later
-// ssh and git hanging on REQUEST_IDENTITIES instead of failing, and the
-// daemon (which runs Serve on a goroutine and discards its result) would
-// never notice. The trigger is reachable from a forwarded peer, which can
-// open as many agent channels, hence local connections, as it likes.
-func (s *Server) Serve(l *net.UnixListener) error {
-	return unixsock.AcceptLoop(l, func(err error, delay time.Duration) {
+// that is the only way it returns. Any other accept error (EMFILE,
+// ECONNABORTED, ...) is logged and retried with back-off
+// (unixsock.AcceptLoop), as core/control does: the socket stays bound while
+// Serve is not accepting, so giving up would leave every later ssh and git
+// hanging on REQUEST_IDENTITIES instead of failing, and the daemon (which
+// runs Serve on a goroutine) would never notice. The trigger is reachable
+// from a forwarded peer, which can open as many agent channels, hence local
+// connections, as it likes.
+func (s *Server) Serve(l *net.UnixListener) {
+	unixsock.AcceptLoop(l, func(err error, delay time.Duration) {
 		s.logf("agent: accept: %s; retrying in %v", errText(err), delay)
 	}, func(c *net.UnixConn) { go s.handle(c) })
 }
@@ -88,25 +81,20 @@ func (s *Server) Serve(l *net.UnixListener) error {
 // it is judged by the fallback rule and never by someone else's.
 func (s *Server) handle(c *net.UnixConn) {
 	defer c.Close()
-	if err := s.checkPeer(c); err != nil {
+	if err := unixsock.CheckPeer(c, s.CheckPeer); err != nil {
 		s.logf("agent: refusing connection: %s", errText(err))
 		return
 	}
-	chain := unknownChain()
+	var chain *caller.Chain
 	err := unixsock.WithFD(c, func(fd int) error {
 		chain = s.Resolver.ResolveFD(fd)
 		return nil
 	})
 	if err != nil {
 		s.logf("agent: cannot identify peer: %s", errText(err))
-		chain = unknownChain()
 	}
 	s.ServeConn(c, chain)
 }
-
-// unknownChain is the chain of a peer that could not be identified at all,
-// as caller.Resolver.ResolveFD gives one.
-func unknownChain() *caller.Chain { return &caller.Chain{Unknown: true, Truncated: true} }
 
 // conn is per-connection protocol state.
 type conn struct {
@@ -141,7 +129,7 @@ func (c *conn) forwarded() bool {
 // or sends a malformed frame (empty or over agentproto.MaxMessageLen).
 func (s *Server) ServeConn(rw io.ReadWriter, chain *caller.Chain) {
 	if chain == nil {
-		chain = unknownChain()
+		chain = &caller.Chain{Unknown: true, Truncated: true} // as caller.Resolver.ResolveFD gives one
 	}
 	st := &conn{}
 	for {
@@ -346,8 +334,7 @@ func covers(p agentproto.Payload, bound ssh.PublicKey, dest string) approval.Op 
 		shown := display.Printable(ns, 64)
 		id := "sign:ns:" + ns
 		if shown != ns {
-			sum := sha256.Sum256([]byte(ns))
-			id = "sign:nsx:" + hex.EncodeToString(sum[:])
+			id = "sign:nsx:" + hexsum.Of([]byte(ns))
 		}
 		return approval.Op{ID: id, Text: fmt.Sprintf("data in namespace %q", shown)}
 	}

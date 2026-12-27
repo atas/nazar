@@ -122,12 +122,8 @@ func (k *k8sDocs) checkCACreate() string {
 		}
 		rest = rest[i+len(l):]
 	}
-	for _, want := range []string{`- name: "nazar-hydra-nazar"`, `command: "` + k.cli + `"`, `- "credential"`, "provideClusterInfo: true", `interactiveMode: "Never"`,
-		`- name: "hydra-nazar"`} {
-		if !strings.Contains(set, want) {
-			t.Errorf("the kubeconfig lacks %q:\n%s", want, set)
-		}
-	}
+	testutil.WantAll(t, "the kubeconfig", set, `- name: "nazar-hydra-nazar"`, `command: "`+k.cli+`"`, `- "credential"`, "provideClusterInfo: true", `interactiveMode: "Never"`,
+		`- name: "hydra-nazar"`)
 	if !strings.Contains(set, "current-context: hydra\n") {
 		t.Error("the current context stays")
 	}

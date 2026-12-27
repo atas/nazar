@@ -100,14 +100,9 @@ const AWSNoClients = "aws entries have no clients: list; any program your rules 
 
 // aws parses the aws section: entry names to entries.
 func (p *parser) aws(n *yaml.Node, c *Config) {
-	p.entries(n, "aws", ValidAWSName,
+	readEntries(p, n, c, entryAWS, c.AWS, p.awsEntry,
 		"aws entry names are letters, digits, . _ and -, at most 64 bytes",
-		"aws entry names must differ in more than letter case (aws-ca-<name>.crt lives on a case-insensitive file system; %q already defined)",
-		func(name string, v *yaml.Node, path string) {
-			if e := p.awsEntry(name, v, path, c); e != nil {
-				c.AWS[name] = e
-			}
-		})
+		"aws entry names must differ in more than letter case (aws-ca-<name>.crt lives on a case-insensitive file system; %q already defined)")
 }
 
 // awsEntry parses one entry.

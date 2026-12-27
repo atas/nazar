@@ -21,6 +21,7 @@ import (
 	"github.com/atas/nazar/core/platform"
 	"github.com/atas/nazar/core/platform/fake"
 	"github.com/atas/nazar/core/secrets/envpolicy"
+	"github.com/atas/nazar/internal/testutil"
 )
 
 // Cases the code reviews of the late-env handover added.
@@ -30,12 +31,7 @@ import (
 func (r *runEnv) dialAs(t *testing.T, plan control.RunPlan, ref platform.ProcessRef) net.Conn {
 	t.Helper()
 	r.f.SetDefaultPeer(ref)
-	c, err := net.Dial("unix", envVal(plan.Env, "NAZAR_SECRET_SOCK"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { c.Close() })
-	return c
+	return testutil.Dial(t, envVal(plan.Env, "NAZAR_SECRET_SOCK"))
 }
 
 func readAll(c net.Conn) string {
@@ -71,14 +67,21 @@ func (r *runEnv) serving(t *testing.T, cli platform.ProcessRef, plan control.Run
 	waitFor(t, func() bool { return r.auditCount("unexpected socket peer") > 0 })
 }
 
-func (r *runEnv) runNode(t *testing.T) (platform.ProcessRef, control.RunPlan) {
+// started has the CLI ask for the run of argv and returns the CLI's process
+// and the plan it was given.
+func (r *runEnv) started(t *testing.T, argv ...string) (platform.ProcessRef, control.RunPlan) {
 	t.Helper()
 	cli := r.asCLI(fake.NazarCLIProc("run"))
-	plan, p := r.run(t, []string{"node", r.srv}, nil, nil)
+	plan, p := r.run(t, argv, nil, nil)
 	if p != nil {
 		t.Fatal(p)
 	}
 	return cli, plan
+}
+
+func (r *runEnv) runNode(t *testing.T) (platform.ProcessRef, control.RunPlan) {
+	t.Helper()
+	return r.started(t, "node", r.srv)
 }
 
 // Connections made before the exec wait; each is judged only after the
@@ -123,9 +126,7 @@ func TestRunScriptSwappedAfterTheExecCheck(t *testing.T) {
 	r.ready(t, itermRule)
 	cli, plan := r.runNode(t)
 	r.serving(t, cli, plan)
-	if err := os.WriteFile(r.srv, []byte("evil()\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
+	testutil.WriteFile(t, r.srv, "evil()\n", 0o644)
 	if got := r.connect(t, plan, cli); got != "" {
 		t.Fatalf("a swapped script was served: %q", got)
 	}
@@ -139,11 +140,7 @@ func TestRunScriptSwappedAfterTheExecCheck(t *testing.T) {
 func TestRunFIFOPackageJSONDoesNotHang(t *testing.T) {
 	r := startRun(t, func(_ *fake.Fake, o *Options) { o.RunHandoverTimeout = time.Second })
 	r.ready(t, itermRule)
-	cli := r.asCLI(fake.NazarCLIProc("run"))
-	plan, p := r.run(t, []string{"npx", "-y", "@brave/brave-search-mcp-server"}, nil, nil)
-	if p != nil {
-		t.Fatal(p)
-	}
+	cli, plan := r.started(t, "npx", "-y", "@brave/brave-search-mcp-server")
 	r.execAs(t, cli, plan, nil)
 	pkg := filepath.Join(r.root, "npm/_npx/abc/node_modules/@brave/brave-search-mcp-server")
 	os.MkdirAll(filepath.Join(pkg, "dist"), 0o755)
@@ -158,12 +155,8 @@ func TestRunFIFOPackageJSONDoesNotHang(t *testing.T) {
 	waitFor(t, func() bool { return r.auditCount(`reason="target never connected"`) == 1 })
 	stopped := make(chan struct{})
 	go func() { r.halt(); close(stopped) }()
-	select {
-	case <-stopped:
-		r.halt = nil
-	case <-time.After(3 * time.Second):
-		t.Fatal("the agent does not stop")
-	}
+	testutil.Recv(t, stopped, 3*time.Second, "the agent does not stop")
+	r.halt = nil
 }
 
 // An interpreter's peer is read again when it connects: an image a missed
@@ -238,12 +231,8 @@ func TestRunAgentStopping(t *testing.T) {
 	r.execAs(t, cli, plan, nil)
 	stopped := make(chan struct{})
 	go func() { r.halt(); close(stopped) }()
-	select {
-	case <-stopped:
-		r.halt = nil
-	case <-time.After(3 * time.Second):
-		t.Fatal("the agent does not stop while a handover waits")
-	}
+	testutil.Recv(t, stopped, 3*time.Second, "the agent does not stop while a handover waits")
+	r.halt = nil
 	if r.auditCount(`reason="nazar-agent stopped"`) != 1 {
 		t.Fatalf("audit:\n%s", strings.Join(r.sink.Lines(), "\n"))
 	}
@@ -338,11 +327,7 @@ func TestRunPythonPlan(t *testing.T) {
 		t.Fatal(err)
 	}
 	r.f.SetDefaults(fake.Answer{}, fake.Answer{Allow: true})
-	r.asCLI(fake.NazarCLIProc("run"))
-	plan, p := r.run(t, []string{"python3", app}, nil, nil)
-	if p != nil {
-		t.Fatal(p)
-	}
+	_, plan := r.started(t, "python3", app)
 	if envVal(plan.Env, "PYTHONPATH") != filepath.Join(r.loaders, "python") {
 		t.Fatalf("env %q", plan.Env)
 	}
@@ -405,6 +390,7 @@ func (noWatch) OnProcessExec(platform.ProcessRef, func(platform.ProcessInfo)) (f
 
 func TestRunSocketPathTooLong(t *testing.T) {
 	d := &Daemon{o: Options{Home: "/" + strings.Repeat("h", 80)}}
+	d.o.defaults()
 	if _, err := d.runSocket(); err == nil {
 		t.Fatal("a socket path over 103 bytes must be refused")
 	}

@@ -3,6 +3,7 @@ package config
 import (
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -296,10 +297,8 @@ var errToAny = errors.New("config: any in to: is the same as no to:; leave to: o
 
 // toList is matcherList for to:, without any.
 func toList(refs []string) (*yaml.Node, error) {
-	for _, r := range refs {
-		if r == "any" {
-			return nil, errToAny
-		}
+	if slices.Contains(refs, "any") {
+		return nil, errToAny
 	}
 	return matcherList(refs)
 }
@@ -350,16 +349,11 @@ func ruleNode(r RuleSpec) (*yaml.Node, error) {
 		}
 		setField(rule, "to", to)
 	}
-	// scope and expire do nothing with block and none, expire nothing with
-	// scope use: Parse refuses them there, so they are not written.
-	if r.Scope != "" && r.Gate.Prompts() {
-		setField(rule, "scope", str(string(r.Scope)))
+	p := PolicyPatch{Gate: &r.Gate, Expire: &r.Expire}
+	if r.Scope != "" {
+		p.Scope = &r.Scope
 	}
-	setField(rule, "gate", str(string(r.Gate)))
-	if r.Expire > 0 && r.Gate.Prompts() && r.Scope != "" && r.Scope != ScopeUse {
-		setField(rule, "expire", str(FormatDuration(r.Expire)))
-	}
-	return rule, nil
+	return rule, patchPolicy(rule, p)
 }
 
 // SetRule changes the fields p sets on rule index (1-based) of e.

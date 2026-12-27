@@ -142,22 +142,20 @@ var allowAll = testd.Script{Chain: "iterm", Auth: "allow", Confirm: "allow"}
 
 func newWorld(t *testing.T, script testd.Script) *world {
 	t.Helper()
-	w := newHome(t, "nzit")
+	w := newHome(t)
 	w.script, w.audit = filepath.Join(w.home, "script.json"), filepath.Join(w.home, "audit.log")
 	w.setScript(script)
-	w.startDaemon(exec.Command(filepath.Join(bin, "nazar-testd"), "-home", w.home, "-script", w.script, "-audit", w.audit, "-known-hosts", w.kh, "-timeout", "3s"),
+	w.startDaemon(exec.Command(filepath.Join(bin, "nazar-testd"), "-home", w.home, "-script", w.script, "-known-hosts", w.kh, "-timeout", "3s"),
 		"testd.log", 3*time.Second, nil)
 	return w
 }
 
 // newHome makes a world's home under /tmp (short: sun_path is 104 bytes)
-// with an empty known_hosts. It has no daemon yet.
-func newHome(t *testing.T, prefix string) *world {
+// with an empty known_hosts. It has no daemon yet. The home is removed
+// last: startDaemon's cleanup, registered later, reads the log first.
+func newHome(t *testing.T) *world {
 	t.Helper()
-	home, err := os.MkdirTemp("/tmp", prefix)
-	if err != nil {
-		t.Fatal(err)
-	}
+	home := testutil.ShortDir(t)
 	trackDir(home)
 	w := &world{t: t, home: home, kh: filepath.Join(home, "known_hosts"), sock: layout.AgentSocket(home), ctlSock: layout.ControlSocket(home)}
 	testutil.WriteFile(t, w.kh, "", 0o600)
@@ -168,13 +166,12 @@ func newHome(t *testing.T, prefix string) *world {
 // environment and its output in the home's logName, and waits for both
 // sockets. At cleanup it is interrupted, killed if still there after
 // grace, and after (if any) runs; a failed test prints the log and the
-// audit file, and the home is removed.
+// audit file.
 func (w *world) startDaemon(cmd *exec.Cmd, logName string, grace time.Duration, after func()) {
 	t := w.t
 	t.Helper()
 	w.daemon = cmd
 	cmd.Env = w.env()
-	t.Cleanup(func() { os.RemoveAll(w.home) }) // last: the log is read first
 	p := testutil.StartLogged(t, cmd, filepath.Join(w.home, logName))
 	track(cmd)
 	t.Cleanup(func() {
@@ -461,9 +458,7 @@ func (w *world) ssh(s *sshd, pubFile string, command string) (string, int) {
 
 func (w *world) sshWith(s *sshd, pubFile string, o sshOpts, command string) (string, int) {
 	w.t.Helper()
-	cmd := exec.Command("/usr/bin/ssh", append(w.sshArgs(s, pubFile, o), testutil.CurrentUser(w.t)+"@127.0.0.1", command)...)
-	cmd.Env = w.env()
-	return testutil.RunCombined(w.t, cmd, 30*time.Second)
+	return w.run(nil, "/usr/bin/ssh", append(w.sshArgs(s, pubFile, o), testutil.CurrentUser(w.t)+"@127.0.0.1", command)...)
 }
 
 // run runs a program with the world's environment plus extra and returns

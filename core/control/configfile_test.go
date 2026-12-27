@@ -10,6 +10,7 @@ import (
 
 	"github.com/atas/nazar/core/caller"
 	"github.com/atas/nazar/core/platform"
+	"github.com/atas/nazar/internal/testutil"
 )
 
 // Design 15.6: config.read and config.write exist for an agent whose
@@ -58,13 +59,7 @@ func TestConfigCommandsAreCheckedOnlyWhenServed(t *testing.T) {
 		ask := func(cmd string) bool {
 			t.Helper()
 			_ = client(ts.path).Do(context.Background(), NewRequest(cmd, nil), ignore)
-			select {
-			case v := <-seen:
-				return v
-			case <-time.After(3 * time.Second):
-				t.Fatal("handler not called")
-			}
-			return false
+			return testutil.Recv(t, seen, 3*time.Second, "handler not called")
 		}
 		for _, cmd := range []string{CmdConfigRead, CmdConfigWrite} {
 			checks.Store(0)

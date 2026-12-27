@@ -18,7 +18,6 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/godbus/dbus/v5"
 	"github.com/google/go-tpm/tpm2/transport/linuxudstpm"
 	"golang.org/x/sys/unix"
 
@@ -125,11 +124,7 @@ func newEnv(t *testing.T) conformance.Env {
 
 	// polkit: the container's system bus, this process as the subject, and
 	// the test agent registered for it.
-	system, err := dbus.ConnectSystemBus()
-	if err != nil {
-		t.Fatalf("system bus: %v", err)
-	}
-	t.Cleanup(func() { system.Close() })
+	system := dbustest.SystemBus(t)
 	self := stdoutcase.Ref(t, os.Getpid())
 	subject := polkit.ProcessSubject(self.PID, self.Generation-1, os.Getuid())
 	polkitagent.Register(t, system, subject, container.TestUser, container.TestPassword, q)
@@ -179,13 +174,8 @@ func (c *children) execer(env []string) conformance.Execer {
 	if err != nil {
 		c.T.Fatal(err)
 	}
-	if exe, err = filepath.EvalSymlinks(exe); err != nil {
-		c.T.Fatal(err)
-	}
-	sleep, err := filepath.EvalSymlinks("/bin/sleep")
-	if err != nil {
-		c.T.Fatal(err)
-	}
+	exe = testutil.RealPath(c.T, exe)
+	sleep := testutil.RealPath(c.T, "/bin/sleep")
 	cmd := exec.Command(exe, execerArg, "1")
 	cmd.Env, cmd.Dir, cmd.Stderr = env, "/", os.Stderr
 	stdin, err := cmd.StdinPipe()
@@ -228,9 +218,7 @@ func fakeDialog(t *testing.T, q *answers.Queue) dialog.Dialog {
 	t.Helper()
 	program := filepath.Join(t.TempDir(), "dialog")
 	script := "#!/bin/sh\nexport NAZAR_TEST_ANSWERS='" + q.Socket() + "'\nexec '" + fakePath + "' \"$@\"\n"
-	if err := os.WriteFile(program, []byte(script), 0o700); err != nil {
-		t.Fatal(err)
-	}
+	testutil.WriteFile(t, program, script, 0o700)
 	return dialog.Dialog{
 		Program: program,
 		Kind:    dialog.Zenity,

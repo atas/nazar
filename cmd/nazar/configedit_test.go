@@ -96,9 +96,7 @@ func TestLinuxConfigEditWritesAChange(t *testing.T) {
 	f.h.env["XDG_RUNTIME_DIR"] = runtime
 	var seen string
 	f.editor(t, func(old string) string { seen = old; return old + "# edited\n" })
-	if code := f.h.run("config", "edit"); code != control.ExitOK {
-		t.Fatalf("exit %d, stderr %q", code, f.h.errb)
-	}
+	f.h.mustRun(t, "config", "edit")
 	if seen != editConfig {
 		t.Fatalf("the editor saw %q, want the agent's file", seen)
 	}
@@ -126,9 +124,7 @@ func TestLinuxConfigEditWritesAChange(t *testing.T) {
 func TestLinuxConfigEditUnchangedWritesNothing(t *testing.T) {
 	f := newEditFixture(t, editConfig)
 	f.editor(t, func(old string) string { return old })
-	if code := f.h.run("config", "edit"); code != control.ExitOK {
-		t.Fatalf("exit %d, stderr %q", code, f.h.errb)
-	}
+	f.h.mustRun(t, "config", "edit")
 	if len(f.written) != 0 || slices.Contains(f.commands(), control.CmdConfigWrite) {
 		t.Fatalf("an unchanged file was written: %v", f.commands())
 	}
@@ -144,12 +140,8 @@ func TestLinuxConfigEditNeedsATerminal(t *testing.T) {
 	f := newEditFixture(t, editConfig)
 	f.h.a.stdinTerminal = func() bool { return false }
 	f.editor(t, func(old string) string { t.Error("the editor ran"); return old })
-	if code := f.h.run("config", "edit"); code != control.ExitError || !strings.Contains(f.h.errb.String(), "terminal") {
-		t.Fatalf("exit %d, stderr %q", code, f.h.errb)
-	}
-	if len(f.h.requests()) != 0 {
-		t.Fatalf("requests %v", f.commands())
-	}
+	f.h.failsWith(t, control.ExitError, []string{"config", "edit"}, "terminal")
+	f.h.sentNothing(t, "config edit without a terminal")
 }
 
 // An editor that fails writes nothing, and the copy is removed.
@@ -160,9 +152,7 @@ func TestLinuxConfigEditEditorFails(t *testing.T) {
 		testutil.WriteFile(t, path, "half an edit", 0o600)
 		return errors.New("exit status 1")
 	}
-	if code := f.h.run("config", "edit"); code != control.ExitError || !strings.Contains(f.h.errb.String(), "exit status 1") {
-		t.Fatalf("exit %d, stderr %q", code, f.h.errb)
-	}
+	f.h.failsWith(t, control.ExitError, []string{"config", "edit"}, "exit status 1")
 	if len(f.written) != 0 {
 		t.Fatalf("written after a failed editor: %q", f.written)
 	}
@@ -175,16 +165,12 @@ func TestLinuxConfigEditKeepsARefusedEdit(t *testing.T) {
 	f := newEditFixture(t, editConfig)
 	f.refuse = control.NewProblem(control.CodeError, "config.yaml changed since the edit started; nothing was written")
 	f.editor(t, func(old string) string { return old + "# mine\n" })
-	if code := f.h.run("config", "edit"); code != control.ExitError {
-		t.Fatalf("exit %d, stderr %q", code, f.h.errb)
-	}
+	f.h.failsWith(t, control.ExitError, []string{"config", "edit"})
 	t.Cleanup(func() { os.Remove(f.edited[0]) })
 	if got := f.h.errb.String(); !strings.Contains(got, "changed since the edit started") || !strings.Contains(got, f.edited[0]) {
 		t.Fatalf("stderr %q names neither the reason nor the copy", got)
 	}
-	if b, err := os.ReadFile(f.edited[0]); err != nil || string(b) != editConfig+"# mine\n" {
-		t.Fatalf("the copy: %q, %v", b, err)
-	}
+	testutil.WantFile(t, f.edited[0], editConfig+"# mine\n", "the copy")
 }
 
 // The copy goes to the system temp folder when $XDG_RUNTIME_DIR is unset
@@ -194,9 +180,7 @@ func TestLinuxConfigEditTempDir(t *testing.T) {
 		f := newEditFixture(t, editConfig)
 		f.h.env["XDG_RUNTIME_DIR"] = dir
 		f.editor(t, func(old string) string { return old })
-		if code := f.h.run("config", "edit"); code != control.ExitOK {
-			t.Fatalf("exit %d, stderr %q", code, f.h.errb)
-		}
+		f.h.mustRun(t, "config", "edit")
 		if got := filepath.Dir(f.edited[0]); got != filepath.Clean(os.TempDir()) {
 			t.Fatalf("XDG_RUNTIME_DIR=%q: the copy was in %s, want %s", dir, got, os.TempDir())
 		}
@@ -231,9 +215,7 @@ func TestConfigEditIsLinuxOnly(t *testing.T) {
 	if !strings.Contains(h.out.String(), "  config edit") {
 		t.Fatalf("the Linux usage has no config edit:\n%s", h.out)
 	}
-	if code := h.run("config", "edit", "--help"); code != control.ExitOK || !strings.Contains(h.out.String(), "$VISUAL") {
-		t.Fatalf("config edit --help: exit %d\n%s%s", code, h.out, h.errb)
-	}
+	testutil.WantAll(t, "config edit --help", h.mustRun(t, "config", "edit", "--help"), "$VISUAL")
 	if got, _ := h.complete(t, "config", ""); !slices.Contains(got, "edit") {
 		t.Fatalf("Linux completion of config: %v", got)
 	}
@@ -242,13 +224,8 @@ func TestConfigEditIsLinuxOnly(t *testing.T) {
 	m.a.stdinTerminal = func() bool { return true }
 	m.a.editor = func(string) error { t.Error("the editor ran on macOS"); return nil }
 	m.serve(t, replyFor)
-	code := m.run("config", "edit")
-	if code != control.ExitUsage || !strings.Contains(m.errb.String(), `unknown config subcommand "edit"`) {
-		t.Fatalf("macOS config edit: exit %d, stderr %q", code, m.errb)
-	}
-	if len(m.requests()) != 0 {
-		t.Fatalf("macOS config edit sent %v", m.requests())
-	}
+	m.failsWith(t, control.ExitUsage, []string{"config", "edit"}, `unknown config subcommand "edit"`)
+	m.sentNothing(t, "macOS config edit")
 	m.run("help")
 	if strings.Contains(m.out.String(), "config edit") {
 		t.Fatal("the macOS usage names config edit")
@@ -256,7 +233,5 @@ func TestConfigEditIsLinuxOnly(t *testing.T) {
 	if got, _ := m.complete(t, "config", ""); slices.Contains(got, "edit") {
 		t.Fatalf("macOS completion of config: %v", got)
 	}
-	if code := m.run("config"); code != control.ExitUsage || !strings.Contains(m.errb.String(), "config needs a subcommand: check, apply\n") {
-		t.Fatalf("macOS config: exit %d, stderr %q", code, m.errb)
-	}
+	m.failsWith(t, control.ExitUsage, []string{"config"}, "config needs a subcommand: check, apply\n")
 }

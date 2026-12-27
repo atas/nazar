@@ -21,13 +21,13 @@ import (
 	"testing"
 	"time"
 
-	"github.com/godbus/dbus/v5"
 	"golang.org/x/sys/unix"
 
 	"github.com/atas/nazar/core/control"
 	"github.com/atas/nazar/core/platform"
 	"github.com/atas/nazar/core/platform/linux/polkit"
 	"github.com/atas/nazar/internal/linuxtest/container"
+	"github.com/atas/nazar/internal/linuxtest/dbustest"
 	"github.com/atas/nazar/internal/rune2e"
 	"github.com/atas/nazar/internal/testutil"
 )
@@ -40,6 +40,16 @@ func owner(t *testing.T, path string) (uid, gid int, mode uint32) {
 		t.Fatal(err)
 	}
 	return int(st.Uid), int(st.Gid), st.Mode & 0o7777
+}
+
+// wantRootOwned checks that root owns each path and nobody else can write it.
+func wantRootOwned(t *testing.T, paths ...string) {
+	t.Helper()
+	for _, p := range paths {
+		if u, _, mode := owner(t, p); u != 0 || mode&0o022 != 0 {
+			t.Errorf("%s: uid %d mode %o, want root's and not writable by others", p, u, mode)
+		}
+	}
 }
 
 // TestVaultIsClosedToTheUser: the reason for the branch (THREAT-MODEL 7.2).
@@ -152,11 +162,7 @@ func (w *world) wantReadOnlyForUser(pub string) {
 		}
 	}
 	// The install record and the programs are root's.
-	for _, p := range []string{w.sys.Lib, filepath.Join(w.sys.Lib, "install.json"), filepath.Join(w.sys.Lib, "nazar"), filepath.Join(w.sys.Lib, "nazar-agent")} {
-		if u, _, mode := owner(t, p); u != 0 || mode&0o022 != 0 {
-			t.Errorf("%s: uid %d mode %o, want root's and not writable by others", p, u, mode)
-		}
-	}
+	wantRootOwned(t, w.sys.Lib, filepath.Join(w.sys.Lib, "install.json"), filepath.Join(w.sys.Lib, "nazar"), filepath.Join(w.sys.Lib, "nazar-agent"))
 }
 
 // probe runs peerprobe on sock, as the test user or as the nazar user, and
@@ -240,15 +246,14 @@ func TestAgentStartsOnlyAsItsOwnUserWithItsCapability(t *testing.T) {
 	agent := filepath.Join(bin, "nazar-agent")
 	uid := strconv.Itoa(os.Getuid())
 
-	out, err := exec.Command(agent, uid).CombinedOutput()
-	var ee *exec.ExitError
-	if !errors.As(err, &ee) || ee.ExitCode() != 1 || !strings.Contains(string(out), "the user it serves") || strings.Count(string(out), "\n") != 1 {
-		t.Fatalf("as the served user: %v\n%s", err, out)
+	out, code := testutil.RunCombined(t, exec.Command(agent, uid), 30*time.Second)
+	if code != 1 || !strings.Contains(out, "the user it serves") || strings.Count(out, "\n") != 1 {
+		t.Fatalf("as the served user: exit %d\n%s", code, out)
 	}
 
-	out, err = exec.Command(sudoPath, "-n", asAgentPath, "--no-cap", "PATH=/usr/bin:/bin", agent, uid).CombinedOutput()
-	if !errors.As(err, &ee) || ee.ExitCode() != 1 || !strings.Contains(string(out), "CAP_SYS_PTRACE") || strings.Count(string(out), "\n") != 1 {
-		t.Fatalf("as nazar without the capability: %v\n%s", err, out)
+	out, code = testutil.RunCombined(t, exec.Command(sudoPath, "-n", asAgentPath, "--no-cap", "PATH=/usr/bin:/bin", agent, uid), 30*time.Second)
+	if code != 1 || !strings.Contains(out, "CAP_SYS_PTRACE") || strings.Count(out, "\n") != 1 {
+		t.Fatalf("as nazar without the capability: exit %d\n%s", code, out)
 	}
 
 	// With it, the next thing in its way is the TPM it was not given.
@@ -377,14 +382,10 @@ func TestHelperKilledWithThePromptOpen(t *testing.T) {
 	if err := w.helper.Cmd.Process.Signal(syscall.SIGKILL); err != nil {
 		t.Fatal(err)
 	}
-	select {
-	case r := <-done:
-		if r.code == 0 || strings.Contains(r.out, "nazar-ok") {
-			t.Fatalf("ssh logged in though the helper died with the prompt open: exit %d\n%s", r.code, r.out)
-		}
-	case <-time.After(8 * time.Second):
-		// fakedialog would give up at 10 s; the agent must not wait for it.
-		t.Fatal("the request was still open 8 s after the helper died")
+	// fakedialog would give up at 10 s; the agent must not wait for it.
+	r := testutil.Recv(t, done, 8*time.Second, "the request was still open 8 s after the helper died")
+	if r.code == 0 || strings.Contains(r.out, "nazar-ok") {
+		t.Fatalf("ssh logged in though the helper died with the prompt open: exit %d\n%s", r.code, r.out)
 	}
 	if took := time.Since(killed); took > 5*time.Second {
 		t.Errorf("the request ended %v after the helper died", took)
@@ -469,11 +470,7 @@ func TestLoginGateWithNazarAsTheOnlyOwner(t *testing.T) {
 	// The test user asks polkit for nazar's action with a text of its
 	// own, about the same subject: polkitd takes the text only from an
 	// owner, so no prompt is raised.
-	system, err := dbus.ConnectSystemBus()
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer system.Close()
+	system := dbustest.SystemBus(t)
 	subject := w.subject
 	shown := w.loginPrompts()
 	w.q.Push(true)

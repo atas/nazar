@@ -13,6 +13,7 @@ import (
 	"github.com/atas/nazar/core/control"
 	"github.com/atas/nazar/core/platform"
 	"github.com/atas/nazar/core/platform/fake"
+	"github.com/atas/nazar/internal/testutil"
 )
 
 // Config-approval prompts can't be flooded (spec 4.8, 6, 8).
@@ -44,6 +45,14 @@ const blockedReason = "config change staged; run nazar config apply"
 // withClock runs the daemon on the fake's clock, so the cooldown can be
 // crossed without sleeping.
 func withClock(f *fake.Fake, o *Options) { o.Now = f.Now }
+
+// withGate is withClock with a prompt that times out after d.
+func withGate(d time.Duration) func(*fake.Fake, *Options) {
+	return func(f *fake.Fake, o *Options) {
+		withClock(f, o)
+		o.GateTimeout = func() time.Duration { return d }
+	}
+}
 
 // rev is rules (a loosening against the built-in default) with a comment
 // that makes its content, and so its hash, distinct: the cheapest rewrite
@@ -114,11 +123,29 @@ func settle() { time.Sleep(250 * time.Millisecond) }
 
 func (e *env) logins() int { return e.f.CountShown(fake.KindAuthenticate) }
 
+// wantLogins fails unless exactly want login prompts were shown so far.
+func (e *env) wantLogins(t *testing.T, want int, why string) {
+	t.Helper()
+	if got := e.logins(); got != want {
+		t.Fatalf("%s: %d login prompts, want %d", why, got, want)
+	}
+}
+
 func (e *env) apply(t *testing.T) (control.ConfigDiff, *control.Problem) {
 	t.Helper()
 	var diff control.ConfigDiff
 	err := e.call(t, control.CmdConfigApply, nil, control.KindConfigDiff, &diff)
 	return diff, control.AsProblem(err)
+}
+
+// mustApply is apply for a change that must be put in force.
+func (e *env) mustApply(t *testing.T) control.ConfigDiff {
+	t.Helper()
+	diff, p := e.apply(t)
+	if p != nil || !diff.Applied {
+		t.Fatalf("config apply: %+v, %v", diff, p)
+	}
+	return diff
 }
 
 // denyFirst stages rules, lets the background prompt be denied (the fake's
@@ -143,9 +170,7 @@ func TestConfigRewritesAfterDenialDoNotPromptAgain(t *testing.T) {
 		e.stage(t, rev(rules, i), i%2 == 0)
 	}
 	settle()
-	if got := e.logins(); got != 1 {
-		t.Fatalf("after one denial, %d distinct loosening rewrites must show no new prompt: %d login prompts shown", n, got)
-	}
+	e.wantLogins(t, 1, fmt.Sprintf("after one denial, %d distinct loosening rewrites must show no new prompt", n))
 	if e.f.CountShown(fake.KindConfirm) != 0 {
 		t.Fatal("a config change must never use the dialog gate")
 	}
@@ -189,9 +214,7 @@ func TestConfigRewritesAfterDenialDoNotPromptAgain(t *testing.T) {
 	// The very first (denied) content again: it was prompted once already.
 	e.stage(t, rules, true)
 	settle()
-	if got := e.logins(); got != 1 {
-		t.Fatalf("re-staging contents seen before must not prompt: %d login prompts", got)
-	}
+	e.wantLogins(t, 1, "re-staging contents seen before must not prompt")
 	if got := len(e.f.Warnings()); got > n+1 {
 		t.Fatalf("at most one block warning per content: %d warnings for %d contents", got, n+1)
 	}
@@ -215,10 +238,7 @@ func TestConfigPromptTimeoutOrErrorSuppressesToo(t *testing.T) {
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			e := startWith(t, func(f *fake.Fake, o *Options) {
-				o.Now = f.Now
-				o.GateTimeout = func() time.Duration { return 300 * time.Millisecond }
-			})
+			e := startWith(t, withGate(300*time.Millisecond))
 			e.f.ScriptAuth(tc.ans(t))
 			e.stage(t, rules, false)
 			waitFor(t, func() bool { return len(e.configAudit(t, tc.dec)) == 1 })
@@ -226,9 +246,7 @@ func TestConfigPromptTimeoutOrErrorSuppressesToo(t *testing.T) {
 				e.stage(t, rev(rules, i), i%2 == 0)
 			}
 			settle()
-			if got := e.logins(); got != 1 {
-				t.Fatalf("after a %s, rewrites must not prompt again: %d login prompts", tc.name, got)
-			}
+			e.wantLogins(t, 1, "after a "+tc.name+", rewrites must not prompt again")
 			if got := len(e.contentBlocked(t)); got != 4 {
 				t.Fatalf("want 4 blocked audit lines, got %d", got)
 			}
@@ -236,9 +254,7 @@ func TestConfigPromptTimeoutOrErrorSuppressesToo(t *testing.T) {
 			if _, p := e.apply(t); p == nil || p.ExitCode() != control.ExitStaged {
 				t.Fatalf("config apply right after a %s must be refused for the cooldown with exit %d, got %+v", tc.name, control.ExitStaged, p)
 			}
-			if got := e.logins(); got != 1 {
-				t.Fatalf("a refused config apply must not prompt: %d login prompts", got)
-			}
+			e.wantLogins(t, 1, "a refused config apply must not prompt")
 		})
 	}
 }
@@ -246,10 +262,7 @@ func TestConfigPromptTimeoutOrErrorSuppressesToo(t *testing.T) {
 // While a config prompt is open no second one appears, for new contents or
 // for `config apply`; when it ends denied, later rewrites stay silent.
 func TestNoSecondConfigPromptWhileOneIsOpen(t *testing.T) {
-	e := startWith(t, func(f *fake.Fake, o *Options) {
-		o.Now = f.Now
-		o.GateTimeout = func() time.Duration { return 10 * time.Second }
-	})
+	e := startWith(t, withGate(10*time.Second))
 	hold := make(chan struct{})
 	released := false
 	release := func() {
@@ -273,15 +286,11 @@ func TestNoSecondConfigPromptWhileOneIsOpen(t *testing.T) {
 	e.stage(t, rev(rules, 2), true)
 	waitFor(t, func() bool { return len(e.contentBlocked(t)) == 2 })
 	settle()
-	if got := e.logins(); got != 1 {
-		t.Fatalf("a second config prompt must never open while one is on screen: %d", got)
-	}
+	e.wantLogins(t, 1, "a second config prompt must never open while one is on screen")
 	if _, p := e.apply(t); p == nil || p.ExitCode() != control.ExitStaged {
 		t.Fatalf("config apply while a prompt is open: want exit %d, got %+v", control.ExitStaged, p)
 	}
-	if got := e.logins(); got != 1 {
-		t.Fatalf("config apply must not open a second prompt: %d", got)
-	}
+	e.wantLogins(t, 1, "config apply must not open a second prompt")
 	if _, err := e.vault.Get(PromptsVaultItem); err != nil {
 		t.Fatalf("a refused config apply must leave the open prompt's vault record in place: %v", err)
 	}
@@ -300,9 +309,7 @@ func TestNoSecondConfigPromptWhileOneIsOpen(t *testing.T) {
 		e.stage(t, rev(rules, i), i%2 == 0)
 	}
 	settle()
-	if got := e.logins(); got != 1 {
-		t.Fatalf("after the open prompt was denied, rewrites must not prompt: %d", got)
-	}
+	e.wantLogins(t, 1, "after the open prompt was denied, rewrites must not prompt")
 }
 
 var secondsLeft = regexp.MustCompile(`\b59\s*(s|sec|secs|second|seconds)\b`)
@@ -317,9 +324,7 @@ func TestConfigApplyCooldown(t *testing.T) {
 	e.denyFirst(t)
 	e.stage(t, rev(rules, 1), false)
 	settle()
-	if got := e.logins(); got != 1 {
-		t.Fatalf("suppressed rewrite prompted: %d", got)
-	}
+	e.wantLogins(t, 1, "suppressed rewrite prompted")
 
 	e.f.Advance(time.Second)
 	_, p := e.apply(t)
@@ -329,9 +334,7 @@ func TestConfigApplyCooldown(t *testing.T) {
 	if !secondsLeft.MatchString(p.Message) {
 		t.Fatalf("the refusal must say how long the cooldown still runs (59s left): %q", p.Message)
 	}
-	if got := e.logins(); got != 1 {
-		t.Fatalf("config apply during the cooldown must not prompt: %d", got)
-	}
+	e.wantLogins(t, 1, "config apply during the cooldown must not prompt")
 	if pend, ok := e.d.stager.Pending(); !ok || !bytes.Equal(pend.Config.Raw, []byte(rev(rules, 1))) {
 		t.Fatal("a refused config apply must leave the change staged")
 	}
@@ -363,9 +366,7 @@ func TestConfigApplyCooldown(t *testing.T) {
 	if _, p := e.apply(t); p == nil || p.ExitCode() != control.ExitStaged {
 		t.Fatalf("config apply 58 s after the denial: want exit %d, got %+v", control.ExitStaged, p)
 	}
-	if got := e.logins(); got != 1 {
-		t.Fatalf("no prompt may appear during the cooldown: %d", got)
-	}
+	e.wantLogins(t, 1, "no prompt may appear during the cooldown")
 	if got := len(e.applyRefused(t)); got != 7 {
 		t.Fatalf("7 refused config apply calls must leave 7 blocked lines with the caller, got %d", got)
 	}
@@ -384,9 +385,7 @@ func TestConfigApplyCooldown(t *testing.T) {
 	if _, p := e.apply(t); p == nil || p.ExitCode() != control.ExitRefused {
 		t.Fatalf("config apply after the cooldown, denied: want exit %d, got %+v", control.ExitRefused, p)
 	}
-	if got := e.logins(); got != 2 {
-		t.Fatalf("config apply after the cooldown must show exactly one prompt: %d total", got)
-	}
+	e.wantLogins(t, 2, "config apply after the cooldown must show exactly one prompt")
 	if !promptMentions(e.f, fake.KindAuthenticate, fake.ITermCode.Team()) {
 		t.Fatal("the config apply prompt must show the diff it approves")
 	}
@@ -398,21 +397,14 @@ func TestConfigApplyCooldown(t *testing.T) {
 	}
 	e.stage(t, rev(rules, 2), true)
 	settle()
-	if got := e.logins(); got != 2 {
-		t.Fatalf("after a denied config apply, rewrites must not prompt: %d", got)
-	}
+	e.wantLogins(t, 2, "after a denied config apply, rewrites must not prompt")
 
 	// After the next cooldown an approved config apply applies exactly the
 	// staged change.
 	e.f.Advance(configApplyCooldown + time.Second)
 	e.f.ScriptAuth(fake.Answer{Allow: true})
-	diff, p := e.apply(t)
-	if p != nil || !diff.Applied {
-		t.Fatalf("approved config apply: %+v %+v", diff, p)
-	}
-	if got := e.logins(); got != 3 {
-		t.Fatalf("approved config apply: want exactly one more prompt, %d total", got)
-	}
+	e.mustApply(t)
+	e.wantLogins(t, 3, "approved config apply: want exactly one more prompt")
 	if !bytes.Equal(e.d.stager.Active().Raw, []byte(rev(rules, 2))) {
 		t.Fatal("config apply must apply the staged content")
 	}
@@ -422,9 +414,7 @@ func TestConfigApplyCooldown(t *testing.T) {
 	e.stage(t, strings.Replace(rev(rules, 2), "scope: session\n          gate: dialog", "gate: none", 1), false)
 	waitFor(t, func() bool { return e.logins() == 4 })
 	settle()
-	if got := e.logins(); got != 4 {
-		t.Fatalf("after an approved config apply, a new loosening prompts exactly once: %d total", got)
-	}
+	e.wantLogins(t, 4, "after an approved config apply, a new loosening prompts exactly once")
 }
 
 // Tightenings are unaffected by the suppression and the cooldown: they
@@ -434,17 +424,13 @@ func TestTighteningAppliesDuringSuppression(t *testing.T) {
 	e.f.SetDefaults(fake.Answer{Allow: true}, fake.Answer{})
 	e.writeConfig(t, rules) // approved by the background prompt
 	waitFor(t, func() bool { return len(e.d.stager.Active().SSHAgent.Keys) == 1 })
-	if got := e.logins(); got != 1 {
-		t.Fatalf("setup: %d prompts", got)
-	}
+	e.wantLogins(t, 1, "setup")
 
 	e.f.SetDefaults(fake.Answer{}, fake.Answer{})
 	loose := strings.Replace(rules, "scope: session\n          gate: dialog", "gate: none", 1)
 	e.stage(t, loose, false)
 	waitFor(t, func() bool { return len(e.configAudit(t, audit.Denied)) == 1 })
-	if got := e.logins(); got != 2 {
-		t.Fatalf("the first loosening prompts once: %d", got)
-	}
+	e.wantLogins(t, 2, "the first loosening prompts once")
 
 	tight := strings.Replace(rules, "gate: dialog", "gate: login", 1)
 	e.writeConfig(t, tight)
@@ -456,16 +442,12 @@ func TestTighteningAppliesDuringSuppression(t *testing.T) {
 		t.Fatal("a tightening clears the staged loosening")
 	}
 	settle()
-	if got := e.logins(); got != 2 {
-		t.Fatalf("a tightening during the suppression must apply without a prompt: %d", got)
-	}
+	e.wantLogins(t, 2, "a tightening during the suppression must apply without a prompt")
 
 	// Still suppressed, and the cooldown still runs.
 	e.stage(t, rev(loose, 1), true)
 	settle()
-	if got := e.logins(); got != 2 {
-		t.Fatalf("a tightening must not end the suppression: %d", got)
-	}
+	e.wantLogins(t, 2, "a tightening must not end the suppression")
 	if got := len(e.contentBlocked(t)); got != 1 {
 		t.Fatalf("want one blocked line for the new loosening, got %d", got)
 	}
@@ -473,9 +455,7 @@ func TestTighteningAppliesDuringSuppression(t *testing.T) {
 	if _, p := e.apply(t); p == nil || p.ExitCode() != control.ExitStaged {
 		t.Fatalf("a tightening must not end the config apply cooldown: %+v", p)
 	}
-	if got := e.logins(); got != 2 {
-		t.Fatalf("refused config apply prompted: %d", got)
-	}
+	e.wantLogins(t, 2, "refused config apply prompted")
 }
 
 // A content is remembered as prompted for (or reported blocked) only until
@@ -495,9 +475,7 @@ func TestReaddedContentPromptsAgainAfterApply(t *testing.T) {
 	loose := strings.Replace(rules, "scope: session\n          gate: dialog", "gate: none", 1)
 	e.writeConfig(t, loose) // approved too
 	waitFor(t, func() bool { return len(e.configAudit(t, audit.Approved)) == 2 })
-	if got := e.logins(); got != 2 {
-		t.Fatalf("setup: %d prompts", got)
-	}
+	e.wantLogins(t, 2, "setup")
 
 	// Put the stricter rule back (a tightening, applied at once), then the
 	// loose one again: the user changing their mind twice.
@@ -505,9 +483,7 @@ func TestReaddedContentPromptsAgainAfterApply(t *testing.T) {
 	waitFor(t, func() bool { return len(e.configAudit(t, audit.Allowed)) == 1 })
 	e.writeConfig(t, loose)
 	waitFor(t, func() bool { return len(e.configAudit(t, audit.Approved)) == 3 })
-	if got := e.logins(); got != 3 {
-		t.Fatalf("the same loosening staged again after an applied config must prompt again: %d prompts", got)
-	}
+	e.wantLogins(t, 3, "the same loosening staged again after an applied config must prompt again")
 	if _, ok := e.d.stager.Pending(); ok {
 		t.Fatal("the approved change must have applied")
 	}
@@ -522,18 +498,14 @@ func TestReaddedContentPromptsAgainAfterApply(t *testing.T) {
 	waitFor(t, func() bool { return len(e.configAudit(t, audit.Allowed)) == 2 })
 	e.stage(t, loose, false)
 	waitFor(t, func() bool { return len(e.configAudit(t, audit.Denied)) == 1 })
-	if got := e.logins(); got != 4 {
-		t.Fatalf("the loosening after the second tightening prompts once: %d", got)
-	}
+	e.wantLogins(t, 4, "the loosening after the second tightening prompts once")
 	tight := strings.Replace(rules, "gate: dialog", "gate: login", 1)
 	e.writeConfig(t, tight)
 	waitFor(t, func() bool { return len(e.configAudit(t, audit.Allowed)) == 3 })
 	e.stage(t, loose, false)
 	waitFor(t, func() bool { return len(e.contentBlocked(t)) == 1 })
 	settle()
-	if got := e.logins(); got != 4 {
-		t.Fatalf("while suppressed, the re-staged loosening must not prompt: %d", got)
-	}
+	e.wantLogins(t, 4, "while suppressed, the re-staged loosening must not prompt")
 	if _, ok := e.d.stager.Pending(); !ok {
 		t.Fatal("the blocked change must stay staged for `nazar config apply`")
 	}
@@ -551,9 +523,7 @@ func TestRelaunchAfterDenialStaysSuppressed(t *testing.T) {
 	e.denyFirst(t)
 	e.stage(t, rev(rules, 1), false)
 	settle()
-	if got := e.logins(); got != 1 {
-		t.Fatalf("setup: suppressed rewrite prompted: %d", got)
-	}
+	e.wantLogins(t, 1, "setup: suppressed rewrite prompted")
 	if _, err := e.vault.Get(PromptsVaultItem); err != nil {
 		t.Fatalf("the suppression must be in the vault after a denial: %v", err)
 	}
@@ -562,9 +532,7 @@ func TestRelaunchAfterDenialStaysSuppressed(t *testing.T) {
 	e.relaunch(t)
 	e.stage(t, rev(rules, 1), false) // already on disk; waits for the new process to stage it
 	settle()
-	if got := e.logins(); got != 1 {
-		t.Fatalf("after a relaunch the staged change must not prompt: %d login prompts (was 1 before the relaunch)", got)
-	}
+	e.wantLogins(t, 1, "after a relaunch the staged change must not prompt")
 	if got := len(e.contentBlocked(t)); got != 2 {
 		t.Fatalf("the relaunched process reports the staged change blocked once: want 2 blocked lines in all, got %d", got)
 	}
@@ -575,9 +543,7 @@ func TestRelaunchAfterDenialStaysSuppressed(t *testing.T) {
 	if !secondsLeft.MatchString(p.Message) {
 		t.Fatalf("the refusal must carry the cooldown left from before the relaunch (59s): %q", p.Message)
 	}
-	if got := e.logins(); got != 1 {
-		t.Fatalf("config apply during the inherited cooldown must not prompt: %d", got)
-	}
+	e.wantLogins(t, 1, "config apply during the inherited cooldown must not prompt")
 
 	// Kill-and-relaunch in a loop: still no prompt, and new contents only
 	// cost blocked lines.
@@ -586,9 +552,7 @@ func TestRelaunchAfterDenialStaysSuppressed(t *testing.T) {
 		e.stage(t, rev(rules, i), i%2 == 0)
 	}
 	settle()
-	if got := e.logins(); got != 1 {
-		t.Fatalf("relaunching with new contents must not prompt: %d", got)
-	}
+	e.wantLogins(t, 1, "relaunching with new contents must not prompt")
 	if _, p := e.apply(t); p == nil || p.ExitCode() != control.ExitStaged {
 		t.Fatalf("config apply after repeated relaunches: want exit %d, got %+v", control.ExitStaged, p)
 	}
@@ -600,16 +564,12 @@ func TestRelaunchAfterDenialStaysSuppressed(t *testing.T) {
 	if _, p := e.apply(t); p == nil || p.ExitCode() != control.ExitRefused {
 		t.Fatalf("config apply after the cooldown: want exit %d, got %+v", control.ExitRefused, p)
 	}
-	if got := e.logins(); got != 2 {
-		t.Fatalf("config apply after the cooldown shows exactly one prompt: %d total", got)
-	}
+	e.wantLogins(t, 2, "config apply after the cooldown shows exactly one prompt")
 	e.f.Advance(time.Second)
 	e.relaunch(t)
 	e.stage(t, rev(rules, 4), false)
 	settle()
-	if got := e.logins(); got != 2 {
-		t.Fatalf("after a denied config apply and a relaunch, no automatic prompt: %d", got)
-	}
+	e.wantLogins(t, 2, "after a denied config apply and a relaunch, no automatic prompt")
 	if _, p := e.apply(t); p == nil || p.ExitCode() != control.ExitStaged || !secondsLeft.MatchString(p.Message) {
 		t.Fatalf("the new cooldown must survive the relaunch: %+v", p)
 	}
@@ -618,9 +578,7 @@ func TestRelaunchAfterDenialStaysSuppressed(t *testing.T) {
 	// relaunch a new loosening prompts once on its own again.
 	e.f.Advance(configApplyCooldown)
 	e.f.ScriptAuth(fake.Answer{Allow: true})
-	if diff, p := e.apply(t); p != nil || !diff.Applied {
-		t.Fatalf("approved config apply: %+v %+v", diff, p)
-	}
+	e.mustApply(t)
 	if _, err := e.vault.Get(PromptsVaultItem); !errors.Is(err, platform.ErrNotFound) {
 		t.Fatalf("an approval must remove the suppression from the vault: %v", err)
 	}
@@ -628,9 +586,7 @@ func TestRelaunchAfterDenialStaysSuppressed(t *testing.T) {
 	e.stage(t, strings.Replace(rev(rules, 4), "scope: session\n          gate: dialog", "gate: none", 1), false)
 	waitFor(t, func() bool { return e.logins() == 4 })
 	settle()
-	if got := e.logins(); got != 4 {
-		t.Fatalf("after an approval and a relaunch, a new loosening prompts exactly once: %d total", got)
-	}
+	e.wantLogins(t, 4, "after an approval and a relaunch, a new loosening prompts exactly once")
 }
 
 // Killing the process while a config prompt is on screen must not be a
@@ -642,10 +598,7 @@ func TestRelaunchAfterDenialStaysSuppressed(t *testing.T) {
 func TestRelaunchDuringOpenPromptStaysSuppressed(t *testing.T) {
 	for _, via := range []string{"background", "config apply"} {
 		t.Run(via, func(t *testing.T) {
-			e := startWith(t, func(f *fake.Fake, o *Options) {
-				o.Now = f.Now
-				o.GateTimeout = func() time.Duration { return 30 * time.Second }
-			})
+			e := startWith(t, withGate(30*time.Second))
 			hold := make(chan struct{})
 			t.Cleanup(func() { close(hold) })
 			var applied chan *control.Problem
@@ -674,16 +627,10 @@ func TestRelaunchDuringOpenPromptStaysSuppressed(t *testing.T) {
 			e.f.Advance(time.Second)
 			e.relaunch(t) // the prompt in the old process is never answered
 			if applied != nil {
-				select {
-				case <-applied:
-				case <-time.After(3 * time.Second):
-					t.Fatal("the old process's config apply call must have ended with its daemon")
-				}
+				testutil.Recv(t, applied, 3*time.Second, "the old process's config apply call must have ended with its daemon")
 			}
 			settle()
-			if got := e.logins(); got != before {
-				t.Fatalf("a relaunch during an open prompt must not open another: %d login prompts (was %d)", got, before)
-			}
+			e.wantLogins(t, before, "a relaunch during an open prompt must not open another")
 			if _, ok := e.d.stager.Pending(); !ok {
 				t.Fatal("the change must be staged again on the relaunched process")
 			}
@@ -697,17 +644,13 @@ func TestRelaunchDuringOpenPromptStaysSuppressed(t *testing.T) {
 			if p == nil || p.ExitCode() != control.ExitStaged || !fullCooldown.MatchString(p.Message) {
 				t.Fatalf("config apply after a relaunch during an open prompt: want exit %d with one cooldown left (60 s), got %+v", control.ExitStaged, p)
 			}
-			if got := e.logins(); got != before {
-				t.Fatalf("that refusal must not prompt: %d", got)
-			}
+			e.wantLogins(t, before, "that refusal must not prompt")
 
 			// Kill-relaunch again, still inside the cooldown: the same.
 			e.f.Advance(10 * time.Second)
 			e.relaunch(t)
 			settle()
-			if got := e.logins(); got != before {
-				t.Fatalf("a second relaunch must not prompt either: %d", got)
-			}
+			e.wantLogins(t, before, "a second relaunch must not prompt either")
 			if _, p := e.apply(t); p == nil || p.ExitCode() != control.ExitStaged {
 				t.Fatalf("config apply after the second relaunch: want exit %d, got %+v", control.ExitStaged, p)
 			}
@@ -721,9 +664,7 @@ func TestRelaunchDuringOpenPromptStaysSuppressed(t *testing.T) {
 			blocked := len(e.contentBlocked(t))
 			e.stage(t, rev(rules, 9), false)
 			settle()
-			if got := e.logins(); got != before {
-				t.Fatalf("after the cooldown, a relaunch during an open prompt must still suppress automatic prompts: %d login prompts (was %d)", got, before)
-			}
+			e.wantLogins(t, before, "after the cooldown, a relaunch during an open prompt must still suppress automatic prompts")
 			if got := len(e.contentBlocked(t)); got != blocked+1 {
 				t.Fatalf("the content staged after the cooldown must get one blocked line: %d (was %d)", got, blocked)
 			}
@@ -733,9 +674,7 @@ func TestRelaunchDuringOpenPromptStaysSuppressed(t *testing.T) {
 			if _, p := e.apply(t); p == nil || p.ExitCode() != control.ExitRefused {
 				t.Fatalf("config apply after the cooldown: want exit %d, got %+v", control.ExitRefused, p)
 			}
-			if got := e.logins(); got != before+1 {
-				t.Fatalf("config apply after the cooldown shows exactly one prompt: %d", got)
-			}
+			e.wantLogins(t, before+1, "config apply after the cooldown shows exactly one prompt")
 		})
 	}
 }
@@ -750,10 +689,7 @@ func TestRelaunchDuringOpenPromptStaysSuppressed(t *testing.T) {
 func TestRelaunchAfterActivityDuringOpenPromptStaysSuppressed(t *testing.T) {
 	for _, via := range []string{"config apply", "second content"} {
 		t.Run(via, func(t *testing.T) {
-			e := startWith(t, func(f *fake.Fake, o *Options) {
-				o.Now = f.Now
-				o.GateTimeout = func() time.Duration { return 30 * time.Second }
-			})
+			e := startWith(t, withGate(30*time.Second))
 			hold := make(chan struct{})
 			t.Cleanup(func() { close(hold) })
 			e.f.ScriptAuth(fake.Answer{Wait: hold})
@@ -769,9 +705,7 @@ func TestRelaunchAfterActivityDuringOpenPromptStaysSuppressed(t *testing.T) {
 				e.stage(t, content, false)
 				waitFor(t, func() bool { return len(e.contentBlocked(t)) == 1 })
 			}
-			if got := e.logins(); got != 1 {
-				t.Fatalf("setup: %d prompts", got)
-			}
+			e.wantLogins(t, 1, "setup")
 			if _, err := e.vault.Get(PromptsVaultItem); err != nil {
 				t.Fatalf("the open prompt's vault record must survive a %s: %v", via, err)
 			}
@@ -780,18 +714,14 @@ func TestRelaunchAfterActivityDuringOpenPromptStaysSuppressed(t *testing.T) {
 			e.relaunch(t)
 			e.stage(t, content, false) // already on disk; waits for the new process to stage it
 			settle()
-			if got := e.logins(); got != 1 {
-				t.Fatalf("%s during an open prompt + relaunch gave a fresh prompt: %d", via, got)
-			}
+			e.wantLogins(t, 1, via+" during an open prompt + relaunch gave a fresh prompt")
 			if got := len(e.contentBlocked(t)); got < 1 {
 				t.Fatal("the relaunched process must report the staged change blocked")
 			}
 			if _, p := e.apply(t); p == nil || p.ExitCode() != control.ExitStaged || !fullCooldown.MatchString(p.Message) {
 				t.Fatalf("config apply on the relaunched process: want exit %d with one cooldown left (60 s), got %+v", control.ExitStaged, p)
 			}
-			if got := e.logins(); got != 1 {
-				t.Fatalf("that refusal must not prompt: %d", got)
-			}
+			e.wantLogins(t, 1, "that refusal must not prompt")
 		})
 	}
 }
@@ -808,9 +738,7 @@ func TestVaultRefusingPromptRecordMeansNoPrompt(t *testing.T) {
 	e.stage(t, rules, false)
 	waitFor(t, func() bool { return len(e.contentBlocked(t)) == 1 })
 	settle()
-	if got := e.logins(); got != 0 {
-		t.Fatalf("with the vault refusing the record, the background prompt must not open: %d", got)
-	}
+	e.wantLogins(t, 0, "with the vault refusing the record, the background prompt must not open")
 	if len(e.f.Warnings()) == 0 {
 		t.Fatal("the change must be reported blocked with the warning")
 	}
@@ -818,9 +746,7 @@ func TestVaultRefusingPromptRecordMeansNoPrompt(t *testing.T) {
 	if p == nil || p.ExitCode() != control.ExitError || !strings.Contains(p.Message, "vault") {
 		t.Fatalf("config apply with the vault refusing the record: want exit %d naming the vault, got %+v", control.ExitError, p)
 	}
-	if got := e.logins(); got != 0 {
-		t.Fatalf("that config apply must not prompt: %d", got)
-	}
+	e.wantLogins(t, 0, "that config apply must not prompt")
 	if _, ok := e.d.stager.Pending(); !ok {
 		t.Fatal("the change must stay staged")
 	}
@@ -829,7 +755,5 @@ func TestVaultRefusingPromptRecordMeansNoPrompt(t *testing.T) {
 	if _, p := e.apply(t); p == nil || p.ExitCode() != control.ExitRefused {
 		t.Fatalf("config apply once the vault works: want the prompt, denied (exit %d), got %+v", control.ExitRefused, p)
 	}
-	if got := e.logins(); got != 1 {
-		t.Fatalf("config apply once the vault works shows exactly one prompt: %d", got)
-	}
+	e.wantLogins(t, 1, "config apply once the vault works shows exactly one prompt")
 }

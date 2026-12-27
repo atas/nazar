@@ -20,6 +20,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/atas/nazar/internal/testutil"
 )
 
 // No raw signing entry point (aws design 2.3, 11.1): the package's
@@ -96,12 +98,7 @@ func TestExportedAPI(t *testing.T) {
 	got := append(renderAPI(t), '\n')
 	const golden = "testdata/api.golden"
 	if *updateAPI {
-		if err := os.MkdirAll("testdata", 0o755); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(golden, got, 0o644); err != nil {
-			t.Fatal(err)
-		}
+		testutil.WriteFile(t, golden, string(got), 0o644)
 	}
 	want, err := os.ReadFile(golden)
 	if err != nil {

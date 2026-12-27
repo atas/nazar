@@ -3,7 +3,6 @@
 package integration
 
 import (
-	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
 	"os"
@@ -80,10 +79,8 @@ func newSwiftWorld(t *testing.T) (*world, string) {
 	t.Helper()
 	host := smokeHost(t)
 	searchBefore := userSearchList(t)
-	w := newHome(t, "nzsw")
-	var n [6]byte
-	rand.Read(n[:])
-	sub := "dev.nazar.test." + hex.EncodeToString(n[:])
+	w := newHome(t)
+	sub := "dev.nazar.test." + hex.EncodeToString(testutil.RandomBytes(t, 6))
 	kc := filepath.Join(w.home, "kc")
 	w.startDaemon(exec.Command(host, "--home", w.home, "--keychain-dir", kc, "--log-subsystem", sub), "host.log", 5*time.Second, func() {
 		if _, err := os.Stat(kc); !os.IsNotExist(err) {
@@ -116,17 +113,11 @@ func logShow(t *testing.T, predicate string) []string {
 	return msgs
 }
 
-// unifiedLog returns the messages logged under subsystem in the last 5 min.
-func unifiedLog(t *testing.T, subsystem string) []string {
-	t.Helper()
-	return logShow(t, `subsystem == "`+subsystem+`" AND category == "audit"`)
-}
-
 func waitForLog(t *testing.T, subsystem string, parts ...string) {
 	t.Helper()
 	var msgs []string
 	if !testutil.Poll(30*time.Second, time.Second, func() bool {
-		msgs = unifiedLog(t, subsystem)
+		msgs = logShow(t, `subsystem == "`+subsystem+`" AND category == "audit"`)
 		return slices.ContainsFunc(msgs, func(m string) bool { return lineHas(m, parts) })
 	}) {
 		t.Fatalf("no audit entry with %q in the unified log; have:\n%s", parts, strings.Join(msgs, "\n"))
@@ -178,9 +169,6 @@ func TestSwiftPlatformEndToEnd(t *testing.T) {
 	// would write blocks every caller). The login gate is scripted to allow.
 	w.approveConfig(gateConfig("work", "session", "dialog"))
 	pub := w.createKey("work")
-	if out, code := w.nazar("--json", "ssh-key", "list"); code != 0 || !strings.Contains(out, `"name":"work"`) || strings.Contains(out, `"broken":true`) {
-		t.Fatalf("key list: %d %s", code, out)
-	}
 	if listed, presence := keyListed(w, "work"); !listed || presence {
 		t.Fatalf("key work: listed %v, userPresence %v (want listed, no user presence)", listed, presence)
 	}
@@ -269,12 +257,7 @@ func TestSwiftPlatformRefusesUserPresenceKeys(t *testing.T) {
 func TestSwiftPlatformSmokeHostRefusesUnsafeArguments(t *testing.T) {
 	host := smokeHost(t)
 	searchBefore := userSearchList(t)
-	home, err := os.MkdirTemp("/tmp", "nzsa")
-	if err != nil {
-		t.Fatal(err)
-	}
-	trackDir(home)
-	defer os.RemoveAll(home)
+	home := newHome(t).home
 	kc := filepath.Join(home, "kc")
 	good := "dev.nazar.test.args"
 	cases := map[string][]string{

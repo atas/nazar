@@ -65,7 +65,7 @@ type testServer struct {
 	path  string
 	chain *caller.Chain // what Resolve returns
 	fds   chan int      // SO_TYPE of each fd Resolve was called with (-1: not a socket)
-	stop  func() error  // closes the listener, returns Serve's result
+	stop  func() error  // closes the listener, fails unless Serve returns
 }
 
 // serve runs a Server on a fresh socket. Resolve returns one fixed chain, so
@@ -98,15 +98,15 @@ func serveWith(t *testing.T, h Handler, configure func(*Server)) *testServer {
 	if configure != nil {
 		configure(srv)
 	}
-	done := make(chan error, 1)
-	go func() { done <- srv.Serve(l) }()
+	done := make(chan struct{})
+	go func() { defer close(done); srv.Serve(l) }()
 	var once sync.Once
 	var serveErr error
 	ts.stop = func() error {
 		once.Do(func() {
 			l.Close()
 			select {
-			case serveErr = <-done:
+			case <-done:
 			case <-time.After(5 * time.Second):
 				serveErr = errors.New("Serve did not return after the listener was closed")
 			}
@@ -137,7 +137,7 @@ func asyncWrite(t *testing.T, c net.Conn, b []byte) {
 	})
 }
 
-func client(path string) *Client { return &Client{Socket: path, Verifier: SameUserVerifier{}} }
+func client(path string) *Client { return &Client{Socket: path, Verifier: unixsock.RequireSameUser} }
 
 func ignore(string, json.RawMessage) error { return nil }
 
@@ -146,11 +146,7 @@ func ignore(string, json.RawMessage) error { return nil }
 // in its own goroutine so an oversized request cannot deadlock the test.
 func rawExchange(t *testing.T, path, line string, wait time.Duration) []map[string]any {
 	t.Helper()
-	conn, err := net.Dial("unix", path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer conn.Close()
+	conn := testutil.Dial(t, path)
 	asyncWrite(t, conn, []byte(line))
 	conn.SetReadDeadline(time.Now().Add(wait))
 	var out []map[string]any
@@ -526,11 +522,7 @@ func TestStreamingAndCancel(t *testing.T) {
 	if err != nil || n < 3 {
 		t.Fatalf("err %v n %d", err, n)
 	}
-	select {
-	case <-done:
-	case <-time.After(2 * time.Second):
-		t.Fatal("handler not cancelled after the client went away")
-	}
+	testutil.Recv(t, done, 2*time.Second, "handler not cancelled after the client went away")
 }
 
 func TestHandlerContextCancelledWhenClientDisconnects(t *testing.T) {
@@ -548,17 +540,9 @@ func TestHandlerContextCancelledWhenClientDisconnects(t *testing.T) {
 		t.Fatal(err)
 	}
 	conn.Write([]byte(mustJSON(t, Request{TypeMeta: Meta(KindRequest), Command: CmdStatus, Follow: true}) + "\n"))
-	select {
-	case <-started:
-	case <-time.After(2 * time.Second):
-		t.Fatal("handler never started")
-	}
+	testutil.Recv(t, started, 2*time.Second, "handler never started")
 	conn.Close()
-	select {
-	case <-ended:
-	case <-time.After(2 * time.Second):
-		t.Fatal("handler ctx not cancelled after the client closed the connection")
-	}
+	testutil.Recv(t, ended, 2*time.Second, "handler ctx not cancelled after the client closed the connection")
 }
 
 func TestFollowStreamOutlivesRequestReadDeadline(t *testing.T) {
@@ -749,17 +733,9 @@ func TestSlowClientIsCutOffAndDoesNotBlockOthers(t *testing.T) {
 
 	// Slowloris: half a request and then silence; another connects and says
 	// nothing at all.
-	partial, err := net.Dial("unix", ts.path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer partial.Close()
+	partial := testutil.Dial(t, ts.path)
 	partial.Write([]byte(`{"apiVersion":"nazar/v1","kind":"Requ`))
-	silent, err := net.Dial("unix", ts.path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer silent.Close()
+	silent := testutil.Dial(t, ts.path)
 
 	// Meanwhile a well-behaved client is served at once.
 	start := time.Now()
@@ -791,7 +767,7 @@ func TestSlowClientIsCutOffAndDoesNotBlockOthers(t *testing.T) {
 	}
 }
 
-func TestServeReturnsNilWhenListenerClosed(t *testing.T) {
+func TestServeReturnsWhenListenerClosed(t *testing.T) {
 	ts := serve(t, &stubHandler{})
 	if err := ts.stop(); err != nil {
 		t.Fatal(err)
@@ -819,20 +795,12 @@ func TestServeStopsItsConnectionsBeforeReturning(t *testing.T) {
 	}})
 	var conns []net.Conn
 	for range clients {
-		conn, err := net.Dial("unix", ts.path)
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer conn.Close()
+		conn := testutil.Dial(t, ts.path)
 		conns = append(conns, conn)
 		asyncWrite(t, conn, []byte(mustJSON(t, Request{TypeMeta: Meta(KindRequest), Command: CmdStatus, Follow: true})+"\n"))
 	}
 	for range clients {
-		select {
-		case <-started:
-		case <-time.After(3 * time.Second):
-			t.Fatal("handlers did not start")
-		}
+		testutil.Recv(t, started, 3*time.Second, "handlers did not start")
 	}
 	if err := ts.stop(); err != nil {
 		t.Fatal(err)
@@ -887,15 +855,10 @@ func TestServeSurvivesAcceptFailure(t *testing.T) {
 	// The triggering client is either served once the loop recovers (Linux
 	// leaves it queued) or told so at once (XNU closes the connection whose
 	// accept failed); it must not hang either way.
-	select {
-	case err := <-done:
-		if err != nil {
-			t.Logf("the client that hit the failure got: %v", err)
-		} else if res.Revoked != 9 {
-			t.Fatalf("%+v", res)
-		}
-	case <-time.After(10 * time.Second):
-		t.Fatal("the client that hit the accept failure hangs")
+	if err := testutil.Recv(t, done, 10*time.Second, "the client that hit the accept failure hangs"); err != nil {
+		t.Logf("the client that hit the failure got: %v", err)
+	} else if res.Revoked != 9 {
+		t.Fatalf("%+v", res)
 	}
 	// Serve is still accepting: the next client is served, and Serve ends
 	// only when the listener is closed.
@@ -909,7 +872,7 @@ func TestServeSurvivesAcceptFailure(t *testing.T) {
 		t.Fatalf("%+v", res)
 	}
 	if err := ts.stop(); err != nil {
-		t.Fatalf("Serve returned %v, want nil once the listener is closed", err)
+		t.Fatal(err)
 	}
 }
 
@@ -918,125 +881,72 @@ func TestServeSurvivesAcceptFailure(t *testing.T) {
 // check refuses. It returns once the server's side has had time to finish.
 func wantClosedUnread(t *testing.T, path string) {
 	t.Helper()
-	conn, err := net.Dial("unix", path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer conn.Close()
-	asyncWrite(t, conn, []byte(mustJSON(t, NewRequest(CmdRevoke, map[string]string{"all": "true"}))+"\n"))
-	conn.SetReadDeadline(time.Now().Add(3 * time.Second))
-	b, err := io.ReadAll(conn)
-	if err != nil && !errors.Is(err, syscall.ECONNRESET) {
-		t.Fatalf("the server did not close a refused peer's connection promptly: %v", err)
-	}
-	if len(b) != 0 {
-		t.Fatalf("the server answered a refused peer: %q", b)
-	}
+	testutil.WantClosedUnread(t, path, []byte(mustJSON(t, NewRequest(CmdRevoke, map[string]string{"all": "true"}))+"\n"))
 	time.Sleep(50 * time.Millisecond)
 }
 
-// TestServerDropsPeerTheCheckRejects pins the UID gate: a peer the check
-// rejects is closed before a byte is read, so no request is parsed, Resolve
-// and the handler never run and nothing is sent back.
+// TestServerDropsPeerTheCheckRejects pins the UID gate (CheckPeer, the
+// daemon's own: the Linux agent serves a uid that is not its own): a peer
+// the check rejects is closed before a byte is read, so no request is
+// parsed, Resolve and the handler never run and nothing is sent back. Peers
+// the check accepts are still served, so the gate is the check and not
+// something else on the path.
 func TestServerDropsPeerTheCheckRejects(t *testing.T) {
-	var checked, resolved atomic.Int32
-	h := &stubHandler{fn: func(_ context.Context, _ Request, out Emitter) {
-		out.Emit(RevokeResult{TypeMeta: Meta(KindRevokeResult), Revoked: 1})
-	}}
-	ts := serveWith(t, h, func(s *Server) {
-		s.CheckPeer = func(c *net.UnixConn) error {
-			checked.Add(1)
-			return errors.New("unixsock: peer uid 0 is not 501")
-		}
-		resolve := s.Resolve
-		s.Resolve = func(fd int) *caller.Chain {
-			resolved.Add(1)
-			return resolve(fd)
-		}
-	})
-	wantClosedUnread(t, ts.path)
-	if n := checked.Load(); n != 1 {
-		t.Fatalf("peer check ran %d times, want 1", n)
-	}
-	if n := resolved.Load(); n != 0 {
-		t.Fatalf("Resolve ran %d times for a refused peer", n)
-	}
-	if n := h.calls.Load(); n != 0 {
-		t.Fatalf("handler ran %d times for a refused peer", n)
-	}
-	// Peers the check accepts are still served, so the gate is the check
-	// and not something else on the path.
-	ts2 := serveWith(t, h, func(s *Server) {
-		s.CheckPeer = func(c *net.UnixConn) error {
-			uid, err := unixsock.PeerUID(c)
-			if err != nil {
-				return err
+	for _, tc := range []struct {
+		name           string
+		refuse, accept func(*net.UnixConn) error
+	}{
+		{"a fixed error",
+			func(*net.UnixConn) error { return errors.New("unixsock: peer uid 0 is not 501") },
+			func(c *net.UnixConn) error {
+				uid, err := unixsock.PeerUID(c)
+				if err != nil {
+					return err
+				}
+				if uid != os.Getuid() {
+					return fmt.Errorf("check got a connection whose peer is uid %d", uid)
+				}
+				return nil
+			}},
+		{"RequireUID",
+			func(c *net.UnixConn) error { return unixsock.RequireUID(c, os.Getuid()+1) },
+			func(c *net.UnixConn) error { return unixsock.RequireUID(c, os.Getuid()) }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var checked, resolved atomic.Int32
+			h := &stubHandler{fn: func(_ context.Context, _ Request, out Emitter) {
+				out.Emit(RevokeResult{TypeMeta: Meta(KindRevokeResult), Revoked: 1})
+			}}
+			ts := serveWith(t, h, func(s *Server) {
+				s.CheckPeer = func(c *net.UnixConn) error {
+					checked.Add(1)
+					return tc.refuse(c)
+				}
+				resolve := s.Resolve
+				s.Resolve = func(fd int) *caller.Chain {
+					resolved.Add(1)
+					return resolve(fd)
+				}
+			})
+			wantClosedUnread(t, ts.path)
+			if n := checked.Load(); n != 1 {
+				t.Fatalf("peer check ran %d times, want 1", n)
 			}
-			if uid != os.Getuid() {
-				return fmt.Errorf("check got a connection whose peer is uid %d", uid)
+			if n := resolved.Load(); n != 0 {
+				t.Fatalf("Resolve ran %d times for a refused peer", n)
 			}
-			return nil
-		}
-	})
-	var res RevokeResult
-	if err := client(ts2.path).Call(context.Background(), NewRequest(CmdRevoke, nil), KindRevokeResult, &res); err != nil {
-		t.Fatal(err)
-	}
-	if res.Revoked != 1 {
-		t.Fatalf("%+v", res)
-	}
-}
-
-// Without a check of its own, a Server uses unixsock.RequireSameUser, which
-// fails closed: a conn whose peer cannot be read is refused, never let in.
-func TestServerDefaultPeerCheckFailsClosed(t *testing.T) {
-	fs := newFakeServer(t, nil)
-	conn, err := net.DialUnix("unix", nil, &net.UnixAddr{Name: fs.path, Net: "unix"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := (&Server{}).checkPeer(conn); err != nil {
-		t.Fatalf("a same-user peer was refused: %v", err)
-	}
-	conn.Close()
-	if err := (&Server{}).checkPeer(conn); err == nil {
-		t.Fatal("the default peer check passed a closed conn")
-	}
-}
-
-func TestServeConnWithoutUnixSocket(t *testing.T) {
-	// ServeConn works on any net.Conn and hands the given peer to the handler.
-	peer := &caller.Chain{Truncated: true}
-	h := &stubHandler{peer: make(chan *caller.Chain, 1), fn: func(_ context.Context, req Request, out Emitter) {
-		out.Emit(RevokeResult{TypeMeta: Meta(KindRevokeResult), Revoked: len(req.Args)})
-	}}
-	a, b := net.Pipe()
-	defer a.Close()
-	defer b.Close()
-	srv := &Server{Handler: h}
-	done := make(chan struct{})
-	go func() {
-		srv.ServeConn(b, peer)
-		close(done)
-	}()
-	asyncWrite(t, a, []byte(mustJSON(t, NewRequest(CmdRevoke, map[string]string{"key": "k1"}))+"\n"))
-	a.SetReadDeadline(time.Now().Add(3 * time.Second))
-	line, err := bufio.NewReader(a).ReadBytes('\n')
-	if err != nil {
-		t.Fatal(err)
-	}
-	var res RevokeResult
-	if err := json.Unmarshal(line, &res); err != nil || res.Revoked != 1 || res.APIVersion != APIVersion {
-		t.Fatalf("%s %v", line, err)
-	}
-	if got := <-h.peer; got != peer {
-		t.Fatal("ServeConn did not pass the peer chain through")
-	}
-	a.Close()
-	select {
-	case <-done:
-	case <-time.After(3 * time.Second):
-		t.Fatal("ServeConn did not return")
+			if n := h.calls.Load(); n != 0 {
+				t.Fatalf("handler ran %d times for a refused peer", n)
+			}
+			ts2 := serveWith(t, h, func(s *Server) { s.CheckPeer = tc.accept })
+			var res RevokeResult
+			if err := client(ts2.path).Call(context.Background(), NewRequest(CmdRevoke, nil), KindRevokeResult, &res); err != nil {
+				t.Fatal(err)
+			}
+			if res.Revoked != 1 {
+				t.Fatalf("%+v", res)
+			}
+		})
 	}
 }
 
@@ -1083,10 +993,10 @@ func TestVerifierRejectsPeer(t *testing.T) {
 		writeLines(c, mustJSON(t, Status{TypeMeta: Meta(KindStatus)}))
 	})
 	var verified atomic.Int32
-	c := &Client{Socket: fs.path, Verifier: VerifierFunc(func(uc *net.UnixConn) error {
+	c := &Client{Socket: fs.path, Verifier: func(uc *net.UnixConn) error {
 		verified.Add(1)
 		return errors.New("not signed by Nazar")
-	})}
+	}}
 	called := false
 	err := c.Do(context.Background(), NewRequest(CmdStatus, nil), func(string, json.RawMessage) error { called = true; return nil })
 	p := AsProblem(err)
@@ -1099,13 +1009,8 @@ func TestVerifierRejectsPeer(t *testing.T) {
 	if called {
 		t.Fatal("a reply from an unverified peer was delivered")
 	}
-	select {
-	case got := <-fs.received:
-		if len(got) != 0 {
-			t.Fatalf("client sent %q to an unverified peer", got)
-		}
-	case <-time.After(3 * time.Second):
-		t.Fatal("fake server saw no connection")
+	if got := testutil.Recv(t, fs.received, 3*time.Second, "fake server saw no connection"); len(got) != 0 {
+		t.Fatalf("client sent %q to an unverified peer", got)
 	}
 }
 
@@ -1139,11 +1044,11 @@ func TestVerifierGetsTheConnectedSocket(t *testing.T) {
 		writeLines(c, mustJSON(t, RevokeResult{TypeMeta: Meta(KindRevokeResult), Revoked: 7}))
 	})
 	var uid int = -2
-	c := &Client{Socket: fs.path, Verifier: VerifierFunc(func(uc *net.UnixConn) error {
+	c := &Client{Socket: fs.path, Verifier: func(uc *net.UnixConn) error {
 		u, err := unixsock.PeerUID(uc)
 		uid = u
 		return err
-	})}
+	}}
 	var res RevokeResult
 	if err := c.Call(context.Background(), NewRequest(CmdRevoke, nil), KindRevokeResult, &res); err != nil {
 		t.Fatal(err)
@@ -1153,30 +1058,30 @@ func TestVerifierGetsTheConnectedSocket(t *testing.T) {
 	}
 }
 
-// SameUserVerifier is the CLI's only peer check until Milestone 3 adds the
+// RequireSameUser is the CLI's only peer check until Milestone 3 adds the
 // code-signature check. It must fail closed: a peer it cannot read is
 // rejected, never let through.
-func TestSameUserVerifierFailsClosed(t *testing.T) {
+func TestSameUserCheckFailsClosed(t *testing.T) {
 	fs := newFakeServer(t, nil)
 	conn, err := net.DialUnix("unix", nil, &net.UnixAddr{Name: fs.path, Net: "unix"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := (SameUserVerifier{}).VerifyPeer(conn); err != nil {
+	if err := unixsock.RequireSameUser(conn); err != nil {
 		t.Fatalf("a same-user peer was rejected: %v", err)
 	}
 	conn.Close()
-	if err := (SameUserVerifier{}).VerifyPeer(conn); err == nil {
-		t.Fatal("SameUserVerifier passed a conn whose peer cannot be read")
+	if err := unixsock.RequireSameUser(conn); err == nil {
+		t.Fatal("RequireSameUser passed a conn whose peer cannot be read")
 	}
 	// The Client acts on that: nothing is sent and the reply is not read.
 	fs2 := newFakeServer(t, func(c net.Conn, _ []byte) {
 		writeLines(c, mustJSON(t, RevokeResult{TypeMeta: Meta(KindRevokeResult), Revoked: 1}))
 	})
-	c := &Client{Socket: fs2.path, Verifier: VerifierFunc(func(uc *net.UnixConn) error {
+	c := &Client{Socket: fs2.path, Verifier: func(uc *net.UnixConn) error {
 		uc.Close()
-		return (SameUserVerifier{}).VerifyPeer(uc)
-	})}
+		return unixsock.RequireSameUser(uc)
+	}}
 	var res RevokeResult
 	err = c.Call(context.Background(), NewRequest(CmdRevoke, nil), KindRevokeResult, &res)
 	if p := AsProblem(err); err == nil || p.ExitCode() != ExitError || !strings.Contains(p.Message, "not nazar-agent") {
@@ -1335,11 +1240,7 @@ func TestClientCancelWithSilentServer(t *testing.T) {
 		client(fs.path).Do(ctx, NewRequest(CmdStatus, nil), ignore)
 		close(done)
 	}()
-	select {
-	case <-done:
-	case <-time.After(3 * time.Second):
-		t.Fatal("Do ignored its context while the server said nothing")
-	}
+	testutil.Recv(t, done, 3*time.Second, "Do ignored its context while the server said nothing")
 }
 
 func TestNoGoroutineLeakOnCancelledFollow(t *testing.T) {
@@ -1370,9 +1271,9 @@ func TestNoGoroutineLeakOnCancelledFollow(t *testing.T) {
 func TestVerifierSelfErrorIsNotAboutThePeer(t *testing.T) {
 	var n atomic.Int32
 	ts := serve(t, &stubHandler{fn: func(context.Context, Request, Emitter) { n.Add(1) }})
-	c := &Client{Socket: ts.path, Verifier: VerifierFunc(func(*net.UnixConn) error {
+	c := &Client{Socket: ts.path, Verifier: func(*net.UnixConn) error {
 		return &SelfError{Err: errors.New("this CLI is out of date")}
-	})}
+	}}
 	err := c.Do(context.Background(), NewRequest(CmdStatus, nil), nil)
 	p := AsProblem(err)
 	if p == nil || p.Code != CodeError || p.Message != "this CLI is out of date" {
@@ -1382,44 +1283,8 @@ func TestVerifierSelfErrorIsNotAboutThePeer(t *testing.T) {
 		t.Fatal("a request was sent after the verifier refused")
 	}
 	// Any other refusal still names the peer.
-	c.Verifier = VerifierFunc(func(*net.UnixConn) error { return errors.New("bad peer") })
+	c.Verifier = func(*net.UnixConn) error { return errors.New("bad peer") }
 	if p := AsProblem(c.Do(context.Background(), NewRequest(CmdStatus, nil), nil)); p == nil || !strings.Contains(p.Message, "is not nazar-agent: bad peer") {
 		t.Fatalf("problem %+v", p)
-	}
-}
-
-// CheckPeer is the daemon's own gate (the Linux agent serves a uid that is
-// not its own): a server that serves another uid closes a connection from
-// this test's uid before a byte is read, and serves this uid when asked to.
-func TestServerCheckPeerOption(t *testing.T) {
-	var resolved atomic.Int32
-	h := &stubHandler{fn: func(_ context.Context, _ Request, out Emitter) {
-		out.Emit(RevokeResult{TypeMeta: Meta(KindRevokeResult), Revoked: 1})
-	}}
-	ts := serveWith(t, h, func(s *Server) {
-		s.CheckPeer = func(c *net.UnixConn) error { return unixsock.RequireUID(c, os.Getuid()+1) }
-		resolve := s.Resolve
-		s.Resolve = func(fd int) *caller.Chain {
-			resolved.Add(1)
-			return resolve(fd)
-		}
-	})
-	wantClosedUnread(t, ts.path)
-	if n := resolved.Load(); n != 0 {
-		t.Fatalf("Resolve ran %d times for a refused peer", n)
-	}
-	if n := h.calls.Load(); n != 0 {
-		t.Fatalf("handler ran %d times for a refused peer", n)
-	}
-
-	ts2 := serveWith(t, h, func(s *Server) {
-		s.CheckPeer = func(c *net.UnixConn) error { return unixsock.RequireUID(c, os.Getuid()) }
-	})
-	var res RevokeResult
-	if err := client(ts2.path).Call(context.Background(), NewRequest(CmdRevoke, nil), KindRevokeResult, &res); err != nil {
-		t.Fatal(err)
-	}
-	if res.Revoked != 1 {
-		t.Fatalf("%+v", res)
 	}
 }

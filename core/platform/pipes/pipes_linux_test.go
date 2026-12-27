@@ -7,8 +7,9 @@ package pipes
 // writer is its child set up by internal/linuxtest/stdoutcase. No /dev/tpm,
 // bus or desktop is touched; the children are /bin/sleep, /bin/cat and the
 // shells that exec them, and this test binary run again as a process whose
-// main thread has exited. The tests share the readFDs seam, so none runs in
-// parallel.
+// main thread has exited. The contract's own cases (a piped fd 1, every
+// other fd 1, an exited writer, wrong refs) run in TestLinuxConforms. The
+// tests here share the readFDs seam, so none runs in parallel.
 
 import (
 	"errors"
@@ -67,75 +68,6 @@ func TestNewOnLinux(t *testing.T) {
 	}
 }
 
-// The one yes, asked three times: the answer is read from /proc each time
-// and nothing in the check changes it.
-func TestPiped(t *testing.T) {
-	w, r := stdoutcase.Start(t, conformance.StdoutPiped)
-	for i := range 3 {
-		if ok, err := New().StdoutReadBy(w, r); !ok || err != nil {
-			t.Fatalf("StdoutReadBy of a pipe the parent reads (call %d) = %v, %v; want true", i+1, ok, err)
-		}
-	}
-}
-
-// Every other fd 1 is a plain no with no error: the pipe is matched by its
-// inode, a read end someone else holds as well is no pipe to the reader
-// alone, a write end someone else holds as well is no pipe from the writer
-// alone, one the reader inherited is no pipe it opened, and a file, a
-// terminal, a socket, the wrong end or a closed fd is no pipe to it.
-func TestOtherCases(t *testing.T) {
-	for _, c := range []conformance.StdoutCase{
-		conformance.StdoutPipedElsewhere, conformance.StdoutSharedReadEnd, conformance.StdoutSharedWriteEnd,
-		conformance.StdoutInheritedReadEnd, conformance.StdoutRelayed, conformance.StdoutFile,
-		conformance.StdoutTerminal, conformance.StdoutSocket, conformance.StdoutReadEnd, conformance.StdoutClosed,
-	} {
-		t.Run(string(c), func(t *testing.T) {
-			w, r := stdoutcase.Start(t, c)
-			if ok, err := New().StdoutReadBy(w, r); ok || err != nil {
-				t.Fatalf("StdoutReadBy with fd 1 %s = %v, %v; want false and no error", c, ok, err)
-			}
-		})
-	}
-}
-
-// A writer that has exited is ErrNoProcess, never an answer.
-func TestGone(t *testing.T) {
-	w, r := stdoutcase.Start(t, conformance.StdoutGone)
-	if ok, err := New().StdoutReadBy(w, r); ok || !errors.Is(err, platform.ErrNoProcess) {
-		t.Fatalf("StdoutReadBy of an exited writer = %v, %v; want ErrNoProcess", ok, err)
-	}
-}
-
-// Only the live instances the full refs name are asked about: a stale
-// generation, a PID-only ref or the zero ref of either side is
-// ErrNoProcess, and the question is not symmetric.
-func TestRefs(t *testing.T) {
-	w, r := stdoutcase.Start(t, conformance.StdoutPiped)
-	stale := func(ref platform.ProcessRef) platform.ProcessRef {
-		return platform.ProcessRef{PID: ref.PID, Generation: ref.Generation + 1}
-	}
-	for name, refs := range map[string][2]platform.ProcessRef{
-		"writer's generation tampered": {stale(w), r},
-		"reader's generation tampered": {w, stale(r)},
-		"writer PID-only":              {{PID: w.PID}, r},
-		"reader PID-only":              {w, {PID: r.PID}},
-		"zero writer":                  {{}, r},
-		"zero reader":                  {w, {}},
-		"negative writer":              {{PID: -1, Generation: 1}, r},
-	} {
-		if ok, err := New().StdoutReadBy(refs[0], refs[1]); ok || !errors.Is(err, platform.ErrNoProcess) {
-			t.Errorf("StdoutReadBy(%s) = %v, %v; want ErrNoProcess", name, ok, err)
-		}
-	}
-	if ok, err := New().StdoutReadBy(r, w); ok || err != nil {
-		t.Errorf("StdoutReadBy(reader, writer) = %v, %v; want false and no error", ok, err)
-	}
-	// The refusals left the true answer as it was.
-	if ok, err := New().StdoutReadBy(w, r); !ok || err != nil {
-		t.Fatalf("StdoutReadBy after the refusals = %v, %v; want true", ok, err)
-	}
-}
-
 // denied is what /proc answers for another user's process or a non-dumpable
 // one.
 func denied(pid int) error {
@@ -175,19 +107,6 @@ func denyFDsOnce(t *testing.T, pid int) *atomic.Int32 {
 	return &asked
 }
 
-// startChild starts cmd and has it killed and reaped when the test ends.
-func startChild(t *testing.T, cmd *exec.Cmd) *exec.Cmd {
-	t.Helper()
-	if err := cmd.Start(); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() {
-		cmd.Process.Kill()
-		cmd.Wait()
-	})
-	return cmd
-}
-
 // waitState waits until pid's stat shows state.
 func waitState(t *testing.T, pid int, state byte) {
 	t.Helper()
@@ -210,7 +129,7 @@ func pipeWithWriter(t *testing.T) (r *os.File, writer, reader platform.ProcessRe
 	t.Cleanup(func() { r.Close() })
 	cmd := exec.Command("/bin/sleep", "600")
 	cmd.Stdout = w
-	startChild(t, cmd)
+	testutil.StartKilled(t, cmd)
 	w.Close()
 	return r, stdoutcase.Ref(t, cmd.Process.Pid), stdoutcase.Ref(t, os.Getpid())
 }
@@ -222,7 +141,7 @@ func startHiddenHolder(t *testing.T, f *os.File) int {
 	cmd := exec.Command(os.Args[0])
 	cmd.Env = append(os.Environ(), hiddenHolderEnv+"=1")
 	cmd.ExtraFiles = []*os.File{f}
-	startChild(t, cmd)
+	testutil.StartKilled(t, cmd)
 	pid := cmd.Process.Pid
 	waitState(t, pid, 'Z')
 	if tids, err := procfs.Tasks(pid); err != nil || len(tids) < 2 {
@@ -262,7 +181,7 @@ func TestUnreadableOlderSkipped(t *testing.T) {
 // that process was forked. A long-lived reader (k9s, a port-forward) is
 // older than every sudo or ssh on the machine started since.
 func TestUnreadableOlderThanWriterSkipped(t *testing.T) {
-	other := startChild(t, exec.Command("/bin/sleep", "600"))
+	other := testutil.StartKilled(t, exec.Command("/bin/sleep", "600"))
 	time.Sleep(50 * time.Millisecond) // start times count in ticks of 10 ms
 	w, r := stdoutcase.Start(t, conformance.StdoutPiped)
 	if o := startTicks(t, other.Process.Pid); o < startTicks(t, r.PID) || o >= startTicks(t, w.PID) {
@@ -309,7 +228,7 @@ func TestUnreadableNewerIsAnError(t *testing.T) {
 // it is read again, and its real answer counts.
 func TestUnreadableForAMomentIsReadAgain(t *testing.T) {
 	w, r := stdoutcase.Start(t, conformance.StdoutPiped)
-	other := startChild(t, exec.Command("/bin/sleep", "600"))
+	other := testutil.StartKilled(t, exec.Command("/bin/sleep", "600"))
 	asked := denyFDsOnce(t, other.Process.Pid)
 	if ok, err := New().StdoutReadBy(w, r); !ok || err != nil {
 		t.Fatalf("StdoutReadBy with a process unreadable for a moment = %v, %v; want true", ok, err)
@@ -325,7 +244,7 @@ func TestUnreadableForAMomentThenHoldsThePipe(t *testing.T) {
 	pipe, w, r := pipeWithWriter(t)
 	holder := exec.Command("/bin/sleep", "600")
 	holder.Stdin = pipe
-	startChild(t, holder)
+	testutil.StartKilled(t, holder)
 	denyFDsOnce(t, holder.Process.Pid)
 	if ok, err := New().StdoutReadBy(w, r); ok || err != nil {
 		t.Fatalf("StdoutReadBy with a co-reader unreadable for a moment = %v, %v; want false and no error", ok, err)
@@ -336,7 +255,7 @@ func TestUnreadableForAMomentThenHoldsThePipe(t *testing.T) {
 // skipped as the zombie it has become.
 func TestUnreadableThenExits(t *testing.T) {
 	w, r := stdoutcase.Start(t, conformance.StdoutPiped)
-	other := startChild(t, exec.Command("/bin/sleep", "600"))
+	other := testutil.StartKilled(t, exec.Command("/bin/sleep", "600"))
 	denyFDs(t, other.Process.Pid)
 	timer := time.AfterFunc(100*time.Millisecond, func() { other.Process.Kill() })
 	defer timer.Stop()
@@ -348,7 +267,7 @@ func TestUnreadableThenExits(t *testing.T) {
 // The wait is bounded: one that stays unreadable fails the check soon.
 func TestUnreadableWaitIsBounded(t *testing.T) {
 	w, r := stdoutcase.Start(t, conformance.StdoutPiped)
-	other := startChild(t, exec.Command("/bin/sleep", "600"))
+	other := testutil.StartKilled(t, exec.Command("/bin/sleep", "600"))
 	denyFDs(t, other.Process.Pid)
 	start := time.Now()
 	if ok, err := New().StdoutReadBy(w, r); ok || err == nil {
@@ -363,7 +282,7 @@ func TestUnreadableWaitIsBounded(t *testing.T) {
 // about reading them.
 func TestUnreadableZombieSkipped(t *testing.T) {
 	w, r := stdoutcase.Start(t, conformance.StdoutPiped)
-	zombie := startChild(t, exec.Command("/bin/true")) // not reaped until the end
+	zombie := testutil.StartKilled(t, exec.Command("/bin/true")) // not reaped until the end
 	waitState(t, zombie.Process.Pid, 'Z')
 	asked := denyFDs(t, zombie.Process.Pid)
 	if ok, err := New().StdoutReadBy(w, r); !ok || err != nil {
@@ -375,20 +294,21 @@ func TestUnreadableZombieSkipped(t *testing.T) {
 }
 
 // A kernel thread holds no user fds, so a new one that cannot be read is
-// skipped. A container lists none, so the stat record is a kernel thread's.
+// skipped. A container lists none, so the stat record has the flags of one
+// (kthreadd's).
 func TestUnreadableKernelThreadSkipped(t *testing.T) {
 	w, r := stdoutcase.Start(t, conformance.StdoutPiped)
-	other := startChild(t, exec.Command("/bin/sleep", "600"))
+	other := testutil.StartKilled(t, exec.Command("/bin/sleep", "600"))
 	pid := other.Process.Pid
 	denyFDs(t, pid)
-	real := readStatFile
-	readStatFile = func(p int) ([]byte, error) {
+	readStat = func(p int) (procfs.Stat, error) {
+		st, err := procfs.ReadStat(p)
 		if p == pid {
-			return []byte(strconv.Itoa(p) + " (kworker/u8:3) I 2 0 0 0 -1 69238880 0 0 0 0 0 0 0 0 20 0 1 0 5000 0 0\n"), nil
+			st.Flags = 2129984
 		}
-		return real(p)
+		return st, err
 	}
-	t.Cleanup(func() { readStatFile = real })
+	t.Cleanup(func() { readStat = procfs.ReadStat })
 	if ok, err := New().StdoutReadBy(w, r); !ok || err != nil {
 		t.Fatalf("StdoutReadBy with an unreadable kernel thread = %v, %v; want true", ok, err)
 	}
@@ -416,7 +336,7 @@ func TestHiddenCoWriterZombieLeader(t *testing.T) {
 	startHiddenHolder(t, pw)
 	cmd := exec.Command("/bin/sleep", "600")
 	cmd.Stdout = pw
-	startChild(t, cmd)
+	testutil.StartKilled(t, cmd)
 	pw.Close()
 	if ok, err := New().StdoutReadBy(stdoutcase.Ref(t, cmd.Process.Pid), stdoutcase.Ref(t, os.Getpid())); ok || err != nil {
 		t.Fatalf("StdoutReadBy with a co-writer behind a zombie main thread = %v, %v; want false and no error", ok, err)
@@ -457,7 +377,7 @@ func TestZombieLeaderWithUnreadableThreadsIsAnError(t *testing.T) {
 // there counts. The seam stands in for unshare(CLONE_FILES), which a
 // container's seccomp profile refuses: a thread of the reader, not its main
 // one, has a second fd on the pipe, and the same fd number in every thread
-// (TestPiped) is one reference.
+// (any piped case) is one reference.
 func TestReferenceInAThreadTableCounts(t *testing.T) {
 	w, r := stdoutcase.Start(t, conformance.StdoutPiped)
 	target, err := os.Readlink(fdPath(w.PID, 1))
@@ -485,41 +405,4 @@ func TestReferenceInAThreadTableCounts(t *testing.T) {
 	if !asked.Load() {
 		t.Fatal("the check never read a thread's table")
 	}
-}
-
-// A kernel thread has no user fds, so one that started after the reader
-// is skipped like an older process; it is told by PF_KTHREAD in the flags
-// field of /proc/<pid>/stat, after the comm in parentheses, which may hold
-// spaces and parentheses itself.
-func TestKernelThreadStat(t *testing.T) {
-	for _, tc := range []struct {
-		name string
-		stat string
-		want bool
-	}{
-		{"kthreadd", "2 (kthreadd) S 0 0 0 0 -1 2129984 0 0 0 0 0 0 0 0 20 0 1 0 2 0 0 18446744073709551615 0 0 0 0 0 0 0 2147483647 0 0 0 0 17 0 0 0 0 0 0 0 0 0 0 0 0 0 0", true},
-		{"kworker", "1234 (kworker/u8:3) I 2 0 0 0 -1 69238880 0 0 0 0 0 0 0 0 20 0 1 0 5000 0 0 18446744073709551615 0 0 0 0 0 0 0 2147483647 0 0 0 0 17 1 0 0 0 0 0 0 0 0 0 0 0 0 0", true},
-		{"sleep", "4321 (sleep) S 4300 4321 4300 0 -1 1077936128 0 0 0 0 0 0 0 0 20 0 1 0 6000 0 0 18446744073709551615 0 0 0 0 0 0 0 0 0 0 0 0 17 0 0 0 0 0 0 0 0 0 0 0 0 0 0", false},
-		{"a comm with the fields in it", "4322 (x) S 0 0 0 0 -1 2129984 1) S 0 0 0 0 -1 1077936128 0 0 0 0 0 0 0 0 20 0 1 0 6000 0 0 18446744073709551615 0 0 0 0 0 0 0 0 0 0 0 0 17 0 0 0 0 0 0 0 0 0 0 0 0 0 0", false},
-	} {
-		got, err := kernelThreadStat([]byte(tc.stat + "\n"))
-		if err != nil || got != tc.want {
-			t.Errorf("%s: kernelThreadStat = %v, %v; want %v", tc.name, got, err, tc.want)
-		}
-	}
-	if _, err := kernelThreadStat([]byte("garbage\n")); err == nil {
-		t.Error("kernelThreadStat of garbage: no error")
-	}
-	if got, err := kernelThreadStat(readSelfStat(t)); err != nil || got {
-		t.Errorf("kernelThreadStat of this process = %v, %v; want false", got, err)
-	}
-}
-
-func readSelfStat(t *testing.T) []byte {
-	t.Helper()
-	b, err := os.ReadFile("/proc/self/stat")
-	if err != nil {
-		t.Fatal(err)
-	}
-	return b
 }

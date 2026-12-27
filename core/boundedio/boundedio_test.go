@@ -8,6 +8,8 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+
+	"github.com/atas/nazar/internal/testutil"
 )
 
 func TestReadAll(t *testing.T) {
@@ -30,9 +32,7 @@ func TestReadAll(t *testing.T) {
 func TestReadRegular(t *testing.T) {
 	dir := t.TempDir()
 	file := filepath.Join(dir, "f")
-	if err := os.WriteFile(file, []byte("0123456789"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.WriteFile(t, file, "0123456789", 0o600)
 	if got, err := ReadRegular(file, 10); err != nil || string(got) != "0123456789" {
 		t.Fatalf("%q, %v", got, err)
 	}

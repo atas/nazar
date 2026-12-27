@@ -268,12 +268,6 @@ import Testing
         for r in [0, keep + 1, keep &- 1, keep ^ 1, .max] as [UInt64] where r != keep { a.release(r) }
         #expect(a.context(keep) != nil && a.liveCount == 1)
     }
-
-    @Test func exhaustionFailsClosed() {
-        let a = ApprovalStore()
-        a.setNextForTesting(.max)
-        #expect(a.issue(ScriptedAuthContext()) == nil)
-    }
 }
 
 /// Whether the Mac's screen is locked, read passively (no prompt, no

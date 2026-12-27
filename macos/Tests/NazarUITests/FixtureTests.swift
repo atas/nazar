@@ -22,18 +22,15 @@ import Testing
         // prod (--always-ask) only while it is unlocked; old is broken.
         #expect(gh.whileLocked && !prod.whileLocked && !old.whileLocked)
         #expect(prod.policy?.rules.map(\.policy) == [PolicyInfo(scope: "use", gate: "login", expire: nil)] && prod.policy?.own?.gate == "block")
-        #expect(gh.usable && gh.fingerprint == "SHA256:FINGERPRINT" && gh.lastUsed?.decision == "approved"
-            && gh.lastUsed?.app == "com.googlecode.iterm2" && gh.warnings.isEmpty)
+        #expect(gh.usable && gh.fingerprint == "SHA256:FINGERPRINT" && gh.warnings.isEmpty)
         let p = try #require(gh.policy)
-        #expect(p.fallbackSource == "key-gate" && p.own?.gate == "dialog" && p.rules.count == 2 && p.configHash == "HASH")
+        #expect(p.fallbackSource == "key-gate" && p.own?.gate == "dialog" && p.rules.map(\.index) == [1, 2] && p.configHash == "HASH")
+        #expect(p.name == "github" && p.configured && !p.staged && p.rules[0].policy == PolicyInfo(scope: "session", gate: "dialog", expire: nil))
         #expect(p.rules[0].apps.first?.ref == "iterm" && p.rules[1].apps.first?.kind == "signed")
         #expect(!old.usable && old.broken && (old.unusableReason ?? "").contains("old") && (old.remedy ?? "").contains("nazar ssh-key create old"))
     }
 
-    @Test func keyRulesAndCreate() throws {
-        let r = try Fixture.first("ssh-key-rules", kind: Kind.sshKeyRules, as: SSHKeyRules.self)
-        #expect(r.name == "github" && r.configured && !r.staged && r.rules.map(\.index) == [1, 2])
-        #expect(r.rules[0].policy == PolicyInfo(scope: "session", gate: "dialog", expire: nil))
+    @Test func keyCreateAndPubkey() throws {
         let k = try Fixture.first("ssh-key-create", kind: Kind.sshKey, as: SSHKey.self)
         // Created from a terminal tab, the key has the tab's login rule and is blocked otherwise.
         #expect(k.name == "github" && k.usable && !k.userPresence && k.whileLocked && k.policy?.rules.count == 1
@@ -47,22 +44,17 @@ import Testing
     /// (exit 0: the ConfigEdit of the staged change, then the ConfigDiff
     /// that applied it), denied (exit 3: the ConfigEdit, then the Problem),
     /// or written but not asked about yet (exit 4: the ConfigEdit, then the
-    /// Problem with code staged); a tightening in force; `config apply` of
-    /// a change left staged, approved and denied.
+    /// Problem with code staged); `config apply` of a change left staged,
+    /// approved and denied.
     @Test func edits() throws {
         let approved = try objects("config-edit-approved")
-        let e = try #require(approved.first(Kind.configEdit, as: ConfigEdit.self))
-        #expect(e.changed && !e.applied && e.staged?.loosens == true && e.op == "rule.add")
         let ad = try #require(approved.first(Kind.configDiff, as: ConfigDiff.self))
-        #expect(ad.applied && ad.loosens && !ad.changes.isEmpty && ad.hash == e.staged?.hash)
+        #expect(ad.applied && ad.loosens && !ad.changes.isEmpty && ad.hash == "HASH")
         let denied = try objects("config-edit-denied", exit: 3)
         #expect(denied == .refused(Problem(code: "refused", message: "the config change was not approved; it stays staged")))
         let staged = try objects("config-edit-staged", exit: 4)
         guard case .staged = staged else { Issue.record("exit 4 is staged: \(staged)"); return }
-        #expect(staged.first(Kind.configEdit, as: ConfigEdit.self)?.staged?.loosens == true)
         #expect(staged.objects.last?.decode(Problem.self)?.code == "staged")
-        let applied = try Fixture.first("config-edit-applied", kind: Kind.configEdit, as: ConfigEdit.self)
-        #expect(applied.applied && applied.staged == nil && applied.op == "rule.remove")
         let d = try Fixture.first("config-apply", kind: Kind.configDiff, as: ConfigDiff.self)
         #expect(d.applied && !d.changes.isEmpty)
         let applyDenied = try objects("config-apply-denied", exit: 3)
@@ -95,14 +87,12 @@ import Testing
         #expect(plain.setup == nil)
     }
 
-    @Test func appsRevokeLog() throws {
+    @Test func appsAndLog() throws {
         let apps = try Fixture.first("apps-list", kind: Kind.appList, as: AppList.self)
         #expect(apps.items.map(\.name) == ["iterm", "kubectl", ""])
         // The inline matcher of prod's rule (`ssh-key create prod --always-ask` in the iTerm2 tab).
         #expect(apps.items[2].matcher.ref == "app:com.googlecode.iterm2")
         #expect(apps.items[1].matcher.kind == "signed" && apps.items[1].problem == nil && apps.items[1].fix == nil)
-        let r = try Fixture.first("revoke", kind: Kind.revokeResult, as: RevokeResult.self)
-        #expect(r.revoked == 1)
         let log = try objects("log").objects.compactMap { $0.decode(AuditEvent.self) }
         #expect(log.count == 2 && log[0].fields["decision"] == "approved" && log[1].fields["rule"] == "fallback")
         #expect(log[0].fields["chain"]?.contains("claude-code (file deleted)") == true)
@@ -128,9 +118,7 @@ import Testing
         #expect(try objects("secret-add-denied", exit: 3) == .refused(Problem(code: "refused", message: "not added: user denied")))
         let staged = try objects("secret-add-staged", exit: 4)
         #expect(staged.first(Kind.problem, as: Problem.self)?.message == "config.yaml has changes that aren't approved yet; run `nazar config check`")
-        #expect(staged.first(Kind.configEdit, as: ConfigEdit.self) == nil)
-        let e = try Fixture.first("secret-rule-approved", kind: Kind.configEdit, as: ConfigEdit.self)
-        #expect(e.secret == "GH_TOKEN" && e.key == "" && e.staged?.loosens == true)
+        #expect(staged.objects.count == 1)
         #expect(try objects("secret-rule-approved").first(Kind.configDiff, as: ConfigDiff.self)?.applied == true)
         let log = try objects("secret-log").objects.compactMap { $0.decode(AuditEvent.self) }
         #expect(log.count == 2 && log.allSatisfy { $0.fields["target"] == "secret:GH_TOKEN" })
@@ -154,21 +142,14 @@ import Testing
             && eks.warnings.count == 1 && eks.warnings[0].contains("managed clusters") && eks.policy?.rules.isEmpty == true)
         #expect(loose.state == "no-entry" && !loose.configured && loose.policy == nil && loose.ca != nil && loose.cluster == nil
             && loose.warnings.isEmpty && loose.remedy == "nazar k8s forget loose, then nazar k8s ca create loose")
-        let staged = try Fixture.first("k8s-rule-approved", kind: Kind.configEdit, as: ConfigEdit.self)
-        #expect(staged.context == "hydra" && staged.key == "" && staged.staged?.loosens == true)
         #expect(try objects("k8s-rule-approved").first(Kind.configDiff, as: ConfigDiff.self)?.applied == true)
-        let applied = try Fixture.first("k8s-rule-applied", kind: Kind.configEdit, as: ConfigEdit.self)
-        #expect(applied.context == "hydra" && applied.applied && applied.op == "rule.remove")
         #expect(try objects("k8s-forget-denied", exit: 3) == .refused(Problem(code: "refused", message: "not forgotten: user denied")))
         let held = try objects("k8s-forget-staged", exit: 4)
-        #expect(held.first(Kind.problem, as: Problem.self)?.code == "staged" && held.first(Kind.configEdit, as: ConfigEdit.self) == nil)
+        #expect(held.first(Kind.problem, as: Problem.self)?.code == "staged" && held.objects.count == 1)
         let gone = try Fixture.first("k8s-forget", kind: Kind.k8sContext, as: K8sContext.self)
         #expect(gone.name == "hydra" && gone.state == "absent" && gone.ca == nil && !gone.configured && gone.policy == nil)
         let log = try objects("k8s-log").objects.compactMap { $0.decode(AuditEvent.self) }
         #expect(log.count == 2 && log.allSatisfy { $0.fields["target"] == "k8s:hydra" })
-        // A key's and a secret's edits name no context.
-        #expect(try objects("config-edit-applied").first(Kind.configEdit, as: ConfigEdit.self)?.context == nil)
-        #expect(try objects("secret-rule-approved").first(Kind.configEdit, as: ConfigEdit.self)?.context == nil)
     }
 
     @Test func problems() throws {
@@ -179,8 +160,8 @@ import Testing
     /// Go writes times with up to nine fractional digits.
     @Test func goTimesDecode() throws {
         for s in ["2026-10-11T00:00:00Z", "2026-10-11T00:00:00.123456789+00:00", "0001-01-01T00:00:00Z"] {
-            let j = Data("{\"time\":\"\(s)\",\"decision\":\"allowed\"}".utf8)
-            #expect((try? CLIJSON.decoder().decode(KeyUse.self, from: j)) != nil, "\(s)")
+            let j = Data("{\"time\":\"\(s)\",\"fields\":{}}".utf8)
+            #expect((try? CLIJSON.decoder().decode(AuditEvent.self, from: j)) != nil, "\(s)")
         }
     }
 
@@ -227,10 +208,10 @@ import Testing
     /// A command that did not succeed exposes no objects: the window can't
     /// mistake a refusal's output for a result.
     @Test func noObjectsUnlessOkOrStaged() {
-        let result = Data("{\"apiVersion\":\"nazar/v1\",\"kind\":\"RevokeResult\",\"revoked\":1}\n".utf8)
+        let result = Data("{\"apiVersion\":\"nazar/v1\",\"kind\":\"ConfigDiff\",\"hash\":\"H\",\"loosens\":true,\"applied\":true,\"changes\":[]}\n".utf8)
         for code: Int32 in [1, 2, 3, 5, 137] {
             let o = CLIClient.outcome(CLIResult(exitCode: code, stdout: result))
-            #expect(o.objects.isEmpty && o.first(Kind.revokeResult, as: RevokeResult.self) == nil, "exit \(code)")
+            #expect(o.objects.isEmpty && o.first(Kind.configDiff, as: ConfigDiff.self) == nil, "exit \(code)")
         }
         #expect(CLIClient.outcome(CLIResult(exitCode: 4, stdout: result)).objects.count == 1)
     }
@@ -242,18 +223,18 @@ import Testing
                   "{\"apiVersion\":\"nazar/v2\",\"kind\":\"SSHKey\"}", "{\"apiVersion\":\"Nazar/v1\",\"kind\":\"SSHKey\"}", ""] {
             #expect(CLIObject.parse(Data(s.utf8)) == nil, "\(s)")
         }
-        let o = CLIObject.parse(Data("{\"apiVersion\":\"nazar/v1\",\"kind\":\"RevokeResult\",\"revoked\":2}".utf8))
-        #expect(o?.kind == Kind.revokeResult && o?.decode(RevokeResult.self)?.revoked == 2)
+        let o = CLIObject.parse(Data("{\"apiVersion\":\"nazar/v1\",\"kind\":\"Problem\",\"code\":\"error\",\"message\":\"m\"}".utf8))
+        #expect(o?.kind == Kind.problem && o?.decode(Problem.self) == Problem(code: "error", message: "m"))
         // The right kind with the wrong shape decodes to nil, not a crash.
-        #expect(CLIObject.parse(Data("{\"apiVersion\":\"nazar/v1\",\"kind\":\"RevokeResult\",\"revoked\":\"x\"}".utf8))?
-            .decode(RevokeResult.self) == nil)
+        #expect(CLIObject.parse(Data("{\"apiVersion\":\"nazar/v1\",\"kind\":\"Problem\",\"code\":\"error\",\"message\":7}".utf8))?
+            .decode(Problem.self) == nil)
     }
 
     /// A time that is not RFC 3339 fails the decode (never a made-up date).
     @Test func badTimesDoNotDecode() {
         for s in ["yesterday", "2026-10-11", "1791072000", ""] {
-            let j = Data("{\"time\":\"\(s)\",\"decision\":\"allowed\"}".utf8)
-            #expect((try? CLIJSON.decoder().decode(KeyUse.self, from: j)) == nil, "\(s)")
+            let j = Data("{\"time\":\"\(s)\",\"fields\":{}}".utf8)
+            #expect((try? CLIJSON.decoder().decode(AuditEvent.self, from: j)) == nil, "\(s)")
         }
     }
 }

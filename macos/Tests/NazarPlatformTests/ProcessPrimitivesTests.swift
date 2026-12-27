@@ -85,9 +85,7 @@ import Testing
         let s = try Sleeper()
         defer { s.kill() }
         let h = try CodeSigning.cdhash(path: "/bin/sleep")
-        let out = try tool("/usr/bin/codesign", ["-d", "-vvv", String(s.pid)])
-        let line = try #require(out.split(separator: "\n").first { $0.hasPrefix("CDHash=") })
-        #expect(h.map { String(format: "%02x", $0) }.joined() == line.dropFirst("CDHash=".count).lowercased())
+        #expect(h.map { String(format: "%02x", $0) }.joined() == (try codesignReport(String(s.pid))["CDHash"]))
         let running = try #require(CodeSigning.guest(pid: s.pid))
         #expect(CodeSigning.identity(of: running).cdhash == h)
     }
@@ -108,20 +106,6 @@ import Testing
 }
 
 // MARK: - Additional edge and attack cases
-
-/// `codesign -dvv path`: the values after `Key=` in its report, the
-/// independent reading the signature tests compare with.
-func codesignReport(_ path: String) throws -> [String: String] {
-    let text = try tool("/usr/bin/codesign", ["-dvv", path])
-    var out: [String: String] = [:]
-    for line in text.split(separator: "\n") {
-        guard let eq = line.firstIndex(of: "=") else { continue }
-        let key = String(line[..<eq])
-        let value = String(line[line.index(after: eq)...])
-        if key == "Authority" { out[key, default: ""] += value + "\n" } else { out[key] = value }
-    }
-    return out
-}
 
 /// The Go toolchain's gofmt: Developer ID code (not Apple's, not ad hoc)
 /// that every machine building nazar has. Go is a required toolchain, so a
@@ -283,21 +267,13 @@ extension Array {
     @Test func childArgumentsCwdAndEnvironment() throws {
         let dir = try tempDir("nzkp")
         defer { try? FileManager.default.removeItem(at: dir) }
-        let p = Process()
-        p.executableURL = URL(fileURLWithPath: "/bin/zsh")
-        p.arguments = ["-f", "-c", "read x", "zsh", "x y", "", "é\nz", "--flag=1"]
-        p.environment = ["NAZAR_TEST_SECRET": "hunter2"]
-        p.currentDirectoryURL = dir
-        let stdin = Pipe()
-        p.standardInput = stdin
-        p.standardOutput = FileHandle.nullDevice
-        p.standardError = FileHandle.nullDevice
-        try p.run()
-        defer {
-            if p.isRunning { p.terminate() }
-            p.waitUntilExit()
+        let p = try Sleeper(URL(fileURLWithPath: "/bin/zsh"),
+                            arguments: ["-f", "-c", "read x", "zsh", "x y", "", "é\nz", "--flag=1"]) {
+            $0.environment = ["NAZAR_TEST_SECRET": "hunter2"]
+            $0.currentDirectoryURL = dir
         }
-        let pid = p.processIdentifier
+        defer { p.kill() }
+        let pid = p.pid
         let rec = try #require(KernelProc.info(pid))
         #expect(rec.ppid == getpid() && rec.uid == getuid() && !rec.zombie)
         #expect(KernelProc.args(pid) == ["/bin/zsh", "-f", "-c", "read x", "zsh", "x y", "", "é\nz", "--flag=1"])
@@ -310,20 +286,15 @@ extension Array {
 
     @Test func unreapedChildIsAZombie() throws {
         // posix_spawn directly, so nothing reaps the child until this test does.
-        let child = try RawChild()
+        let child = try ExecChild()
         let pid = child.pid
         try #require(pid > 0)
         let before = KernelProc.info(pid)
         child.killKeepingZombie()
-        var zombie: KProc?
-        waitUntil(interval: 0.01) {
-            zombie = KernelProc.info(pid).flatMap { $0.zombie ? $0 : nil }
-            return zombie != nil
-        }
-        let reaped = child.reap()
-        #expect(reaped == pid)
-        let z = try #require(zombie)
-        #expect(z.pid == pid && z.ppid == getpid())
+        try #require(child.waitUntilZombie())
+        let z = try #require(KernelProc.info(pid))
+        #expect(child.reap() == pid)
+        #expect(z.zombie && z.pid == pid && z.ppid == getpid())
         if let b = before { #expect(b.startMicros == z.startMicros) } // the same process, now dead
         // after reaping the PID is gone (or, rarely, a different process)
         #expect(KernelProc.info(pid).map { $0.startMicros != z.startMicros } ?? true)
@@ -490,17 +461,9 @@ extension Array {
         #expect(onDisk.cdhash.count == 20 && pinned == onDisk.cdhash)
 
         // running: gofmt without arguments blocks reading stdin
-        let p = Process()
-        p.executableURL = URL(fileURLWithPath: gofmt)
-        p.standardInput = Pipe()
-        p.standardOutput = FileHandle.nullDevice
-        p.standardError = FileHandle.nullDevice
-        try p.run()
-        defer {
-            if p.isRunning { p.terminate() }
-            p.waitUntilExit()
-        }
-        let running = CodeSigning.identity(of: try #require(CodeSigning.guest(pid: p.processIdentifier)))
+        let p = try Sleeper(URL(fileURLWithPath: gofmt), arguments: [])
+        defer { p.kill() }
+        let running = CodeSigning.identity(of: try #require(CodeSigning.guest(pid: p.pid)))
         #expect(running.signed && !running.apple && !running.adHoc)
         #expect(running.teamId == team && running.signingId == identifier)
         #expect(running.cdhash == onDisk.cdhash)

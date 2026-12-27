@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/atas/nazar/core/control"
+	"github.com/atas/nazar/internal/testutil"
 )
 
 const otherBuild = "Keychain item ssh-key/github can't be read by this build of Nazar.app: it belongs to another build of Nazar.app"
@@ -33,12 +34,8 @@ func TestStatusAndListShowUnreadableItems(t *testing.T) {
 		}
 	})
 	out := h.mustRun(t, "status")
-	for _, want := range []string{"vault: config/prompts", "fix: security delete-generic-password -s dev.nazar -a config/prompts",
-		"vault: ssh-key/github", "effect: SSH key github can't sign"} {
-		if !strings.Contains(out, want) {
-			t.Errorf("status lacks %q:\n%s", want, out)
-		}
-	}
+	testutil.WantAll(t, "status", out, "vault: config/prompts", "fix: security delete-generic-password -s dev.nazar -a config/prompts",
+		"vault: ssh-key/github", "effect: SSH key github can't sign")
 	if strings.Contains(out, "\x1b") {
 		t.Fatal("an escape sequence reached the terminal")
 	}
@@ -47,10 +44,8 @@ func TestStatusAndListShowUnreadableItems(t *testing.T) {
 		!strings.Contains(out, "fix: security delete-generic-password -s dev.nazar -a ssh-key/github, then nazar ssh-key create github") {
 		t.Fatalf("ssh-key list:\n%s", out)
 	}
-	h.mustRun(t, "--json", "status")
-	objs := jsonLines(t, h.out.String())
-	if v, _ := objs[0]["vault"].([]any); len(v) != 2 {
-		t.Fatalf("--json status vault: %v", objs[0]["vault"])
+	if v, _ := h.mustJSON(t, control.KindStatus, "status")["vault"].([]any); len(v) != 2 {
+		t.Fatalf("--json status vault: %v", v)
 	}
 }
 
@@ -63,9 +58,5 @@ func TestCreateSendsOnlyGivenFlags(t *testing.T) {
 	if r := h.requests()[0]; len(r.Args) != 1 || r.Args["name"] != "github" {
 		t.Fatalf("args %v", r.Args)
 	}
-	for _, bad := range [][]string{{"ssh-key", "create", "k", "--gate", "dialog", "--gate", "login"}, {"ssh-key", "create", "k", "--scope="}} {
-		if code := h.run(bad...); code != control.ExitUsage {
-			t.Errorf("%v: exit %d", bad, code)
-		}
-	}
+	h.usageErrors(t, [][]string{{"ssh-key", "create", "k", "--gate", "dialog", "--gate", "login"}, {"ssh-key", "create", "k", "--scope="}})
 }

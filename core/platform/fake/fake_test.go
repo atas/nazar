@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"crypto/ecdh"
 	"crypto/ecdsa"
-	"crypto/elliptic"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
@@ -38,11 +37,7 @@ func within(t *testing.T, what string, fn func()) {
 		defer close(done)
 		fn()
 	}()
-	select {
-	case <-done:
-	case <-time.After(2 * time.Second):
-		t.Fatalf("deadlock: %s never returned", what)
-	}
+	testutil.Recv(t, done, 2*time.Second, "deadlock: "+what+" never returned")
 }
 
 // walk returns the chain from ref up to (not including) launchd, peer first.
@@ -73,15 +68,7 @@ func TestLaunchAndWalk(t *testing.T) {
 	if err != nil || p.Path != "/usr/bin/ssh" {
 		t.Fatalf("peer %+v %v", p, err)
 	}
-	var chain []platform.ProcessInfo
-	for ref := c.Peer(); ref != f.Launchd; {
-		info, err := f.Process(ref)
-		if err != nil {
-			t.Fatal(err)
-		}
-		chain = append(chain, info)
-		ref = info.Parent
-	}
+	chain := walk(t, f, c.Peer())
 	if len(chain) != 6 {
 		t.Fatalf("chain length %d, want 6", len(chain))
 	}
@@ -113,11 +100,7 @@ func TestExitFiresWatchersAndReparents(t *testing.T) {
 	}
 	done := make(chan struct{})
 	f.OnProcessExit(c.Shell, func() { close(done) })
-	select {
-	case <-done:
-	case <-time.After(time.Second):
-		t.Fatal("watcher on dead process never ran")
-	}
+	testutil.Recv(t, done, time.Second, "watcher on dead process never ran")
 }
 
 func TestGateScripting(t *testing.T) {
@@ -150,52 +133,6 @@ func TestGateScripting(t *testing.T) {
 	}
 }
 
-func TestEnclaveSignVerifiesAndEnforcesPresence(t *testing.T) {
-	f := New(t0)
-	h, pub, err := f.CreateKey(platform.PurposeSign, platform.AuthUserPresence, platform.AccessWhenUnlocked)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := f.Sign(h, []byte("x"), 0); !errors.Is(err, platform.ErrAuthRequired) {
-		t.Fatalf("want ErrAuthRequired, got %v", err)
-	}
-	f.ScriptAuth(Answer{Allow: true})
-	ref, _ := f.Authenticate(platform.AuthUserPresence, platform.Prompt{})
-	der, err := f.Sign(h, []byte("data"), ref)
-	if err != nil {
-		t.Fatal(err)
-	}
-	pk, err := ecdsa.ParseUncompressedPublicKey(elliptic.P256(), pub)
-	if err != nil {
-		t.Fatal(err)
-	}
-	sum := sha256.Sum256([]byte("data"))
-	if !ecdsa.VerifyASN1(pk, sum[:], der) {
-		t.Fatal("signature does not verify")
-	}
-	f.ReleaseApproval(ref)
-	if _, err := f.Sign(h, []byte("x"), ref); !errors.Is(err, platform.ErrAuthRequired) {
-		t.Fatal("released ref must not sign")
-	}
-	if err := f.DeleteKey(h); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := f.Sign(h, []byte("x"), 0); !errors.Is(err, platform.ErrNotFound) {
-		t.Fatal("deleted key must be gone")
-	}
-}
-
-func TestNoPresenceKeySignsWithoutRef(t *testing.T) {
-	f := New(t0)
-	h, _, _ := f.CreateKey(platform.PurposeSign, platform.AuthNone, platform.AccessWhenUnlocked)
-	if _, err := f.Sign(h, []byte("x"), 0); err != nil {
-		t.Fatal(err)
-	}
-	if f.SignCalls() != 1 {
-		t.Fatal("SignCalls")
-	}
-}
-
 func TestPeerOf(t *testing.T) {
 	f := New(t0)
 	if _, err := f.PeerOf(3); err == nil {
@@ -213,34 +150,13 @@ func TestPeerOf(t *testing.T) {
 	}
 }
 
-func TestVault(t *testing.T) {
-	v := NewVault()
-	if _, err := v.Get("x"); !errors.Is(err, platform.ErrNotFound) {
-		t.Fatal("missing item")
-	}
-	v.Put("ssh-key/a", []byte("1"))
-	v.Put("ssh-key/b", []byte("2"))
-	v.Put("state", []byte("3"))
-	names, _ := v.List("ssh-key/")
-	if len(names) != 2 || names[0] != "ssh-key/a" {
-		t.Fatalf("List = %v", names)
-	}
-	if err := v.Delete("ssh-key/a"); err != nil {
-		t.Fatal(err)
-	}
-}
-
 func TestBlockingAnswer(t *testing.T) {
 	f := New(t0)
 	release := make(chan struct{})
 	f.ScriptConfirm(Answer{Allow: true, Wait: release})
 	got := make(chan bool)
 	go func() { ok, _ := f.Confirm(platform.Prompt{}); got <- ok }()
-	select {
-	case <-got:
-		t.Fatal("answered before release")
-	case <-time.After(50 * time.Millisecond):
-	}
+	testutil.NoRecv(t, got, 50*time.Millisecond, "answered before release")
 	close(release)
 	if !<-got {
 		t.Fatal("want allow")
@@ -454,11 +370,7 @@ func TestRecycledPIDIsADifferentProcess(t *testing.T) {
 	}
 	done := make(chan struct{})
 	f.OnProcessExit(alive, func() { close(done) })
-	select {
-	case <-done:
-	case <-time.After(time.Second):
-		t.Fatal("watch on a dead ref waited for the recycled PID")
-	}
+	testutil.Recv(t, done, time.Second, "watch on a dead ref waited for the recycled PID")
 	if aliveFired != 1 {
 		t.Fatalf("alive watcher fired %d", aliveFired)
 	}
@@ -485,17 +397,6 @@ func TestExitRunsEachWatcherOnceInOrder(t *testing.T) {
 		t.Fatalf("second Exit re-fired watchers: %v", order)
 	}
 	f.Exit(platform.ProcessRef{PID: 77777, Generation: 3}) // never existed: no-op
-}
-
-func TestWatchOnNeverLaunchedProcessRunsPromptly(t *testing.T) {
-	f := New(t0)
-	done := make(chan struct{})
-	f.OnProcessExit(platform.ProcessRef{PID: 31337, Generation: 1}, func() { close(done) })
-	select {
-	case <-done:
-	case <-time.After(time.Second):
-		t.Fatal("watch on an unknown process never ran")
-	}
 }
 
 // OnProcessExit racing Exit: whichever wins, the watcher runs exactly once
@@ -1154,12 +1055,7 @@ func TestCreateKeyReturnsDistinctP256Keys(t *testing.T) {
 			if len(h) == 0 {
 				t.Fatal("empty handle")
 			}
-			if len(pub) != 65 || pub[0] != 0x04 {
-				t.Fatalf("public key is not an X9.63 uncompressed point: %x", pub)
-			}
-			if _, err := ecdsa.ParseUncompressedPublicKey(elliptic.P256(), pub); err != nil {
-				t.Fatalf("public key not on P-256: %v", err)
-			}
+			testutil.P256Key(t, pub)
 			if _, err := ecdh.P256().NewPublicKey(pub); err != nil {
 				t.Fatalf("public key rejected by ecdh: %v", err)
 			}
@@ -1168,52 +1064,6 @@ func TestCreateKeyReturnsDistinctP256Keys(t *testing.T) {
 			}
 			handles[hex.EncodeToString(h)] = true
 			pubs[hex.EncodeToString(pub)] = true
-		}
-	}
-}
-
-// An out-of-range AuthPolicy must not quietly become "no presence needed"
-// (fail open); an out-of-range Purpose is equally a caller bug.
-func TestCreateKeyRefusesUnknownPurposeOrPolicy(t *testing.T) {
-	f := New(t0)
-	cases := []struct {
-		purpose platform.Purpose
-		auth    platform.AuthPolicy
-	}{
-		{platform.Purpose(0), platform.AuthNone},
-		{platform.Purpose(3), platform.AuthNone},
-		{platform.Purpose(-1), platform.AuthUserPresence},
-		{platform.PurposeSign, platform.AuthPolicy(2)},
-		{platform.PurposeSign, platform.AuthPolicy(-1)},
-		{platform.PurposeKeyAgreement, platform.AuthPolicy(99)},
-	}
-	for _, c := range cases {
-		h, pub, err := f.CreateKey(c.purpose, c.auth, platform.AccessWhenUnlocked)
-		if err == nil || len(h) != 0 || len(pub) != 0 {
-			t.Errorf("CreateKey(%v, %v) = %x, %x, %v; want an error", c.purpose, c.auth, h, pub, err)
-		}
-	}
-}
-
-// An out-of-range Access must not quietly become "works while locked".
-func TestCreateKeyRefusesUnknownAccess(t *testing.T) {
-	f := New(t0)
-	for _, a := range []platform.Access{2, -1, 99} {
-		h, pub, err := f.CreateKey(platform.PurposeSign, platform.AuthNone, a)
-		if err == nil || len(h) != 0 || len(pub) != 0 {
-			t.Errorf("CreateKey(sign, none, %v) = %x, %x, %v; want an error", a, h, pub, err)
-		}
-	}
-}
-
-// A key that asks for the user on every use can't work while the Mac is
-// locked, so it is never made to: user presence with after-first-unlock
-// is refused.
-func TestCreateKeyRefusesPresenceWhileLocked(t *testing.T) {
-	f := New(t0)
-	for _, p := range []platform.Purpose{platform.PurposeSign, platform.PurposeKeyAgreement} {
-		if h, pub, err := f.CreateKey(p, platform.AuthUserPresence, platform.AccessAfterFirstUnlock); err == nil || len(h) != 0 || len(pub) != 0 {
-			t.Errorf("CreateKey(%v, user-presence, after-first-unlock) = %x, %x, %v; want an error", p, h, pub, err)
 		}
 	}
 }
@@ -1289,6 +1139,10 @@ func TestPresenceKeyRefusesForgedAndForeignRefs(t *testing.T) {
 			t.Fatalf("Sign with unissued ref %v: %v, want ErrAuthRequired", ref, err)
 		}
 	}
+	kh, _, _ := f.CreateKey(platform.PurposeKeyAgreement, platform.AuthNone, platform.AccessWhenUnlocked)
+	if _, err := f.Sign(kh, []byte("x"), 0); err == nil {
+		t.Fatal("a key-agreement key signed")
+	}
 	if f.SignCalls() != 0 {
 		t.Fatalf("SignCalls = %d after refused signs", f.SignCalls())
 	}
@@ -1298,19 +1152,43 @@ func TestPresenceKeyRefusesForgedAndForeignRefs(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	pk, _ := ecdsa.ParseUncompressedPublicKey(elliptic.P256(), pub)
+	pk := testutil.P256Key(t, pub)
 	for _, msg := range []string{"one", "two"} {
 		der, err := f.Sign(h, []byte(msg), ref)
 		if err != nil {
 			t.Fatalf("Sign with live ref: %v", err)
 		}
-		sum := sha256.Sum256([]byte(msg))
-		if !ecdsa.VerifyASN1(pk, sum[:], der) {
-			t.Fatal("signature does not verify")
-		}
+		testutil.VerifyP256(t, pk, []byte(msg), der)
 	}
 	if f.SignCalls() != 2 {
 		t.Fatalf("SignCalls = %d, want 2", f.SignCalls())
+	}
+	// A deleted key is gone, not one that still asks for the user.
+	if err := f.DeleteKey(h); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.Sign(h, []byte("x"), 0); !errors.Is(err, platform.ErrNotFound) {
+		t.Fatalf("Sign with a deleted user-presence key: %v, want ErrNotFound", err)
+	}
+}
+
+// An unknown purpose or policy makes no key, whatever the other one is.
+func TestCreateKeyRefusesUnknownPurposeOrPolicy(t *testing.T) {
+	f := New(t0)
+	for _, c := range []struct {
+		purpose platform.Purpose
+		auth    platform.AuthPolicy
+	}{
+		{0, platform.AuthNone},
+		{3, platform.AuthNone},
+		{-1, platform.AuthUserPresence},
+		{platform.PurposeSign, 2},
+		{platform.PurposeSign, -1},
+		{platform.PurposeKeyAgreement, 99},
+	} {
+		if h, pub, err := f.CreateKey(c.purpose, c.auth, platform.AccessWhenUnlocked); err == nil || len(h) != 0 || len(pub) != 0 {
+			t.Errorf("CreateKey(%v, %v) = %x, %x, %v; want an error", c.purpose, c.auth, h, pub, err)
+		}
 	}
 }
 
@@ -1318,17 +1196,14 @@ func TestSignaturesBindDataAndKey(t *testing.T) {
 	f := New(t0)
 	h1, pub1, _ := f.CreateKey(platform.PurposeSign, platform.AuthNone, platform.AccessWhenUnlocked)
 	_, pub2, _ := f.CreateKey(platform.PurposeSign, platform.AuthNone, platform.AccessWhenUnlocked)
-	pk1, _ := ecdsa.ParseUncompressedPublicKey(elliptic.P256(), pub1)
-	pk2, _ := ecdsa.ParseUncompressedPublicKey(elliptic.P256(), pub2)
+	pk1, pk2 := testutil.P256Key(t, pub1), testutil.P256Key(t, pub2)
 	der, err := f.Sign(h1, []byte("payload"), 0)
 	if err != nil {
 		t.Fatal(err)
 	}
 	sum := sha256.Sum256([]byte("payload"))
 	other := sha256.Sum256([]byte("payload2"))
-	if !ecdsa.VerifyASN1(pk1, sum[:], der) {
-		t.Fatal("signature does not verify over SHA-256(input)")
-	}
+	testutil.VerifyP256(t, pk1, []byte("payload"), der)
 	if ecdsa.VerifyASN1(pk1, other[:], der) {
 		t.Fatal("signature verifies over different data")
 	}
@@ -1339,10 +1214,7 @@ func TestSignaturesBindDataAndKey(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Sign(empty): %v", err)
 	}
-	esum := sha256.Sum256(nil)
-	if !ecdsa.VerifyASN1(pk1, esum[:], empty) {
-		t.Fatal("signature over empty input does not verify")
-	}
+	testutil.VerifyP256(t, pk1, nil, empty)
 }
 
 // Handles are opaque: anything other than an exact handle this enclave issued
@@ -1402,64 +1274,6 @@ func TestDeleteKeyRemovesOnlyThatKey(t *testing.T) {
 	}
 }
 
-// A CryptoKit signing key cannot do key agreement and vice versa; the fake
-// must not let a test pass that the real enclave would fail.
-func TestKeysAreUsableOnlyForTheirPurpose(t *testing.T) {
-	f := New(t0)
-	sh, _, _ := f.CreateKey(platform.PurposeSign, platform.AuthNone, platform.AccessWhenUnlocked)
-	kh, _, _ := f.CreateKey(platform.PurposeKeyAgreement, platform.AuthNone, platform.AccessWhenUnlocked)
-	peer, _ := ecdh.P256().GenerateKey(rand.Reader)
-	if _, err := f.Sign(kh, []byte("x"), 0); err == nil {
-		t.Fatal("a key-agreement key signed")
-	}
-	if _, err := f.KeyAgreement(sh, peer.PublicKey().Bytes(), 0); err == nil {
-		t.Fatal("a signing key did key agreement")
-	}
-	if f.SignCalls() != 0 {
-		t.Fatalf("SignCalls = %d", f.SignCalls())
-	}
-}
-
-func TestKeyAgreementDerivesTheSharedSecret(t *testing.T) {
-	f := New(t0)
-	h, pub, err := f.CreateKey(platform.PurposeKeyAgreement, platform.AuthNone, platform.AccessWhenUnlocked)
-	if err != nil {
-		t.Fatal(err)
-	}
-	peer, _ := ecdh.P256().GenerateKey(rand.Reader)
-	secret, err := f.KeyAgreement(h, peer.PublicKey().Bytes(), 0)
-	if err != nil {
-		t.Fatal(err)
-	}
-	ours, err := ecdh.P256().NewPublicKey(pub)
-	if err != nil {
-		t.Fatal(err)
-	}
-	want, _ := peer.ECDH(ours)
-	if len(secret) != 32 || !bytes.Equal(secret, want) {
-		t.Fatalf("shared secret %x, want %x", secret, want)
-	}
-}
-
-func TestKeyAgreementEnforcesPresence(t *testing.T) {
-	f := New(t0)
-	h, _, _ := f.CreateKey(platform.PurposeKeyAgreement, platform.AuthUserPresence, platform.AccessWhenUnlocked)
-	peer, _ := ecdh.P256().GenerateKey(rand.Reader)
-	pp := peer.PublicKey().Bytes()
-	if _, err := f.KeyAgreement(h, pp, 0); !errors.Is(err, platform.ErrAuthRequired) {
-		t.Fatalf("without a ref: %v", err)
-	}
-	f.ScriptAuth(Answer{Allow: true})
-	ref, _ := f.Authenticate(platform.AuthUserPresence, platform.Prompt{})
-	if _, err := f.KeyAgreement(h, pp, ref); err != nil {
-		t.Fatalf("with a live ref: %v", err)
-	}
-	f.ReleaseApproval(ref)
-	if _, err := f.KeyAgreement(h, pp, ref); !errors.Is(err, platform.ErrAuthRequired) {
-		t.Fatalf("with a released ref: %v", err)
-	}
-}
-
 // Peer keys come from outside (Phase 2 secrets); garbage must be an error,
 // never a panic or a secret.
 func TestKeyAgreementRejectsMalformedPeerKeys(t *testing.T) {
@@ -1495,7 +1309,7 @@ func TestConcurrentSigning(t *testing.T) {
 	h, pub, _ := f.CreateKey(platform.PurposeSign, platform.AuthUserPresence, platform.AccessWhenUnlocked)
 	f.ScriptAuth(Answer{Allow: true})
 	ref, _ := f.Authenticate(platform.AuthUserPresence, platform.Prompt{})
-	pk, _ := ecdsa.ParseUncompressedPublicKey(elliptic.P256(), pub)
+	pk := testutil.P256Key(t, pub)
 	const n = 32
 	var wg sync.WaitGroup
 	for i := range n {

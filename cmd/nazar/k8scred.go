@@ -8,6 +8,7 @@ import (
 	"github.com/atas/nazar/core/control"
 	"github.com/atas/nazar/core/k8s"
 	"github.com/atas/nazar/core/layout"
+	"github.com/atas/nazar/core/unixsock"
 )
 
 // k8sCredential is `nazar k8s credential <context>`, client-go's exec
@@ -113,7 +114,7 @@ var testCredentialSocket func(getenv func(string) string) (string, bool)
 func (a *app) credentialClient() (*control.Client, error) {
 	if testCredentialSocket != nil {
 		if s, ok := testCredentialSocket(a.getenv); ok {
-			return &control.Client{Socket: s, Verifier: control.SameUserVerifier{}}, nil
+			return &control.Client{Socket: s, Verifier: unixsock.RequireSameUser}, nil
 		}
 	}
 	v := a.verifier

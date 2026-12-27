@@ -4,6 +4,8 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+
+	"github.com/atas/nazar/internal/testutil"
 )
 
 func wantExact(t *testing.T, dir string) {
@@ -60,9 +62,7 @@ func TestInstallWritesExactlyTheLoaders(t *testing.T) {
 func TestInstallRepairsAFolderThatIsNotExact(t *testing.T) {
 	elsewhere := t.TempDir()
 	keep := filepath.Join(elsewhere, "keep")
-	if err := os.WriteFile(keep, []byte("kept"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.WriteFile(t, keep, "kept", 0o600)
 	for name, spoil := range map[string]func(dir string) error{
 		"a changed loader": func(dir string) error {
 			return os.WriteFile(filepath.Join(dir, "node", "env.cjs"), []byte("evil"), 0o600)
@@ -102,9 +102,7 @@ func TestInstallRepairsAFolderThatIsNotExact(t *testing.T) {
 			}
 			wantExact(t, dir)
 			// A link is removed, never followed: what it named is as it was.
-			if b, err := os.ReadFile(keep); err != nil || string(b) != "kept" {
-				t.Fatalf("the file a link named was touched: %q, %v", b, err)
-			}
+			testutil.WantFile(t, keep, "kept", "the file a link named was touched")
 		})
 	}
 }

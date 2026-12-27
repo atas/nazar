@@ -49,14 +49,19 @@ func startSecretEdit(t *testing.T) *env {
 	return startEditOn(t, secretEditBase, func(c *config.Config) bool { return c.Secrets["GH_TOKEN"] != nil })
 }
 
-func (e *env) secretList(t *testing.T) map[string]control.Secret {
+func (e *env) secrets(t *testing.T) control.SecretList {
 	t.Helper()
 	var l control.SecretList
 	if err := e.call(t, control.CmdSecretList, nil, control.KindSecretList, &l); err != nil {
 		t.Fatal(err)
 	}
+	return l
+}
+
+func (e *env) secretList(t *testing.T) map[string]control.Secret {
+	t.Helper()
 	m := map[string]control.Secret{}
-	for _, s := range l.Items {
+	for _, s := range e.secrets(t).Items {
 		m[s.Name] = s
 	}
 	return m
@@ -116,18 +121,14 @@ func TestSecretRuleEditIsStagedLikeAKey(t *testing.T) {
 		t.Fatal("a loosening applied without approval")
 	}
 	time.Sleep(10 * e.o.PollInterval) // the poller would have prompted by now
-	if e.logins() != logins {
-		t.Fatal("an edit must not open a prompt of its own")
-	}
+	e.wantLogins(t, logins, "an edit must not open a prompt of its own")
 	if lines := e.configAudit(t, audit.Blocked); len(lines) == 0 || !strings.Contains(lines[len(lines)-1]["reason"], "rule.add secret:GH_TOKEN") {
 		t.Fatalf("audit %v", lines)
 	}
 	if shown := e.secretList(t)["GH_TOKEN"].Policy; shown == nil || !shown.Staged || len(shown.Rules) != 2 || shown.Rules[0].Policy.Gate != "dialog" {
 		t.Fatalf("shown after the edit: %+v", shown)
 	}
-	if diff, p := e.apply(t); p != nil || !diff.Applied {
-		t.Fatalf("apply: %+v %+v", diff, p)
-	}
+	e.mustApply(t)
 	if e.logins() != logins+1 || len(e.d.stager.Active().Secrets["GH_TOKEN"].Rules) != 2 {
 		t.Fatal("config apply must show one prompt and apply the rule")
 	}
@@ -142,13 +143,7 @@ func TestSecretRuleEditIsStagedLikeAKey(t *testing.T) {
 
 func TestSecretRuleEditRefusals(t *testing.T) {
 	e := startSecretEdit(t)
-	before := e.readConfig(t)
-	cases := []struct {
-		name string
-		args map[string]string
-		code int
-		msg  string
-	}{
+	e.wantRefusals(t, []editRefusal{
 		{"key and secret", map[string]string{"op": control.EditRuleRemove, "key": "GH_TOKEN", "secret": "GH_TOKEN", "index": "1"}, control.ExitUsage, "not both"},
 		{"neither", map[string]string{"op": control.EditRuleRemove, "index": "1"}, control.ExitUsage, "not both or neither"},
 		{"bad name", map[string]string{"op": control.EditRuleRemove, "secret": "../x", "index": "1"}, control.ExitUsage, "invalid secret name"},
@@ -156,16 +151,7 @@ func TestSecretRuleEditRefusals(t *testing.T) {
 		{"none for any caller", map[string]string{"op": control.EditRuleAdd, "secret": "GH_TOKEN", "apps": refs("any"), "gate": "none"}, control.ExitError, "would be invalid"},
 		{"no such rule", map[string]string{"op": control.EditRuleRemove, "secret": "GH_TOKEN", "index": "9"}, control.ExitError, "secrets.GH_TOKEN"},
 		{"stale hash", map[string]string{"op": control.EditRuleRemove, "secret": "GH_TOKEN", "index": "1", "ifHash": "0000"}, control.ExitError, "nazar secret list"},
-	}
-	for _, c := range cases {
-		_, p := e.edit(t, c.args)
-		if p.ExitCode() != c.code || !strings.Contains(p.Message, c.msg) {
-			t.Errorf("%s: %+v, want exit %d with %q", c.name, p, c.code, c.msg)
-		}
-		if e.readConfig(t) != before {
-			t.Fatalf("%s changed config.yaml", c.name)
-		}
-	}
+	})
 	_, p := e.edit(t, map[string]string{"op": control.EditRuleAdd, "secret": "GH_TOKEN", "apps": refs("any"), "gate": "none"})
 	if !strings.Contains(strings.Join(p.Details, "\n"), "without asking") {
 		t.Fatalf("the parse error must be in the details: %+v", p)

@@ -15,6 +15,7 @@ import (
 	"github.com/atas/nazar/core/daemon"
 	"github.com/atas/nazar/core/layout"
 	"github.com/atas/nazar/core/platform/fake"
+	"github.com/atas/nazar/internal/testutil"
 )
 
 // stubStagedHash is the hash the stub's staged edits carry: what the CLI
@@ -104,9 +105,7 @@ func TestRuleCommandsMapToConfigEdit(t *testing.T) {
 	}
 	for _, c := range cases {
 		before := len(h.requests())
-		if code := h.run(append([]string{"--json"}, c.args...)...); code != c.exit {
-			t.Fatalf("%v: exit %d, want %d (%s %s)", c.args, code, c.exit, h.out, h.errb)
-		}
+		h.failsWith(t, c.exit, append([]string{"--json"}, c.args...))
 		reqs := h.requests()[before:]
 		if len(reqs) == 0 || reqs[0].Command != control.CmdConfigEdit || !reflect.DeepEqual(reqs[0].Args, c.want) {
 			t.Fatalf("%v: request %+v, want %v", c.args, reqs, c.want)
@@ -137,9 +136,7 @@ func TestRuleCommandsMapToConfigEdit(t *testing.T) {
 func TestRefusedLooseningPrintsTheCommandToRun(t *testing.T) {
 	h := newHarness(t)
 	h.serve(t, editReply)
-	if code := h.run("ssh-key", "rule", "add", "github", "--apps", "claude", "--gate", "dialog"); code != control.ExitUsage {
-		t.Fatalf("exit %d, want 2\n%s%s", code, h.out, h.errb)
-	}
+	h.failsWith(t, control.ExitUsage, []string{"ssh-key", "rule", "add", "github", "--apps", "claude", "--gate", "dialog"})
 	want := "nazar: this change loosens access; nothing was changed:\n" +
 		"  ssh:github: added rule 1: apps=[claude] to=[] gate=dialog\n" +
 		"  loosens ssh:github: requests that got gate=block (fallback) can now get gate=dialog (rule 1)\n" +
@@ -153,9 +150,7 @@ func TestRefusedLooseningPrintsTheCommandToRun(t *testing.T) {
 	}
 	// --json: the Problem, with the command as fix and without --json in it;
 	// global flags anywhere are dropped, the rest kept in order.
-	if code := h.run("ssh-key", "rule", "add", "--json", "github", "--apps", "claude", "--yes", "--gate", "dialog"); code != control.ExitUsage {
-		t.Fatalf("--json: exit %d, want 2", code)
-	}
+	h.failsWith(t, control.ExitUsage, []string{"ssh-key", "rule", "add", "--json", "github", "--apps", "claude", "--yes", "--gate", "dialog"})
 	objs := jsonLines(t, h.out.String())
 	if len(objs) != 1 || objs[0]["kind"] != control.KindProblem || objs[0]["code"] != control.CodeUsage || objs[0]["message"] != control.LoosensRefusal {
 		t.Fatalf("--json stdout %s", h.out)
@@ -171,16 +166,11 @@ func TestRefusedLooseningPrintsTheCommandToRun(t *testing.T) {
 	}
 	// A word no shell reads safely (here: a matcher with a `!`): the lines,
 	// then only which flag to add; the JSON has no fix.
-	if code := h.run("ssh-key", "rule", "add", "github", "--apps", "app:com.x!y", "--gate", "dialog"); code != control.ExitUsage {
-		t.Fatalf("exit %d, want 2", code)
-	}
+	h.failsWith(t, control.ExitUsage, []string{"ssh-key", "rule", "add", "github", "--apps", "app:com.x!y", "--gate", "dialog"})
 	if s := h.errb.String(); !strings.Contains(s, "to make it, add --allow-loosen-access to the command (Touch ID)") || strings.Contains(s, "nazar ssh-key rule add") {
 		t.Fatalf("stderr %q", s)
 	}
-	if code := h.run("--json", "ssh-key", "rule", "add", "github", "--apps", "app:com.x!y", "--gate", "dialog"); code != control.ExitUsage {
-		t.Fatalf("exit %d, want 2", code)
-	}
-	if _, ok := jsonLines(t, h.out.String())[0]["fix"]; ok {
+	if p := h.failsJSON(t, control.ExitUsage, "ssh-key", "rule", "add", "github", "--apps", "app:com.x!y", "--gate", "dialog"); p.Fix != "" {
 		t.Fatalf("an unquotable command must not be suggested: %s", h.out)
 	}
 }
@@ -235,7 +225,7 @@ func TestSuggestedCommandQuoting(t *testing.T) {
 func TestRuleCommandUsageErrors(t *testing.T) {
 	h := newHarness(t)
 	h.serve(t, editReply)
-	for _, args := range [][]string{
+	h.usageErrors(t, [][]string{
 		{"ssh-key", "rule"},
 		{"ssh-key", "rule", "move", "github", "1"},
 		{"ssh-key", "rule", "add", "github", "--gate", "login"},                     // no --apps
@@ -264,40 +254,23 @@ func TestRuleCommandUsageErrors(t *testing.T) {
 		{"apps"},                    // no subcommand
 		{"apps", "list", "x"},       // extra argument
 		{"ui", "now"},               // extra argument
-	} {
-		if code := h.run(args...); code != control.ExitUsage {
-			t.Errorf("%v: exit %d, want 2 (%s)", args, code, h.errb)
-		}
-	}
-	if r := h.requests(); len(r) != 0 {
-		t.Fatalf("usage errors reached Nazar.app: %+v", r)
-	}
+	})
+	h.sentNothing(t, "usage errors")
 }
 
 func TestRulesAndAppsHumanOutput(t *testing.T) {
 	h := newHarness(t)
 	h.serve(t, editReply)
 	h.mustRun(t, "ssh-key", "rules", "github")
-	for _, want := range []string{"claude", "session", "dialog", "others", "defaults.fallback"} {
-		if !strings.Contains(h.out.String(), want) {
-			t.Errorf("rules output lacks %q:\n%s", want, h.out)
-		}
-	}
+	testutil.WantAll(t, "rules output", h.out.String(), "claude", "session", "dialog", "others", "defaults.fallback")
 	h.mustRun(t, "apps", "list")
-	for _, want := range []string{"mytool", "path:/opt/homebrew/opt/mytool/bin/mytool", "github rule 2"} {
-		if !strings.Contains(h.out.String(), want) {
-			t.Errorf("apps output lacks %q:\n%s", want, h.out)
-		}
-	}
+	testutil.WantAll(t, "apps output", h.out.String(), "mytool", "path:/opt/homebrew/opt/mytool/bin/mytool", "github rule 2")
 	if strings.Contains(h.out.String(), "nazar trust") || strings.Contains(h.out.String(), "gone") {
 		t.Errorf("a path: entry has nothing to fix:\n%s", h.out)
 	}
-	if code := h.run("ssh-key", "rule", "add", "github", "--apps", "claude", "--gate", "dialog"); code != control.ExitUsage {
-		t.Fatal(code)
-	}
-	if !strings.Contains(h.errb.String(), "nazar ssh-key rule add github --apps claude --gate dialog --allow-loosen-access") {
-		t.Fatalf("a refused loosening must say how to make it:\n%s", h.errb)
-	}
+	// A refused loosening says how to make it.
+	h.failsWith(t, control.ExitUsage, []string{"ssh-key", "rule", "add", "github", "--apps", "claude", "--gate", "dialog"},
+		"nazar ssh-key rule add github --apps claude --gate dialog --allow-loosen-access")
 }
 
 // Reply fields are config-derived: the human views escape them.
@@ -334,8 +307,7 @@ func TestRuleCommandsAgainstDaemon(t *testing.T) {
 	f.SetDefaults(fake.Answer{Allow: true}, fake.Answer{Allow: true})
 	cfg := layout.ConfigFile(h.home)
 	h.mustRun(t, "ssh-key", "create", "github")
-	h.mustRun(t, "--json", "ssh-key", "rules", "github")
-	r := jsonLines(t, h.out.String())[0]
+	r := h.mustJSON(t, control.KindSSHKeyRules, "ssh-key", "rules", "github")
 	hash, _ := r["configHash"].(string)
 	if r["fallbackSource"] != "key-gate" || hash == "" {
 		t.Fatalf("rules %v", r)
@@ -346,18 +318,10 @@ func TestRuleCommandsAgainstDaemon(t *testing.T) {
 	// The daemon's peer here is the tab's shell itself: no session lies
 	// between the app and the caller, so create wrote no rule.
 	add := []string{"ssh-key", "rule", "add", "github", "--apps", "app:com.googlecode.iterm2", "--gate", "none", "--if-hash", hash}
-	if code := h.run(add...); code != control.ExitUsage {
-		t.Fatalf("rule add without the flag: exit %d, want 2\n%s%s", code, h.out, h.errb)
-	}
-	for _, want := range []string{"this change loosens access; nothing was changed:", "added rule 1", "loosens ssh:github: ",
-		"to make it, run (Touch ID):\n  nazar " + strings.Join(add, " ") + " --allow-loosen-access\n"} {
-		if !strings.Contains(h.errb.String(), want) {
-			t.Errorf("the refusal lacks %q:\n%s", want, h.errb)
-		}
-	}
-	if after, _ := os.ReadFile(cfg); string(after) != string(before) {
-		t.Fatal("a refused edit wrote config.yaml")
-	}
+	h.failsWith(t, control.ExitUsage, add)
+	testutil.WantAll(t, "the refusal", h.errb.String(), "this change loosens access; nothing was changed:", "added rule 1", "loosens ssh:github: ",
+		"to make it, run (Touch ID):\n  nazar "+strings.Join(add, " ")+" --allow-loosen-access\n")
+	testutil.WantFile(t, cfg, string(before), "a refused edit wrote config.yaml")
 	if f.CountShown(fake.KindAuthenticate) != logins {
 		t.Fatal("a refused edit must not prompt")
 	}
@@ -369,15 +333,10 @@ func TestRuleCommandsAgainstDaemon(t *testing.T) {
 	if !strings.Contains(string(b), "com.googlecode.iterm2") {
 		t.Fatalf("config.yaml:\n%s", b)
 	}
-	if code := h.run("ssh-key", "rule", "remove", "github", "1", "--if-hash", hash); code != control.ExitError {
-		t.Fatalf("a stale --if-hash must be refused: exit %d", code)
-	}
-	if code := h.run("config", "apply"); code != 0 || !strings.Contains(h.out.String(), "nothing is staged") {
-		t.Fatalf("config apply with nothing staged: %d %s %s", code, h.out, h.errb)
-	}
+	h.failsWith(t, control.ExitError, []string{"ssh-key", "rule", "remove", "github", "1", "--if-hash", hash})
+	testutil.WantAll(t, "config apply with nothing staged", h.mustRun(t, "config", "apply"), "nothing is staged")
 	h.mustRun(t, "ssh-key", "rule", "remove", "github", "1")
-	h.mustRun(t, "--json", "ssh-key", "rules", "github")
-	if rules, _ := jsonLines(t, h.out.String())[0]["rules"].([]any); len(rules) != 0 {
+	if rules, _ := h.mustJSON(t, control.KindSSHKeyRules, "ssh-key", "rules", "github")["rules"].([]any); len(rules) != 0 {
 		t.Fatalf("rules after remove: %v", rules)
 	}
 	h.mustRun(t, "--json", "apps", "list")
@@ -385,16 +344,13 @@ func TestRuleCommandsAgainstDaemon(t *testing.T) {
 
 // --- Additional cases (test author) ---
 
-// The usage text lists every new command.
+// The usage text lists the commands.
 func TestUsageListsRuleCommands(t *testing.T) {
 	h := newHarness(t)
 	h.mustRun(t, "help")
-	for _, want := range []string{"ssh-key rules <name>", "ssh-key rule add", "ssh-key rule set", "ssh-key rule remove",
-		"ssh-key set", "--if-hash", "apps list", "\n  ui"} {
-		if !strings.Contains(h.out.String(), want) {
-			t.Errorf("usage lacks %q:\n%s", want, h.out)
-		}
-	}
+	testutil.WantAll(t, "usage", h.out.String(), "ssh-key rules <name>", "ssh-key rule add", "ssh-key rule set", "ssh-key rule remove",
+		"ssh-key set", "--if-hash", "apps list", "\n  ui",
+		"ssh-key create", "status", "revoke", "config check", "trust", "log", "sign-git")
 }
 
 // --apps / --to split at commas, path: or not (a path with a comma is
@@ -502,16 +458,9 @@ func TestRuleCommandAttackInputsSendNothing(t *testing.T) {
 		}
 		wantPrintable(t, fmt.Sprintf("%q", args), h)
 	}
-	if r := h.requests(); len(r) != 0 {
-		t.Fatalf("refused input reached Nazar.app: %+v", r)
-	}
+	h.sentNothing(t, "refused input")
 	// --json: the usage error is one Problem object on stdout.
-	if code := h.run("--json", "ssh-key", "rule", "add", "github", "--apps", "claude"); code != control.ExitUsage {
-		t.Fatalf("exit %d", code)
-	}
-	if objs := jsonLines(t, h.out.String()); len(objs) != 1 || objs[0]["kind"] != control.KindProblem {
-		t.Fatalf("stdout %q", h.out)
-	}
+	h.failsJSON(t, control.ExitUsage, "ssh-key", "rule", "add", "github", "--apps", "claude")
 }
 
 // More flag forms map to the right config.edit args.
@@ -541,9 +490,7 @@ func TestRuleCommandsMoreMappings(t *testing.T) {
 			map[string]string{"op": "rule.remove", "key": "github", "index": "2"}, control.ExitOK},
 	}
 	for i, c := range cases {
-		if code := h.run(append([]string{"--json"}, c.args...)...); code != c.exit {
-			t.Fatalf("%v: exit %d, want %d (%s %s)", c.args, code, c.exit, h.out, h.errb)
-		}
+		h.failsWith(t, c.exit, append([]string{"--json"}, c.args...))
 		reqs := h.requests()
 		if len(reqs) != i+1 || reqs[i].Command != control.CmdConfigEdit || !reflect.DeepEqual(reqs[i].Args, c.want) {
 			t.Fatalf("%v: requests %+v, want one more with %v", c.args, reqs, c.want)
@@ -569,15 +516,11 @@ func TestEditHumanOutputAndRefusal(t *testing.T) {
 	applied := base
 	applied.Changed, applied.Applied = true, true
 	setReply(applied)
-	if code := h.run("ssh-key", "rule", "remove", "github", "1"); code != control.ExitOK || !strings.Contains(h.out.String(), "in force") {
-		t.Fatalf("applied: exit %d %q", code, h.out)
-	}
+	testutil.WantAll(t, "rule remove", h.mustRun(t, "ssh-key", "rule", "remove", "github", "1"), "in force")
 
 	same := base
 	setReply(same)
-	if code := h.run("ssh-key", "set", "hydra", "--gate", "block"); code != control.ExitOK || !strings.Contains(h.out.String(), "nothing changed") {
-		t.Fatalf("unchanged: exit %d %q", code, h.out)
-	}
+	testutil.WantAll(t, "ssh-key set", h.mustRun(t, "ssh-key", "set", "hydra", "--gate", "block"), "nothing changed")
 
 	staged := base
 	staged.Changed = true
@@ -585,26 +528,16 @@ func TestEditHumanOutputAndRefusal(t *testing.T) {
 		Changes: []string{"ssh:github: rule 1 added"}, Loosening: []string{"ssh:github: iterm gate none"}}
 	staged.Problems = []control.ConfigProblem{{Severity: "warning", Path: "apps.kubectl", Message: "not trusted yet"}}
 	setReply(staged)
-	if code := h.run("ssh-key", "rule", "add", "github", "--apps", "claude", "--gate", "none"); code != control.ExitStaged {
-		t.Fatalf("staged: exit %d", code)
-	}
-	for _, want := range []string{"rule 1 added", "loosens: ssh:github: iterm gate none", "nazar config apply", "warning", "apps.kubectl", "not trusted yet"} {
-		if !strings.Contains(h.out.String(), want) {
-			t.Errorf("staged view lacks %q:\n%s", want, h.out)
-		}
-	}
+	h.failsWith(t, control.ExitStaged, []string{"ssh-key", "rule", "add", "github", "--apps", "claude", "--gate", "none"})
+	testutil.WantAll(t, "staged view", h.out.String(), "rule 1 added", "loosens: ssh:github: iterm gate none", "nazar config apply", "warning", "apps.kubectl", "not trusted yet")
 	// --json exits 4 too, with the reply as the only line.
-	if code := h.run("--json", "ssh-key", "rule", "add", "github", "--apps", "claude", "--gate", "none"); code != control.ExitStaged {
-		t.Fatalf("--json staged: exit %d", code)
-	}
+	h.failsWith(t, control.ExitStaged, []string{"--json", "ssh-key", "rule", "add", "github", "--apps", "claude", "--gate", "none"})
 	if objs := jsonLines(t, h.out.String()); len(objs) != 1 || objs[0]["staged"] == nil {
 		t.Fatalf("stdout %q", h.out)
 	}
 
 	setReply(control.NewProblem(control.CodeError, "config.yaml changed since it was read (--if-hash)"))
-	if code := h.run("ssh-key", "rule", "remove", "github", "1", "--if-hash", "old"); code != control.ExitError || !strings.Contains(h.errb.String(), "changed since") {
-		t.Fatalf("refused: exit %d %q", code, h.errb)
-	}
+	h.failsWith(t, control.ExitError, []string{"ssh-key", "rule", "remove", "github", "1", "--if-hash", "old"}, "changed since")
 }
 
 // End to end: while config.yaml holds a staged change (here: an edit whose
@@ -618,9 +551,7 @@ func TestEditRefusedWhileStagedEndToEnd(t *testing.T) {
 	cfg := layout.ConfigFile(h.home)
 	f.ScriptAuth(fake.Answer{Allow: true})
 	h.mustRun(t, "ssh-key", "create", "github")
-	if code := h.run("ssh-key", "rule", "add", "github", "--apps", "app:com.googlecode.iterm2", "--gate", "none", "--allow-loosen-access"); code != control.ExitRefused {
-		t.Fatalf("rule add, denied: exit %d, want 3 %s %s", code, h.out, h.errb)
-	}
+	h.failsWith(t, control.ExitRefused, []string{"ssh-key", "rule", "add", "github", "--apps", "app:com.googlecode.iterm2", "--gate", "none", "--allow-loosen-access"})
 	before, _ := os.ReadFile(cfg)
 	logins := f.CountShown(fake.KindAuthenticate)
 	for _, args := range [][]string{
@@ -629,20 +560,11 @@ func TestEditRefusedWhileStagedEndToEnd(t *testing.T) {
 		{"ssh-key", "rule", "add", "github", "--apps", "app:com.googlecode.iterm2", "--gate", "none"},
 		{"ssh-key", "rule", "add", "github", "--apps", "app:com.googlecode.iterm2", "--gate", "none", "--allow-loosen-access"},
 	} {
-		code := h.run(args...)
-		if code != control.ExitError {
-			t.Fatalf("%v on a staged file: exit %d, want 1 (%s %s)", args, code, h.out, h.errb)
-		}
-		if !strings.Contains(h.errb.String(), "not approved yet") || !strings.Contains(h.errb.String(), "nazar config apply") {
-			t.Fatalf("%v: stderr %q", args, h.errb)
-		}
+		h.failsWith(t, control.ExitError, args, "not approved yet", "nazar config apply")
 		if strings.Contains(h.out.String(), "loosens") {
 			t.Fatalf("%v: a refused edit must not say it loosens access: %q", args, h.out)
 		}
-		after, _ := os.ReadFile(cfg)
-		if string(after) != string(before) {
-			t.Fatalf("%v wrote config.yaml", args)
-		}
+		testutil.WantFile(t, cfg, string(before), fmt.Sprintf("%v wrote config.yaml", args))
 	}
 	if f.CountShown(fake.KindAuthenticate) != logins {
 		t.Fatal("a refused edit must not prompt")
@@ -690,16 +612,13 @@ func TestConfigApplyShowsAndBindsTheStagedChange(t *testing.T) {
 		t.Fatalf("a person never sees the hash:\n%s", out)
 	}
 	// --json: the ConfigDiff only (the check is the CLI's own read).
-	h.mustRun(t, "--json", "config", "apply")
-	if objs := jsonLines(t, h.out.String()); len(objs) != 1 || objs[0]["kind"] != control.KindConfigDiff || objs[0]["applied"] != true {
+	if d := h.mustJSON(t, control.KindConfigDiff, "config", "apply"); d["applied"] != true {
 		t.Fatalf("--json stdout %s", h.out)
 	}
 	// Nothing staged: no hash, "nothing is staged".
 	setStaged(nil)
 	before := len(h.requests())
-	if code := h.run("config", "apply"); code != 0 || !strings.Contains(h.out.String(), "nothing is staged") {
-		t.Fatalf("nothing staged: exit %d %s", code, h.out)
-	}
+	testutil.WantAll(t, "config apply with nothing staged", h.mustRun(t, "config", "apply"), "nothing is staged")
 	if r := h.requests()[before:]; len(r) != 2 || r[1].Command != control.CmdConfigApply || r[1].Args != nil {
 		t.Fatalf("nothing staged: requests %+v, want an apply without a hash", r)
 	}
@@ -720,16 +639,12 @@ func TestConfigApplyShowsAndBindsTheStagedChange(t *testing.T) {
 		wantPrintable(t, fmt.Sprintf("hash %q", bad), h)
 	}
 	before = len(h.requests())
-	for _, args := range [][]string{
+	h.usageErrors(t, [][]string{
 		{"config", "apply", "--hash", good},
 		{"config", "apply", "--hash"},
 		{"config", "apply", good},
 		{"config", "check", "--hash", good},
-	} {
-		if code := h.run(args...); code != control.ExitUsage {
-			t.Fatalf("%v: exit %d, want 2 (%s)", args, code, h.errb)
-		}
-	}
+	})
 	if r := h.requests(); len(r) != before {
 		t.Fatalf("usage errors reached Nazar.app: %+v", r[before:])
 	}
@@ -745,15 +660,11 @@ func TestConfigApplyShowsTheChangeAgainstDaemon(t *testing.T) {
 	f.SetDefaults(fake.Answer{Allow: true}, fake.Answer{Allow: true})
 	h.mustRun(t, "ssh-key", "create", "github")
 	f.SetDefaults(fake.Answer{}, fake.Answer{Allow: true})
-	if code := h.run("ssh-key", "rule", "add", "github", "--apps", "app:com.googlecode.iterm2", "--gate", "none", "--allow-loosen-access"); code != control.ExitRefused {
-		t.Fatalf("rule add, denied: exit %d, want 3\n%s%s", code, h.out, h.errb)
-	}
+	h.failsWith(t, control.ExitRefused, []string{"ssh-key", "rule", "add", "github", "--apps", "app:com.googlecode.iterm2", "--gate", "none", "--allow-loosen-access"})
 	if !strings.Contains(h.errb.String(), "not approved") || !strings.Contains(h.out.String(), "config.yaml still holds the change: `nazar config apply` asks again") {
 		t.Fatalf("denied: stdout %q stderr %q", h.out, h.errb)
 	}
-	if code := h.run("--json", "config", "check"); code != control.ExitStaged {
-		t.Fatalf("the denied change must stay staged: config check exits %d", code)
-	}
+	h.failsWith(t, control.ExitStaged, []string{"--json", "config", "check"})
 	f.Advance(daemon.ConfigApplyCooldown)
 	f.SetDefaults(fake.Answer{Allow: true}, fake.Answer{Allow: true})
 	logins := f.CountShown(fake.KindAuthenticate)
@@ -804,26 +715,18 @@ func oneStepHarness(t *testing.T, applyReply any) *harness {
 func TestEditWithTheFlagAppliesInOneStep(t *testing.T) {
 	h := oneStepHarness(t, control.ConfigDiff{TypeMeta: control.Meta(control.KindConfigDiff), Hash: stubStagedHash, Applied: true, Changes: []string{"ssh:github: rule added"}})
 	add := oneStepAdd
-	if code := h.run(add...); code != control.ExitOK {
-		t.Fatalf("exit %d\nstdout %s\nstderr %s", code, h.out, h.errb)
-	}
+	h.mustRun(t, add...)
 	reqs := h.requests()
 	if len(reqs) != 2 || reqs[0].Command != control.CmdConfigEdit || reqs[0].Args["allowLoosen"] != "true" || reqs[1].Command != control.CmdConfigApply || reqs[1].Args["hash"] != stubStagedHash {
 		t.Fatalf("requests %+v, want config.edit (allowLoosen) then config.apply with hash %s", reqs, stubStagedHash)
 	}
-	for _, want := range []string{"rule added", "approve it with Touch ID", "in force"} {
-		if !strings.Contains(h.out.String(), want) {
-			t.Errorf("view lacks %q:\n%s", want, h.out)
-		}
-	}
+	testutil.WantAll(t, "view", h.out.String(), "rule added", "approve it with Touch ID", "in force")
 	if strings.Contains(h.out.String(), "config apply") || strings.Contains(h.out.String(), stubStagedHash) {
 		t.Errorf("an approved edit must not tell the person to run config apply, or show a hash:\n%s", h.out)
 	}
 
 	// --json: the same two requests; the ConfigEdit, then the ConfigDiff.
-	if code := h.run(append([]string{"--json"}, add...)...); code != control.ExitOK {
-		t.Fatalf("--json: exit %d, want 0 (%s)", code, h.out)
-	}
+	h.mustRun(t, append([]string{"--json"}, add...)...)
 	if r := h.requests(); len(r) != 4 || r[2].Command != control.CmdConfigEdit || r[3].Command != control.CmdConfigApply {
 		t.Fatalf("--json must send the edit then the apply: %+v", r[2:])
 	}
@@ -833,9 +736,7 @@ func TestEditWithTheFlagAppliesInOneStep(t *testing.T) {
 
 	// Without the flag nazar-agent refuses it: one request, exit 2.
 	before := len(h.requests())
-	if code := h.run(add[:len(add)-1]...); code != control.ExitUsage {
-		t.Fatalf("without the flag: exit %d, want 2", code)
-	}
+	h.failsWith(t, control.ExitUsage, add[:len(add)-1])
 	if r := h.requests(); len(r) != before+1 || r[before].Command != control.CmdConfigEdit {
 		t.Fatalf("without the flag the edit alone is sent: %+v", r[before:])
 	}
@@ -876,17 +777,8 @@ func TestEditWithTheFlagAsksOnce(t *testing.T) {
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			h := oneStepHarness(t, c.reply)
-			if code := h.run(oneStepAdd...); code != c.exit {
-				t.Fatalf("exit %d, want %d\nstdout %q stderr %q", code, c.exit, h.out, h.errb)
-			}
-			for _, want := range c.wants {
-				if !strings.Contains(h.out.String(), want) {
-					t.Errorf("stdout lacks %q: %q", want, h.out)
-				}
-			}
-			if !strings.Contains(h.errb.String(), c.stderr) {
-				t.Errorf("stderr lacks %q: %q", c.stderr, h.errb)
-			}
+			h.failsWith(t, c.exit, oneStepAdd, c.stderr)
+			testutil.WantAll(t, "stdout", h.out.String(), c.wants...)
 			if hex64.MatchString(h.out.String()) {
 				t.Errorf("a person never sees a hash: %q", h.out)
 			}
@@ -896,9 +788,7 @@ func TestEditWithTheFlagAsksOnce(t *testing.T) {
 			if c.jsonKind == "" {
 				return
 			}
-			if code := h.run(append([]string{"--json"}, oneStepAdd...)...); code != c.exit {
-				t.Fatalf("--json: exit %d, want %d", code, c.exit)
-			}
+			h.failsWith(t, c.exit, append([]string{"--json"}, oneStepAdd...))
 			if objs := jsonLines(t, h.out.String()); len(objs) != 2 || objs[0]["kind"] != control.KindConfigEdit || objs[1]["kind"] != c.jsonKind || objs[1]["code"] != c.jsonCode {
 				t.Fatalf("--json: stdout %q", h.out)
 			}
@@ -911,9 +801,7 @@ func TestTighteningEditSendsNoApply(t *testing.T) {
 	h := oneStepHarness(t, control.NewProblem(control.CodeError, "no apply expected"))
 	for _, args := range [][]string{{"ssh-key", "rule", "remove", "github", "1"}, {"ssh-key", "rule", "remove", "github", "1", "--allow-loosen-access"}} {
 		before := len(h.requests())
-		if code := h.run(args...); code != control.ExitOK {
-			t.Fatalf("%v: exit %d", args, code)
-		}
+		h.mustRun(t, args...)
 		if r := h.requests(); len(r) != before+1 || r[before].Command != control.CmdConfigEdit {
 			t.Fatalf("a tightening must send the edit only: %+v", r[before:])
 		}
@@ -934,14 +822,9 @@ func TestEditRefusesAHostileHash(t *testing.T) {
 			out.Emit(control.ConfigEdit{TypeMeta: control.Meta(control.KindConfigEdit), Path: "/x/config.yaml", Changed: true,
 				Staged: &control.ConfigDiff{TypeMeta: control.Meta(control.KindConfigDiff), Hash: bad, Loosens: true, Changes: []string{hostile}}, Problems: []control.ConfigProblem{}})
 		})
-		if code := h.run("ssh-key", "rule", "add", "github", "--apps", "claude", "--gate", "dialog", "--allow-loosen-access"); code != control.ExitError {
-			t.Fatalf("hash %q: exit %d, want 1 (%s)", bad, code, h.errb)
-		}
+		h.failsWith(t, control.ExitError, []string{"ssh-key", "rule", "add", "github", "--apps", "claude", "--gate", "dialog", "--allow-loosen-access"}, "invalid hash")
 		if r := h.requests(); len(r) != 1 {
 			t.Fatalf("hash %q must not be sent back: %+v", bad, r)
-		}
-		if !strings.Contains(h.errb.String(), "invalid hash") {
-			t.Errorf("hash %q: stderr must say the staged hash is invalid: %q", bad, h.errb)
 		}
 		assertEscaped(t, "staged hash "+bad, h, false)
 	}
@@ -956,9 +839,7 @@ func TestStagedReplyWithoutTheFlagIsNotApproved(t *testing.T) {
 		out.Emit(control.ConfigEdit{TypeMeta: control.Meta(control.KindConfigEdit), Path: "/x/config.yaml", Changed: true,
 			Staged: &control.ConfigDiff{TypeMeta: control.Meta(control.KindConfigDiff), Hash: stubStagedHash, Loosens: true, Changes: []string{"ssh:github: rule added"}}, Problems: []control.ConfigProblem{}})
 	})
-	if code := h.run("ssh-key", "rule", "add", "github", "--apps", "claude", "--gate", "dialog"); code != control.ExitStaged {
-		t.Fatalf("exit %d, want 4 (%s %s)", code, h.out, h.errb)
-	}
+	h.failsWith(t, control.ExitStaged, []string{"ssh-key", "rule", "add", "github", "--apps", "claude", "--gate", "dialog"})
 	if r := h.requests(); len(r) != 1 {
 		t.Fatalf("no apply may be sent without the flag: %+v", r)
 	}
@@ -991,11 +872,7 @@ func TestEditWithTheFlagAgainstDaemon(t *testing.T) {
 	if p := shown[len(shown)-1]; p.Kind != fake.KindAuthenticate || !strings.Contains(strings.Join(p.Prompt.Lines, "\n"), "added rule 1") {
 		t.Fatalf("the prompt did not show the edit's diff: %+v", p.Prompt)
 	}
-	for _, want := range []string{"added rule 1", "in force"} {
-		if !strings.Contains(h.out.String(), want) {
-			t.Errorf("view lacks %q:\n%s", want, h.out)
-		}
-	}
+	testutil.WantAll(t, "view", h.out.String(), "added rule 1", "in force")
 	if strings.Contains(h.out.String(), "config apply") || hex64.MatchString(h.out.String()) {
 		t.Errorf("an approved edit must not tell the person to run config apply, or show a hash:\n%s", h.out)
 	}
@@ -1013,15 +890,11 @@ func TestEditWithTheFlagAgainstDaemon(t *testing.T) {
 	// once the cooldown has passed.
 	f.SetDefaults(fake.Answer{}, fake.Answer{Allow: true})
 	// (gate none loosens: callers no rule matches are blocked.)
-	if code := h.run("ssh-key", "rule", "add", "github", "--apps", "signed:Q6L2SF6YDW:com.anthropic.claude-code", "--gate", "none", "--allow-loosen-access"); code != control.ExitRefused {
-		t.Fatalf("denied: exit %d, want 3\nstdout %s\nstderr %s", code, h.out, h.errb)
-	}
+	h.failsWith(t, control.ExitRefused, []string{"ssh-key", "rule", "add", "github", "--apps", "signed:Q6L2SF6YDW:com.anthropic.claude-code", "--gate", "none", "--allow-loosen-access"})
 	if !strings.Contains(h.errb.String(), "not approved") || hex64.MatchString(h.out.String()) || hex64.MatchString(h.errb.String()) {
 		t.Fatalf("denied: stdout %q stderr %q", h.out, h.errb)
 	}
-	if code := h.run("--json", "config", "check"); code != control.ExitStaged {
-		t.Fatalf("the denied change must stay staged: config check exits %d", code)
-	}
+	h.failsWith(t, control.ExitStaged, []string{"--json", "config", "check"})
 	f.Advance(daemon.ConfigApplyCooldown)
 	f.SetDefaults(fake.Answer{Allow: true}, fake.Answer{Allow: true})
 	h.mustRun(t, "config", "apply")

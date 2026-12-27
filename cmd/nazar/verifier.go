@@ -25,12 +25,12 @@ import (
 // tests run a test daemon that is not the agent). It only weakens the CLI
 // it is set for, and the human output says so on every run (--json output
 // stays one clean JSON object per line).
-func (a *app) defaultVerifier() control.PeerVerifier {
+func (a *app) defaultVerifier() func(*net.UnixConn) error {
 	if a.getenv("NAZAR_TEST_PEER") == "same-user" {
 		if !a.json {
 			fmt.Fprintln(a.stderr, "nazar: warning: NAZAR_TEST_PEER=same-user: not checking that the control socket is nazar-agent")
 		}
-		return control.SameUserVerifier{}
+		return unixsock.RequireSameUser
 	}
 	return a.agentVerifier()
 }
@@ -43,8 +43,8 @@ func (a *app) defaultVerifier() control.PeerVerifier {
 // record, and this CLI must hash to the nazar recorded there
 // (checkLinuxAgent, core/peertrust). The record is root's file in
 // /usr/lib/nazar: no environment variable names it.
-func (a *app) agentVerifier() control.PeerVerifier {
-	return control.VerifierFunc(func(c *net.UnixConn) error {
+func (a *app) agentVerifier() func(*net.UnixConn) error {
+	return func(c *net.UnixConn) error {
 		if a.linux {
 			return unixsock.WithFD(c, func(fd int) error { return checkLinuxAgent(fd, a.recordDir(), a.uid()) })
 		}
@@ -56,7 +56,7 @@ func (a *app) agentVerifier() control.PeerVerifier {
 			return err
 		}
 		return unixsock.WithFD(c, func(fd int) error { return checkAgentPeer(fd, req) })
-	})
+	}
 }
 
 // agentRequirement is the code requirement the control socket's peer must

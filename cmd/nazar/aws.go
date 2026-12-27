@@ -13,40 +13,29 @@ import (
 
 // aws is `nazar aws …` (aws design 8).
 func (a *app) aws(args []string) int {
-	if len(args) == 0 {
-		return a.usageError("aws: expected a subcommand (ca, list, rule, forget, credential)")
-	}
-	switch args[0] {
-	case "credential":
-		return a.awsCredential(args[1:])
-	case "ca":
-		return a.awsCA(args[1:])
-	case "list":
-		return listCommand(a, "aws list", control.CmdAWSList, control.KindAWSEntryList, args[1:], a.printAWSList)
-	case "rule":
-		return a.ruleEdit(awsTarget, args[1:])
-	case "forget":
-		return a.awsForget(args[1:])
-	}
-	return a.usageError("aws: unknown subcommand %q", args[0])
+	return a.dispatch(args, "aws: expected a subcommand (ca, list, rule, forget, credential)", "aws: unknown subcommand %q", map[string]func([]string) int{
+		"credential": a.awsCredential,
+		"ca":         a.awsCA,
+		"list": func(args []string) int {
+			return listCommand(a, "aws list", control.CmdAWSList, control.KindAWSEntryList, args, a.printAWSList)
+		},
+		"rule":   func(args []string) int { return a.ruleEdit(awsTarget, args) },
+		"forget": a.awsForget,
+	})
 }
 
 func (a *app) awsCA(args []string) int {
-	if len(args) == 0 {
-		return a.usageError("aws ca: expected create or show")
-	}
-	switch args[0] {
-	case "create":
-		return a.awsCACreate(args[1:])
-	case "show":
-		name, err := a.entryArg(awsTarget, "aws ca show", args[1:], nil)
-		if err != nil {
-			return a.fail(err)
-		}
-		return showCA(a, awsTarget, control.CmdAWSCAShow, control.KindAWSCA, name, func(ca control.AWSCA) string { return ca.CertPEM },
-			func(ca control.AWSCA) { fmt.Fprint(a.stdout, ca.CertPEM) })
-	}
-	return a.usageError("aws ca: unknown subcommand %q", args[0])
+	return a.dispatch(args, "aws ca: expected create or show", "aws ca: unknown subcommand %q", map[string]func([]string) int{
+		"create": a.awsCACreate,
+		"show": func(args []string) int {
+			name, err := a.entryArg(awsTarget, "aws ca show", args, nil)
+			if err != nil {
+				return a.fail(err)
+			}
+			return showCA(a, awsTarget, control.CmdAWSCAShow, control.KindAWSCA, name, func(ca control.AWSCA) string { return ca.CertPEM },
+				func(ca control.AWSCA) { fmt.Fprint(a.stdout, ca.CertPEM) })
+		},
+	})
 }
 
 // processPathRE is what AWS takes in a credential_process path: letters,

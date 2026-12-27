@@ -27,12 +27,6 @@ check_suite check-ui
 
 # ---------------------------------------------------------------- fixtures
 
-cat >"$bin/cli.c" <<'C'
-int main(void) { return 0; }
-C
-cat >"$bin/othercli.c" <<'C'
-int main(void) { return 1; }
-C
 cat >"$bin/keychain.c" <<'C'
 #include <Security/Security.h>
 int main(void) { return (int)SecItemCopyMatching(NULL, NULL); }
@@ -51,8 +45,8 @@ cat >"$bin/menubarextra.c" <<'C'
 extern int menuBarExtra __asm__("_$s7SwiftUI12MenuBarExtraVMn");
 int main(void) { return menuBarExtra; }
 C
-cc_program cli "$bin/cli.c"
-cc_program othercli "$bin/othercli.c"
+cc_program cli -DVERSION='"1.2.3"' "$bin/cli.c"
+cc_program othercli -DVERSION='"1.2.4"' "$bin/cli.c"
 cc_program app-keychain -framework Security "$bin/keychain.c"
 cc_program app-gocore "$bin/gocore.c"
 cc_program app-loginitem -framework CoreFoundation -framework ServiceManagement "$bin/loginitem.c"

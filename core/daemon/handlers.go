@@ -341,8 +341,8 @@ func (d *Daemon) appProblems() []control.ConfigProblem {
 // once. A rule edit shows the same for the file it wrote.
 func (d *Daemon) fileProblems(c *config.Config, probs config.Problems) []control.ConfigProblem {
 	all := problems(probs)
-	all = append(all, d.keyAdvice(c)...)
 	if !probs.HasErrors() {
+		all = append(all, d.keyAdvice(c)...)
 		all = append(all, d.storedAdvice(c)...)
 		all = append(all, d.pathAdvice(c)...)
 	}

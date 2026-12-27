@@ -21,6 +21,7 @@ import (
 	"github.com/atas/nazar/core/layout"
 	"github.com/atas/nazar/core/platform"
 	"github.com/atas/nazar/core/platform/fake"
+	"github.com/atas/nazar/core/unixsock"
 	"github.com/atas/nazar/internal/testutil"
 )
 
@@ -114,7 +115,7 @@ func startWith(t *testing.T, mod func(f *fake.Fake, o *Options)) *env {
 	if mod != nil {
 		mod(f, &o)
 	}
-	e := &env{home: home, f: f, vault: vault, sink: sink, o: o, c: &control.Client{Socket: layout.ControlSocket(home), Verifier: control.SameUserVerifier{}}}
+	e := &env{home: home, f: f, vault: vault, sink: sink, o: o, c: &control.Client{Socket: layout.ControlSocket(home), Verifier: unixsock.RequireSameUser}}
 	e.stop = func() {
 		if e.halt != nil {
 			e.halt()
@@ -150,6 +151,12 @@ func (e *env) sshKeyCreate(t *testing.T, name string, args ...string) (control.S
 	var k control.SSHKey
 	err := e.call(t, control.CmdSSHKeyCreate, m, control.KindSSHKey, &k)
 	return k, control.AsProblem(err)
+}
+
+// deleteKey is `ssh-key delete name`.
+func (e *env) deleteKey(t *testing.T, name string) *control.Problem {
+	t.Helper()
+	return control.AsProblem(e.call(t, control.CmdSSHKeyDelete, map[string]string{"name": name}, control.KindSSHKey, &control.SSHKey{}))
 }
 
 // mustCreateKey is sshKeyCreate for a key that must be created.
@@ -197,11 +204,7 @@ func TestCreateKeyWritesTheTerminalRule(t *testing.T) {
 		t.Fatalf("rules %q, want [%q, fallback: gate=block]", k.Rules, wantRule)
 	}
 	cfg := e.readConfig(t)
-	for _, want := range []string{"github:", "gate: block", "app: com.googlecode.iterm2", "scope: session", "gate: login", "expire: 8h"} {
-		if !strings.Contains(cfg, want) {
-			t.Errorf("config.yaml lacks %q:\n%s", want, cfg)
-		}
-	}
+	testutil.WantAll(t, "config.yaml", cfg, "github:", "gate: block", "app: com.googlecode.iterm2", "scope: session", "gate: login", "expire: 8h")
 	if strings.Contains(cfg, "claude") || strings.Contains(cfg, "Q6L2SF6YDW") {
 		t.Fatalf("the tool that ran create must get no rule:\n%s", cfg)
 	}
@@ -216,11 +219,7 @@ func TestCreateKeyWritesTheTerminalRule(t *testing.T) {
 		t.Fatalf("creating a key needs exactly one login prompt, got %+v", shown)
 	}
 	text := shown[0].Prompt.Title + "\n" + strings.Join(shown[0].Prompt.Lines, "\n")
-	for _, want := range []string{`Create SSH key "github"?`, "ssh:github", "com.googlecode.iterm2", "H7V7XYVQ7D", "/Applications/iTerm.app", "user presence: off"} {
-		if !strings.Contains(text, want) {
-			t.Errorf("the prompt must show %q:\n%s", want, text)
-		}
-	}
+	testutil.WantAll(t, "the prompt", text, `Create SSH key "github"?`, "ssh:github", "com.googlecode.iterm2", "H7V7XYVQ7D", "/Applications/iTerm.app", "user presence: off")
 	if strings.Contains(text, "enforced by the chip") || strings.Contains(text, "no rule yet") {
 		t.Errorf("prompt: %s", text)
 	}
@@ -313,8 +312,7 @@ func TestCreateKeyRuleWithoutAPinStaysInactive(t *testing.T) {
 	if text := strings.Join(e.f.Shown()[0].Prompt.Lines, "\n"); strings.Contains(text, "pinned") {
 		t.Fatalf("no pin was shown: %s", text)
 	}
-	var chk control.ConfigCheck
-	e.call(t, control.CmdConfigCheck, nil, control.KindConfigCheck, &chk)
+	chk := e.check(t)
 	found := false
 	for _, p := range chk.Problems {
 		if strings.Contains(p.Message, "com.googlecode.iterm2") && strings.Contains(p.Message, "nazar trust --app") {
@@ -417,7 +415,7 @@ func TestCreateRefusesScopeAndGateArgs(t *testing.T) {
 			t.Fatalf("%v: %+v", args, p)
 		}
 	}
-	if e.f.CountShown(fake.KindAuthenticate) != 0 || e.readConfig(t) != "" {
+	if e.logins() != 0 || e.readConfig(t) != "" {
 		t.Fatal("nothing may be asked or written")
 	}
 }
@@ -427,8 +425,7 @@ func TestCreateDeniedIsRefused(t *testing.T) {
 	if _, p := e.sshKeyCreate(t, "k"); p.ExitCode() != control.ExitRefused {
 		t.Fatalf("%+v", p)
 	}
-	var list control.SSHKeyList
-	e.call(t, control.CmdSSHKeyList, nil, control.KindSSHKeyList, &list)
+	list := e.sshKeys(t)
 	if len(list.Items) != 0 || e.readConfig(t) != "" {
 		t.Fatal("nothing may be created")
 	}
@@ -468,14 +465,11 @@ ssh_agent:
 func TestLooseningIsStagedUntilApproved(t *testing.T) {
 	e := startWith(t, func(f *fake.Fake, o *Options) { o.Now = f.Now })
 	e.writeConfig(t, rules) // background prompt: default auth denies
-	waitFor(t, func() bool { return e.f.CountShown(fake.KindAuthenticate) == 1 })
+	waitFor(t, func() bool { return e.logins() == 1 })
 	waitFor(t, func() bool { return len(e.auditFor(t, "config")) == 1 })
 	// After a denial, `config apply` is refused for a cooldown.
 	e.f.Advance(configApplyCooldown + time.Second)
-	var chk control.ConfigCheck
-	if err := e.call(t, control.CmdConfigCheck, nil, control.KindConfigCheck, &chk); err != nil {
-		t.Fatal(err)
-	}
+	chk := e.check(t)
 	if !chk.Valid || chk.Staged == nil || !chk.Staged.Loosens {
 		t.Fatalf("%+v", chk)
 	}
@@ -483,26 +477,24 @@ func TestLooseningIsStagedUntilApproved(t *testing.T) {
 		t.Fatal("staged config must not be active")
 	}
 	e.f.ScriptAuth(fake.Answer{Allow: true})
-	var diff control.ConfigDiff
-	if err := e.call(t, control.CmdConfigApply, nil, control.KindConfigDiff, &diff); err != nil {
-		t.Fatal(err)
+	diff, p := e.apply(t)
+	if p != nil {
+		t.Fatal(p)
 	}
 	if !diff.Applied || len(e.d.stager.Active().SSHAgent.Keys) != 1 {
 		t.Fatalf("%+v", diff)
 	}
 	// Approving the change records the pin it showed: the team of the
 	// installed iTerm2 (spec 4.2 "pinned on first load").
-	var pinned control.Status
-	e.call(t, control.CmdStatus, nil, control.KindStatus, &pinned)
+	pinned := e.status(t)
 	if pinned.Pins["com.googlecode.iterm2"] != fake.ITermCode.Team() {
 		t.Fatalf("approved change must pin the installed app's team: %+v", pinned.Pins)
 	}
 	if !promptMentions(e.f, fake.KindAuthenticate, fake.ITermCode.Team()) {
 		t.Fatal("the config approval prompt must show the team it pins")
 	}
-	chk = control.ConfigCheck{}
-	if err := e.call(t, control.CmdConfigCheck, nil, control.KindConfigCheck, &chk); err != nil || chk.Staged != nil {
-		t.Fatalf("%+v %v", chk, err)
+	if chk = e.check(t); chk.Staged != nil {
+		t.Fatalf("%+v", chk)
 	}
 	// Tightening applies at once, without a prompt.
 	shown := len(e.f.Shown())
@@ -519,13 +511,11 @@ func TestLooseningIsStagedUntilApproved(t *testing.T) {
 func TestInvalidConfigKeepsLastApproved(t *testing.T) {
 	e := start(t)
 	e.writeConfig(t, "apiVersion: nazar/v2\nkind: Config\n")
-	var chk control.ConfigCheck
-	e.call(t, control.CmdConfigCheck, nil, control.KindConfigCheck, &chk)
+	chk := e.check(t)
 	if chk.Valid || len(chk.Problems) == 0 {
 		t.Fatalf("%+v", chk)
 	}
-	var st control.Status
-	e.call(t, control.CmdStatus, nil, control.KindStatus, &st)
+	st := e.status(t)
 	if len(st.Problems) == 0 {
 		t.Fatal("status must show why the file was not applied")
 	}
@@ -538,14 +528,10 @@ func TestAgentSignsThroughDaemonAndRevoke(t *testing.T) {
 	// `ssh-key create` wrote gate block plus the tab's login rule; this test
 	// signs through a dialog rule instead.
 	e.writeConfig(t, "apiVersion: nazar/v1\nkind: Config\nssh_agent:\n  keys:\n    github:\n      gate: dialog\n      rules:\n        - apps: [{app: com.googlecode.iterm2}]\n          scope: session\n          gate: dialog\n")
-	e.call(t, control.CmdConfigApply, nil, control.KindConfigDiff, &control.ConfigDiff{})
+	e.apply(t)
 	waitFor(t, func() bool { k := e.d.stager.Active().SSHAgent.Keys["github"]; return k != nil && len(k.Rules) == 1 })
 
-	conn, err := net.Dial("unix", e.d.AgentSocket())
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer conn.Close()
+	conn := testutil.Dial(t, e.d.AgentSocket())
 	ag := agent.NewClient(conn)
 	ks, err := ag.List()
 	if err != nil || len(ks) != 1 {
@@ -559,8 +545,7 @@ func TestAgentSignsThroughDaemonAndRevoke(t *testing.T) {
 	if err := pub.Verify(testutil.SSHSIG("git"), sig); err != nil {
 		t.Fatal(err)
 	}
-	var st control.Status
-	e.call(t, control.CmdStatus, nil, control.KindStatus, &st)
+	st := e.status(t)
 	if len(st.Approvals) != 1 || st.Approvals[0].Target != "ssh:github" || st.Approvals[0].Op != "sign:git" || st.Approvals[0].Covers != "git commits and tags" {
 		t.Fatalf("%+v", st.Approvals)
 	}
@@ -581,13 +566,8 @@ func TestAgentSignsThroughDaemonAndRevoke(t *testing.T) {
 	if err := e.call(t, control.CmdRevoke, map[string]string{"all": "true"}, control.KindRevokeResult, &rr); err != nil || rr.Revoked != 1 {
 		t.Fatalf("%+v %v", rr, err)
 	}
-	select {
-	case a := <-events:
-		if a.Event != "removed" || a.Reason != "revoked" {
-			t.Fatalf("%+v", a)
-		}
-	case <-time.After(2 * time.Second):
-		t.Fatal("status --follow did not stream the revoke")
+	if a := testutil.Recv(t, events, 2*time.Second, "status --follow did not stream the revoke"); a.Event != "removed" || a.Reason != "revoked" {
+		t.Fatalf("%+v", a)
 	}
 	if p := control.AsProblem(e.call(t, control.CmdRevoke, map[string]string{"all": "1", "key": "x"}, control.KindRevokeResult, &rr)); p.ExitCode() != control.ExitUsage {
 		t.Fatalf("%+v", p)
@@ -609,7 +589,7 @@ func TestCreateRefusedWhileStaged(t *testing.T) {
 	waitFor(t, func() bool { _, ok := e.d.stager.Pending(); return ok })
 	// The poller's own background prompt for the staged file (denied: the
 	// default answer) is the one prompt there may be.
-	waitFor(t, func() bool { return e.f.CountShown(fake.KindAuthenticate) == 1 })
+	waitFor(t, func() bool { return e.logins() == 1 })
 	if _, p := e.sshKeyCreate(t, "k"); p.ExitCode() != control.ExitStaged || !strings.Contains(p.Message, "nazar config check") {
 		t.Fatalf("%+v", p)
 	}
@@ -619,9 +599,7 @@ func TestCreateRefusedWhileStaged(t *testing.T) {
 	if _, p := e.sshKeyCreate(t, "github"); p.ExitCode() != control.ExitStaged || !strings.Contains(p.Message, "nazar config apply") || !strings.Contains(p.Message, "nazar ssh-key create github") {
 		t.Fatalf("%+v", p)
 	}
-	if e.f.CountShown(fake.KindAuthenticate) != 1 {
-		t.Fatal("create must not ask while a change is staged")
-	}
+	e.wantLogins(t, 1, "create must not ask while a change is staged")
 }
 
 func TestDeleteNeedsLogin(t *testing.T) {
@@ -629,15 +607,14 @@ func TestDeleteNeedsLogin(t *testing.T) {
 	e.f.SetDefaults(fake.Answer{Allow: true}, fake.Answer{})
 	e.sshKeyCreate(t, "k")
 	e.f.ScriptAuth(fake.Answer{Allow: false})
-	if p := control.AsProblem(e.call(t, control.CmdSSHKeyDelete, map[string]string{"name": "k"}, control.KindSSHKey, &control.SSHKey{})); p.ExitCode() != control.ExitRefused {
+	if p := e.deleteKey(t, "k"); p.ExitCode() != control.ExitRefused {
 		t.Fatalf("%+v", p)
 	}
 	e.f.Advance(configApplyCooldown) // a denial cools every login prompt down
-	if err := e.call(t, control.CmdSSHKeyDelete, map[string]string{"name": "k"}, control.KindSSHKey, &control.SSHKey{}); err != nil {
-		t.Fatal(err)
+	if p := e.deleteKey(t, "k"); p != nil {
+		t.Fatal(p)
 	}
-	var list control.SSHKeyList
-	e.call(t, control.CmdSSHKeyList, nil, control.KindSSHKeyList, &list)
+	list := e.sshKeys(t)
 	if len(list.Items) != 0 {
 		t.Fatal("key not deleted")
 	}

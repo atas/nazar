@@ -89,14 +89,13 @@ func TestRefuseIgnoresGateAndCache(t *testing.T) {
 	if n := len(e.cache.List()); n != 1 {
 		t.Fatalf("a refusal must not touch remembered approvals; %d left", n)
 	}
-	lines := e.sink.Lines()
+	lines := testkit.AuditLines(t, e.sink)
 	if len(lines) != 3 {
 		t.Fatalf("three requests, %d lines", len(lines))
 	}
 	for _, i := range []int{0, 2} {
-		f, err := audit.ParseLine(lines[i])
-		if err != nil || f["decision"] != "blocked" || f["reason"] != "userauth contradicts the session-bind" {
-			t.Errorf("line %d: %v %v", i, f, err)
+		if f := lines[i]; f["decision"] != "blocked" || f["reason"] != "userauth contradicts the session-bind" {
+			t.Errorf("line %d: %v", i, f)
 		}
 	}
 }

@@ -31,8 +31,8 @@ import Testing
         #expect(Presentation.rule(p.rules[1]) == "kubectl · use · login")
         #expect(Presentation.others(p) == "Everyone else: session · dialog (the key's own gate)")
         #expect(Presentation.keyState(l.items[1]) == "can't be used")
-        let r = RuleInfo(index: 1, apps: [MatcherInfo(name: nil, kind: "app", team: nil, id: "x", path: nil, command: nil, ref: "app:x")],
-                         to: [MatcherInfo(name: nil, kind: "signed", team: "apple", id: nil, path: nil, command: nil, ref: "signed:apple")],
+        let r = RuleInfo(index: 1, apps: [Self.m(nil, "app", id: "x", ref: "app:x")],
+                         to: [Self.m(nil, "signed", team: "apple", ref: "signed:apple")],
                          policy: PolicyInfo(scope: "app", gate: "none", expire: nil))
         #expect(Presentation.rule(r) == "app:x → signed:apple · none")
     }
@@ -50,12 +50,10 @@ import Testing
     /// Several apps and receivers, in order; a matcher with no reference
     /// shows its kind (any, unknown).
     @Test func ruleWithSeveralMatchers() {
-        func m(_ kind: String, _ ref: String) -> MatcherInfo {
-            MatcherInfo(name: nil, kind: kind, team: nil, id: nil, path: nil, command: nil, ref: ref)
-        }
-        #expect(Presentation.matcher(m("any", "")) == "any")
-        #expect(Presentation.matcher(m("app", "iterm")) == "iterm")
-        let r = RuleInfo(index: 3, apps: [m("app", "claude"), m("app", "iterm")], to: [m("signed", "signed:apple"), m("unknown", "")],
+        #expect(Presentation.matcher(Self.m(nil, "any", ref: "")) == "any")
+        #expect(Presentation.matcher(Self.m(nil, "app", ref: "iterm")) == "iterm")
+        let r = RuleInfo(index: 3, apps: [Self.m(nil, "app", ref: "claude"), Self.m(nil, "app", ref: "iterm")],
+                         to: [Self.m(nil, "signed", ref: "signed:apple"), Self.m(nil, "unknown", ref: "")],
                          policy: PolicyInfo(scope: "session", gate: "dialog", expire: "7d"))
         #expect(Presentation.rule(r) == "claude, iterm → signed:apple, unknown · session · dialog · expires after 7d")
     }
@@ -439,14 +437,14 @@ import Testing
             && editing.components(separatedBy: "receivers: h.ruleOwner.receivers)").count == 3)
         let ctx = try #require(try Fixture.first("k8s-list", kind: Kind.k8sContextList, as: K8sContextList.self).items.first)
         let rule = try #require(ctx.policy?.rules.first)
-        let (_, m) = world { K8sModel(client: $0, changes: $1) }
+        let (_, m) = world(K8sModel.init)
         #expect(!m.addEdit(to: ctx).receivers && !m.changeEdit(of: ctx, rule).receivers)
         let secret = try #require(try Fixture.first("secret-list", kind: Kind.secretList, as: SecretList.self).items.first)
-        let (_, s) = world { SecretsModel(client: $0, changes: $1) }
+        let (_, s) = world(SecretsModel.init)
         #expect(s.addEdit(to: secret).receivers)
         let key = try #require(try Fixture.first("ssh-key-list", kind: Kind.sshKeyList, as: SSHKeyList.self).items.first)
         let keyRule = try #require(key.policy?.rules.first)
-        let (_, k) = world { KeysModel(client: $0, changes: $1) }
+        let (_, k) = world(KeysModel.init)
         #expect(k.addEdit(to: key).receivers && k.changeEdit(of: key, keyRule).receivers)
         #expect(rules.contains("if !isKeyGate && edit.receivers {") && rules.contains("to: edit.receivers ? Presentation.refs(toField) : []"))
     }
@@ -487,13 +485,6 @@ import Testing
         #expect(Presentation.k8sState(eks) == "no rules yet: every app is blocked")
     }
 
-    /// The one way untrusted text reaches the screen.
-    @Test func plainIsTheTextOfCleanedText() {
-        let t: Text = plain("x\u{202E}y")
-        let u: Text = plain(String(repeating: "a", count: 1000), max: 10)
-        _ = (t, u)
-    }
-
     /// The window's models: one CLIClient and one ChangeRunner for every
     /// tab, and making them runs nothing (the views start the streams; a
     /// window that is never opened costs no CLI run).
@@ -510,10 +501,6 @@ import Testing
         #expect(m.k8s.client === m.client && m.k8s.changes === m.changes && m.k8s.activityLog.client === m.client)
         #expect(m.approvals.starts == 0)
         #expect(runner.calls.isEmpty)
-        // The window's initializer exists with this shape; it is not called
-        // (no view is made, nothing is put on screen).
-        let make: @MainActor (NazarModels) -> NazarWindowView = NazarWindowView.init(models:)
-        _ = make
     }
 
     // MARK: the source scan

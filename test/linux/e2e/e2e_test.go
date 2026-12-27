@@ -112,7 +112,7 @@ func TestSecretToRecordedCLIOnly(t *testing.T) {
 
 	// This test process on the control socket: the agent itself refuses
 	// the value to a peer that does not hash to the recorded CLI.
-	c := &control.Client{Socket: w.sys.ControlSocket(), Verifier: control.VerifierFunc(func(*net.UnixConn) error { return nil })}
+	c := &control.Client{Socket: w.sys.ControlSocket(), Verifier: func(*net.UnixConn) error { return nil }}
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	var got []string
@@ -123,9 +123,6 @@ func TestSecretToRecordedCLIOnly(t *testing.T) {
 	var p *control.Problem
 	if !errors.As(err, &p) || !strings.Contains(p.Error(), "not the nazar CLI") || len(got) != 0 {
 		t.Fatalf("secret.get from this process: err %v, replies %v; want a refusal naming the CLI check and no value", err, got)
-	}
-	if strings.Contains(strings.Join(got, "\n"), value) {
-		t.Fatal("the value reached a process that is not the CLI")
 	}
 	w.wantLog([]string{"--decision", "blocked"}, "target=secret:API", "not the nazar CLI")
 	w.wantDialogs(1)
@@ -198,9 +195,6 @@ func TestWhenUnlockedKeyWhileLocked(t *testing.T) {
 // have an app in their chain, so a scope: session rule can remember them.
 func installTerminalApp(w *world) {
 	dir := filepath.Join(w.home, "apps")
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		w.t.Fatal(err)
-	}
 	exe := filepath.Join(dir, "e2eterm")
 	testutil.CopyFile(w.t, "/bin/bash", exe)
 	// The script the app runs: a shell that reads its commands from stdin
@@ -216,7 +210,6 @@ func installTerminalApp(w *world) {
 // they print.
 type terminal struct {
 	w   *world
-	cmd *exec.Cmd
 	in  io.WriteCloser
 	out *bufio.Reader
 }
@@ -242,7 +235,7 @@ func (w *world) openTerminal() *terminal {
 			<-p.Exited
 		}
 	})
-	return &terminal{w: w, cmd: cmd, in: in, out: bufio.NewReader(out)}
+	return &terminal{w: w, in: in, out: bufio.NewReader(out)}
 }
 
 // run runs one command line in the shell and returns what it printed and
@@ -275,16 +268,11 @@ func (s *terminal) run(command string) (string, int) {
 			out.WriteString(line)
 		}
 	}()
-	select {
-	case r := <-ch:
-		if r.err != nil {
-			s.w.t.Fatalf("the terminal ended: %v\n%s", r.err, r.out)
-		}
-		return r.out, r.code
-	case <-time.After(60 * time.Second):
-		s.w.t.Fatalf("the terminal did not finish %q", command)
+	r := testutil.Recv(s.w.t, ch, 60*time.Second, fmt.Sprintf("the terminal did not finish %q", command))
+	if r.err != nil {
+		s.w.t.Fatalf("the terminal ended: %v\n%s", r.err, r.out)
 	}
-	return "", -1
+	return r.out, r.code
 }
 
 // wantLogin fails the test unless an ssh login to srv with the key works

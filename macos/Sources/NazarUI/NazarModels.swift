@@ -15,12 +15,12 @@ public final class NazarModels {
     public init(runner: CLIRunner) {
         client = CLIClient(runner: runner)
         changes = ChangeRunner(client: client)
-        keys = KeysModel(client: client, changes: changes)
-        approvals = ApprovalsModel(client: client, changes: changes)
+        keys = KeysModel(changes: changes)
+        approvals = ApprovalsModel(changes: changes)
         activity = ActivityModel(client: client)
-        apps = AppsModel(client: client, changes: changes)
-        secrets = SecretsModel(client: client, changes: changes)
-        k8s = K8sModel(client: client, changes: changes)
+        apps = AppsModel(changes: changes)
+        secrets = SecretsModel(changes: changes)
+        k8s = K8sModel(changes: changes)
     }
 
     /// The live streams run only while the window is open (spec 6.1,

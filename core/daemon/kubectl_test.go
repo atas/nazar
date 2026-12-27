@@ -1,8 +1,6 @@
 package daemon
 
 import (
-	"bytes"
-	"context"
 	"crypto/sha256"
 	"net"
 	"os"
@@ -55,9 +53,7 @@ func newDecoy(t *testing.T) *decoy {
 		t.Fatal(err)
 	}
 	// A permissive decoy config: every caller, no prompt.
-	if err := os.WriteFile(filepath.Join(d.dir, "config.yaml"), []byte("apiVersion: nazar/v1\nkind: Config\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.WriteFile(t, filepath.Join(d.dir, "config.yaml"), "apiVersion: nazar/v1\nkind: Config\n", 0o600)
 	for _, p := range []string{layout.ControlSocket(d.dir), filepath.Join(d.dir, "sock")} {
 		l, err := net.Listen("unix", p)
 		if err != nil {
@@ -85,9 +81,7 @@ func kubeconfig(t *testing.T, server string, ca []byte, nazar string, provideClu
 		Env: []string{"HOME=" + dec.dir, "NAZAR_CONTROL_SOCKET=" + filepath.Join(dec.dir, "sock"),
 			"NAZAR_CONFIG=" + filepath.Join(dec.dir, "config.yaml"), "NAZAR_TEST_PEER=same-user"}})
 	p := filepath.Join(t.TempDir(), "kubeconfig")
-	if err := os.WriteFile(p, []byte(body), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.WriteFile(t, p, body, 0o600)
 	return p
 }
 
@@ -98,20 +92,10 @@ type kubectlRun struct {
 
 func runKubectl(t *testing.T, kubectl, kc, socket string) kubectlRun {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
-	defer cancel()
-	cmd := exec.CommandContext(ctx, kubectl, "--kubeconfig", kc, "get", "--raw", "/api/v1/namespaces/default/pods")
+	cmd := exec.Command(kubectl, "--kubeconfig", kc, "get", "--raw", "/api/v1/namespaces/default/pods")
 	cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + t.TempDir(), "NAZAR_TEST_CONTROL_SOCKET=" + socket}
-	var out, errb bytes.Buffer
-	cmd.Stdout, cmd.Stderr = &out, &errb
-	err := cmd.Run()
-	r := kubectlRun{stdout: out.String(), stderr: errb.String()}
-	if ee, ok := err.(*exec.ExitError); ok {
-		r.code = ee.ExitCode()
-	} else if err != nil {
-		t.Fatalf("kubectl: %v", err)
-	}
-	return r
+	out, errb, code := testutil.RunCmd(t, cmd, 60*time.Second)
+	return kubectlRun{code, out, errb}
 }
 
 func TestKubectlThroughNazar(t *testing.T) {

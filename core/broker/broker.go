@@ -526,9 +526,6 @@ func (b *Broker) Offer(chain *caller.Chain, keys []string) []bool {
 // runGate shows the login prompt or the dialog and waits at most
 // prompt.Timeout. A late answer is discarded and its approval released.
 func (b *Broker) runGate(gate config.Gate, prompt platform.Prompt) gateResult {
-	if prompt.Timeout <= 0 {
-		prompt.Timeout = config.DefaultTimeout
-	}
 	ch := make(chan gateResult, 1)
 	go func() {
 		var r gateResult

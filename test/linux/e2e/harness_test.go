@@ -22,7 +22,6 @@
 package e2e
 
 import (
-	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
@@ -275,7 +274,6 @@ type world struct {
 	dialogLog string        // fakedialog's record of every window it stood for
 	q         *answers.Queue
 	logind    *fakelogind.Logind
-	notify    *fakenotify.Server
 	pk        *polkitagent.Agent
 	subject   polkit.Subject // the polkit subject the agent asks about: a process of the test user
 	tpm       string         // the swtpm socket
@@ -327,7 +325,7 @@ func newWorld(t *testing.T, setup ...func(w *world)) *world {
 	w.tpm = swtpm.StartShared(t)
 	w.bus = dbustest.StartShared(t)
 	w.logind = fakelogind.Serve(t, w.connect(), os.Getuid())
-	w.notify = fakenotify.Serve(t, w.connect())
+	fakenotify.Serve(t, w.connect())
 	w.writeDialog()
 	for _, f := range setup {
 		f(w)
@@ -348,11 +346,7 @@ func newHome(t *testing.T) *world {
 	// the nazar user: the agent pins the programs nazar run starts and
 	// reads the test's desktop entries by path (design 15.5).
 	home := testutil.OpenDir(t)
-	var rnd [6]byte
-	if _, err := rand.Read(rnd[:]); err != nil {
-		t.Fatal(err)
-	}
-	name := "w" + hex.EncodeToString(rnd[:])
+	name := "w" + hex.EncodeToString(testutil.RandomBytes(t, 6))
 	base := filepath.Join(worldBase, name)
 	w := &world{t: t, home: home, name: name,
 		sys:       layout.System{State: filepath.Join(base, "state"), Run: filepath.Join(base, "run"), Lib: filepath.Join(base, "lib")},
@@ -390,17 +384,8 @@ func (w *world) writeDialog() {
 func (w *world) startSessionProcess() {
 	t := w.t
 	t.Helper()
-	session := exec.Command("/bin/sleep", "86400")
-	p, err := testutil.Start(session)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { p.Stop(os.Kill, 0) })
-	system, err := dbus.ConnectSystemBus()
-	if err != nil {
-		t.Fatalf("system bus: %v", err)
-	}
-	t.Cleanup(func() { system.Close() })
+	session := testutil.StartKilled(t, exec.Command("/bin/sleep", "86400"))
+	system := dbustest.SystemBus(t)
 	st, err := procfs.ReadStat(session.Process.Pid)
 	if err != nil {
 		t.Fatal(err)

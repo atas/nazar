@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -21,15 +20,6 @@ import (
 // logLine is one line of the audit file, written at.
 func logLine(at time.Time, msg string) string {
 	return at.UTC().Format(time.RFC3339Nano) + " " + msg + "\n"
-}
-
-// writeAuditFile makes ~/.nazar/log/audit.log (or .1) with body.
-func writeAuditFile(t *testing.T, p, body string) {
-	t.Helper()
-	if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	testutil.WriteFile(t, p, body, 0o600)
 }
 
 // noMacLog fails the test if the Linux path reaches anything of the macOS
@@ -55,10 +45,10 @@ func TestLinuxLogReadsFile(t *testing.T) {
 	p := h.a.system().AuditLog()
 	now := time.Now().Truncate(time.Second)
 	recent := now.Add(-10 * time.Minute)
-	writeAuditFile(t, p+".1",
+	testutil.WriteFile(t, p+".1",
 		logLine(now.Add(-48*time.Hour), "decision=allowed target=ssh:ancient app=com.old")+
-			logLine(now.Add(-2*time.Hour), `decision=allowed reason="cached approval" target=ssh:github app=org.kde.konsole`))
-	writeAuditFile(t, p,
+			logLine(now.Add(-2*time.Hour), `decision=allowed reason="cached approval" target=ssh:github app=org.kde.konsole`), 0o600)
+	testutil.WriteFile(t, p,
 		"not a line at all\n"+
 			"\n"+
 			logLine(recent, "garbage without fields")+
@@ -66,7 +56,7 @@ func TestLinuxLogReadsFile(t *testing.T) {
 			"2026-13-99T00:00:00Z decision=allowed target=ssh:badstamp\n"+
 			"decision=allowed target=ssh:nostamp\n"+
 			logLine(recent, `decision=blocked target=ssh:github chain="python3(9) > ssh(10)"`)+
-			logLine(recent.Add(time.Minute), "decision=approved target=ssh:hydra app=org.kde.konsole"))
+			logLine(recent.Add(time.Minute), "decision=approved target=ssh:hydra app=org.kde.konsole"), 0o600)
 
 	h.mustRun(t, "log")
 	stamp := func(at time.Time) string { return at.Local().Format("2006-01-02 15:04:05") }
@@ -80,9 +70,7 @@ func TestLinuxLogReadsFile(t *testing.T) {
 	if code := h.run("log", "--since", "1h"); code != 0 || strings.Contains(h.out.String(), "cached approval") || strings.Count(h.out.String(), "\n") != 2 {
 		t.Fatalf("--since 1h: exit %d\n%s", code, h.out)
 	}
-	if code := h.run("log", "--since", "7d"); code != 0 || !strings.Contains(h.out.String(), "ssh:ancient") {
-		t.Fatalf("--since 7d: exit %d\n%s", code, h.out)
-	}
+	testutil.WantAll(t, "log --since 7d", h.mustRun(t, "log", "--since", "7d"), "ssh:ancient")
 	if code := h.run("log", "--target", "hydra"); code != 0 || !strings.Contains(h.out.String(), "ssh:hydra") || strings.Contains(h.out.String(), "ssh:github") {
 		t.Fatalf("--target: exit %d\n%s", code, h.out)
 	}
@@ -94,26 +82,15 @@ func TestLinuxLogReadsFile(t *testing.T) {
 	}
 
 	// --json, as on macOS.
-	h.mustRun(t, "--json", "log", "--decision", "blocked")
-	objs := jsonLines(t, h.out.String())
-	if len(objs) != 1 || objs[0]["kind"] != control.KindAuditEvent {
-		t.Fatalf("%s", h.out)
-	}
-	var ev control.AuditEvent
-	if err := json.Unmarshal(h.out.Bytes(), &ev); err != nil {
-		t.Fatal(err)
-	}
+	h.mustJSON(t, control.KindAuditEvent, "log", "--decision", "blocked")
+	ev := decodeOut[control.AuditEvent](t, h)
 	if !ev.Time.Equal(recent) || ev.Fields["decision"] != "blocked" || ev.Fields["target"] != "ssh:github" || ev.Fields["chain"] != "python3(9) > ssh(10)" {
 		t.Fatalf("%+v", ev)
 	}
 
 	// The summary, in both views.
-	if code := h.run("log", "summary"); code != 0 || !strings.Contains(h.out.String(), "TARGET") || !strings.Contains(h.out.String(), "ssh:github") || !strings.Contains(h.out.String(), "org.kde.konsole x1") {
-		t.Fatalf("summary: exit %d\n%s", code, h.out)
-	}
-	if code := h.run("--json", "log", "summary", "--since", "1h"); code != 0 || !strings.Contains(h.out.String(), `"target":"ssh:github","total":1`) || !strings.Contains(h.out.String(), `"python3":1`) {
-		t.Fatalf("summary --json: exit %d\n%s", code, h.out)
-	}
+	testutil.WantAll(t, "log summary", h.mustRun(t, "log", "summary"), "TARGET", "ssh:github", "org.kde.konsole x1")
+	testutil.WantAll(t, "log summary --json", h.mustRun(t, "--json", "log", "summary", "--since", "1h"), `"target":"ssh:github","total":1`, `"python3":1`)
 }
 
 // What the file sink writes is what `nazar log` reads.
@@ -141,7 +118,7 @@ func TestLinuxLogReadsWhatTheSinkWrites(t *testing.T) {
 func TestLinuxLogSkipsAnUnfinishedLine(t *testing.T) {
 	h := linuxHarness(t)
 	now := time.Now()
-	writeAuditFile(t, h.a.system().AuditLog(), logLine(now, "decision=blocked target=ssh:one")+strings.TrimSuffix(logLine(now, "decision=allowed target=ssh:tw"), "\n"))
+	testutil.WriteFile(t, h.a.system().AuditLog(), logLine(now, "decision=blocked target=ssh:one")+strings.TrimSuffix(logLine(now, "decision=allowed target=ssh:tw"), "\n"), 0o600)
 	if code := h.run("log"); code != 0 || strings.Contains(h.out.String(), "ssh:tw") || !strings.Contains(h.out.String(), "ssh:one") {
 		t.Fatalf("exit %d\n%s", code, h.out)
 	}
@@ -152,8 +129,8 @@ func TestLinuxLogRotationWhileReading(t *testing.T) {
 	h := linuxHarness(t)
 	p := h.a.system().AuditLog()
 	now := time.Now()
-	writeAuditFile(t, p+".1", logLine(now, "decision=allowed target=ssh:oldest"))
-	writeAuditFile(t, p, logLine(now, "decision=allowed target=ssh:middle"))
+	testutil.WriteFile(t, p+".1", logLine(now, "decision=allowed target=ssh:oldest"), 0o600)
+	testutil.WriteFile(t, p, logLine(now, "decision=allowed target=ssh:middle"), 0o600)
 	rotated := false
 	h.a.readAuditFile = func(path string, off int64) ([]byte, os.FileInfo, error) {
 		data, fi, err := readAuditFrom(path, off)
@@ -184,10 +161,8 @@ func TestLinuxLogNoFile(t *testing.T) {
 		t.Fatalf("summary: exit %d %q", code, h.out)
 	}
 	// Only .1 there, between a rotation and the next write.
-	writeAuditFile(t, h.a.system().AuditLog()+".1", logLine(time.Now(), "decision=allowed target=ssh:github"))
-	if code := h.run("log"); code != 0 || !strings.Contains(h.out.String(), "ssh:github") {
-		t.Fatalf("only .1: exit %d %q", code, h.out)
-	}
+	testutil.WriteFile(t, h.a.system().AuditLog()+".1", logLine(time.Now(), "decision=allowed target=ssh:github"), 0o600)
+	testutil.WantAll(t, "log with only .1", h.mustRun(t, "log"), "ssh:github")
 }
 
 // Anything but a missing file is an error, not an empty log.
@@ -196,9 +171,7 @@ func TestLinuxLogUnreadable(t *testing.T) {
 	h.a.readAuditFile = func(string, int64) ([]byte, os.FileInfo, error) {
 		return nil, nil, errors.New("permission denied")
 	}
-	if code := h.run("log"); code != control.ExitError || !strings.Contains(h.errb.String(), "reading the audit log: permission denied") {
-		t.Fatalf("exit %d, stderr %q", code, h.errb)
-	}
+	h.failsWith(t, control.ExitError, []string{"log"}, "reading the audit log: permission denied")
 	// A FIFO left there never hangs the command.
 	h = linuxHarness(t)
 	p := h.a.system().AuditLog()
@@ -222,9 +195,7 @@ func TestLinuxLogUnreadable(t *testing.T) {
 
 func TestLinuxLogSummaryCantFollow(t *testing.T) {
 	h := linuxHarness(t)
-	if code := h.run("log", "summary", "--follow"); code != control.ExitUsage || !strings.Contains(h.errb.String(), "log summary can't --follow") {
-		t.Fatalf("exit %d, stderr %q", code, h.errb)
-	}
+	h.failsWith(t, control.ExitUsage, []string{"log", "summary", "--follow"}, "log summary can't --follow")
 }
 
 // following runs `nazar log --follow` until the test ends it. Each read of
@@ -309,7 +280,7 @@ func TestLinuxLogFollow(t *testing.T) {
 	h := linuxHarness(t)
 	noMacLog(t, h)
 	p := h.a.system().AuditLog()
-	writeAuditFile(t, p, logLine(time.Now(), "decision=allowed target=ssh:before"))
+	testutil.WriteFile(t, p, logLine(time.Now(), "decision=allowed target=ssh:before"), 0o600)
 	f := follow(t, h)
 	s := &audit.FileSink{Path: p, MaxBytes: 600}
 	write := func(target string) {
@@ -406,13 +377,13 @@ func TestLinuxLogFollowFileCutOrRemoved(t *testing.T) {
 	h := linuxHarness(t)
 	p := h.a.system().AuditLog()
 	now := time.Now()
-	writeAuditFile(t, p, logLine(now, "decision=allowed target=ssh:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"))
+	testutil.WriteFile(t, p, logLine(now, "decision=allowed target=ssh:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"), 0o600)
 	f := follow(t, h)
 	// Cut shorter than where the poll was, in place.
 	testutil.WriteFile(t, p, logLine(now, "decision=allowed target=ssh:cut"), 0o600)
 	f.waitFor("ssh:cut")
 	// Removed, then made again. The .1 it did not come from is not printed.
-	writeAuditFile(t, p+".1", logLine(now, "decision=allowed target=ssh:stale"))
+	testutil.WriteFile(t, p+".1", logLine(now, "decision=allowed target=ssh:stale"), 0o600)
 	if err := os.Remove(p); err != nil {
 		t.Fatal(err)
 	}
@@ -444,7 +415,7 @@ func TestLinuxLogFollowReadError(t *testing.T) {
 func TestMacLogNeverReadsTheFile(t *testing.T) {
 	h := newHarness(t)
 	linuxSystemIn(h) // where Linux would read; a.linux stays false
-	writeAuditFile(t, h.a.system().AuditLog(), logLine(time.Now(), "decision=allowed target=ssh:file"))
+	testutil.WriteFile(t, h.a.system().AuditLog(), logLine(time.Now(), "decision=allowed target=ssh:file"), 0o600)
 	h.a.readAuditFile = func(string, int64) ([]byte, os.FileInfo, error) {
 		t.Error("macOS read the audit file")
 		return nil, nil, errors.New("no")
@@ -454,37 +425,22 @@ func TestMacLogNeverReadsTheFile(t *testing.T) {
 	if code := h.run("log"); code != 0 || !ran || h.out.Len() != 0 {
 		t.Fatalf("exit %d, ran %v, %q", code, ran, h.out)
 	}
-	if code := h.run("log", "--help"); code != 0 || !strings.Contains(h.out.String(), "Show nazar's entries in the macOS log") || !strings.Contains(h.out.String(), "entries written by nazar-agent itself are shown.") {
-		t.Fatalf("macOS help:\n%s", h.out)
-	}
+	testutil.WantAll(t, "macOS log --help", h.mustRun(t, "log", "--help"), "Show nazar's entries in the macOS log", "entries written by nazar-agent itself are shown.")
 }
 
-// On Linux the help says where the entries are, and promises no check of
-// who wrote them: there is none.
+// On Linux the help says where the entries are and that only nazar-agent
+// writes them (you read the file through your group). It promises no check
+// of who wrote them (there is none) and no longer says any program can.
 func TestLinuxLogHelp(t *testing.T) {
 	h := linuxHarness(t)
 	out := h.mustRun(t, "log", "--help")
-	if strings.Contains(out, "macOS") || strings.Contains(out, "written by nazar-agent itself") || !strings.Contains(out, "~/.nazar/log/audit.log") {
-		t.Fatalf("%s", out)
+	testutil.WantAll(t, "log --help", out, "~/.nazar/log/audit.log", "Only nazar-agent writes that file.")
+	for _, no := range []string{"macOS", "written by nazar-agent itself", "Any program", "can't prove"} {
+		if strings.Contains(out, no) {
+			t.Fatalf("log --help says %q:\n%s", no, out)
+		}
 	}
 	if code := h.run("log", "summary", "--help"); code != 0 || strings.Contains(h.out.String(), "macOS") || !strings.Contains(h.out.String(), "audit log") {
 		t.Fatalf("summary: exit %d\n%s", code, h.out)
-	}
-}
-
-// On Linux the log file is the agent's: you read it through your group and
-// only nazar-agent writes it. The help says so, and no longer says any
-// program can write it.
-func TestLinuxLogHelpSaysWhoWritesTheFile(t *testing.T) {
-	h := linuxHarness(t)
-	if code := h.run("log", "--help"); code != control.ExitOK {
-		t.Fatalf("exit %d %q", code, h.errb)
-	}
-	out := h.out.String()
-	if !strings.Contains(out, "Only nazar-agent writes that file.") || !strings.Contains(out, "~/.nazar/log/audit.log") {
-		t.Fatalf("log --help:\n%s", out)
-	}
-	if strings.Contains(out, "Any program") || strings.Contains(out, "can't prove") {
-		t.Fatalf("log --help still says any program can write the file:\n%s", out)
 	}
 }

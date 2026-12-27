@@ -31,7 +31,7 @@ type caKind struct {
 	item    itemKind // its CA records in the vault
 	cli     string   // "k8s", "aws": the command noun and the certificate file's prefix
 	store   func(*Daemon) *certs.Store
-	errs    certs.Errors                   // the store's NotFound, Broken and Unreadable
+	errs    certs.Errors                   // the store's errors
 	objKind string                         // the kind of its control.K8sCA
 	entry   func(name string) config.Entry // its entry in config.yaml
 	names   func(*config.Config) []string  // the configured entries
@@ -64,7 +64,7 @@ var k8sKind = &caKind{
 		effect: func(name string) string { return "kubectl gets no credential for context " + name },
 	},
 	cli: "k8s", store: func(d *Daemon) *certs.Store { return d.k8sCA },
-	errs:    certs.Errors{NotFound: k8s.ErrNotFound, Broken: k8s.ErrBroken, Unreadable: k8s.ErrUnreadable},
+	errs:    k8s.Errors,
 	objKind: control.KindK8sCA, entry: config.K8sEntry, names: (*config.Config).K8sNames, remove: config.RemoveK8sContext,
 	noun: "context", called: "context", aCalled: "a context", title: "Kubernetes context",
 	finish:  " to finish its setup",
@@ -87,7 +87,7 @@ var awsKind = &caKind{
 		effect: func(name string) string { return "the AWS CLI and SDKs get no credential for aws entry " + name },
 	},
 	cli: "aws", store: func(d *Daemon) *certs.Store { return d.awsCA },
-	errs:    certs.Errors{NotFound: aws.ErrNotFound, Broken: aws.ErrBroken, Unreadable: aws.ErrUnreadable},
+	errs:    aws.Errors,
 	objKind: control.KindAWSCA, entry: config.AWSRef, names: (*config.Config).AWSNames, remove: config.RemoveAWSEntry,
 	noun: "entry", called: "aws entry", aCalled: "an aws entry", title: "AWS entry",
 	outlive: "Sessions it gave", noCA: "so it gets no credential",
@@ -265,30 +265,24 @@ func (d *Daemon) caSetUp(k *caKind, s caSetup, data []byte, active *config.Confi
 }
 
 // makeCA makes the approved entry: its CA in the vault, its certificate
-// file and its config entry p (config.yaml held data before). Each step
-// that fails undoes the ones before it, and is logged as g's. The caller
-// holds reloadMu.
+// file and its config entry p (config.yaml held data before). A step that
+// fails undoes the ones before it, and is logged as g's. The caller holds
+// reloadMu.
 func (d *Daemon) makeCA(g gatedOp, k *caKind, s caSetup, p configPreview, data []byte) error {
 	name, store := s.name, k.store(d)
-	var undo []func()
-	failed := func(what string, err error) error {
-		for i := len(undo) - 1; i >= 0; i-- {
-			undo[i]()
-		}
-		g.failed(what+"; nothing kept", err)
-		return fmt.Errorf("%s; nothing was kept: %w", what, err)
-	}
 	ca, err := store.Create(name, s.access)
 	if err != nil {
 		g.failed("the CA could not be made", err)
 		return d.caProblem(k, name, err)
 	}
-	undo = append(undo, func() {
-		if err := store.Delete(name); err != nil {
-			d.o.Logf("%s: undoing the CA of %s: %v", k.cli, name, err)
+	failed := func(what string, err error) error {
+		if derr := store.Delete(name); derr != nil {
+			d.o.Logf("%s: undoing the CA of %s: %v", k.cli, name, derr)
 		}
 		_ = os.Remove(d.caFile(k, name))
-	})
+		g.failed(what+"; nothing kept", err)
+		return fmt.Errorf("%s; nothing was kept: %w", what, err)
+	}
 	if err := writePublic(d.caFile(k, name), ca.CertPEM()); err != nil {
 		return failed("the certificate file could not be written", err)
 	}
@@ -317,43 +311,37 @@ func (d *Daemon) showCA(k *caKind, name string, out control.Emitter) error {
 }
 
 // caStatus is an entry's CA as stored, for a listing: the CA when it
-// reads (and its certificate), the state of the entry, and what fixes a
-// state that is not ok.
+// reads, the state of the entry, and what fixes a state that is not ok.
 type caStatus struct {
 	ca     *control.K8sCA
-	pem    string
 	state  string
 	broken bool
 	reason string
 	remedy string
 }
 
-// caStatus describes the CA of entry name, configured or not.
-func (d *Daemon) caStatus(k *caKind, name string, configured bool) caStatus {
+// caStatus describes the CA of entry name, configured or not. For ca
+// create's reply (setup) the CA carries the certificate, which the CLI
+// prints the steps on the other side with.
+func (d *Daemon) caStatus(k *caKind, name string, configured, setup bool) caStatus {
 	again := fmt.Sprintf("nazar %s forget %s, then nazar %s ca create %s", k.cli, name, k.cli, name)
 	ca, err := k.store(d).Get(name)
 	switch {
-	case err == nil && configured:
-		co := d.caObj(k, ca)
-		return caStatus{ca: &co, pem: string(ca.CertPEM()), state: control.CAStateOK}
 	case err == nil:
 		co := d.caObj(k, ca)
-		return caStatus{ca: &co, pem: string(ca.CertPEM()), state: control.CAStateNoEntry, remedy: again}
+		if setup {
+			co.CertPEM = string(ca.CertPEM())
+		}
+		if configured {
+			return caStatus{ca: &co, state: control.CAStateOK}
+		}
+		return caStatus{ca: &co, state: control.CAStateNoEntry, remedy: again}
 	case errors.Is(err, k.errs.NotFound) && configured:
 		return caStatus{state: control.CAStateNoCA, remedy: again}
 	case errors.Is(err, k.errs.NotFound):
 		return caStatus{state: control.CAStateAbsent}
 	}
 	return caStatus{state: control.CAStateCAUnusable, broken: true, reason: err.Error(), remedy: d.vault.fix(&k.item, name, errors.Is(err, k.errs.Broken))}
-}
-
-// reply is the CA for a reply; ca create's (setup) carries the certificate,
-// which the CLI prints the steps on the other side with.
-func (st caStatus) reply(setup bool) *control.K8sCA {
-	if setup && st.ca != nil {
-		st.ca.CertPEM = st.pem
-	}
-	return st.ca
 }
 
 // caNames lists every entry c configures and every CA record, sorted.
@@ -495,9 +483,6 @@ func (d *Daemon) dropEntry(g gatedOp, newData []byte) error {
 
 // caAdvice warns about every entry c configures that has no CA.
 func (d *Daemon) caAdvice(k *caKind, c *config.Config) []control.ConfigProblem {
-	if c == nil {
-		return nil
-	}
 	var out []control.ConfigProblem
 	for _, name := range k.names(c) {
 		if _, err := k.store(d).Get(name); errors.Is(err, k.errs.NotFound) {

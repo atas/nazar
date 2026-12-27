@@ -2,8 +2,8 @@
 
 // The test image's own facts, which every linuxplatform and linuxe2e test
 // relies on: swtpm starts, the system bus has polkitd with nazar's action,
-// a private bus lets a test own any name, the answers queue works, and the
-// tests run as the unprivileged test user with no TPM device in sight.
+// a private bus lets a test own any name, and the tests run as the
+// unprivileged test user with no TPM device in sight.
 package linuxtest
 
 import (
@@ -12,10 +12,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/godbus/dbus/v5"
-
 	"github.com/atas/nazar/core/platform/linux/polkit"
-	"github.com/atas/nazar/internal/linuxtest/answers"
 	"github.com/atas/nazar/internal/linuxtest/container"
 	"github.com/atas/nazar/internal/linuxtest/dbustest"
 	"github.com/atas/nazar/internal/linuxtest/polkitagent"
@@ -37,11 +34,7 @@ func TestSwtpmStarts(t *testing.T) {
 const implicitAuthSelf = 1
 
 func TestSystemBusHasPolkit(t *testing.T) {
-	conn, err := dbus.ConnectSystemBus()
-	if err != nil {
-		t.Fatalf("system bus: %v", err)
-	}
-	defer conn.Close()
+	conn := dbustest.SystemBus(t)
 
 	var owner string
 	if err := conn.BusObject().Call("org.freedesktop.DBus.GetNameOwner", 0, polkit.BusName).Store(&owner); err != nil {
@@ -68,25 +61,6 @@ func TestPrivateBus(t *testing.T) {
 	conn := dbustest.Connect(t, address)
 	for _, name := range []string{"org.freedesktop.login1", "org.freedesktop.Notifications"} {
 		dbustest.OwnName(t, conn, name)
-	}
-}
-
-func TestAnswersQueue(t *testing.T) {
-	q := answers.NewQueue(t)
-	q.Push(true)
-	q.Push(false)
-	if allow, ok := answers.PopFrom(q.Socket(), time.Second); !ok || !allow {
-		t.Fatalf("first PopFrom = %v, %v; want true, true", allow, ok)
-	}
-	if allow, ok := answers.PopFrom(q.Socket(), time.Second); !ok || allow {
-		t.Fatalf("second PopFrom = %v, %v; want false, true", allow, ok)
-	}
-	start := time.Now()
-	if allow, ok := answers.PopFrom(q.Socket(), 200*time.Millisecond); ok || allow {
-		t.Fatalf("PopFrom on an empty queue = %v, %v; want false, false", allow, ok)
-	}
-	if d := time.Since(start); d < 200*time.Millisecond {
-		t.Fatalf("PopFrom on an empty queue returned after %v, before its timeout", d)
 	}
 }
 

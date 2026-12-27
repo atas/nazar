@@ -24,6 +24,7 @@ import (
 
 	"github.com/atas/nazar/core/platform"
 	"github.com/atas/nazar/core/platform/fake"
+	"github.com/atas/nazar/internal/testutil"
 )
 
 var t0 = time.Date(2026, 10, 4, 0, 0, 0, 0, time.UTC)
@@ -105,73 +106,6 @@ func signAndVerify(t *testing.T, r *Registry, info Info, ref platform.ApprovalRe
 }
 
 // ------------------------------------------------------------ core behaviour
-
-func TestCreateWritesPubAndHidesHandle(t *testing.T) {
-	r, _, v, dir := newReg(t)
-	info, err := r.Create("github", platform.AuthNone, platform.AccessWhenUnlocked)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if info.Type != "ecdsa-sha2-nistp256" || !strings.HasPrefix(info.Fingerprint, "SHA256:") || !strings.HasSuffix(info.AuthorizedKey, " github") {
-		t.Fatalf("%+v", info)
-	}
-	b, err := os.ReadFile(filepath.Join(dir, "github.pub"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, _, _, _, err := ssh.ParseAuthorizedKey(b); err != nil {
-		t.Fatalf(".pub does not parse: %v", err)
-	}
-	fi, _ := os.Stat(filepath.Join(dir, "github.pub"))
-	if fi.Mode().Perm() != 0o644 {
-		t.Fatalf("mode %o", fi.Mode().Perm())
-	}
-	if _, err := v.Get(VaultPrefix + "github"); err != nil {
-		t.Fatal("handle must be in the vault")
-	}
-	entries, _ := os.ReadDir(dir)
-	if len(entries) != 1 {
-		t.Fatalf("only the .pub may be on disk, found %d files", len(entries))
-	}
-	if _, err := r.Create("github", platform.AuthNone, platform.AccessWhenUnlocked); !errors.Is(err, ErrExists) {
-		t.Fatalf("duplicate: %v", err)
-	}
-	if _, err := r.Create("../evil", platform.AuthNone, platform.AccessWhenUnlocked); !errors.Is(err, ErrInvalidName) {
-		t.Fatalf("bad name: %v", err)
-	}
-}
-
-func TestSignVerifies(t *testing.T) {
-	r, _, _, _ := newReg(t)
-	info, _ := r.Create("k", platform.AuthNone, platform.AccessWhenUnlocked)
-	sig, err := r.Sign("k", []byte("data"), 0)
-	if err != nil {
-		t.Fatal(err)
-	}
-	pub, _ := ssh.ParsePublicKey(info.Blob)
-	if err := pub.Verify([]byte("data"), sig); err != nil {
-		t.Fatal(err)
-	}
-	if _, ok := r.ByBlob(info.Blob); !ok {
-		t.Fatal("ByBlob")
-	}
-	if _, ok := r.ByBlob([]byte("nope")); ok {
-		t.Fatal("ByBlob matched garbage")
-	}
-}
-
-func TestUserPresenceKeyNeedsApproval(t *testing.T) {
-	r, f, _, _ := newReg(t)
-	r.Create("k", platform.AuthUserPresence, platform.AccessWhenUnlocked)
-	if _, err := r.Sign("k", []byte("d"), 0); !errors.Is(err, platform.ErrAuthRequired) {
-		t.Fatalf("want ErrAuthRequired, got %v", err)
-	}
-	f.ScriptAuth(fake.Answer{Allow: true})
-	ref, _ := f.Authenticate(platform.AuthUserPresence, platform.Prompt{})
-	if _, err := r.Sign("k", []byte("d"), ref); err != nil {
-		t.Fatal(err)
-	}
-}
 
 // A key's Access is kept in its record and reported as it was made;
 // out-of-range access is refused before anything is made.
@@ -259,50 +193,6 @@ func TestSignWhileLockedSaysSo(t *testing.T) {
 	f.SignFunc = func([]byte, []byte, platform.ApprovalRef) ([]byte, error) { return nil, platform.ErrLocked }
 	if _, err := r.Sign("bot", []byte("d"), 0); !errors.Is(err, platform.ErrLocked) || err.Error() != "keys: sign with bot: platform: the Mac is locked" {
 		t.Fatalf("after-first-unlock key, platform says locked: %v", err)
-	}
-}
-
-func TestDelete(t *testing.T) {
-	r, _, _, dir := newReg(t)
-	r.Create("k", platform.AuthNone, platform.AccessWhenUnlocked)
-	if err := r.Delete("k"); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := os.Stat(filepath.Join(dir, "k.pub")); !os.IsNotExist(err) {
-		t.Fatal(".pub not removed")
-	}
-	if _, err := r.Sign("k", []byte("d"), 0); !errors.Is(err, ErrNotFound) {
-		t.Fatalf("deleted key signed: %v", err)
-	}
-	if err := r.Delete("k"); !errors.Is(err, ErrNotFound) {
-		t.Fatal(err)
-	}
-}
-
-func TestBrokenRecordIsListed(t *testing.T) {
-	r, _, v, _ := newReg(t)
-	r.Create("good", platform.AuthNone, platform.AccessWhenUnlocked)
-	v.Put(VaultPrefix+"bad", []byte("{"))
-	list, err := r.List()
-	if err != nil || len(list) != 2 {
-		t.Fatalf("%v %v", list, err)
-	}
-	if !list[0].Broken || list[0].Name != "bad" || list[1].Broken {
-		t.Fatalf("%+v", list)
-	}
-	if _, err := r.Sign("bad", []byte("d"), 0); err == nil {
-		t.Fatal("broken key signed")
-	}
-}
-
-func TestVaultFailureLeavesNoKey(t *testing.T) {
-	r, _, v, _ := newReg(t)
-	v.FailPut = errors.New("keychain locked")
-	if _, err := r.Create("k", platform.AuthNone, platform.AccessWhenUnlocked); err == nil {
-		t.Fatal("want error")
-	}
-	if list, _ := r.List(); len(list) != 0 {
-		t.Fatal("no key may remain")
 	}
 }
 
@@ -418,10 +308,7 @@ func TestCreateDuplicateKeepsTheOriginalKey(t *testing.T) {
 	if f.Live() != 1 {
 		t.Fatalf("live enclave keys = %d after refused duplicates, want 1", f.Live())
 	}
-	after, _ := os.ReadFile(filepath.Join(dir, "k.pub"))
-	if !bytes.Equal(before, after) {
-		t.Fatal("duplicate Create rewrote the .pub")
-	}
+	testutil.WantFile(t, filepath.Join(dir, "k.pub"), string(before), "duplicate Create rewrote the .pub")
 	got, err := r.Get("k")
 	if err != nil || !bytes.Equal(got.Blob, orig.Blob) || got.Auth != platform.AuthNone {
 		t.Fatalf("Get(k) = %+v, %v", got, err)
@@ -443,10 +330,7 @@ func TestCreateRefusesNamesDifferingOnlyInCase(t *testing.T) {
 	if f.Live() != 1 {
 		t.Fatalf("live enclave keys = %d, want 1", f.Live())
 	}
-	b, err := os.ReadFile(filepath.Join(dir, "github.pub"))
-	if err != nil || string(b) != orig.AuthorizedKey+"\n" {
-		t.Fatalf("github.pub = %q, %v; want the original key", b, err)
-	}
+	testutil.WantFile(t, filepath.Join(dir, "github.pub"), orig.AuthorizedKey+"\n", "not the original key")
 	list, _ := r.List()
 	if len(list) != 1 || list[0].Name != "github" {
 		t.Fatalf("List = %+v", list)
@@ -457,17 +341,9 @@ func TestCreateRefusesNamesDifferingOnlyInCase(t *testing.T) {
 // is replaced by the new key's public key.
 func TestCreateReplacesStalePubFile(t *testing.T) {
 	r, _, _, dir := newReg(t)
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(dir, "k.pub"), []byte("ssh-ed25519 AAAAstale old\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.WriteFile(t, filepath.Join(dir, "k.pub"), "ssh-ed25519 AAAAstale old\n", 0o600)
 	info := mustCreate(t, r, "k", platform.AuthNone)
-	b, _ := os.ReadFile(filepath.Join(dir, "k.pub"))
-	if string(b) != info.AuthorizedKey+"\n" {
-		t.Fatalf(".pub = %q", b)
-	}
+	testutil.WantFile(t, filepath.Join(dir, "k.pub"), info.AuthorizedKey+"\n", "the .pub")
 	fi, _ := os.Stat(filepath.Join(dir, "k.pub"))
 	if fi.Mode().Perm() != 0o644 {
 		t.Fatalf("mode %o, want 644", fi.Mode().Perm())
@@ -482,16 +358,12 @@ func TestCreateDoesNotWriteThroughPlantedSymlink(t *testing.T) {
 		t.Fatal(err)
 	}
 	victim := filepath.Join(filepath.Dir(dir), "authorized_keys")
-	if err := os.WriteFile(victim, []byte("precious\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.WriteFile(t, victim, "precious\n", 0o600)
 	if err := os.Symlink(victim, filepath.Join(dir, "k.pub")); err != nil {
 		t.Fatal(err)
 	}
 	info := mustCreate(t, r, "k", platform.AuthNone)
-	if b, _ := os.ReadFile(victim); string(b) != "precious\n" {
-		t.Fatalf("symlink target was written: %q", b)
-	}
+	testutil.WantFile(t, victim, "precious\n", "symlink target was written")
 	if fi, _ := os.Stat(victim); fi.Mode().Perm() != 0o600 {
 		t.Fatalf("symlink target mode changed to %o", fi.Mode().Perm())
 	}
@@ -499,9 +371,7 @@ func TestCreateDoesNotWriteThroughPlantedSymlink(t *testing.T) {
 	if err != nil || !fi.Mode().IsRegular() {
 		t.Fatalf("k.pub is not a regular file: %v %v", fi, err)
 	}
-	if b, _ := os.ReadFile(filepath.Join(dir, "k.pub")); string(b) != info.AuthorizedKey+"\n" {
-		t.Fatalf(".pub = %q", b)
-	}
+	testutil.WantFile(t, filepath.Join(dir, "k.pub"), info.AuthorizedKey+"\n", "the .pub")
 }
 
 // The .pub is world-readable (0644) whatever the process umask is, and the
@@ -647,9 +517,7 @@ func TestCreateVaultReadFailureCreatesNothing(t *testing.T) {
 func TestCreateFailsWhenPubCannotBeWritten(t *testing.T) {
 	r, f, v, dir := newReg(t)
 	// The key folder path is taken by a regular file.
-	if err := os.WriteFile(dir, []byte("not a folder"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.WriteFile(t, dir, "not a folder", 0o600)
 	if _, err := r.Create("k", platform.AuthNone, platform.AccessWhenUnlocked); err == nil {
 		t.Fatal("Create reported success without exporting the .pub")
 	}
@@ -676,9 +544,7 @@ func TestCreateFailsWhenPubCannotBeWritten(t *testing.T) {
 	if f.Live() != 1 {
 		t.Fatalf("live enclave keys = %d after retry, want 1", f.Live())
 	}
-	if b, _ := os.ReadFile(filepath.Join(dir, "k.pub")); string(b) != info.AuthorizedKey+"\n" {
-		t.Fatalf("k.pub = %q after retry", b)
-	}
+	testutil.WantFile(t, filepath.Join(dir, "k.pub"), info.AuthorizedKey+"\n", "the .pub after the retry")
 	signAndVerify(t, r, info, 0)
 }
 
@@ -1188,6 +1054,12 @@ func TestDeleteRemovesEnclaveKeyVaultItemAndPub(t *testing.T) {
 	if _, err := r.Get("gone"); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("Get(gone) = %v", err)
 	}
+	if _, err := r.Sign("gone", []byte("d"), 0); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("deleted key signed: %v", err)
+	}
+	if err := r.Delete("gone"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("second Delete(gone) = %v", err)
+	}
 	if _, ok := r.ByBlob(gone.Blob); ok {
 		t.Fatal("ByBlob found a deleted key")
 	}
@@ -1232,9 +1104,7 @@ func TestDeleteUnknownTouchesNothing(t *testing.T) {
 	r, f, _, dir := newReg(t)
 	mustCreate(t, r, "github", platform.AuthNone)
 	// A stray .pub without a key is not ours to delete through another name.
-	if err := os.WriteFile(filepath.Join(dir, "stray.pub"), []byte("x\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
+	testutil.WriteFile(t, filepath.Join(dir, "stray.pub"), "x\n", 0o644)
 	for _, name := range []string{"nope", "GITHUB", "GitHub", "github.pub", "github/", ""} {
 		if err := r.Delete(name); err == nil {
 			t.Errorf("Delete(%q) succeeded", name)
@@ -1266,9 +1136,7 @@ func TestDeleteNeverEscapesKeyFolder(t *testing.T) {
 			filepath.Join(filepath.Dir(root), "victim.pub"),
 		}
 		for _, p := range victims {
-			if err := os.WriteFile(p, []byte("precious\n"), 0o644); err != nil {
-				t.Fatal(err)
-			}
+			testutil.WriteFile(t, p, "precious\n", 0o644)
 			defer os.Remove(p)
 		}
 		v.Put(VaultPrefix+name, []byte("{"))
@@ -1286,9 +1154,7 @@ func TestDeleteRemovesSymlinkNotTarget(t *testing.T) {
 	r, _, _, dir := newReg(t)
 	mustCreate(t, r, "k", platform.AuthNone)
 	victim := filepath.Join(filepath.Dir(dir), "authorized_keys")
-	if err := os.WriteFile(victim, []byte("precious\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.WriteFile(t, victim, "precious\n", 0o600)
 	pubPath := filepath.Join(dir, "k.pub")
 	if err := os.Remove(pubPath); err != nil {
 		t.Fatal(err)
@@ -1299,9 +1165,7 @@ func TestDeleteRemovesSymlinkNotTarget(t *testing.T) {
 	if err := r.Delete("k"); err != nil {
 		t.Fatal(err)
 	}
-	if b, err := os.ReadFile(victim); err != nil || string(b) != "precious\n" {
-		t.Fatalf("symlink target touched: %q, %v", b, err)
-	}
+	testutil.WantFile(t, victim, "precious\n", "symlink target touched")
 	if _, err := os.Lstat(pubPath); !errors.Is(err, fs.ErrNotExist) {
 		t.Fatalf("k.pub link still there: %v", err)
 	}
@@ -1637,9 +1501,7 @@ func TestConcurrentUse(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if b, _ := os.ReadFile(filepath.Join(dir, "same.pub")); string(b) != same.AuthorizedKey+"\n" {
-		t.Fatalf("same.pub = %q does not match the surviving key", b)
-	}
+	testutil.WantFile(t, filepath.Join(dir, "same.pub"), same.AuthorizedKey+"\n", "the .pub does not match the surviving key")
 
 	for i := 0; i < n; i++ {
 		wg.Add(3)

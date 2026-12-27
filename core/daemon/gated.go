@@ -220,9 +220,7 @@ func (d *Daemon) applyWritten(newData []byte, pv configstage.Pending) error {
 	if err := d.stager.ApplyAuthenticated(pv); err != nil {
 		return err
 	}
-	d.mu.Lock()
 	d.lastSeen = contentHash(newData)
-	d.mu.Unlock()
 	d.prompts.forget() // the contents seen so far were changes against the old config
 	return nil
 }

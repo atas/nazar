@@ -8,10 +8,9 @@ struct KeysTab: View {
     let namedApps: [String]
     @State private var selection: String?
 
-    init(model: KeysModel, namedApps: [String], selection: String? = nil) {
+    init(model: KeysModel, namedApps: [String]) {
         self.model = model
         self.namedApps = namedApps
-        _selection = State(initialValue: selection)
     }
     @State private var creating = false
     @State private var editing: RuleEdit?

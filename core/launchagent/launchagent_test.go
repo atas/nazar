@@ -231,9 +231,7 @@ func TestWatchSeesItsOwnFileWrittenOver(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(s.v1, []byte("#!/bin/sh\nexit 0 # a new build\n"), 0o755); err != nil {
-		t.Fatal(err)
-	}
+	testutil.WriteFile(t, s.v1, "#!/bin/sh\nexit 0 # a new build\n", 0o755)
 	if got := w.Check(); got != Replaced {
 		t.Fatalf("after a build written in place: state %d, want Replaced", got)
 	}

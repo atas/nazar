@@ -18,6 +18,7 @@ import (
 
 	"github.com/atas/nazar/core/platform"
 	"github.com/atas/nazar/core/platform/fake"
+	"github.com/atas/nazar/internal/testutil"
 )
 
 // darwinLike wraps the fake with the lookups macOS can actually make.
@@ -290,30 +291,22 @@ func TestPIDOnlyParentLoopIsDetected(t *testing.T) {
 
 	done := make(chan *Chain, 1)
 	go func() { done <- (&Resolver{P: d}).Resolve(b) }()
-	select {
-	case c := <-done:
-		noDuplicates(t, c)
-		if !c.Truncated || !c.Unknown || len(c.Procs) != 2 {
-			t.Fatalf("loop: truncated=%v unknown=%v procs=%d (want b, a then stop)", c.Truncated, c.Unknown, len(c.Procs))
-		}
-	case <-time.After(5 * time.Second):
-		t.Fatal("Resolve did not terminate on a PID-only loop")
+	c := testutil.Recv(t, done, 5*time.Second, "Resolve did not terminate on a PID-only loop")
+	noDuplicates(t, c)
+	if !c.Truncated || !c.Unknown || len(c.Procs) != 2 {
+		t.Fatalf("loop: truncated=%v unknown=%v procs=%d (want b, a then stop)", c.Truncated, c.Unknown, len(c.Procs))
 	}
 }
 
-// Milestone 7 on the lookups macOS can make: PID-only parents, a
-// PID-only responsible ref (the orphaned helper answers for itself, as the
-// kernel does once its app has exited), and app candidates re-read by their
-// full ref. The orphaned tab resolves as on the exact-ref fake.
-func TestOrphanedHelperOnPIDOnlyPlatform(t *testing.T) {
-	f := fake.New(t0)
-	r := &Resolver{P: f}
-	server, shell, peer := orphanedTab(f, r)
-	fresh := f.ITermTab(platform.ProcessRef{})
-	want := r.Resolve(peer)
-	if want.AppSource != AppFromHelper {
-		t.Fatalf("control: %v", want.AppSource)
-	}
+// orphanedOnDarwin is orphanedTab with a new iTerm2 running, fresh, and the
+// same processes on a darwinLike, where the orphaned server answers for
+// itself. r is still on the fake.
+func orphanedOnDarwin(t *testing.T) (f *fake.Fake, r *Resolver, d *darwinLike, fresh fake.Chain, server, shell, peer platform.ProcessRef) {
+	t.Helper()
+	f = fake.New(t0)
+	r = &Resolver{P: f}
+	server, shell, peer = orphanedTab(f, r)
+	fresh = f.ITermTab(platform.ProcessRef{})
 	proc := func(ref platform.ProcessRef) platform.ProcessInfo {
 		info, err := f.Process(ref)
 		if err != nil {
@@ -323,9 +316,21 @@ func TestOrphanedHelperOnPIDOnlyPlatform(t *testing.T) {
 	}
 	login := proc(shell).Parent
 	claude := proc(peer).Parent
-	d := newDarwinLike(f, append(tabRefs(fresh), server, login, shell, claude, peer)...)
+	d = newDarwinLike(f, append(tabRefs(fresh), server, login, shell, claude, peer)...)
 	d.setResponsible(server, server.PID)
+	return f, r, d, fresh, server, shell, peer
+}
 
+// Milestone 7 on the lookups macOS can make: PID-only parents, a
+// PID-only responsible ref (the orphaned helper answers for itself, as the
+// kernel does once its app has exited), and app candidates re-read by their
+// full ref. The orphaned tab resolves as on the exact-ref fake.
+func TestOrphanedHelperOnPIDOnlyPlatform(t *testing.T) {
+	f, r, d, fresh, server, shell, peer := orphanedOnDarwin(t)
+	want := r.Resolve(peer)
+	if want.AppSource != AppFromHelper {
+		t.Fatalf("control: %v", want.AppSource)
+	}
 	r.P = d
 	c := r.Resolve(peer)
 	if c.Unknown || c.Truncated || c.AppSource != AppFromHelper || c.App.Ref != fresh.App || c.SessionRoot != shell {
@@ -347,9 +352,13 @@ func TestOrphanedHelperOnPIDOnlyPlatform(t *testing.T) {
 
 	// The app's PID was recycled: the candidate's full ref no longer names
 	// the live occupant, so there is no app.
+	app, err := f.Process(fresh.App)
+	if err != nil {
+		t.Fatal(err)
+	}
 	impostor := platform.ProcessRef{PID: fresh.App.PID, Generation: fresh.App.Generation + 7}
 	f.SetProcess(platform.ProcessInfo{
-		Ref: impostor, Parent: f.Launchd, UID: 501, StartTime: proc(fresh.App).StartTime.Add(time.Hour),
+		Ref: impostor, Parent: f.Launchd, UID: 501, StartTime: app.StartTime.Add(time.Hour),
 		Path: "/Applications/iTerm.app/Contents/MacOS/iTerm2", Code: fake.ITermCode,
 	})
 	d.occupy(impostor)
@@ -373,21 +382,7 @@ func (l listsApps) Apps() []platform.AppInfo { return l.apps }
 // the app it was mistaken for is not listed, so nothing else can make it
 // the helper's app.
 func TestHelperAppCandidateAnsweredForAnotherProcess(t *testing.T) {
-	f := fake.New(t0)
-	r := &Resolver{P: f}
-	server, shell, peer := orphanedTab(f, r)
-	fresh := f.ITermTab(platform.ProcessRef{})
-	proc := func(ref platform.ProcessRef) platform.ProcessInfo {
-		info, err := f.Process(ref)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return info
-	}
-	login := proc(shell).Parent
-	claude := proc(peer).Parent
-	d := newDarwinLike(f, append(tabRefs(fresh), server, login, shell, claude, peer)...)
-	d.setResponsible(server, server.PID)
+	_, r, d, fresh, _, _, peer := orphanedOnDarwin(t)
 	listed := platform.AppInfo{Ref: fresh.Server, BundleID: "com.googlecode.iterm2", Name: "iTerm2", Code: fake.ITermCode}
 	r.P = listsApps{d, []platform.AppInfo{{Ref: fresh.App, BundleID: "com.googlecode.iterm2", Name: "iTerm2", Code: fake.ITermCode}}}
 	if c := r.Resolve(peer); c.AppSource != AppFromHelper || c.App.Ref != fresh.App {

@@ -69,9 +69,18 @@ func world() -> (FakeCLIRunner, CLIClient, ChangeRunner) {
 
 /// The same, with the one model a suite is about.
 @MainActor
-func world<M>(_ model: @MainActor (CLIClient, ChangeRunner) -> M) -> (FakeCLIRunner, M) {
-    let (r, c, ch) = world()
-    return (r, model(c, ch))
+func world<M>(_ model: @MainActor (ChangeRunner) -> M) -> (FakeCLIRunner, M) {
+    let (r, _, ch) = world()
+    return (r, model(ch))
+}
+
+/// The same, once the model has read the recorded `<noun> list`.
+@MainActor
+func loaded<M: RuleEditing>(_ model: @MainActor (ChangeRunner) -> M, _ noun: String) async throws -> (FakeCLIRunner, M) {
+    let (r, m) = world(model)
+    r.on([noun, "list"], try Fixture.result(noun + "-list", exit: 0))
+    await m.refresh()
+    return (r, m)
 }
 
 /// A page's recent activity is its own audit lines (`nazar log --since 24h

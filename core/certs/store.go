@@ -9,17 +9,16 @@ import (
 	"crypto/sha256"
 	"crypto/x509"
 	"crypto/x509/pkix"
-	"encoding/hex"
 	"encoding/json"
 	"encoding/pem"
 	"errors"
 	"fmt"
-	"math/big"
 	"slices"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/atas/nazar/core/hexsum"
 	"github.com/atas/nazar/core/platform"
 	"github.com/atas/nazar/core/vaultrec"
 )
@@ -94,8 +93,7 @@ func (ca *CA) CertPEM() []byte {
 
 // Info describes ca.
 func (ca *CA) Info() CAInfo {
-	sum := sha256.Sum256(ca.Cert.Raw)
-	return CAInfo{Name: ca.Name, Created: ca.Created, Fingerprint: hex.EncodeToString(sum[:]), NotAfter: ca.Cert.NotAfter, Access: ca.Access}
+	return CAInfo{Name: ca.Name, Created: ca.Created, Fingerprint: hexsum.Of(ca.Cert.Raw), NotAfter: ca.Cert.NotAfter, Access: ca.Access}
 }
 
 // Create makes a CA named name: a new enclave signing key (AuthNone:
@@ -173,13 +171,13 @@ func (s *Store) free(name string) error {
 // pubRaw, before it is signed: a random serial, caYears from now, and no
 // CA below it.
 func (k *Kind) caTemplate(name string, pubRaw []byte, now time.Time) (*x509.Certificate, error) {
-	serial, err := randomSerial()
+	serial, err := NewSerial()
 	if err != nil {
 		return nil, err
 	}
 	ski := sha256.Sum256(pubRaw)
 	return &x509.Certificate{
-		SerialNumber:          serial,
+		SerialNumber:          serial.n,
 		Subject:               pkix.Name{CommonName: k.subject + name},
 		NotBefore:             now.Add(-time.Minute),
 		NotAfter:              now.AddDate(caYears, 0, 0),
@@ -330,15 +328,4 @@ func (s *Store) Delete(name string) error {
 		return err
 	}
 	return nil
-}
-
-// randomSerial is a positive 128-bit serial number with its top bit clear:
-// a full 127 bits.
-func randomSerial() (*big.Int, error) {
-	b := make([]byte, 16)
-	if _, err := rand.Read(b); err != nil {
-		return nil, err
-	}
-	b[0] = b[0]&0x7f | 0x40 // positive, and a full 127 bits
-	return new(big.Int).SetBytes(b), nil
 }

@@ -109,16 +109,15 @@ func SleepPath() string {
 	return p
 }
 
-// CopyFile copies from to to as an executable, with extra appended.
+// CopyFile copies from to to as an executable, with extra appended, and
+// makes the folders above it as WriteFile does.
 func CopyFile(t testing.TB, from, to string, extra ...byte) {
 	t.Helper()
 	data, err := os.ReadFile(from)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(to, append(data, extra...), 0o755); err != nil {
-		t.Fatal(err)
-	}
+	WriteFile(t, to, string(append(data, extra...)), 0o755)
 }
 
 // WriteFile writes body to path with exactly mode, and makes the folders
@@ -133,6 +132,15 @@ func WriteFile(t testing.TB, path, body string, mode fs.FileMode) {
 	}
 	if err := os.Chmod(path, mode); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// WantFile fails the test, naming what, unless the file at path holds
+// exactly want.
+func WantFile(t testing.TB, path, want, what string) {
+	t.Helper()
+	if b, err := os.ReadFile(path); err != nil || string(b) != want {
+		t.Fatalf("%s: %s holds %q (%v), want %q", what, path, b, err, want)
 	}
 }
 

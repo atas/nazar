@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/atas/nazar/core/platform"
+	"github.com/atas/nazar/internal/linuxtest/container"
 	"github.com/atas/nazar/internal/testutil"
 )
 
@@ -67,22 +68,12 @@ func watch(t *testing.T, p *Procs, ref platform.ProcessRef) chan platform.Proces
 
 func nextExec(t *testing.T, ch chan platform.ProcessInfo) platform.ProcessInfo {
 	t.Helper()
-	select {
-	case info := <-ch:
-		return info
-	case <-time.After(10 * time.Second):
-		t.Fatal("no exec event")
-	}
-	return platform.ProcessInfo{}
+	return testutil.Recv(t, ch, 10*time.Second, "no exec event")
 }
 
 func noExec(t *testing.T, ch chan platform.ProcessInfo, what string) {
 	t.Helper()
-	select {
-	case info := <-ch:
-		t.Fatalf("%s: unexpected exec event %q %q", what, info.Path, info.Args)
-	case <-time.After(200 * time.Millisecond):
-	}
+	testutil.NoRecv(t, ch, 200*time.Millisecond, what+": unexpected exec event")
 }
 
 // An exec of the same file again is an exec: the event carries the new
@@ -100,7 +91,7 @@ func TestExecWatchSeesAnExecOfTheSameFile(t *testing.T) {
 	c.cue(t, 's')
 	info := nextExec(t, ch)
 	self, _ := os.Executable()
-	self, _ = filepath.EvalSymlinks(self)
+	self = testutil.RealPath(t, self)
 	want, err := p.CodeHash(self)
 	if err != nil {
 		t.Fatal(err)
@@ -119,10 +110,7 @@ func TestExecWatchSeesAnExecOfTheSameFile(t *testing.T) {
 // that runs, with its own argv. Once that event is in, Environment
 // answers for that image.
 func TestExecWatchNeverMissesAQuickSecondExec(t *testing.T) {
-	sleep, err := filepath.EvalSymlinks(testutil.SleepPath())
-	if err != nil {
-		t.Fatal(err)
-	}
+	sleep := testutil.RealPath(t, testutil.SleepPath())
 	for i := 0; i < 20; i++ {
 		p := New()
 		c := startExecChild(t)
@@ -201,7 +189,7 @@ func TestExecWatchExitIsNotAnExec(t *testing.T) {
 // A process in another mount namespace runs files this agent can't name:
 // its exec is reported as an exec of nothing, which matches no plan.
 func TestExecInAnotherMountNamespaceIsAnExecOfNothing(t *testing.T) {
-	unshare := userNamespaces(t)
+	unshare := container.UserNamespaces(t)
 	sleep := testutil.SleepPath()
 	cmd, in, out := testutil.StartChild(t, exec.Command(unshare, "-rm", "sh", "-c", "echo ok; read x; exec "+sleep+" 600"))
 	testutil.WaitLine(t, out, "ok")
@@ -224,7 +212,7 @@ func TestExecInThisMountNamespaceIsReported(t *testing.T) {
 	ref := fullRef(t, cmd.Process.Pid)
 	ch := watch(t, p, ref)
 	in.Write([]byte("\n"))
-	real, _ := filepath.EvalSymlinks(sleep)
+	real := testutil.RealPath(t, sleep)
 	if info := nextExec(t, ch); info.Ref != ref || info.Path != real {
 		t.Fatalf("exec reported %v %q, want %v %q", info.Ref, info.Path, ref, real)
 	}

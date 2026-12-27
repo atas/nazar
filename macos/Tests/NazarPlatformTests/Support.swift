@@ -7,7 +7,7 @@ import Testing
 @_exported import NazarTestSupport
 
 // Helpers more than one suite of NazarPlatformTests uses; loadFactor,
-// tempDir, waitUntil, tool and adHocSign are NazarTestSupport's.
+// tempDir, waitUntil, tool, adHocSign and codesignReport are NazarTestSupport's.
 
 /// Copies the system tool at `system` (/usr/bin/true unless given) to
 /// `dir/name` and signs the copy ad hoc with `identifier` (never a real
@@ -36,13 +36,19 @@ func sharedSecret(_ local: P256.KeyAgreement.PrivateKey, _ pub: Data) throws -> 
     try local.sharedSecretFromKeyAgreement(with: P256.KeyAgreement.PublicKey(x963Representation: pub)).withUnsafeBytes { Data($0) }
 }
 
-/// Starts a program (/bin/sleep 60 unless given) and kills it at the end
-/// of the test.
+/// Starts a program (/bin/sleep 60 unless given) with an open pipe on its
+/// stdin and no output, and kills it at the end of the test. configure
+/// sets what else the test needs before it starts.
 final class Sleeper {
     let process = Process()
-    init(_ executable: URL = URL(fileURLWithPath: "/bin/sleep"), arguments: [String] = ["60"]) throws {
+    init(_ executable: URL = URL(fileURLWithPath: "/bin/sleep"), arguments: [String] = ["60"],
+         configure: (Process) -> Void = { _ in }) throws {
         process.executableURL = executable
         process.arguments = arguments
+        process.standardInput = Pipe()
+        process.standardOutput = FileHandle.nullDevice
+        process.standardError = FileHandle.nullDevice
+        configure(process)
         try process.run()
     }
     var pid: Int32 { process.processIdentifier }
@@ -53,27 +59,48 @@ final class Sleeper {
     deinit { kill() }
 }
 
-/// A /bin/sleep started with posix_spawn, so Foundation never reaps it:
-/// after SIGKILL it stays a zombie (exited, still in the process table)
-/// until reap(). Always reaped at the end of the test.
-final class RawChild {
+/// A child started with posix_spawn in "/", with exactly argv and env and
+/// a pipe on its stdin: next() writes one line, which makes the probe (or
+/// bash's `read _ && exec "$@"`) exec. Foundation never reaps it: once
+/// killed it stays a zombie (exited, still in the process table) until
+/// reap(). Always reaped at the end of the test.
+final class ExecChild {
     let pid: pid_t
+    let ref: ProcessRef
+    private let input: Int32
     private var reaped = false
 
-    /// zombie: killed at once and returned only when the kernel reports it
-    /// as a zombie.
-    init(seconds: Int = 60, zombie: Bool = false) throws {
+    /// path is what posix_spawn runs (argv[0] when nil). zombie: killed at
+    /// once and returned only when the kernel reports it as a zombie.
+    init(_ argv: [String] = ["/bin/sleep", "60"], env: [String] = [], path: String? = nil, zombie: Bool = false) throws {
+        var fds: [Int32] = [0, 0]
+        guard pipe(&fds) == 0 else { throw POSIXError(.EIO) }
+        var fa: posix_spawn_file_actions_t? = nil
+        posix_spawn_file_actions_init(&fa)
+        defer { posix_spawn_file_actions_destroy(&fa) }
+        posix_spawn_file_actions_adddup2(&fa, fds[0], 0)
+        posix_spawn_file_actions_addclose(&fa, fds[0])
+        posix_spawn_file_actions_addclose(&fa, fds[1])
+        posix_spawn_file_actions_addchdir_np(&fa, "/")
+        let cargv = argv.map { strdup($0) } + [nil], cenv = env.map { strdup($0) } + [nil]
+        defer { (cargv + cenv).forEach { free($0) } }
         var pid: pid_t = 0
-        let argv: [UnsafeMutablePointer<CChar>?] = [strdup("/bin/sleep"), strdup(String(seconds)), nil]
-        defer { argv.forEach { free($0) } }
-        let rc = posix_spawn(&pid, "/bin/sleep", nil, nil, argv, environ)
-        guard rc == 0 else { throw POSIXError(POSIXErrorCode(rawValue: rc) ?? .EIO) }
+        let rc = posix_spawn(&pid, path ?? argv[0], &fa, nil, cargv, cenv)
+        close(fds[0])
+        guard rc == 0, let k = KernelProc.info(pid) else {
+            close(fds[1])
+            throw POSIXError(POSIXErrorCode(rawValue: rc) ?? .EIO)
+        }
         self.pid = pid
+        ref = ProcessRef(pid: pid, generation: k.generation)
+        input = fds[1]
         if zombie {
             killKeepingZombie()
             try #require(waitUntilZombie(), "the killed child did not become a zombie")
         }
     }
+
+    func next() { _ = write(input, "\n", 1) }
 
     /// Kills the child without reaping it.
     func killKeepingZombie() { _ = Darwin.kill(pid, SIGKILL) }
@@ -94,7 +121,10 @@ final class RawChild {
         return waitpid(pid, &status, 0)
     }
 
-    deinit { reap() }
+    deinit {
+        reap()
+        close(input)
+    }
 }
 
 /// Posts the distributed notification `name`, as the system posts its

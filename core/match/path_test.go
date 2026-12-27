@@ -20,16 +20,6 @@ func fakeSSH() fake.Proc { return fake.SSHProc("h") }
 // The tests work in testutil.RealDir: the kernel reports an executable's
 // resolved path.
 
-func touch(t *testing.T, p string) {
-	t.Helper()
-	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(p, []byte("#!/bin/sh\n"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-}
-
 func pathM(p string) config.Matcher { return config.Matcher{Kind: config.MatchPath, Path: p} }
 
 // adhoc is a Homebrew binary's code identity: linker-signed, no team.
@@ -49,15 +39,13 @@ func TestPathResolvesSymlinkAtMatchTime(t *testing.T) {
 	d := testutil.RealDir(t)
 	v1 := filepath.Join(d, "Cellar/mytool/1.0/bin/mytool")
 	v2 := filepath.Join(d, "Cellar/mytool/1.1/bin/mytool")
-	touch(t, v1)
-	touch(t, v2)
+	testutil.Script(t, v1)
+	testutil.Script(t, v2)
 	opt := filepath.Join(d, "opt/mytool")
 	if err := os.MkdirAll(filepath.Dir(opt), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Symlink(filepath.Join(d, "Cellar/mytool/1.0"), opt); err != nil {
-		t.Fatal(err)
-	}
+	testutil.Symlink(t, filepath.Join(d, "Cellar/mytool/1.0"), opt)
 	m := []config.Matcher{pathM(filepath.Join(opt, "bin/mytool"))}
 	if !en.e.Apps(m, en.r.Resolve(en.launchd(v1))) {
 		t.Fatal("the process at the symlink's target must match")
@@ -69,9 +57,7 @@ func TestPathResolvesSymlinkAtMatchTime(t *testing.T) {
 	if err := os.Remove(opt); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Symlink(filepath.Join(d, "Cellar/mytool/1.1"), opt); err != nil {
-		t.Fatal(err)
-	}
+	testutil.Symlink(t, filepath.Join(d, "Cellar/mytool/1.1"), opt)
 	if !en.e.Apps(m, en.r.Resolve(en.launchd(v2))) {
 		t.Fatal("after the upgrade the new target must match")
 	}
@@ -86,7 +72,7 @@ func TestPathLiteralAndMissing(t *testing.T) {
 	en := newEnv(t)
 	tmp := t.TempDir() // on macOS under /var, a symlink: literal and resolved differ
 	tool := filepath.Join(tmp, "bin/tool")
-	touch(t, tool)
+	testutil.Script(t, tool)
 	resolved, err := filepath.EvalSymlinks(tool)
 	if err != nil {
 		t.Fatal(err)
@@ -107,9 +93,9 @@ func TestPathIsExactFile(t *testing.T) {
 	en := newEnv(t)
 	d := testutil.RealDir(t)
 	tool := filepath.Join(d, "bin/tool")
-	touch(t, tool)
-	touch(t, tool+"2")
-	touch(t, filepath.Join(d, "bin/sub/tool"))
+	testutil.Script(t, tool)
+	testutil.Script(t, tool+"2")
+	testutil.Script(t, filepath.Join(d, "bin/sub/tool"))
 	for _, rule := range []string{filepath.Join(d, "bin"), d, filepath.Join(d, "bin/too")} {
 		for _, p := range []string{tool, tool + "2", filepath.Join(d, "bin/sub/tool")} {
 			if en.e.Apps([]config.Matcher{pathM(rule)}, en.r.Resolve(en.launchd(p))) {
@@ -129,8 +115,8 @@ func TestPathIgnoresArgv0(t *testing.T) {
 	d := testutil.RealDir(t)
 	tool := filepath.Join(d, "bin/tool")
 	other := filepath.Join(d, "bin/other")
-	touch(t, tool)
-	touch(t, other)
+	testutil.Script(t, tool)
+	testutil.Script(t, other)
 	if en.e.Apps([]config.Matcher{pathM(tool)}, en.r.Resolve(en.launchd(other, tool, "--flag"))) {
 		t.Fatal("argv[0] naming the rule's path must not match")
 	}
@@ -142,7 +128,7 @@ func TestPathChainAndReceiver(t *testing.T) {
 	en := newEnv(t)
 	d := testutil.RealDir(t)
 	tool := filepath.Join(d, "bin/tool")
-	touch(t, tool)
+	testutil.Script(t, tool)
 	m := []config.Matcher{pathM(tool)}
 	tab := en.f.ITermTab(platform.ProcessRef{}, fakeProc(tool), fakeSSH())
 	if !en.e.Apps(m, en.r.Resolve(tab.Peer())) {

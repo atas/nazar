@@ -26,14 +26,6 @@ check_suite check-agent
 
 # ---------------------------------------------------------------- fixtures
 
-cat >"$bin/cli.c" <<'C'
-#include <stdio.h>
-#include <string.h>
-int main(int argc, char **argv) {
-    if (argc > 1 && strcmp(argv[1], "version") == 0) { puts("nazar 0.0.0-checkapp-test"); return 0; }
-    return 2;
-}
-C
 cat >"$bin/statusitem.m" <<'M'
 #import <AppKit/AppKit.h>
 int main(void) { return [NSStatusItem class] == nil; }
@@ -50,7 +42,7 @@ cat >"$bin/failcli.c" <<'C'
 #include <stdio.h>
 int main(void) { puts("nazar 0.0.0"); return 1; }
 C
-cc_program cli "$bin/cli.c"
+cc_program cli -DVERSION='"0.0.0-checkapp-test"' "$bin/cli.c"
 cc_program othercli "$bin/othercli.c"
 cc_program failcli "$bin/failcli.c"
 cc_program libabs.dylib -dynamiclib -install_name "$bin/libabs.dylib" "$bin/evil.c"
@@ -73,8 +65,7 @@ cli_pin=$(cdhash "$bin/cli-pin")
 [ -n "$cli_pin" ] || { echo "FAIL no cdhash for the fixture CLI"; exit 1; }
 printf '__attribute__((used)) static const char pin[] = "%s";\nint main(void) { return 0; }\n' "$cli_pin" >"$bin/app-pinned.c"
 cc_program app "$bin/app-pinned.c"
-sed 's/checkapp-test/checkapp-other/' "$bin/cli.c" >"$bin/othercli-version.c"
-cc_program othercli-version "$bin/othercli-version.c"
+cc_program othercli-version -DVERSION='"0.0.0-checkapp-other"' "$bin/cli.c"
 
 # A fake repository: check-agent.sh reads the agent sources relative to
 # itself, so each case gets a copy of the script next to sources of its
@@ -341,8 +332,7 @@ expect_fail "a stripped nazar-agent using NSStatusBar is refused too" "$R" "$B" 
 unsigned_bundle "$B"
 cp "$bin/app-statusitem" "$B/Contents/MacOS/nazar-agent"
 /usr/bin/strip -x "$B/Contents/MacOS/nazar-agent" 2>/dev/null
-sign_cli "$B"
-sign_adhoc "$B"
+sign_bundle "$B"
 expect_fail "a stripped nazar-agent referencing only NSStatusItem is refused" "$R" "$B" "nazar-agent has a menu bar item (NSStatusBar)"
 
 if [ -x "$bin/app-swiftui" ]; then
@@ -391,8 +381,7 @@ if [ -f "$plist" ] && compgen -G "$repo/macos/Sources/NazarAgent/*.swift" >/dev/
     cp "$repo"/macos/Sources/NazarAgent/*.swift "$T/macos/Sources/NazarAgent/"
     unsigned_bundle "$B"
     cp "$plist" "$B/Contents/Info.plist"
-    sign_cli "$B"
-    sign_adhoc "$B" 2>/dev/null || true
+    sign_bundle "$B" || true
     expect_ok "the tree's Info.plist and NazarAgent sources pass check-agent.sh" "$T" "$B"
 else
     bad "the tree has macos/Resources/Agent/Info.plist and macos/Sources/NazarAgent/*.swift"

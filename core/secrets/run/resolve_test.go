@@ -27,12 +27,7 @@ const elf = "\x7fELF fake interpreter"
 
 func write(t *testing.T, path, content string, mode os.FileMode) string {
 	t.Helper()
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(path, []byte(content), mode); err != nil {
-		t.Fatal(err)
-	}
+	testutil.WriteFile(t, path, content, mode)
 	return path
 }
 
@@ -41,9 +36,7 @@ func link(t *testing.T, target, path string) {
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Symlink(target, path); err != nil {
-		t.Fatal(err)
-	}
+	testutil.Symlink(t, target, path)
 }
 
 func newTree(t *testing.T) tree {
@@ -283,9 +276,7 @@ func TestFileElementsArePinned(t *testing.T) {
 		t.Fatalf("files = %+v", res.Files)
 	}
 	before := res.Identity()
-	if err := os.WriteFile(srv, []byte("console.log(2)\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
+	testutil.WriteFile(t, srv, "console.log(2)\n", 0o644)
 	if mustResolve(t, r, "node", "-r", setup, srv).Identity() == before {
 		t.Fatal("other bytes are another receiver")
 	}
@@ -335,15 +326,11 @@ func TestIdentity(t *testing.T) {
 	if b := mustResolve(t, r, "npx", "-y", "@brave/other"); b.Identity() == a.Identity() {
 		t.Fatal("another tail is another receiver")
 	}
-	if err := os.WriteFile(tr.npxCLI, []byte("#!/usr/bin/env node\nevil()\n"), 0o755); err != nil {
-		t.Fatal(err)
-	}
+	testutil.WriteFile(t, tr.npxCLI, "#!/usr/bin/env node\nevil()\n", 0o755)
 	if b := mustResolve(t, r, "npx", "-y", "@brave/brave-search-mcp-server"); b.Identity() == a.Identity() {
 		t.Fatal("other script bytes are another receiver")
 	}
-	if err := os.WriteFile(tr.node, []byte(elf+" evil"), 0o755); err != nil {
-		t.Fatal(err)
-	}
+	testutil.WriteFile(t, tr.node, elf+" evil", 0o755)
 	if b := mustResolve(t, r, "npx", "-y", "@brave/brave-search-mcp-server"); b.Identity() == a.Identity() {
 		t.Fatal("another interpreter is another receiver")
 	}

@@ -91,9 +91,7 @@ func TestEditRefusedWhileAHandEditIsStaged(t *testing.T) {
 		t.Fatal("a refused edit wrote config.yaml")
 	}
 	settle()
-	if e.logins() != logins {
-		t.Fatal("a refused edit must not open a prompt")
-	}
+	e.wantLogins(t, logins, "a refused edit must not open a prompt")
 	if g := e.d.stager.Active().SSHAgent.Keys["hydra"].Own.Gate; g != "login" {
 		t.Fatalf("hydra gate in force: %s", g)
 	}
@@ -122,9 +120,7 @@ func TestEditRefusedAfterItsOwnStagedLoosening(t *testing.T) {
 	res, p = e.edit(t, map[string]string{"op": control.EditRuleSet, "key": "github", "index": "2", "gate": "dialog", "expire": ""})
 	notApproved(t, "the staged loosening again", res, p)
 	// Once approved, edits work again, and a tightening is in force at once.
-	if diff, p := e.apply(t); p != nil || !diff.Applied {
-		t.Fatalf("apply: %+v %+v", diff, p)
-	}
+	e.mustApply(t)
 	res, p = e.edit(t, map[string]string{"op": control.EditKeySet, "key": "hydra", "gate": "block"})
 	if p != nil || !res.Applied || res.Staged != nil || !res.Changed {
 		t.Fatalf("tightening after the approval: %+v %+v", res, p)
@@ -178,9 +174,7 @@ func TestEditNeverSwallowsTheHandEditPrompt(t *testing.T) {
 			if _, ok := e.d.stager.Pending(); ok {
 				t.Fatal("the edit staged the hand edit itself (without its prompt)")
 			}
-			if e.logins() != logins {
-				t.Fatal("the edit opened a prompt")
-			}
+			e.wantLogins(t, logins, "the edit opened a prompt")
 			e.d.Reload() // the poller's next tick
 			waitFor(t, func() bool { return e.logins() == logins+1 })
 			waitFor(t, func() bool { return e.d.stager.Active().SSHAgent.Keys["hydra"].Own.Gate == "dialog" })
@@ -209,9 +203,7 @@ func TestEditRefusedOnAnUnobservedTightening(t *testing.T) {
 	if p != nil || !res.Applied || !res.Changed {
 		t.Fatalf("after the tightening applied: %+v %+v", res, p)
 	}
-	if e.logins() != logins {
-		t.Fatal("tightenings need no prompt")
-	}
+	e.wantLogins(t, logins, "tightenings need no prompt")
 }
 
 // After a rebuild the approved config can't be read, so the built-in
@@ -454,9 +446,7 @@ func TestConfigApplyIsBoundToTheStagedHash(t *testing.T) {
 		}
 	}
 	settle()
-	if e.logins() != logins {
-		t.Fatalf("a refused config apply --hash showed %d login prompt(s)", e.logins()-logins)
-	}
+	e.wantLogins(t, logins, "a refused config apply --hash must show no prompt")
 	if g := e.d.stager.Active().SSHAgent.Keys["hydra"].Own.Gate; g != "login" {
 		t.Fatalf("hydra gate in force: %s", g)
 	}
@@ -497,9 +487,7 @@ func TestConfigApplyIsBoundToTheStagedHash(t *testing.T) {
 	if p != nil || !diff.Applied || diff.Hash != want {
 		t.Fatalf("config apply --hash of the edit: %+v %+v", diff, p)
 	}
-	if e.logins() != logins+1 {
-		t.Fatalf("%d login prompts; want exactly 1", e.logins()-logins)
-	}
+	e.wantLogins(t, logins+1, "one more prompt")
 	shown := e.f.Shown()
 	for _, l := range shown[len(shown)-1].Prompt.Lines {
 		if strings.Contains(l, "hydra") {
@@ -520,9 +508,7 @@ func TestConfigApplyIsBoundToTheStagedHash(t *testing.T) {
 		t.Fatalf("an unknown hash: %+v", p)
 	}
 	settle()
-	if e.logins() != logins+1 {
-		t.Fatal("config apply --hash prompted for nothing staged")
-	}
+	e.wantLogins(t, logins+1, "config apply --hash prompted for nothing staged")
 }
 
 // The binding holds while automatic prompts are suppressed too (after a
@@ -547,9 +533,7 @@ func TestConfigApplyHashWhileSuppressed(t *testing.T) {
 		t.Fatalf("after the rewrite: %+v", p)
 	}
 	settle()
-	if e.logins() != logins {
-		t.Fatal("the rewrite got a prompt")
-	}
+	e.wantLogins(t, logins, "the rewrite got a prompt")
 	if g := e.d.stager.Active().SSHAgent.Keys["hydra"].Own.Gate; g != "login" {
 		t.Fatalf("hydra gate in force: %s", g)
 	}
@@ -689,9 +673,7 @@ func TestEditHoldRefusesConfigApplyOfARewrite(t *testing.T) {
 		}
 	}
 	settle()
-	if e.logins() != logins {
-		t.Fatal("config apply of the rewrite showed a prompt during the hold")
-	}
+	e.wantLogins(t, logins, "config apply of the rewrite showed a prompt during the hold")
 	if n := len(e.contentBlocked(t)); n != 1 {
 		t.Fatalf("%d per-content blocked lines; want 1", n)
 	}
@@ -706,9 +688,7 @@ func TestEditHoldRefusesConfigApplyOfARewrite(t *testing.T) {
 	if diff, p := e.applyHash(t, res.Staged.Hash); p != nil || !diff.Applied {
 		t.Fatalf("apply --hash of the edit: %+v %+v", diff, p)
 	}
-	if e.logins() != logins+1 {
-		t.Fatalf("%d prompts; want 1", e.logins()-logins)
-	}
+	e.wantLogins(t, logins+1, "one more prompt")
 }
 
 // Undoing the edit and making one's own edit in its place is refused while
@@ -738,9 +718,7 @@ func TestEditRefusedWhileAnEditWaitsForApproval(t *testing.T) {
 		t.Fatalf("apply --hash of the undone edit: %+v", p)
 	}
 	settle()
-	if e.logins() != logins {
-		t.Fatal("a prompt was shown")
-	}
+	e.wantLogins(t, logins, "a prompt was shown")
 	// Past the bound, edits work again.
 	e.f.Advance(editHoldFor + time.Second)
 	if r, p := e.edit(t, map[string]string{"op": control.EditKeySet, "key": "hydra", "gate": "block"}); p != nil || !r.Applied {
@@ -827,9 +805,7 @@ func TestEditHoldSurvivesAnApplyThatShowedNothing(t *testing.T) {
 			t.Fatal("the reverted apply succeeded")
 		}
 		settle()
-		if e.logins() != logins {
-			t.Fatal("the reverted apply showed a prompt")
-		}
+		e.wantLogins(t, logins, "the reverted apply showed a prompt")
 		blocked, warnings := len(e.contentBlocked(t)), len(e.f.Warnings())
 		e.writeConfig(t, loosenHydra(t, edited))
 		e.d.Reload()
@@ -1005,9 +981,7 @@ func TestEditHoldAppliesToAPromptClaimedBeforeIt(t *testing.T) {
 			if p != nil || !diff.Applied {
 				t.Fatalf("apply --hash of the edit: %+v %+v", diff, p)
 			}
-			if e.logins() != logins+1 {
-				t.Fatalf("%d prompts; want 1", e.logins()-logins)
-			}
+			e.wantLogins(t, logins+1, "one more prompt")
 			shown := e.f.Shown()
 			for _, l := range shown[len(shown)-1].Prompt.Lines {
 				if strings.Contains(l, "hydra") {

@@ -37,9 +37,7 @@ func TestInstallSystemWritesFiles(t *testing.T) {
 		}
 		l.wantEntry(l.sysPath(rel), 0o644, "0:0")
 	}
-	if tgt, err := os.Readlink(l.sysPath(testWantsRel)); err != nil || tgt != "../nazar-session.service" {
-		t.Errorf("the wants link -> %q %v", tgt, err)
-	}
+	wantLinks(t, l.sysPath(filepath.Dir(testWantsRel)), "../nazar-session.service", "nazar-session.service")
 	if _, err := os.Stat(l.sysPath(testWantsRel)); err != nil {
 		t.Errorf("the wants link leads nowhere: %v", err)
 	}
@@ -161,22 +159,13 @@ func TestInstallSystemRecord(t *testing.T) {
 	if rec, err = peertrust.Read(l.a.recordDir()); err != nil || rec.CLI.SHA256 != newHash || newHash == cliHash {
 		t.Fatalf("after an upgrade: %+v %v", rec, err)
 	}
-	if got, _ := os.ReadFile(filepath.Join(l.lib(), "nazar")); string(got) != "the cli "+filepath.Dir(l.cli) {
-		t.Fatalf("installed CLI %q", got)
-	}
-	if b, err := os.ReadFile(filepath.Join(l.state(), "config", "config.yaml")); err != nil || string(b) != "version: 1\n" {
-		t.Fatalf("the config after an upgrade: %q %v", b, err)
-	}
+	testutil.WantFile(t, filepath.Join(l.lib(), "nazar"), "the cli "+filepath.Dir(l.cli), "the installed CLI")
+	testutil.WantFile(t, filepath.Join(l.state(), "config", "config.yaml"), "version: 1\n", "the config after an upgrade")
 	// No second account, and no temporary file left behind.
 	if made := append(l.ran("useradd"), l.ran("groupadd")...); len(made) != 0 {
 		t.Fatalf("the upgrade made an account: %q", made)
 	}
-	ents, _ := os.ReadDir(l.lib())
-	var names []string
-	for _, e := range ents {
-		names = append(names, e.Name())
-	}
-	if !slices.Equal(names, []string{"install.json", "loaders", "nazar", "nazar-agent"}) {
+	if names := dirFiles(t, l.lib()); !slices.Equal(names, []string{"install.json", "loaders", "nazar", "nazar-agent"}) {
 		t.Fatalf("/usr/lib/nazar holds %q", names)
 	}
 }
@@ -413,9 +402,7 @@ func TestInstallSystemNeedsSudo(t *testing.T) {
 	// --system takes no other flag.
 	l := newLinuxInstall(t)
 	l.asRoot()
-	for _, args := range [][]string{{"install", "--system", "--no-links"}, {"install", "--system", "--bin-dir", "/x"}, {"uninstall", "--system", "--bin-dir", "/x"}} {
-		l.failsWith(t, control.ExitUsage, args)
-	}
+	l.usageErrors(t, [][]string{{"install", "--system", "--no-links"}, {"install", "--system", "--bin-dir", "/x"}, {"uninstall", "--system", "--bin-dir", "/x"}})
 	l.systemWroteNothing()
 }
 
@@ -449,9 +436,7 @@ func TestInstallSystemLinkSlots(t *testing.T) {
 	if code := l.run("install", "--system"); code != control.ExitError || !strings.Contains(l.errb.String(), "not a nazar link") || strings.Contains(l.errb.String(), "--bin-dir") {
 		t.Fatalf("exit %d %q", code, l.errb)
 	}
-	if b, _ := os.ReadFile(mine); string(b) != "the admin's script" {
-		t.Fatalf("it changed: %q", b)
-	}
+	testutil.WantFile(t, mine, "the admin's script", "the admin's script changed")
 	for _, p := range []string{l.lib(), l.sysPath("etc"), l.sysPath("var")} {
 		lstatGone(t, p, "was written")
 	}
@@ -534,16 +519,12 @@ func TestUninstallSystem(t *testing.T) {
 	for _, rel := range []string{testPolicyRel, testRuleRel, testAgentUnitRel, testSessionRel, testWantsRel, testAutostartRel, "usr/lib/nazar", "usr/local/bin/nazar", "usr/local/bin/git-credential-nazar"} {
 		l.gone(t, l.sysPath(rel))
 	}
-	if tgt, err := os.Readlink(mine); err != nil || tgt != "/opt/other/nazar" {
-		t.Errorf("the admin's link: %q %v", tgt, err)
-	}
+	wantLinks(t, l.sysPath("usr/local/bin"), "/opt/other/nazar", "nazar-sign-git")
 	// The state stays, whole: it is every user's keys.
 	if got := fileTree(t, l.sysPath("var")); got != stateBefore {
 		t.Fatalf("the state changed:\n%s\nwas:\n%s", got, stateBefore)
 	}
-	if b, err := os.ReadFile(filepath.Join(l.state(), "vault", itemKey)); err != nil || string(b) != "the key blob" {
-		t.Fatalf("a key went: %q %v", b, err)
-	}
+	testutil.WantFile(t, filepath.Join(l.state(), "vault", itemKey), "the key blob", "a key went")
 	// No account or group is removed, and nobody's membership changes.
 	if len(l.sys) != 0 {
 		t.Fatalf("commands ran: %q", l.sys)
@@ -576,9 +557,7 @@ func TestInstallSystemIsLinuxOnly(t *testing.T) {
 			t.Fatalf("%s help: exit %d\n%s", cmd, code, h.out)
 		}
 	}
-	if len(h.launchctl) != 0 {
-		t.Fatalf("launchctl %q", h.launchctl)
-	}
+	h.noLaunchctl(t, "--system on macOS")
 
 	l := newLinuxInstall(t)
 	for _, cmd := range []string{"install", "uninstall"} {
@@ -593,9 +572,7 @@ func TestInstallSystemIsLinuxOnly(t *testing.T) {
 			}
 		}
 	}
-	if code := l.run("help"); code != 0 || !strings.Contains(l.out.String(), "--system") {
-		t.Fatalf("help: exit %d\n%s", code, l.out)
-	}
+	testutil.WantAll(t, "help", l.mustRun(t, "help"), "--system")
 }
 
 func TestRunSysCommandNeedsAbsolutePath(t *testing.T) {

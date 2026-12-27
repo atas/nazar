@@ -86,9 +86,8 @@ func TestCreateAlwaysAskWritesALoginUseRule(t *testing.T) {
 	if text := strings.Join(lines, "\n"); !strings.Contains(text, "com.googlecode.iterm2") || strings.Contains(text, "user presence: off") {
 		t.Errorf("prompt: %s", text)
 	}
-	var l control.SSHKeyList
-	if err := e.call(t, control.CmdSSHKeyList, nil, control.KindSSHKeyList, &l); err != nil || len(l.Items) != 1 || !l.Items[0].UserPresence {
-		t.Fatalf("list: %+v %v", l, err)
+	if l := e.sshKeys(t); len(l.Items) != 1 || !l.Items[0].UserPresence {
+		t.Fatalf("list: %+v", l)
 	}
 }
 
@@ -201,7 +200,7 @@ ssh_agent:
       gate: dialog
 `
 	e.activate(t, body)
-	asked := e.f.CountShown(fake.KindAuthenticate) // the approval of body
+	asked := e.logins() // the approval of body
 	for _, name := range []string{"sess", "dlg"} {
 		_, p := e.sshKeyCreate(t, name, "alwaysAsk", "true")
 		if p.ExitCode() != control.ExitUsage || !strings.Contains(p.Message, "already has an entry for") || !strings.Contains(p.Message, name) {
@@ -211,9 +210,7 @@ ssh_agent:
 			t.Errorf("%s: a key was created", name)
 		}
 	}
-	if n := e.f.CountShown(fake.KindAuthenticate) - asked; n != 0 {
-		t.Fatalf("a refused create asked %d times", n)
-	}
+	e.wantLogins(t, asked, "a refused create asked")
 	for _, name := range []string{"hydra", "blk"} {
 		k, err := e.sshKeyCreate(t, name, "alwaysAsk", "true")
 		if err != nil {
@@ -226,8 +223,8 @@ ssh_agent:
 		e.f.Advance(10 * time.Second)
 	}
 	// Without the flag the block-only entry still gets no presence.
-	if err := e.call(t, control.CmdSSHKeyDelete, map[string]string{"name": "blk"}, control.KindSSHKey, &control.SSHKey{}); err != nil {
-		t.Fatal(err)
+	if p := e.deleteKey(t, "blk"); p != nil {
+		t.Fatal(p)
 	}
 	e.f.Advance(10 * time.Second)
 	plain, err := e.sshKeyCreate(t, "blk")
@@ -249,7 +246,7 @@ func TestCreateAlwaysAskTakesOnlyTrue(t *testing.T) {
 			t.Errorf("%q: %+v", v, p)
 		}
 	}
-	if e.f.CountShown(fake.KindAuthenticate) != 0 || e.readConfig(t) != "" {
+	if e.logins() != 0 || e.readConfig(t) != "" {
 		t.Fatal("nothing may be asked or written")
 	}
 }
@@ -290,10 +287,7 @@ func TestAlwaysAskKeyRefusesLooserEdits(t *testing.T) {
 		t.Fatalf("a fitting login rule: want it staged, got %+v %+v", r, p)
 	}
 	e.f.Advance(2 * time.Minute)
-	var d control.ConfigDiff
-	if err := e.call(t, control.CmdConfigApply, nil, control.KindConfigDiff, &d); err != nil || !d.Applied {
-		t.Fatalf("apply: %+v %v", d, err)
-	}
+	e.mustApply(t)
 	if r, p := e.edit(t, map[string]string{"op": control.EditRuleRemove, "key": "prod", "index": "2"}); p != nil || !r.Applied {
 		t.Fatalf("a tightening applies at once: %+v %+v", r, p)
 	}

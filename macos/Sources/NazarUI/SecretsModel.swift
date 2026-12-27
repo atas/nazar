@@ -9,7 +9,6 @@ import Foundation
 @MainActor
 public final class SecretsModel: ObservableObject, RuleEditing, TargetLogging {
     public typealias Holder = Secret
-    public let client: CLIClient
     public let changes: ChangeRunner
     @Published public private(set) var secrets: [Secret] = []
     @Published public private(set) var error: String?
@@ -17,10 +16,9 @@ public final class SecretsModel: ObservableObject, RuleEditing, TargetLogging {
     public let activityLog: TargetActivity
     public static let targetPrefix = "secret:"
 
-    public init(client: CLIClient, changes: ChangeRunner) {
-        self.client = client
+    public init(changes: ChangeRunner) {
         self.changes = changes
-        activityLog = TargetActivity(client: client)
+        activityLog = TargetActivity(client: changes.client)
     }
 
     public func refresh() async {

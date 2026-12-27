@@ -6,7 +6,6 @@ import (
 	"encoding/base64"
 	"encoding/binary"
 	"encoding/json"
-	"net"
 	"os"
 	"path/filepath"
 	"slices"
@@ -98,11 +97,7 @@ func (w *uiWorld) mustCLI(t *testing.T, want int, args ...string) string {
 // dialog/session rule, and the key's last use).
 func (w *uiWorld) sign(t *testing.T) {
 	t.Helper()
-	conn, err := net.Dial("unix", w.d.AgentSocket())
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer conn.Close()
+	conn := testutil.Dial(t, w.d.AgentSocket())
 	ag := agent.NewClient(conn)
 	ks, err := ag.List()
 	if err != nil || len(ks) == 0 {
@@ -165,9 +160,9 @@ const uiK8s = `k8s:
 `
 
 // addK8s sets up hydra and loose with k8s ca create (one login prompt each,
-// from the iTerm2 tab; their clusters in ~/.kube/config, kubectl on PATH),
-// then replaces their entries with uiK8s in config.yaml, approved with
-// config apply: loose keeps its CA and has no entry (an old ca create).
+// from the iTerm2 tab; their clusters in ~/.kube/config), then replaces
+// their entries with uiK8s in config.yaml, approved with config apply:
+// loose keeps its CA and has no entry (an old ca create).
 func (w *uiWorld) addK8s(t *testing.T) {
 	t.Helper()
 	cfg := layout.ConfigFile(w.h.home)
@@ -177,16 +172,9 @@ func (w *uiWorld) addK8s(t *testing.T) {
 	}
 	b64 := base64.StdEncoding.EncodeToString(testutil.CertPEM(t, "cluster CA", nil, true))
 	kube := filepath.Join(w.h.home, ".kube", "config")
-	_ = os.MkdirAll(filepath.Dir(kube), 0o700)
 	testutil.WriteFile(t, kube, "apiVersion: v1\nkind: Config\nclusters:\n"+
 		"- name: hydra\n  cluster: {server: \"https://hydra.example:16443\", certificate-authority-data: "+b64+"}\n"+
 		"- name: loose\n  cluster: {server: \"https://loose.example\", certificate-authority-data: "+b64+"}\n", 0o600)
-	bin := filepath.Join(w.h.home, "bin")
-	_ = os.MkdirAll(bin, 0o700)
-	testutil.Script(t, filepath.Join(bin, "kubectl"))
-	real, _ := filepath.EvalSymlinks(filepath.Join(bin, "kubectl"))
-	w.f.SetCodeHash(real, []byte{0x6b, 0x75, 0x62, 0x65})
-	w.h.env["PATH"] = bin
 	w.h.a.selfPath = func() (string, error) { return "/Users/u/.local/bin/nazar", nil }
 	for n, server := range map[string]string{"hydra": "https://hydra.example:16443", "loose": "https://loose.example"} {
 		w.f.Advance(2 * time.Minute) // never inside a prompt cooldown
@@ -196,9 +184,7 @@ func (w *uiWorld) addK8s(t *testing.T) {
 		}
 		w.mustCLI(t, 0, args...)
 	}
-	if err := os.WriteFile(cfg, append(append(bytes.TrimRight(cur, "\n"), '\n'), uiK8s...), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.WriteFile(t, cfg, string(append(append(bytes.TrimRight(cur, "\n"), '\n'), uiK8s...)), 0o600)
 	w.f.Advance(2 * time.Minute)
 	w.mustCLI(t, 0, "config", "apply")
 }
@@ -263,7 +249,6 @@ func (w *uiWorld) keyFixtures(t *testing.T, fx map[string]string) {
 	w.afterCooldown()
 	w.mustCLI(t, 0, "ssh-key", "create", "prod", "--always-ask")
 	fx["ssh-key-list"] = w.mustCLI(t, 0, "ssh-key", "list")
-	fx["ssh-key-rules"] = w.mustCLI(t, 0, "ssh-key", "rules", "github")
 	fx["ssh-key-pubkey"] = w.mustCLI(t, 0, "ssh-key", "pubkey", "github")
 	fx["status"] = w.mustCLI(t, 0, "status")
 	// The client-side findings the CLI adds to the Status object
@@ -316,7 +301,7 @@ func (w *uiWorld) secretFixtures(t *testing.T, fx map[string]string) {
 	t.Helper()
 	w.afterCooldown() // out of the denied prompt's cooldown
 	w.h.pipeIn(fixtureSecretValue + "\n")
-	fx["secret-add"] = w.mustCLI(t, 0, "secret", "add", "GH_TOKEN")
+	w.mustCLI(t, 0, "secret", "add", "GH_TOKEN")
 	// NOTES added from Nazar UI.app (no terminal between it and the
 	// CLI): blocked, with no rule; the tab opens its rule sheet.
 	ui := w.f.Launch(platform.ProcessRef{}, fake.Proc{Path: "/Applications/Nazar UI.app/Contents/MacOS/NazarUI",
@@ -460,9 +445,7 @@ func (w *uiWorld) streamFixtures(t *testing.T, fx map[string]string) {
 
 	// nazar-agent not running.
 	n := newHarness(t)
-	if code := n.run("--json", "ssh-key", "list"); code != control.ExitUnavailable {
-		t.Fatalf("unavailable: %d", code)
-	}
+	n.failsWith(t, control.ExitUnavailable, []string{"--json", "ssh-key", "list"})
 	fx["unavailable"] = strings.ReplaceAll(n.out.String(), n.home, w.h.home)
 }
 

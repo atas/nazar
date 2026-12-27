@@ -9,6 +9,8 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/atas/nazar/internal/testutil"
 )
 
 var _ Sink = (*FileSink)(nil)
@@ -107,9 +109,7 @@ func TestFileSinkLongLineKeepsTheOlderFile(t *testing.T) {
 	p := filepath.Join(t.TempDir(), "audit.log")
 	s := &FileSink{Path: p, MaxBytes: 20}
 	at := time.Date(2026, 11, 9, 0, 0, 0, 0, time.UTC)
-	if err := os.WriteFile(p+".1", []byte("kept\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.WriteFile(t, p+".1", "kept\n", 0o600)
 	if err := s.WriteAudit(at, "decision=allowed"); err != nil {
 		t.Fatal(err)
 	}
@@ -184,13 +184,8 @@ func TestFileSinkFIFONeverBlocks(t *testing.T) {
 	}
 	done := make(chan error, 1)
 	go func() { done <- (&FileSink{Path: p}).WriteAudit(time.Now(), "decision=allowed") }()
-	select {
-	case err := <-done:
-		if err == nil {
-			t.Fatal("no error for a FIFO")
-		}
-	case <-time.After(5 * time.Second):
-		t.Fatal("WriteAudit blocked on a FIFO")
+	if err := testutil.Recv(t, done, 5*time.Second, "WriteAudit blocked on a FIFO"); err == nil {
+		t.Fatal("no error for a FIFO")
 	}
 }
 

@@ -61,9 +61,7 @@ func TestLinuxPromptsNeverSayFixed(t *testing.T) {
 		}
 	}
 	k := startAdminOn(t, true)
-	if _, p := k.caCreate(t, "hydra"); p != nil {
-		t.Fatal(p)
-	}
+	k.mustCACreate(t, "hydra")
 	if lines := strings.Join(lastLoginLines(k.env), "\n"); strings.Contains(lines, "fixed for") || strings.Contains(lines, "chip") {
 		t.Errorf("k8s ca create prompt claims a chip's protection:\n%s", lines)
 	}
@@ -242,8 +240,8 @@ func TestCreateHintAndDeletePromptWording(t *testing.T) {
 				t.Errorf("hint %+v, want %q", p, tc.hint)
 			}
 			e.mustCreateKey(t, "github")
-			if err := e.call(t, control.CmdSSHKeyDelete, map[string]string{"name": "github"}, control.KindSSHKey, &control.SSHKey{}); err != nil {
-				t.Fatal(err)
+			if p := e.deleteKey(t, "github"); p != nil {
+				t.Fatal(p)
 			}
 			shown := e.f.Shown()
 			if lines := shown[len(shown)-1].Prompt.Lines; lines[len(lines)-1] != tc.delete {
@@ -306,9 +304,7 @@ func TestK8sCAWording(t *testing.T) {
 			"nazar deletes its copy of the CA. A copy of " + fileWords.dir + " made earlier, such as a backup, still works on this TPM. Certificates it minted stay valid until they end."},
 	} {
 		e := startAdminOn(t, tc.linux)
-		if _, p := e.caCreate(t, "hydra"); p != nil {
-			t.Fatal(p)
-		}
+		e.mustCACreate(t, "hydra")
 		if lines := lastLoginLines(e.env); len(lines) < 2 || lines[0] != tc.made || lines[1] != tc.access {
 			t.Errorf("linux %v: create prompt %q, want %q, %q", tc.linux, lines, tc.made, tc.access)
 		}
@@ -508,7 +504,7 @@ func TestLinuxUnreadableItemsNameTheVaultFiles(t *testing.T) {
 		t.Errorf("key remedy %q", got)
 	}
 	v.securityDelete(PromptsVaultItem)
-	p := control.AsProblem(e.call(t, control.CmdSSHKeyDelete, map[string]string{"name": "github"}, control.KindSSHKey, &control.SSHKey{}))
+	p := e.deleteKey(t, "github")
 	want := "SSH key github can't be deleted by this nazar-agent: its vault item can't be read; nothing was changed. To fix it: " + fileWords.keyRemedy("github")
 	if p == nil || p.Message != want {
 		t.Fatalf("delete: %+v\nwant %q", p, want)

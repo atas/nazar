@@ -16,18 +16,6 @@ test_tmp nz-release
 . "$here/releaselib.sh" # sha
 rel="$here/release.sh"
 
-cat >"$bin/cli.c" <<'C'
-#include <stdio.h>
-#include <string.h>
-int main(int argc, char **argv) {
-    if (argc > 1 && strcmp(argv[1], "version") == 0) { puts("nazar " VERSION); return 0; }
-    return 2;
-}
-C
-cat >"$bin/app.c" <<'C'
-int main(void) { return 0; }
-C
-cc_program app "$bin/app.c"
 cc_program cli -DVERSION='"1.2.3"' "$bin/cli.c"
 cc_program cli-dev -DVERSION='"1.2.3-dev"' "$bin/cli.c"
 

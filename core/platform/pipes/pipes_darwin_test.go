@@ -41,6 +41,7 @@ import (
 	"github.com/atas/nazar/core/k8s/k8stest"
 	"github.com/atas/nazar/core/platform"
 	"github.com/atas/nazar/core/platform/pipes"
+	"github.com/atas/nazar/internal/testutil"
 	"golang.org/x/sys/unix"
 )
 
@@ -142,9 +143,7 @@ func TestRealKubectlPipesThePluginsStdout(t *testing.T) {
 			kc := filepath.Join(dir, "kubeconfig")
 			body := k8stest.Kubeconfig(k8stest.ExecEntry{Name: "test", Server: srv.URL, CAPEM: ca,
 				Command: tc.command, Args: tc.args, Env: []string{pluginEnv + "=" + found}})
-			if err := os.WriteFile(kc, []byte(body), 0o600); err != nil {
-				t.Fatal(err)
-			}
+			testutil.WriteFile(t, kc, body, 0o600)
 			before := authed.Load()
 			cmd := exec.Command(kubectl, "--kubeconfig", kc, "--request-timeout", "30s", "get", "--raw", "/healthz")
 			cmd.Env = []string{"PATH=/usr/bin:/bin", "HOME=" + dir, "KUBECONFIG=" + kc}
@@ -264,14 +263,10 @@ func TestRealKubectlNeverLeaksTheCredential(t *testing.T) {
 			plug := filepath.Join(dir, "plugin.sh")
 			// base64 lets the shell emit arbitrary bytes verbatim.
 			b64 := base64.StdEncoding.EncodeToString([]byte(tc.out))
-			if err := os.WriteFile(plug, []byte("#!/bin/bash\necho "+b64+" | base64 -d\n"), 0o700); err != nil {
-				t.Fatal(err)
-			}
+			testutil.WriteFile(t, plug, "#!/bin/bash\necho "+b64+" | base64 -d\n", 0o700)
 			kc := filepath.Join(dir, "kubeconfig")
 			body := k8stest.Kubeconfig(k8stest.ExecEntry{Name: "test", Server: srv.URL, CAPEM: ca, Command: plug})
-			if err := os.WriteFile(kc, []byte(body), 0o600); err != nil {
-				t.Fatal(err)
-			}
+			testutil.WriteFile(t, kc, body, 0o600)
 			seen.Store("")
 			cmd := exec.Command(kubectl, "--kubeconfig", kc, "--request-timeout", "20s", "get", "--raw", "/healthz", "-v=10")
 			cmd.Env = []string{"PATH=/usr/bin:/bin", "HOME=" + dir, "KUBECONFIG=" + kc}

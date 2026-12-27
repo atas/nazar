@@ -14,31 +14,25 @@ import (
 )
 
 func (a *app) sshKey(args []string) int {
-	if len(args) == 0 {
-		return a.usageError("ssh-key needs a subcommand: create, list, pubkey, delete, rules, rule, set")
-	}
-	sub, args := args[0], args[1:]
-	switch sub {
-	case "create":
-		return a.sshKeyCreate(args)
-	case "rules":
-		return a.sshKeyRules(args)
-	case "rule":
-		return a.ruleEdit(keyTarget, args)
-	case "set":
-		return a.sshKeySet(args)
-	case "list":
-		return listCommand(a, "ssh-key list", control.CmdSSHKeyList, control.KindSSHKeyList, args, a.printKeyList)
-	case "pubkey":
-		// An OpenSSH public key line is printable ASCII, so term leaves a
-		// real one untouched and only a malformed reply is shown quoted.
-		return nameCommand(a, "ssh-key pubkey", control.CmdSSHKeyPubkey, control.KindSSHKey, args,
-			func(k control.SSHKey) { fmt.Fprintln(a.stdout, term(k.PublicKey)) })
-	case "delete":
-		return nameCommand(a, "ssh-key delete", control.CmdSSHKeyDelete, control.KindSSHKey, args,
-			func(k control.SSHKey) { fmt.Fprintf(a.stdout, "deleted SSH key %s\n", term(k.Name)) })
-	}
-	return a.usageError("unknown ssh-key subcommand %q", sub)
+	return a.dispatch(args, "ssh-key needs a subcommand: create, list, pubkey, delete, rules, rule, set", "unknown ssh-key subcommand %q", map[string]func([]string) int{
+		"create": a.sshKeyCreate,
+		"rules":  a.sshKeyRules,
+		"rule":   func(args []string) int { return a.ruleEdit(keyTarget, args) },
+		"set":    a.sshKeySet,
+		"list": func(args []string) int {
+			return listCommand(a, "ssh-key list", control.CmdSSHKeyList, control.KindSSHKeyList, args, a.printKeyList)
+		},
+		"pubkey": func(args []string) int {
+			// An OpenSSH public key line is printable ASCII, so term leaves a
+			// real one untouched and only a malformed reply is shown quoted.
+			return nameCommand(a, "ssh-key pubkey", control.CmdSSHKeyPubkey, control.KindSSHKey, args,
+				func(k control.SSHKey) { fmt.Fprintln(a.stdout, term(k.PublicKey)) })
+		},
+		"delete": func(args []string) int {
+			return nameCommand(a, "ssh-key delete", control.CmdSSHKeyDelete, control.KindSSHKey, args,
+				func(k control.SSHKey) { fmt.Fprintf(a.stdout, "deleted SSH key %s\n", term(k.Name)) })
+		},
+	})
 }
 
 // onlyWhenUnlockedMark is how the human views mark a key, secret or CA

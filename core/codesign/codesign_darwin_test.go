@@ -29,16 +29,18 @@ func bundle(t *testing.T, dir, name, id string) string {
 	if out, err := exec.Command("go", "build", "-o", filepath.Join(macos, "NazarApp"), "./testdata/peerlistener").CombinedOutput(); err != nil {
 		t.Fatalf("build: %v\n%s", err, out)
 	}
-	plist := `<?xml version="1.0" encoding="UTF-8"?><!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd"><plist version="1.0"><dict>` +
-		`<key>CFBundleIdentifier</key><string>` + id + `</string><key>CFBundleExecutable</key><string>NazarApp</string>` +
-		`<key>CFBundlePackageType</key><string>APPL</string></dict></plist>`
-	if err := os.WriteFile(filepath.Join(app, "Contents", "Info.plist"), []byte(plist), 0o644); err != nil {
+	testutil.SignBundle(t, app, id, "NazarApp")
+	return app
+}
+
+// requirement is app's designated requirement.
+func requirement(t *testing.T, app string) string {
+	t.Helper()
+	req, err := DesignatedRequirement(app)
+	if err != nil {
 		t.Fatal(err)
 	}
-	if out, err := exec.Command("/usr/bin/codesign", "--force", "--sign", "-", app).CombinedOutput(); err != nil {
-		t.Fatalf("codesign: %v\n%s", err, out)
-	}
-	return app
+	return req
 }
 
 // dial connects to sock, waiting up to 10 s for the listener to come up.
@@ -64,11 +66,7 @@ func dial(t *testing.T, sock string) *net.UnixConn {
 func listen(t *testing.T, app string) (*net.UnixConn, *exec.Cmd) {
 	t.Helper()
 	sock := filepath.Join(testutil.ShortDir(t), "s")
-	cmd := exec.Command(filepath.Join(app, "Contents", "MacOS", "NazarApp"), sock)
-	if err := cmd.Start(); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { cmd.Process.Kill(); cmd.Wait() })
+	cmd := testutil.StartKilled(t, exec.Command(filepath.Join(app, "Contents", "MacOS", "NazarApp"), sock))
 	return dial(t, sock), cmd
 }
 
@@ -90,10 +88,7 @@ func TestPeerMustBeTheTrustedApp(t *testing.T) {
 	dir := t.TempDir()
 	nazar := bundle(t, dir, "Nazar", "dev.nazar.test")
 	other := bundle(t, dir, "Other", "dev.nazar.test.other")
-	req, err := DesignatedRequirement(nazar)
-	if err != nil {
-		t.Fatal(err)
-	}
+	req := requirement(t, nazar)
 	if !strings.HasPrefix(req, `cdhash H"`) {
 		t.Fatalf("ad-hoc designated requirement %q, want an exact cdhash", req)
 	}
@@ -123,14 +118,8 @@ func TestRequirementsAreNotInterchangeable(t *testing.T) {
 	dir := t.TempDir()
 	nazar := bundle(t, dir, "Nazar", "dev.nazar.test")
 	other := bundle(t, dir, "Other", "dev.nazar.test.other")
-	nreq, err := DesignatedRequirement(nazar)
-	if err != nil {
-		t.Fatal(err)
-	}
-	oreq, err := DesignatedRequirement(other)
-	if err != nil {
-		t.Fatal(err)
-	}
+	nreq := requirement(t, nazar)
+	oreq := requirement(t, other)
 	if nreq == oreq {
 		t.Fatalf("two different bundles share the requirement %q", nreq)
 	}
@@ -153,23 +142,8 @@ func TestRequirementsAreNotInterchangeable(t *testing.T) {
 // by the Go linker) is refused, and its token names this process.
 func TestThisProcessIsNotTheApp(t *testing.T) {
 	nazar := bundle(t, t.TempDir(), "Nazar", "dev.nazar.test")
-	req, err := DesignatedRequirement(nazar)
-	if err != nil {
-		t.Fatal(err)
-	}
-	sock := filepath.Join(testutil.ShortDir(t), "s")
-	l, err := net.Listen("unix", sock)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { l.Close() })
-	c := dial(t, sock)
-	s, err := l.Accept()
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { s.Close() })
-	tok := token(t, c)
+	req := requirement(t, nazar)
+	tok := token(t, testutil.SelfConn(t))
 	if tok.PID() != os.Getpid() {
 		t.Fatalf("token pid %d, want this process %d", tok.PID(), os.Getpid())
 	}
@@ -183,10 +157,7 @@ func TestThisProcessIsNotTheApp(t *testing.T) {
 // different one) and never passes (spike S3: PIDs are recycled).
 func TestForgedTokensFail(t *testing.T) {
 	nazar := bundle(t, t.TempDir(), "Nazar", "dev.nazar.test")
-	req, err := DesignatedRequirement(nazar)
-	if err != nil {
-		t.Fatal(err)
-	}
+	req := requirement(t, nazar)
 	c, _ := listen(t, nazar)
 	tok := token(t, c)
 	if err := CheckPeer(tok, req); err != nil {
@@ -244,19 +215,12 @@ func TestBadInputs(t *testing.T) {
 func TestUnsignedHasNoRequirement(t *testing.T) {
 	dir := t.TempDir()
 	macos := filepath.Join(dir, "Nazar.app", "Contents", "MacOS")
-	if err := os.MkdirAll(macos, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(macos, "NazarApp"), []byte("#!/bin/sh\n"), 0o755); err != nil {
-		t.Fatal(err)
-	}
+	testutil.Script(t, filepath.Join(macos, "NazarApp"))
 	if req, err := DesignatedRequirement(filepath.Join(dir, "Nazar.app")); err == nil {
 		t.Errorf("unsigned bundle has requirement %q", req)
 	}
 	plain := filepath.Join(dir, "plain.txt")
-	if err := os.WriteFile(plain, []byte("hello\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
+	testutil.WriteFile(t, plain, "hello\n", 0o644)
 	if req, err := DesignatedRequirement(plain); err == nil {
 		t.Errorf("a plain file has requirement %q", req)
 	}
@@ -304,10 +268,7 @@ func startOwner(t *testing.T, app string, l *net.UnixListener) *exec.Cmd {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := cmd.Start(); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { cmd.Process.Kill(); cmd.Wait() })
+	testutil.StartKilled(t, cmd)
 	if line, err := bufio.NewReader(out).ReadString('\n'); err != nil || strings.TrimSpace(line) != "owned" {
 		t.Fatalf("owner said %q, %v", line, err)
 	}
@@ -344,10 +305,7 @@ func peerTokenErr(t *testing.T, c *net.UnixConn) error {
 // genuine code-signed nazar-agent process, the bytes come from this test.
 func TestTokenNamesTheLastTouchingProcessNotTheServicer(t *testing.T) {
 	nazar := bundle(t, t.TempDir(), "Nazar", "dev.nazar.test")
-	req, err := DesignatedRequirement(nazar)
-	if err != nil {
-		t.Fatal(err)
-	}
+	req := requirement(t, nazar)
 	sock := filepath.Join(testutil.ShortDir(t), "s")
 	l, err := net.ListenUnix("unix", &net.UnixAddr{Name: sock, Net: "unix"})
 	if err != nil {
@@ -443,19 +401,7 @@ func TestCLIRequirementCompiles(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	sock := filepath.Join(testutil.ShortDir(t), "s")
-	l, err := net.Listen("unix", sock)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { l.Close() })
-	c := dial(t, sock)
-	s, err := l.Accept()
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { s.Close() })
-	tok := token(t, c)
+	tok := token(t, testutil.SelfConn(t))
 	for _, req := range []string{team, dev} {
 		if err := ParseRequirement(req); err != nil {
 			t.Fatalf("%q: %v", req, err)

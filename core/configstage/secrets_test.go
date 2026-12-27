@@ -68,9 +68,7 @@ func TestTighteningBesideSecretsAppliesAtOnce(t *testing.T) {
 	}
 	s, _, _ := open(t)
 	s.Observe(src(base + secretBase))
-	if ok, err := s.Approve("", yes); !ok || err != nil {
-		t.Fatal(ok, err)
-	}
+	mustApprove(t, s)
 	if r := s.Observe(src(tightBase + secretBase)); !r.Applied || r.Staged {
 		t.Fatalf("must apply at once: %+v", r)
 	}
@@ -88,9 +86,7 @@ func TestPlantedSecretRuleIsStagedNotApproved(t *testing.T) {
 `
 	s, v, _ := open(t)
 	s.Observe(src(base))
-	if ok, err := s.Approve("", yes); !ok || err != nil {
-		t.Fatal(ok, err)
-	}
+	mustApprove(t, s)
 	h := s.Active().Hash
 	before, _ := v.Get(ApprovedVaultItem)
 
@@ -139,9 +135,7 @@ func TestSecretRuleAppMatchersArePinned(t *testing.T) {
 	if p, ok := pinFor(r.Diff, itermID); !ok || p.Team != itermTm {
 		t.Fatalf("the secret rule's app: matcher must be pinned: %+v", r.Diff.Pins)
 	}
-	if ok, err := pe.s.Approve("", yes); !ok || err != nil {
-		t.Fatal(ok, err)
-	}
+	mustApprove(t, pe.s)
 	if team, ok := pe.pin(itermID); !ok || team != itermTm {
 		t.Fatalf("approval must record the pin: %q %v", team, ok)
 	}

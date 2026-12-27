@@ -23,12 +23,7 @@ func brewTool(t *testing.T) (opt, cellar string) {
 	t.Helper()
 	d := testutil.RealDir(t)
 	cellar = filepath.Join(d, "Cellar/mytool/1.0/bin/mytool")
-	if err := os.MkdirAll(filepath.Dir(cellar), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(cellar, []byte("#!/bin/sh\n"), 0o755); err != nil {
-		t.Fatal(err)
-	}
+	testutil.Script(t, cellar)
 	if err := os.MkdirAll(filepath.Join(d, "opt"), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -120,10 +115,7 @@ func TestConfigCheckWarnsAboutWritablePath(t *testing.T) {
 	e.writeConfig(t, "apiVersion: nazar/v1\nkind: Config\nssh_agent:\n  keys:\n    github:\n      rules:\n"+
 		"        - apps: [{path: "+opt+"}]\n          gate: none\n"+
 		"        - apps: [{path: /usr/bin/true}]\n          gate: login\n")
-	var chk control.ConfigCheck
-	if err := e.call(t, control.CmdConfigCheck, nil, control.KindConfigCheck, &chk); err != nil {
-		t.Fatal(err)
-	}
+	chk := e.check(t)
 	if !chk.Valid {
 		t.Fatalf("a writable path is a warning, not an error: %+v", chk)
 	}
@@ -242,10 +234,7 @@ func TestAppsListPathEntry(t *testing.T) {
 	e := start(t)
 	opt, _ := brewTool(t)
 	e.approved(t, "apiVersion: nazar/v1\nkind: Config\napps:\n  mytool: {path: "+opt+"}\nssh_agent:\n  keys:\n    github:\n      rules:\n        - apps: [mytool]\n          gate: login\n")
-	var l control.AppList
-	if err := e.call(t, control.CmdAppsList, nil, control.KindAppList, &l); err != nil {
-		t.Fatal(err)
-	}
+	l := e.apps(t)
 	if len(l.Items) != 1 || l.Items[0].Matcher.Ref != "mytool" || l.Items[0].Matcher.Kind != "path" || l.Items[0].Matcher.Path != opt || l.Items[0].Problem != "" {
 		t.Fatalf("apps list: %+v", l.Items)
 	}

@@ -4,11 +4,15 @@ package testutil
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
+	"io"
+	"net"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -31,14 +35,14 @@ func ShortDir(t testing.TB) string {
 // other spelling back.
 func RealDir(t testing.TB) string {
 	t.Helper()
-	return realDir(t, t.TempDir())
+	return RealPath(t, t.TempDir())
 }
 
 // RealShortDir is ShortDir with its symlinks resolved (/tmp is a link on
 // macOS).
 func RealShortDir(t testing.TB) string {
 	t.Helper()
-	return realDir(t, ShortDir(t))
+	return RealPath(t, ShortDir(t))
 }
 
 // OpenDir is RealShortDir with mode 0755: a folder another user can enter,
@@ -52,13 +56,62 @@ func OpenDir(t testing.TB) string {
 	return dir
 }
 
-func realDir(t testing.TB, dir string) string {
+// RealPath is path with its symlinks resolved.
+func RealPath(t testing.TB, path string) string {
 	t.Helper()
-	real, err := filepath.EvalSymlinks(dir)
+	real, err := filepath.EvalSymlinks(path)
 	if err != nil {
 		t.Fatal(err)
 	}
 	return real
+}
+
+// Dial connects to the unix socket at path. The connection is closed after
+// the test.
+func Dial(t testing.TB, path string) net.Conn {
+	t.Helper()
+	c, err := net.Dial("unix", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { c.Close() })
+	return c
+}
+
+// WantClosedUnread sends req to the unix socket at path and fails unless
+// the server closes the connection promptly without an answer, as it does
+// for a peer its check refuses: EOF, or a reset because req was unread.
+func WantClosedUnread(t testing.TB, path string, req []byte) {
+	t.Helper()
+	conn := Dial(t, path)
+	conn.Write(req) // may fail when the server closed already
+	conn.SetReadDeadline(time.Now().Add(3 * time.Second))
+	b, err := io.ReadAll(conn)
+	if err != nil && !errors.Is(err, syscall.ECONNRESET) {
+		t.Fatalf("%s: the server did not close a refused peer's connection promptly: %v", path, err)
+	}
+	if len(b) != 0 {
+		t.Fatalf("%s: the server answered a refused peer: %q", path, b)
+	}
+}
+
+// SelfConn is the dialled end of a unix socket connection whose other end
+// this process accepted, so its peer is the test itself. All of it is
+// closed after the test.
+func SelfConn(t testing.TB) *net.UnixConn {
+	t.Helper()
+	l, err := net.Listen("unix", filepath.Join(ShortDir(t), "s"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { l.Close() })
+	c := Dial(t, l.Addr().String())
+	s, err := l.Accept()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { s.Close() })
+	return c.(*net.UnixConn)
 }
 
 // Poll asks cond every interval until it holds, and reports whether it did
@@ -81,6 +134,40 @@ func WaitFor(t testing.TB, timeout time.Duration, what string, cond func() bool)
 	t.Helper()
 	if !Poll(timeout, 5*time.Millisecond, cond) {
 		t.Fatalf("timed out waiting for %s", what)
+	}
+}
+
+// WantAll reports each of wants that got, the text what names, lacks.
+func WantAll(t testing.TB, what, got string, wants ...string) {
+	t.Helper()
+	for _, want := range wants {
+		if !strings.Contains(got, want) {
+			t.Errorf("%s lacks %q:\n%s", what, want, got)
+		}
+	}
+}
+
+// Recv is the next value from ch (the zero value when ch is closed), and
+// fails the test with msg when there is none within timeout.
+func Recv[T any](t testing.TB, ch <-chan T, timeout time.Duration, msg string) T {
+	t.Helper()
+	select {
+	case v := <-ch:
+		return v
+	case <-time.After(timeout):
+		t.Fatal(msg)
+		panic("unreachable")
+	}
+}
+
+// NoRecv fails the test with msg when a value arrives on ch, or ch is
+// closed, within wait.
+func NoRecv[T any](t testing.TB, ch <-chan T, wait time.Duration, msg string) {
+	t.Helper()
+	select {
+	case v := <-ch:
+		t.Fatalf("%s (received %+v)", msg, v)
+	case <-time.After(wait):
 	}
 }
 

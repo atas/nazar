@@ -9,6 +9,7 @@ import (
 
 	"github.com/atas/nazar/core/platform"
 	"github.com/atas/nazar/core/platform/fake"
+	"github.com/atas/nazar/internal/testutil"
 )
 
 // waitSaved waits for the background writes of r's helpers to land.
@@ -297,11 +298,7 @@ func TestSavingHelpersNeverBlocksResolve(t *testing.T) {
 			}
 		}
 	}()
-	select {
-	case <-done:
-	case <-time.After(3 * time.Second):
-		t.Fatal("Resolve waited for the vault")
-	}
+	testutil.Recv(t, done, 3*time.Second, "Resolve waited for the vault")
 	close(v.release)
 	r.waitSaved()
 	if got := storedHelpers(t, v); len(got) != 3 {

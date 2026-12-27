@@ -1,7 +1,7 @@
 package sshagent
 
 import (
-	"sort"
+	"slices"
 	"testing"
 
 	"github.com/atas/nazar/core/platform"
@@ -129,20 +129,8 @@ func (e *env) listNames(t *testing.T, peer platform.ProcessRef) []string {
 	for _, k := range ks {
 		names = append(names, k.Comment)
 	}
-	sort.Strings(names)
+	slices.Sort(names)
 	return names
-}
-
-func equalNames(a []string, b ...string) bool {
-	if len(a) != len(b) {
-		return false
-	}
-	for i := range a {
-		if a[i] != b[i] {
-			return false
-		}
-	}
-	return true
 }
 
 // A key held in the store but absent from the active config is not offered.
@@ -151,7 +139,7 @@ func TestIdentitiesOnlyConfiguredKeys(t *testing.T) {
 	if _, err := e.reg.Create("stale", platform.AuthNone, platform.AccessWhenUnlocked); err != nil {
 		t.Fatal(err)
 	}
-	if got := e.listNames(t, e.peer); !equalNames(got, "github") {
+	if got := e.listNames(t, e.peer); !slices.Equal(got, []string{"github"}) {
 		t.Fatalf("identities %v, want [github]: an unconfigured key must not be offered", got)
 	}
 }
@@ -183,7 +171,7 @@ ssh_agent:
         - apps: [iterm]
           gate: dialog
 `)
-	if got := e.listNames(t, e.peer); !equalNames(got, "work") {
+	if got := e.listNames(t, e.peer); !slices.Equal(got, []string{"work"}) {
 		t.Fatalf("after removing github: identities %v, want [work]", got)
 	}
 	ks, err := open.List()
@@ -197,7 +185,7 @@ ssh_agent:
 	}
 
 	e.reload(t, cfgSrc)
-	if got := e.listNames(t, e.peer); !equalNames(got, "github") {
+	if got := e.listNames(t, e.peer); !slices.Equal(got, []string{"github"}) {
 		t.Fatalf("after adding github back: identities %v", got)
 	}
 }
@@ -223,7 +211,7 @@ ssh_agent:
         - apps: [iterm]
           gate: dialog
 `)
-	if got := e.listNames(t, e.peer); !equalNames(got, "github") {
+	if got := e.listNames(t, e.peer); !slices.Equal(got, []string{"github"}) {
 		t.Fatalf("identities %v, want [github]", got)
 	}
 }

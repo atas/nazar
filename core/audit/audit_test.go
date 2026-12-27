@@ -11,8 +11,6 @@ import (
 	"testing"
 	"time"
 	"unicode/utf8"
-
-	"github.com/atas/nazar/internal/testd"
 )
 
 // Compile-time: the shipped sink satisfies the seam.
@@ -1531,25 +1529,22 @@ func TestMemorySinkLinesIsACopy(t *testing.T) {
 	}
 }
 
-// One request is one entry: a hostile event written through a WriterSink
+// One request is one entry: a hostile event written through a FileSink
 // must still produce exactly one physical line.
-func TestWriterSinkOneLinePerEvent(t *testing.T) {
-	var sb strings.Builder
-	l := NewLogger(&testd.WriterSink{W: &sb}, Formatter{}, nil)
+func TestFileSinkOneLinePerEvent(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "audit.log")
+	l := NewLogger(&FileSink{Path: p}, Formatter{}, nil)
 	for _, v := range forgeries {
 		l.Log(Event{Decision: Blocked, Reason: v, Cwd: v, Receiver: []string{v, v}, Chain: []Proc{{Name: v, PID: 1, Identity: v}}})
 	}
-	lines := strings.Split(strings.TrimSuffix(sb.String(), "\n"), "\n")
+	lines := readLines(t, p)
 	if len(lines) != len(forgeries) {
 		t.Fatalf("%d events produced %d lines", len(forgeries), len(lines))
 	}
 	for _, ln := range lines {
-		ts, msg, ok := strings.Cut(ln, " ")
-		if !ok {
-			t.Fatalf("no timestamp in %q", ln)
-		}
-		if _, err := time.Parse(time.RFC3339, ts); err != nil {
-			t.Errorf("bad timestamp %q: %v", ts, err)
+		_, msg, err := ParseFileLine(ln)
+		if err != nil {
+			t.Errorf("line %q: %v", ln, err)
 		}
 		if f, err := ParseLine(msg); err != nil || f["decision"] != "blocked" {
 			t.Errorf("line %q: %v %v", msg, f, err)

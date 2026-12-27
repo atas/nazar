@@ -55,19 +55,17 @@ type fake struct {
 	program string
 }
 
-// newFake writes the wrapper. With then empty the wrapper execs the fake,
-// so its exit code is the fake's; otherwise it runs the fake and then the
-// shell line then (an `exit 7`, say), which decides the exit code.
-func newFake(t *testing.T, then string) *fake {
+// newFake writes the wrapper, whose last shell lines, run, start the fake.
+// With run empty the wrapper execs it, so its exit code is the fake's.
+func newFake(t *testing.T, run string) *fake {
 	t.Helper()
 	q := answers.NewQueue(t)
 	dir := t.TempDir()
 	f := &fake{q: q, log: filepath.Join(dir, "dialog.log"), program: filepath.Join(dir, "dialog")}
-	run := "exec '" + fakePath + "' \"$@\"\n"
-	if then != "" {
-		run = "'" + fakePath + "' \"$@\"\n" + then + "\n"
+	if run == "" {
+		run = "exec '" + fakePath + "' \"$@\""
 	}
-	script := "#!/bin/sh\nexport NAZAR_TEST_ANSWERS='" + q.Socket() + "' NAZAR_TEST_DIALOG_LOG='" + f.log + "'\n" + run
+	script := "#!/bin/sh\nexport NAZAR_TEST_ANSWERS='" + q.Socket() + "' NAZAR_TEST_DIALOG_LOG='" + f.log + "'\n" + run + "\n"
 	if err := writeProgram(f.program, script); err != nil {
 		t.Fatal(err)
 	}
@@ -107,16 +105,8 @@ func shell(t *testing.T, body string) string {
 // might ship. Killing the wrapper alone leaves the fake running.
 func newForkedFake(t *testing.T) (f *fake, pidFile string) {
 	t.Helper()
-	q := answers.NewQueue(t)
-	dir := t.TempDir()
-	f = &fake{q: q, log: filepath.Join(dir, "dialog.log"), program: filepath.Join(dir, "dialog")}
-	pidFile = filepath.Join(dir, "pid")
-	script := "#!/bin/sh\nexport NAZAR_TEST_ANSWERS='" + q.Socket() + "' NAZAR_TEST_DIALOG_LOG='" + f.log + "'\n" +
-		"'" + fakePath + "' \"$@\" &\necho $! > '" + pidFile + "'\nwait\n"
-	if err := writeProgram(f.program, script); err != nil {
-		t.Fatal(err)
-	}
-	return f, pidFile
+	pidFile = filepath.Join(t.TempDir(), "pid")
+	return newFake(t, "'"+fakePath+"' \"$@\" &\necho $! > '"+pidFile+"'\nwait"), pidFile
 }
 
 // alive is whether pid is a running process (a zombie, reaped or not, is
@@ -359,7 +349,7 @@ func TestTimedOutKillsTheWholeGroup(t *testing.T) {
 // The program answered Allow and then its process ended with another
 // code: that is not an answer.
 func TestCrashIsClosed(t *testing.T) {
-	f := newFake(t, "exit 7")
+	f := newFake(t, "'"+fakePath+"' \"$@\"\nexit 7")
 	f.q.Push(true)
 	ok, err := f.dialog(Zenity, x11).Confirm(prompt)
 	wantDenied(t, ok, err, platform.DialogClosed)

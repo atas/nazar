@@ -107,8 +107,6 @@ func (e *Evaluator) appMatch(m config.Matcher, c *caller.Chain) (platform.Proces
 		return platform.ProcessRef{}, true
 	case config.MatchUnknown:
 		return platform.ProcessRef{}, c.Unknown
-	}
-	switch m.Kind {
 	case config.MatchApp:
 		if !c.Unknown && e.app(m, c) {
 			return c.App.Ref, true
@@ -119,15 +117,7 @@ func (e *Evaluator) appMatch(m config.Matcher, c *caller.Chain) (platform.Proces
 			// ancestor a stricter rule names, so no process here is matched.
 			return platform.ProcessRef{}, false
 		}
-		for _, p := range c.Below() {
-			if e.process(m, p) {
-				return p.Ref, true
-			}
-		}
-		if c.Unknown {
-			break // Below was the whole chain: each process is judged (and noted) once
-		}
-		for _, p := range c.Procs {
+		for _, p := range slices.Concat(c.Below(), c.Procs) {
 			if e.process(m, p) {
 				return p.Ref, true
 			}

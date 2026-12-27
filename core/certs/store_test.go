@@ -50,6 +50,16 @@ func newStore(t *testing.T, k *Kind) (*Store, *fake.Spy, *fake.SpyVault) {
 	return NewStore(k, p, v, func() time.Time { return t0 }), p, v
 }
 
+// mustCreate makes the CA of name, or stops the test.
+func mustCreate(t *testing.T, s *Store, name string, access platform.Access) *CA {
+	t.Helper()
+	ca, err := s.Create(name, access)
+	if err != nil {
+		t.Fatalf("Create(%q): %v", name, err)
+	}
+	return ca
+}
+
 // leafFor is a 15-minute leaf for cn from now.
 func leafFor(cn string, now time.Time, o ...string) LeafSpec {
 	return LeafSpec{CN: cn, O: o, NotBefore: now.Add(-time.Minute), NotAfter: now.Add(15 * time.Minute)}
@@ -99,10 +109,7 @@ func TestKindErrorTexts(t *testing.T) {
 func TestStoreCreateGetDelete(t *testing.T) {
 	kinds(t, func(t *testing.T, k *Kind) {
 		s, p, v := newStore(t, k)
-		ca, err := s.Create("hydra", platform.AccessWhenUnlocked)
-		if err != nil {
-			t.Fatal(err)
-		}
+		ca := mustCreate(t, s, "hydra", platform.AccessWhenUnlocked)
 		c := ca.Cert
 		if c.Subject.CommonName != k.subject+"hydra" || !c.IsCA || !c.BasicConstraintsValid || c.MaxPathLen != 0 || !c.MaxPathLenZero ||
 			c.KeyUsage != x509.KeyUsageCertSign || len(c.ExtKeyUsage) != 0 {
@@ -205,13 +212,8 @@ func TestStoreCreateRollsBack(t *testing.T) {
 func TestStoreBrokenAndUnreadableRecords(t *testing.T) {
 	kinds(t, func(t *testing.T, k *Kind) {
 		s, p, v := newStore(t, k)
-		hydra, err := s.Create("hydra", platform.AccessWhenUnlocked)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if _, err := s.Create("other", platform.AccessWhenUnlocked); err != nil {
-			t.Fatal(err)
-		}
+		hydra := mustCreate(t, s, "hydra", platform.AccessWhenUnlocked)
+		mustCreate(t, s, "other", platform.AccessWhenUnlocked)
 		v.Vault.PutRecord(t, k.prefix+"copy", v.Vault.Record(t, k.prefix+"hydra"))
 		swapped := v.Vault.Record(t, k.prefix+"hydra")
 		swapped["name"] = "swapped"
@@ -305,10 +307,7 @@ func TestStoreBrokenAndUnreadableRecords(t *testing.T) {
 func TestStoreDeleteKeepsASharedKey(t *testing.T) {
 	kinds(t, func(t *testing.T, k *Kind) {
 		s, p, v := newStore(t, k)
-		hydra, err := s.Create("hydra", platform.AccessWhenUnlocked)
-		if err != nil {
-			t.Fatal(err)
-		}
+		hydra := mustCreate(t, s, "hydra", platform.AccessWhenUnlocked)
 		dup := v.Vault.Record(t, k.prefix+"hydra")
 		dup["name"] = "dup"
 		v.Vault.PutRecord(t, k.prefix+"dup", dup)
@@ -333,9 +332,7 @@ func TestStoreDeleteKeepsTheKeyBesideAnUnreadableRecord(t *testing.T) {
 	kinds(t, func(t *testing.T, k *Kind) {
 		s, p, v := newStore(t, k)
 		for _, n := range []string{"hydra", "other"} {
-			if _, err := s.Create(n, platform.AccessWhenUnlocked); err != nil {
-				t.Fatal(err)
-			}
+			mustCreate(t, s, n, platform.AccessWhenUnlocked)
 		}
 		v.FailGetOf = map[string]error{k.prefix + "other": errors.New("errSecInteractionNotAllowed")}
 		if err := s.Delete("hydra"); err != nil {
@@ -353,12 +350,8 @@ func TestStoreDeleteKeepsTheKeyBesideAnUnreadableRecord(t *testing.T) {
 func TestStoreKeepsAccess(t *testing.T) {
 	kinds(t, func(t *testing.T, k *Kind) {
 		s, _, v := newStore(t, k)
-		if _, err := s.Create("bot", platform.AccessAfterFirstUnlock); err != nil {
-			t.Fatal(err)
-		}
-		if _, err := s.Create("hydra", platform.AccessWhenUnlocked); err != nil {
-			t.Fatal(err)
-		}
+		mustCreate(t, s, "bot", platform.AccessAfterFirstUnlock)
+		mustCreate(t, s, "hydra", platform.AccessWhenUnlocked)
 		for name, want := range map[string]platform.Access{"bot": platform.AccessAfterFirstUnlock, "hydra": platform.AccessWhenUnlocked} {
 			ca, err := s.Get(name)
 			if err != nil || ca.Access != want || ca.Info().Access != want {
@@ -418,13 +411,9 @@ func TestStoreCreateIsSerialised(t *testing.T) {
 func TestStoreListsForeignItems(t *testing.T) {
 	kinds(t, func(t *testing.T, k *Kind) {
 		s, _, v := newStore(t, k)
-		if _, err := s.Create("zeta", platform.AccessWhenUnlocked); err != nil {
-			t.Fatal(err)
-		}
+		mustCreate(t, s, "zeta", platform.AccessWhenUnlocked)
 		_ = v.Vault.Put(k.prefix+"a:b", []byte("{}"))
-		if _, err := s.Create("alpha", platform.AccessWhenUnlocked); err != nil {
-			t.Fatal(err)
-		}
+		mustCreate(t, s, "alpha", platform.AccessWhenUnlocked)
 		list, err := s.List()
 		if err != nil {
 			t.Fatal(err)
@@ -453,10 +442,7 @@ func TestKindsNeverCross(t *testing.T) {
 	v := fake.NewSpyVault()
 	kk, tk := k8sKind(), testKind()
 	ks, ts := NewStore(kk, p, v, func() time.Time { return t0 }), NewStore(tk, p, v, func() time.Time { return t0 })
-	kc, err := ks.Create("hydra", platform.AccessWhenUnlocked)
-	if err != nil {
-		t.Fatal(err)
-	}
+	kc := mustCreate(t, ks, "hydra", platform.AccessWhenUnlocked)
 	if _, err := ts.Get("hydra"); !errors.Is(err, tk.Errors().NotFound) {
 		t.Fatalf("the test kind reads k8s's record: %v", err)
 	}

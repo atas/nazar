@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"encoding/base64"
-	"encoding/json"
 	"os/exec"
 	"path/filepath"
 	"strings"
@@ -73,9 +72,7 @@ func TestGitCredentialStoreEraseAndOthers(t *testing.T) {
 			t.Errorf("%s: exit %d, stdout %q", action, code, h.out.String())
 		}
 	}
-	if n := len(h.requests()); n != 0 {
-		t.Fatalf("%d requests", n)
-	}
+	h.sentNothing(t, "store, erase and other actions")
 	for _, args := range [][]string{{}, {"get", "extra"}} {
 		h.a.stdin = strings.NewReader("")
 		h.out.Reset()
@@ -104,9 +101,7 @@ func TestGitCredentialRefusals(t *testing.T) {
 			t.Errorf("%q: exit %d, stdout %q", in, code, h.out.String())
 		}
 	}
-	if n := len(h.requests()); n != 0 {
-		t.Fatalf("%d requests for input nazar never asks about", n)
-	}
+	h.sentNothing(t, "input nazar never asks about")
 	h2 := newHarness(t)
 	h2.helperServer(t, true)
 	if code := h2.credential("get", "protocol=https\nhost=github.com\n"); code != control.ExitRefused || h2.out.Len() != 0 {
@@ -156,13 +151,8 @@ func TestNazarGet(t *testing.T) {
 	if code := r.run("get", "GH_TOKEN"); code != control.ExitRefused || r.out.Len() != 0 {
 		t.Fatalf("refused: exit %d, stdout %q", code, r.out.String())
 	}
-	r.out.Reset()
-	if code := r.a.run([]string{"--json", "get", "GH_TOKEN"}); code != control.ExitRefused {
-		t.Fatalf("--json refused: exit %d", code)
-	}
-	var p control.Problem
-	if err := json.Unmarshal(r.out.Bytes(), &p); err != nil || p.Kind != control.KindProblem || p.Code != control.CodeRefused {
-		t.Fatalf("--json failure is a Problem: %q %v", r.out.String(), err)
+	if p := r.failsJSON(t, control.ExitRefused, "get", "GH_TOKEN"); p.Code != control.CodeRefused {
+		t.Fatalf("--json failure is a refusal: %q", r.out.String())
 	}
 }
 

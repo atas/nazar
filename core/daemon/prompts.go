@@ -6,7 +6,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/atas/nazar/core/config"
 	"github.com/atas/nazar/core/platform"
 )
 
@@ -82,7 +81,7 @@ func (e cooldownError) Error() string {
 type loginPrompts struct {
 	vault   platform.Vault
 	logf    func(string, ...any)
-	timeout func() time.Duration // how long a prompt can stay open (the gate timeout); nil = unknown
+	timeout func() time.Duration // how long a prompt can stay open (Broker.GateTimeout)
 
 	mu         sync.Mutex
 	unreadable string              // why the vault item could not be read at load ("" = read, absent, or written since)
@@ -171,7 +170,7 @@ func (c *loginPrompts) persist(r promptRecord, now time.Time) error {
 // is ended by its holder (loginClaim).
 func (c *loginPrompts) claim(now func() time.Time, config bool) (*loginClaim, error) {
 	at := now()
-	until := at.Add(c.longest() + ConfigApplyCooldown)
+	until := at.Add(c.timeout() + ConfigApplyCooldown)
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if left := c.left(at); left > 0 {
@@ -185,17 +184,6 @@ func (c *loginPrompts) claim(now func() time.Time, config bool) (*loginClaim, er
 	}
 	c.open = true
 	return &loginClaim{c: c, config: config, now: now}, nil
-}
-
-// longest is how long a prompt claimed now can stay open: the gate
-// timeout, or its built-in default when the throttle has no gate to ask.
-func (c *loginPrompts) longest() time.Duration {
-	if c.timeout != nil {
-		if d := c.timeout(); d > 0 {
-			return d
-		}
-	}
-	return config.DefaultTimeout
 }
 
 // loginClaim is a claim on the login prompt (loginPrompts.claim), held by

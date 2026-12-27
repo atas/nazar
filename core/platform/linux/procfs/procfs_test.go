@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/atas/nazar/core/platform"
+	"github.com/atas/nazar/core/unixsock"
 	"github.com/atas/nazar/internal/linuxtest/container"
 	"github.com/atas/nazar/internal/testutil"
 	"golang.org/x/sys/unix"
@@ -112,6 +113,31 @@ func startChild(t *testing.T, exe, mode string, args []string, env ...string) (*
 	return cmd, strings.TrimSpace(line)
 }
 
+// copyManager is a copy of the test binary named systemd, for startManager.
+func copyManager(t *testing.T) string {
+	t.Helper()
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	manager := filepath.Join(t.TempDir(), "systemd")
+	testutil.CopyFile(t, self, manager)
+	return manager
+}
+
+// startManager runs manager with arg as a stand-in for systemd, and returns
+// it and the sleep under it, which cleanup kills.
+func startManager(t *testing.T, manager, arg string) (cmd *exec.Cmd, sleep platform.ProcessRef) {
+	t.Helper()
+	cmd, line := startChild(t, manager, "manager", []string{arg})
+	pid, err := strconv.Atoi(line)
+	if err != nil {
+		t.Fatalf("manager printed %q", line)
+	}
+	t.Cleanup(func() { unix.Kill(pid, unix.SIGKILL) })
+	return cmd, fullRef(t, pid)
+}
+
 // startSleep starts a sleep from exe (a copy of the system's sleep, or
 // the system's when exe is empty) and returns it, reaped at cleanup.
 func startSleep(t *testing.T, exe string) *exec.Cmd {
@@ -119,19 +145,8 @@ func startSleep(t *testing.T, exe string) *exec.Cmd {
 	if exe == "" {
 		exe = testutil.SleepPath()
 	}
-	cmd := exec.Command(exe, "600")
-	if err := cmd.Start(); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() {
-		cmd.Process.Kill()
-		cmd.Wait()
-	})
-	want, err := filepath.EvalSymlinks(exe)
-	if err != nil {
-		t.Fatal(err)
-	}
-	testutil.WaitExe(t, cmd.Process.Pid, want)
+	cmd := testutil.StartKilled(t, exec.Command(exe, "600"))
+	testutil.WaitExe(t, cmd.Process.Pid, testutil.RealPath(t, exe))
 	return cmd
 }
 
@@ -166,9 +181,7 @@ func TestProcessSelf(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if exe, err = filepath.EvalSymlinks(exe); err != nil {
-		t.Fatal(err)
-	}
+	exe = testutil.RealPath(t, exe)
 	if info.Path != exe {
 		t.Errorf("Path = %q, want %q", info.Path, exe)
 	}
@@ -176,9 +189,7 @@ func TestProcessSelf(t *testing.T) {
 		t.Errorf("Args = %q, want %q", info.Args, os.Args)
 	}
 	wd, _ := os.Getwd()
-	if wd, err = filepath.EvalSymlinks(wd); err != nil {
-		t.Fatal(err)
-	}
+	wd = testutil.RealPath(t, wd)
 	if info.Cwd != wd {
 		t.Errorf("Cwd = %q, want %q", info.Cwd, wd)
 	}
@@ -360,20 +371,8 @@ func TestDeletedExecutable(t *testing.T) {
 }
 
 func TestUserManagerIsTheTop(t *testing.T) {
-	dir := t.TempDir()
-	manager := filepath.Join(dir, "systemd")
-	self, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
-	testutil.CopyFile(t, self, manager)
-	cmd, line := startChild(t, manager, "manager", []string{"--user"})
-	sleepPID, err := strconv.Atoi(line)
-	if err != nil {
-		t.Fatalf("manager printed %q", line)
-	}
-	t.Cleanup(func() { unix.Kill(sleepPID, unix.SIGKILL) })
-	ref := fullRef(t, sleepPID)
+	manager := copyManager(t)
+	cmd, ref := startManager(t, manager, "--user")
 
 	p := New()
 	p.managerExes = []string{manager}
@@ -391,13 +390,8 @@ func TestUserManagerIsTheTop(t *testing.T) {
 	if info, err := plain.Process(ref); err != nil || info.Parent != (platform.ProcessRef{PID: cmd.Process.Pid}) {
 		t.Errorf("Parent with the default manager paths = %v, %v; want PID-only %d", info.Parent, err, cmd.Process.Pid)
 	}
-	system, line := startChild(t, manager, "manager", []string{"--system"})
-	sysSleep, err := strconv.Atoi(line)
-	if err != nil {
-		t.Fatalf("manager printed %q", line)
-	}
-	t.Cleanup(func() { unix.Kill(sysSleep, unix.SIGKILL) })
-	if info, err := p.Process(fullRef(t, sysSleep)); err != nil || info.Parent != (platform.ProcessRef{PID: system.Process.Pid}) {
+	system, sysSleep := startManager(t, manager, "--system")
+	if info, err := p.Process(sysSleep); err != nil || info.Parent != (platform.ProcessRef{PID: system.Process.Pid}) {
 		t.Errorf("Parent under `systemd --system` = %v, %v; want PID-only %d", info.Parent, err, system.Process.Pid)
 	}
 }
@@ -412,27 +406,15 @@ func TestUserManagerIsTheTop(t *testing.T) {
 // not. The kernel's answer for the image is a seam, set to what it gives
 // for a program bind-mounted over the manager's name.
 func TestUserManagerIsTheFileNotTheName(t *testing.T) {
-	dir := t.TempDir()
-	manager := filepath.Join(dir, "systemd")
-	self, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
-	testutil.CopyFile(t, self, manager)
-	cmd, line := startChild(t, manager, "manager", []string{"--user"})
-	sleepPID, err := strconv.Atoi(line)
-	if err != nil {
-		t.Fatalf("manager printed %q", line)
-	}
-	t.Cleanup(func() { unix.Kill(sleepPID, unix.SIGKILL) })
-	ref := fullRef(t, sleepPID)
+	manager := copyManager(t)
+	cmd, ref := startManager(t, manager, "--user")
 	if got := readLink(Path(cmd.Process.Pid, "exe")); got != manager {
 		t.Fatalf("the manager's exe reads %q, want %q", got, manager)
 	}
 
 	// Another name for the same file: the manager, though its exe reads
 	// the other name.
-	link := filepath.Join(dir, "link")
+	link := filepath.Join(filepath.Dir(manager), "link")
 	if err := os.Link(manager, link); err != nil {
 		t.Fatal(err)
 	}
@@ -443,8 +425,8 @@ func TestUserManagerIsTheFileNotTheName(t *testing.T) {
 	}
 
 	// The manager's name, another file: not the manager.
-	other := filepath.Join(dir, "other")
-	testutil.CopyFile(t, self, other)
+	other := filepath.Join(filepath.Dir(manager), "other")
+	testutil.CopyFile(t, manager, other)
 	var st unix.Stat_t
 	if err := unix.Stat(other, &st); err != nil {
 		t.Fatal(err)
@@ -499,41 +481,37 @@ func connectedChild(t *testing.T) (*exec.Cmd, *net.UnixConn) {
 }
 
 // peerOfConn is p.PeerOf of conn's descriptor.
-func peerOfConn(t *testing.T, p *Procs, conn *net.UnixConn) (platform.ProcessRef, error) {
+func peerOfConn(p *Procs, conn *net.UnixConn) (ref platform.ProcessRef, err error) {
+	err = unixsock.WithFD(conn, func(fd int) (err error) { ref, err = p.PeerOf(fd); return err })
+	return ref, err
+}
+
+// selfSocket is a socket whose peer is this process: a socketpair's ends
+// both carry the creator's credentials (the kernel records them at
+// socketpair time).
+func selfSocket(t *testing.T) int {
 	t.Helper()
-	raw, err := conn.SyscallConn()
+	fds, err := unix.Socketpair(unix.AF_UNIX, unix.SOCK_STREAM|unix.SOCK_CLOEXEC, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
-	var ref platform.ProcessRef
-	var perr error
-	if err := raw.Control(func(fd uintptr) { ref, perr = p.PeerOf(int(fd)) }); err != nil {
-		t.Fatal(err)
-	}
-	return ref, perr
+	t.Cleanup(func() { unix.Close(fds[0]); unix.Close(fds[1]) })
+	return fds[0]
 }
 
 func TestPeerOf(t *testing.T) { peerModes(t, testPeerOf) }
 
 func testPeerOf(t *testing.T, p *Procs) {
-	// A socketpair's ends both carry the creator's credentials (the kernel
-	// records them at socketpair time), so the peer of each end is this
-	// process.
-	fds, err := unix.Socketpair(unix.AF_UNIX, unix.SOCK_STREAM|unix.SOCK_CLOEXEC, 0)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer unix.Close(fds[0])
-	defer unix.Close(fds[1])
+	sock := selfSocket(t)
 	self := fullRef(t, os.Getpid())
-	if ref, err := p.PeerOf(fds[0]); err != nil || ref != self {
+	if ref, err := p.PeerOf(sock); err != nil || ref != self {
 		t.Errorf("PeerOf(socketpair end) = %v, %v; want %v", ref, err, self)
 	}
 
 	// A child that connects to a listening socket is the peer of the
 	// accepted connection.
 	cmd, conn := connectedChild(t)
-	ref, perr := peerOfConn(t, p, conn)
+	ref, perr := peerOfConn(p, conn)
 	if perr != nil {
 		t.Fatalf("PeerOf(accepted): %v", perr)
 	}
@@ -564,7 +542,7 @@ func testPeerOfExitedPeer(t *testing.T, p *Procs) {
 	cmd, conn := connectedChild(t)
 	cmd.Process.Kill()
 	cmd.Wait()
-	ref, perr := peerOfConn(t, p, conn)
+	ref, perr := peerOfConn(p, conn)
 	if !errors.Is(perr, platform.ErrNoProcess) {
 		t.Errorf("PeerOf(exited peer) = %v, %v; want ErrNoProcess", ref, perr)
 	}
@@ -582,11 +560,7 @@ func exitModes(t *testing.T, fn func(t *testing.T, p *Procs)) {
 
 func waitFired(t *testing.T, fired chan struct{}, what string) {
 	t.Helper()
-	select {
-	case <-fired:
-	case <-time.After(5 * time.Second):
-		t.Fatalf("%s did not run within 5s", what)
-	}
+	testutil.Recv(t, fired, 5*time.Second, what+" did not run within 5s")
 }
 
 func TestExitOnce(t *testing.T) {
@@ -595,18 +569,10 @@ func TestExitOnce(t *testing.T) {
 		ref := fullRef(t, cmd.Process.Pid)
 		fired := make(chan struct{}, 16)
 		p.OnProcessExit(ref, func() { fired <- struct{}{} })
-		select {
-		case <-fired:
-			t.Fatalf("exit callback for live %v ran before it exited", ref)
-		case <-time.After(300 * time.Millisecond):
-		}
+		testutil.NoRecv(t, fired, 300*time.Millisecond, fmt.Sprintf("exit callback for live %v ran before it exited", ref))
 		cmd.Process.Kill()
 		waitFired(t, fired, "exit callback after kill")
-		select {
-		case <-fired:
-			t.Fatal("exit callback ran twice")
-		case <-time.After(300 * time.Millisecond):
-		}
+		testutil.NoRecv(t, fired, 300*time.Millisecond, "exit callback ran twice")
 		cmd.Wait()
 	})
 }
@@ -620,11 +586,7 @@ func TestExitGonePromptly(t *testing.T) {
 		fired := make(chan struct{}, 16)
 		p.OnProcessExit(ref, func() { fired <- struct{}{} })
 		waitFired(t, fired, "exit callback registered on an exited process")
-		select {
-		case <-fired:
-			t.Fatal("exit callback ran twice")
-		case <-time.After(300 * time.Millisecond):
-		}
+		testutil.NoRecv(t, fired, 300*time.Millisecond, "exit callback ran twice")
 	})
 }
 
@@ -668,9 +630,7 @@ func TestExeHashIsTheRunningImage(t *testing.T) {
 		t.Fatal(err)
 	}
 	fresh := append(append([]byte{}, old...), []byte("\nnew build\n")...)
-	if err := os.WriteFile(exe, fresh, 0o755); err != nil {
-		t.Fatal(err)
-	}
+	testutil.WriteFile(t, exe, string(fresh), 0o755)
 	if h, err := p.ExeHash(ref); err != nil || !bytes.Equal(h, sum(old)) {
 		t.Errorf("ExeHash after the replace = %x, %v; want the running image's %x", h, err, sum(old))
 	}
@@ -698,9 +658,7 @@ func TestHashCacheSeesRewrite(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "f")
 	a := bytes.Repeat([]byte("a"), 4096)
 	b := bytes.Repeat([]byte("b"), 4096)
-	if err := os.WriteFile(path, a, 0o644); err != nil {
-		t.Fatal(err)
-	}
+	testutil.WriteFile(t, path, string(a), 0o644)
 	var was unix.Stat_t
 	if err := unix.Stat(path, &was); err != nil {
 		t.Fatal(err)
@@ -775,8 +733,33 @@ func TestReadStat(t *testing.T) {
 	if got, err := parseStat(data); err != nil || got.PPID != 7 || got.State != 'R' || got.StartTicks != 123456 {
 		t.Errorf("parseStat(odd comm) = %+v, %v", got, err)
 	}
-	if _, err := parseStat([]byte("42 (x) R 7\n")); err == nil {
-		t.Error("parseStat(short line) succeeded")
+	for _, bad := range []string{"42 (x) R 7\n", "garbage\n"} {
+		if _, err := parseStat([]byte(bad)); err == nil {
+			t.Errorf("parseStat(%q) succeeded", bad)
+		}
+	}
+}
+
+// The flags field, whose PF_KTHREAD bit tells a kernel thread, comes after
+// the comm in parentheses, which may hold spaces and parentheses itself.
+func TestStatFlags(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		stat  string
+		flags uint64
+	}{
+		{"kthreadd", "2 (kthreadd) S 0 0 0 0 -1 2129984 0 0 0 0 0 0 0 0 20 0 1 0 2 0 0 18446744073709551615 0 0 0 0 0 0 0 2147483647 0 0 0 0 17 0 0 0 0 0 0 0 0 0 0 0 0 0 0", 2129984},
+		{"kworker", "1234 (kworker/u8:3) I 2 0 0 0 -1 69238880 0 0 0 0 0 0 0 0 20 0 1 0 5000 0 0 18446744073709551615 0 0 0 0 0 0 0 2147483647 0 0 0 0 17 1 0 0 0 0 0 0 0 0 0 0 0 0 0", 69238880},
+		{"sleep", "4321 (sleep) S 4300 4321 4300 0 -1 1077936128 0 0 0 0 0 0 0 0 20 0 1 0 6000 0 0 18446744073709551615 0 0 0 0 0 0 0 0 0 0 0 0 17 0 0 0 0 0 0 0 0 0 0 0 0 0 0", 1077936128},
+		{"a comm with the fields in it", "4322 (x) S 0 0 0 0 -1 2129984 1) S 0 0 0 0 -1 1077936128 0 0 0 0 0 0 0 0 20 0 1 0 6000 0 0 18446744073709551615 0 0 0 0 0 0 0 0 0 0 0 0 17 0 0 0 0 0 0 0 0 0 0 0 0 0 0", 1077936128},
+	} {
+		st, err := parseStat([]byte(tc.stat + "\n"))
+		if err != nil || st.Flags != tc.flags {
+			t.Errorf("%s: parseStat = %+v, %v; want flags %d", tc.name, st, err, tc.flags)
+		}
+	}
+	if st, err := ReadStat(os.Getpid()); err != nil || st.Flags&0x00200000 != 0 {
+		t.Errorf("ReadStat(self) = %+v, %v; want no PF_KTHREAD", st, err)
 	}
 }
 
@@ -794,13 +777,8 @@ func hashWithin(t *testing.T, p *Procs, path string) ([]byte, error) {
 		h, err := p.CodeHash(path)
 		done <- result{h, err}
 	}()
-	select {
-	case r := <-done:
-		return r.h, r.err
-	case <-time.After(2 * time.Second):
-		t.Fatalf("CodeHash(%q) did not return within 2s", path)
-		return nil, nil
-	}
+	r := testutil.Recv(t, done, 2*time.Second, fmt.Sprintf("CodeHash(%q) did not return within 2s", path))
+	return r.h, r.err
 }
 
 func TestCodeHashRefusesSpecialFiles(t *testing.T) {
@@ -824,9 +802,7 @@ func TestCodeHashRefusesSpecialFiles(t *testing.T) {
 	}
 	// A link to such a file is refused the same way.
 	link := filepath.Join(dir, "link")
-	if err := os.Symlink("/dev/zero", link); err != nil {
-		t.Fatal(err)
-	}
+	testutil.Symlink(t, "/dev/zero", link)
 	if h, err := hashWithin(t, p, link); err == nil || errors.Is(err, platform.ErrNotFound) || h != nil {
 		t.Errorf("CodeHash(link to /dev/zero) = %x, %v; want an error other than ErrNotFound", h, err)
 	}
@@ -960,9 +936,7 @@ func TestHashCacheHolds(t *testing.T) {
 	p.uid++                     // from the cache's point of view: not the owner, not root
 	path := filepath.Join(t.TempDir(), "f")
 	a := bytes.Repeat([]byte("a"), 4096)
-	if err := os.WriteFile(path, a, 0o644); err != nil {
-		t.Fatal(err)
-	}
+	testutil.WriteFile(t, path, string(a), 0o644)
 	var st unix.Stat_t
 	if err := unix.Stat(path, &st); err != nil {
 		t.Fatal(err)
@@ -1063,13 +1037,8 @@ func TestExitWaitsOnPidfd(t *testing.T) {
 // by SO_PEERCRED alone, and the tests of that path hold on both.
 func peerPidfdHere(t *testing.T) bool {
 	t.Helper()
-	fds, err := unix.Socketpair(unix.AF_UNIX, unix.SOCK_STREAM|unix.SOCK_CLOEXEC, 0)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer unix.Close(fds[0])
-	defer unix.Close(fds[1])
-	pidfd, err := unix.GetsockoptInt(fds[0], unix.SOL_SOCKET, unix.SO_PEERPIDFD)
+	sock := selfSocket(t)
+	pidfd, err := unix.GetsockoptInt(sock, unix.SOL_SOCKET, unix.SO_PEERPIDFD)
 	switch {
 	case err == nil:
 		unix.Close(pidfd)
@@ -1096,13 +1065,8 @@ func TestPeerOfUsesPidfd(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			p := New()
 			p.noPeerPidfd = tc.noPeerPidfd
-			fds, err := unix.Socketpair(unix.AF_UNIX, unix.SOCK_STREAM|unix.SOCK_CLOEXEC, 0)
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer unix.Close(fds[0])
-			defer unix.Close(fds[1])
-			if ref, err := p.PeerOf(fds[0]); err != nil || ref != fullRef(t, os.Getpid()) {
+			sock := selfSocket(t)
+			if ref, err := p.PeerOf(sock); err != nil || ref != fullRef(t, os.Getpid()) {
 				t.Fatalf("PeerOf = %v, %v", ref, err)
 			}
 			if got := p.peerPidfds.Load(); got != tc.want {
@@ -1145,7 +1109,7 @@ func TestRecheckSeesExit(t *testing.T) {
 		cmd, conn := connectedChild(t)
 		child := fullRef(t, cmd.Process.Pid)
 		p.between = func() { cmd.Process.Kill(); cmd.Wait() }
-		ref, perr := peerOfConn(t, p, conn)
+		ref, perr := peerOfConn(p, conn)
 		if p.noPeerPidfd || !peerPidfdHere(t) {
 			// Before Linux 6.5 (or with the seam) there is nothing to
 			// recheck against: the stat that was read is the answer (the
@@ -1218,31 +1182,15 @@ func TestExecBetweenReadlinkAndHash(t *testing.T) {
 	}
 }
 
-// userNamespaces returns the unshare program when an unprivileged user
-// and mount namespace can be made here. Elsewhere the test is skipped (a
-// developer's machine that forbids them), except in the Linux test image,
-// where it fails: that image is where these tests must run, and a
-// container's default seccomp profile forbids unshare unless the run
-// allows it (notHere says how). TestExecBetweenReadlinkAndHash and
-// TestUserManagerIsTheFileNotTheName cover the name-against-image check
-// without a namespace, through seams.
-func userNamespaces(t *testing.T) string {
-	t.Helper()
-	unshare, err := exec.LookPath("unshare")
-	if err != nil {
-		container.NotHere(t, "no unshare")
-	}
-	if out, err := exec.Command(unshare, "-rm", "true").CombinedOutput(); err != nil {
-		container.NotHere(t, fmt.Sprintf("unshare -rm is not permitted here: %v: %s", err, strings.TrimSpace(string(out))))
-	}
-	return unshare
-}
+// The two tests below need a mount namespace; TestExecBetweenReadlinkAndHash
+// and TestUserManagerIsTheFileNotTheName cover the name-against-image check
+// without one, through seams.
 
 // TestBindMountedPathIsNotReported: a process in its own mount namespace
 // runs tail under the name of sleep; the name means another file here,
 // so no Path is reported for it (a path: rule for sleep must not match).
 func TestBindMountedPathIsNotReported(t *testing.T) {
-	unshare := userNamespaces(t)
+	unshare := container.UserNamespaces(t)
 	tail, err := exec.LookPath("tail")
 	if err != nil {
 		container.NotHere(t, "no tail")
@@ -1250,10 +1198,7 @@ func TestBindMountedPathIsNotReported(t *testing.T) {
 	sleep := testutil.SleepPath()
 	cmd := exec.Command(unshare, "-rm", "sh", "-c", "mount --bind "+tail+" "+sleep+" && exec "+sleep+" -f /dev/null")
 	cmd.Stderr = os.Stderr
-	if err := cmd.Start(); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { cmd.Process.Kill(); cmd.Wait() })
+	testutil.StartKilled(t, cmd)
 	testutil.WaitExe(t, cmd.Process.Pid, sleep)
 	p := New()
 	info, err := p.Process(fullRef(t, cmd.Process.Pid))
@@ -1280,17 +1225,12 @@ func TestBindMountedPathIsNotReported(t *testing.T) {
 // the manager's executable, the name matches but the file does not, so
 // its child's Parent is the real one, not the chain's top {PID: 1}.
 func TestBindMountedManagerIsNotTheTop(t *testing.T) {
-	unshare := userNamespaces(t)
+	unshare := container.UserNamespaces(t)
 	tail, err := exec.LookPath("tail")
 	if err != nil {
 		container.NotHere(t, "no tail")
 	}
-	manager := filepath.Join(t.TempDir(), "manager")
-	self, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
-	testutil.CopyFile(t, self, manager)
+	manager := copyManager(t)
 	cmd := exec.Command(unshare, "-rm", "sh", "-c", "mount --bind "+manager+" "+tail+" && exec "+tail+" --user")
 	cmd.Env = append(os.Environ(), childEnv+"=manager")
 	_, _, stdout := testutil.StartChild(t, cmd)
@@ -1400,9 +1340,7 @@ func TestMappedRewriteIsNotCached(t *testing.T) {
 		p := New()
 		p.now = func() time.Time { return time.Now().Add(settle) }
 		path := filepath.Join(dir, "f")
-		if err := os.WriteFile(path, bytes.Repeat([]byte("a"), 4096), 0o644); err != nil {
-			t.Fatal(err)
-		}
+		testutil.WriteFile(t, path, string(bytes.Repeat([]byte("a"), 4096)), 0o644)
 		m, _ := mapShared(t, path)
 		m[0] = 'b' // the first write: the page is dirty now and the times are updated
 		before := testutil.FileSum(t, path)
@@ -1451,19 +1389,16 @@ func TestMappedRewriteIsNotCached(t *testing.T) {
 	})
 }
 
-// TestCodeHashDoesNotOpenSpecialFiles: a FIFO is refused without being
-// opened. Opening it would release a writer waiting for a reader, as an
-// open of a device has effects of its own (an exclusive one, such as the
-// TPM, is busy for everyone else while it is open).
-func TestCodeHashDoesNotOpenSpecialFiles(t *testing.T) {
-	p := New()
-	fifo := filepath.Join(t.TempDir(), "fifo")
+// blockedWriter makes a FIFO at fifo with a writer blocked in its open until
+// some reader opens the FIFO. stillBlocked fails the test with what when the
+// writer was released. Cleanup releases the writer.
+func blockedWriter(t *testing.T, fifo string) (stillBlocked func(what string)) {
+	t.Helper()
 	if err := unix.Mkfifo(fifo, 0o600); err != nil {
 		t.Fatal(err)
 	}
 	opened := make(chan error, 1)
 	go func() {
-		// Blocks until some reader opens the FIFO.
 		fd, err := unix.Open(fifo, unix.O_WRONLY|unix.O_CLOEXEC, 0)
 		if err == nil {
 			unix.Close(fd)
@@ -1471,25 +1406,32 @@ func TestCodeHashDoesNotOpenSpecialFiles(t *testing.T) {
 		opened <- err
 	}()
 	time.Sleep(100 * time.Millisecond) // let the writer reach its open
+	t.Cleanup(func() {
+		fd, err := unix.Open(fifo, unix.O_RDONLY|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer unix.Close(fd)
+		testutil.Recv(t, opened, 5*time.Second, "the writer did not wake once a reader opened the FIFO")
+	})
+	return func(what string) {
+		t.Helper()
+		testutil.NoRecv(t, opened, 200*time.Millisecond, what)
+	}
+}
+
+// TestCodeHashDoesNotOpenSpecialFiles: a FIFO is refused without being
+// opened. Opening it would release a writer waiting for a reader, as an
+// open of a device has effects of its own (an exclusive one, such as the
+// TPM, is busy for everyone else while it is open).
+func TestCodeHashDoesNotOpenSpecialFiles(t *testing.T) {
+	p := New()
+	fifo := filepath.Join(t.TempDir(), "fifo")
+	stillBlocked := blockedWriter(t, fifo)
 	if h, err := hashWithin(t, p, fifo); err == nil || errors.Is(err, platform.ErrNotFound) || h != nil {
 		t.Errorf("CodeHash(fifo) = %x, %v; want an error other than ErrNotFound", h, err)
 	}
-	select {
-	case err := <-opened:
-		t.Errorf("CodeHash opened the FIFO: the writer waiting for a reader was released (%v)", err)
-	case <-time.After(200 * time.Millisecond):
-	}
-	// Release the writer ourselves.
-	fd, err := unix.Open(fifo, unix.O_RDONLY|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer unix.Close(fd)
-	select {
-	case <-opened:
-	case <-time.After(5 * time.Second):
-		t.Fatal("the writer did not wake once a reader opened the FIFO")
-	}
+	stillBlocked("CodeHash opened the FIFO: the writer waiting for a reader was released")
 }
 
 // TestCodeHashRefusesHugeFile: a file larger than maxImage (sparse here)
@@ -1518,12 +1460,7 @@ func TestCodeHashRefusesHugeFile(t *testing.T) {
 // before Linux 6.5), the open of the peer's /proc/<pid>/stat.
 func TestPeerOfPidfdFailureIsNotThePeers(t *testing.T) {
 	peerModes(t, func(t *testing.T, p *Procs) {
-		fds, err := unix.Socketpair(unix.AF_UNIX, unix.SOCK_STREAM|unix.SOCK_CLOEXEC, 0)
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer unix.Close(fds[0])
-		defer unix.Close(fds[1])
+		sock := selfSocket(t)
 		self := fullRef(t, os.Getpid())
 		var lim unix.Rlimit
 		if err := unix.Getrlimit(unix.RLIMIT_NOFILE, &lim); err != nil {
@@ -1540,14 +1477,14 @@ func TestPeerOfPidfdFailureIsNotThePeers(t *testing.T) {
 		if err := unix.Setrlimit(unix.RLIMIT_NOFILE, &full); err != nil {
 			t.Fatal(err)
 		}
-		ref, perr := p.PeerOf(fds[0])
+		ref, perr := p.PeerOf(sock)
 		if err := unix.Setrlimit(unix.RLIMIT_NOFILE, &lim); err != nil {
 			t.Fatal(err)
 		}
 		if perr == nil || errors.Is(perr, platform.ErrNoProcess) || !errors.Is(perr, unix.EMFILE) {
 			t.Errorf("PeerOf with a full file table = %v, %v; want an EMFILE error that is not ErrNoProcess", ref, perr)
 		}
-		if ref, err := p.PeerOf(fds[0]); err != nil || ref != self {
+		if ref, err := p.PeerOf(sock); err != nil || ref != self {
 			t.Errorf("PeerOf with the file table free again = %v, %v; want %v", ref, err, self)
 		}
 	})
@@ -1563,27 +1500,11 @@ func TestCodeHashReadsTheFileItChecked(t *testing.T) {
 	dir := t.TempDir()
 	file := filepath.Join(dir, "f")
 	a := bytes.Repeat([]byte("a"), 4096)
-	if err := os.WriteFile(file, a, 0o644); err != nil {
-		t.Fatal(err)
-	}
+	testutil.WriteFile(t, file, string(a), 0o644)
 	fifo := filepath.Join(dir, "fifo")
-	if err := unix.Mkfifo(fifo, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	stillBlocked := blockedWriter(t, fifo)
 	link := filepath.Join(dir, "link")
-	if err := os.Symlink(file, link); err != nil {
-		t.Fatal(err)
-	}
-	opened := make(chan error, 1)
-	go func() {
-		// Blocks until some reader opens the FIFO.
-		fd, err := unix.Open(fifo, unix.O_WRONLY|unix.O_CLOEXEC, 0)
-		if err == nil {
-			unix.Close(fd)
-		}
-		opened <- err
-	}()
-	time.Sleep(100 * time.Millisecond) // let the writer reach its open
+	testutil.Symlink(t, file, link)
 	p := New()
 	p.beforeRead = func() {
 		if err := os.Remove(link); err != nil {
@@ -1596,33 +1517,14 @@ func TestCodeHashReadsTheFileItChecked(t *testing.T) {
 	if h, err := hashWithin(t, p, link); err != nil || !bytes.Equal(h, sum(a)) {
 		t.Errorf("CodeHash(link swapped to a FIFO after the check) = %x, %v; want the checked file's %x", h, err, sum(a))
 	}
-	select {
-	case err := <-opened:
-		t.Errorf("CodeHash opened the FIFO: the writer waiting for a reader was released (%v)", err)
-	case <-time.After(200 * time.Millisecond):
-	}
+	stillBlocked("CodeHash opened the FIFO: the writer waiting for a reader was released")
 	// Settled, the name means the FIFO, which is refused without being
 	// opened: the writer still waits.
 	p.beforeRead = nil
 	if h, err := hashWithin(t, p, link); err == nil || errors.Is(err, platform.ErrNotFound) || h != nil {
 		t.Errorf("CodeHash(link to a FIFO) = %x, %v; want an error other than ErrNotFound", h, err)
 	}
-	select {
-	case err := <-opened:
-		t.Errorf("CodeHash opened the FIFO it refused: the writer was released (%v)", err)
-	case <-time.After(200 * time.Millisecond):
-	}
-	// Release the writer ourselves.
-	fd, err := unix.Open(fifo, unix.O_RDONLY|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer unix.Close(fd)
-	select {
-	case <-opened:
-	case <-time.After(5 * time.Second):
-		t.Fatal("the writer did not wake once a reader opened the FIFO")
-	}
+	stillBlocked("CodeHash opened the FIFO it refused: the writer was released")
 }
 
 // TestPeerOfRefusesHolderStartedAfterEntry: the holder of the peer's PID
@@ -1635,28 +1537,23 @@ func TestCodeHashReadsTheFileItChecked(t *testing.T) {
 // this test's last check).
 func TestPeerOfRefusesHolderStartedAfterEntry(t *testing.T) {
 	peerModes(t, func(t *testing.T, p *Procs) {
-		fds, err := unix.Socketpair(unix.AF_UNIX, unix.SOCK_STREAM|unix.SOCK_CLOEXEC, 0)
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer unix.Close(fds[0])
-		defer unix.Close(fds[1])
+		sock := selfSocket(t)
 		self := fullRef(t, os.Getpid())
 		start := mustStat(t, os.Getpid()).StartTicks
 		p.ticksNow = func() (uint64, bool) { return start - 1, true }
-		if ref, err := p.PeerOf(fds[0]); !errors.Is(err, platform.ErrNoProcess) {
+		if ref, err := p.PeerOf(sock); !errors.Is(err, platform.ErrNoProcess) {
 			t.Errorf("PeerOf with the holder started a tick after the call began = %v, %v; want ErrNoProcess", ref, err)
 		}
 		p.ticksNow = func() (uint64, bool) { return start, true }
-		if ref, err := p.PeerOf(fds[0]); err != nil || ref != self {
+		if ref, err := p.PeerOf(sock); err != nil || ref != self {
 			t.Errorf("PeerOf with the holder started in the call's tick = %v, %v; want %v", ref, err, self)
 		}
 		p.ticksNow = func() (uint64, bool) { return 0, false }
-		if ref, err := p.PeerOf(fds[0]); err != nil || ref != self {
+		if ref, err := p.PeerOf(sock); err != nil || ref != self {
 			t.Errorf("PeerOf with no clock = %v, %v; want %v", ref, err, self)
 		}
 		p.ticksNow = nil
-		if ref, err := p.PeerOf(fds[0]); err != nil || ref != self {
+		if ref, err := p.PeerOf(sock); err != nil || ref != self {
 			t.Errorf("PeerOf with the live clock = %v, %v; want %v", ref, err, self)
 		}
 		now, ok := bootTicks()

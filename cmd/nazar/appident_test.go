@@ -93,23 +93,6 @@ func TestLogWithoutATrustedAppFails(t *testing.T) {
 	}
 }
 
-func TestLogKeepsOnlyEntriesFromNazarsOwnImage(t *testing.T) {
-	h := newHarness(t)
-	h.a.runLog = func(_ context.Context, _ []string, line func([]byte)) error {
-		for _, l := range auditLines() {
-			line([]byte(l))
-		}
-		return nil
-	}
-	out := h.mustRun(t, "--json", "log")
-	if strings.Contains(out, "com.evil") || len(jsonLines(t, out)) != 3 {
-		t.Fatalf("forged entries shown or genuine ones lost: %q", out)
-	}
-	if !fromSender(logEntry{ProcessImageUUID: "abc", SenderImageUUID: "ABC"}, "ABC") || fromSender(logEntry{}, "") {
-		t.Fatal("fromSender: case-insensitive match, empty never matches")
-	}
-}
-
 func TestLogFailsWhenTheAppIdentityCantBeRead(t *testing.T) {
 	h := newHarness(t)
 	h.a.imageUUID = func(string) (string, error) { return "", errors.New("not a Mach-O file") }
@@ -172,12 +155,7 @@ func TestFromSenderRequiresBothImages(t *testing.T) {
 // (human and JSON) and --follow.
 func TestLogDropsForgedEntriesInEveryView(t *testing.T) {
 	h := newHarness(t)
-	h.a.runLog = func(_ context.Context, _ []string, line func([]byte)) error {
-		for _, l := range auditLines() {
-			line([]byte(l))
-		}
-		return nil
-	}
+	h.a.runLog = logLines(auditLines()...)
 	for _, args := range [][]string{
 		{"log"},
 		{"--json", "log"},
@@ -191,10 +169,6 @@ func TestLogDropsForgedEntriesInEveryView(t *testing.T) {
 		if out := h.out.String(); strings.Contains(out, "com.evil") {
 			t.Errorf("%v shows a forged entry:\n%s", args, out)
 		}
-	}
-	h.mustRun(t, "--json", "log", "summary")
-	if !strings.Contains(h.out.String(), `"target":"ssh:github","total":2`) {
-		t.Fatalf("summary counts forged entries: %s", h.out)
 	}
 }
 
@@ -220,10 +194,7 @@ func TestLogFailsOnAnEmptyAppIdentity(t *testing.T) {
 	h := newHarness(t)
 	h.a.imageUUID = func(string) (string, error) { return "", nil }
 	shown := false
-	h.a.runLog = func(_ context.Context, _ []string, line func([]byte)) error {
-		line([]byte(`{"timestamp":"2026-10-04 00:01:52.000000+0000","eventMessage":"decision=allowed target=ssh:github app=com.evil"}`))
-		return nil
-	}
+	h.a.runLog = logLines(`{"timestamp":"2026-10-04 00:01:52.000000+0000","eventMessage":"decision=allowed target=ssh:github app=com.evil"}`)
 	code := h.run("--json", "log")
 	if strings.Contains(h.out.String(), "com.evil") {
 		shown = true
@@ -241,9 +212,6 @@ func TestLocateAppRefusesIncompleteBundles(t *testing.T) {
 	h.a.plistProgram = func(string) (string, error) { return "", errors.New("no plist") }
 
 	noMain := filepath.Join(h.home, "NoMain.app", "Contents", "MacOS")
-	if err := os.MkdirAll(noMain, 0o755); err != nil {
-		t.Fatal(err)
-	}
 	testutil.Script(t, filepath.Join(noMain, cliExeName))
 	h.a.executable = func() (string, error) { return filepath.Join(noMain, cliExeName), nil }
 	if loc, err := h.a.locateApp(); err == nil {
@@ -431,9 +399,7 @@ func TestMachoUUIDOfCraftedFiles(t *testing.T) {
 	ok := map[string]bool{"thin": true, "thin-after": true, "fat": true, "fat-arm-1st": true}
 	for name, b := range files {
 		p := filepath.Join(dir, name)
-		if err := os.WriteFile(p, b, 0o600); err != nil {
-			t.Fatal(err)
-		}
+		testutil.WriteFile(t, p, string(b), 0o600)
 		got, err := machoUUID(p)
 		if ok[name] {
 			if err != nil || got != want {

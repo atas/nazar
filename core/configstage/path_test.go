@@ -3,8 +3,6 @@ package configstage
 import (
 	"bytes"
 	"testing"
-
-	"github.com/atas/nazar/core/platform/fake"
 )
 
 // A path: matcher is a matcher like signed: (spec 4.2, 4.8): adding one,
@@ -76,14 +74,7 @@ var pathApproved = src("ssh_agent:\n  keys:\n    github:\n      rules:\n" +
 // (the rest of it works: never bricked), the file with them is staged as
 // a loosening, and once approved it stays approved across restarts.
 func TestApprovedBeforePathMatchersNeedsApprovalAgain(t *testing.T) {
-	v := fake.NewVault()
-	if err := v.Put(ApprovedVaultItem, pathApproved); err != nil {
-		t.Fatal(err)
-	}
-	s, err := Open(env, v, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
+	s, v := openWith(t, pathApproved)
 	rules := s.Active().SSHAgent.Keys["github"].Rules
 	if len(rules) != 1 || rules[0].Apps[0].Name != "iterm" {
 		t.Fatalf("the approved config must stay in force without its path: rule: %+v", rules)
@@ -95,9 +86,7 @@ func TestApprovedBeforePathMatchersNeedsApprovalAgain(t *testing.T) {
 	if s.Active().HasPathMatchers() {
 		t.Fatal("nothing may apply before the approval")
 	}
-	if ok, err := s.Approve("", yes); !ok || err != nil {
-		t.Fatalf("approve: %v %v", ok, err)
-	}
+	mustApprove(t, s)
 	if !s.Active().HasPathMatchers() {
 		t.Fatal("approved: the path: rule is in force")
 	}
@@ -128,14 +117,7 @@ func TestHeldPathConfigStillTightens(t *testing.T) {
 		"file removed":       nil,
 	} {
 		t.Run(name, func(t *testing.T) {
-			v := fake.NewVault()
-			if err := v.Put(ApprovedVaultItem, pathApproved); err != nil {
-				t.Fatal(err)
-			}
-			s, err := Open(env, v, nil)
-			if err != nil {
-				t.Fatal(err)
-			}
+			s, v := openWith(t, pathApproved)
 			if r := s.Observe(nw); !r.Applied || r.Staged {
 				t.Fatalf("a tightening must apply at once: %+v", r)
 			}
@@ -167,19 +149,7 @@ func TestPathApprovalCannotBeForged(t *testing.T) {
 		"a record, a marker, other config": {forged, other},
 	} {
 		t.Run(name, func(t *testing.T) {
-			v := fake.NewVault()
-			if err := v.Put(ApprovedVaultItem, tc.item); err != nil {
-				t.Fatal(err)
-			}
-			if tc.mark != "" {
-				if err := v.Put(PathsApprovedVaultItem, []byte(tc.mark)); err != nil {
-					t.Fatal(err)
-				}
-			}
-			s, err := Open(env, v, nil)
-			if err != nil {
-				t.Fatal(err)
-			}
+			s, _ := openWith(t, tc.item, tc.mark)
 			if s.Active().HasPathMatchers() {
 				t.Fatal("the path: rule must be held until the owner approves it")
 			}
@@ -198,11 +168,7 @@ func config0(t *testing.T, b []byte) string {
 
 // A config without path: matchers is stored as it is, with no record.
 func TestPathRecordOnlyWithPathMatchers(t *testing.T) {
-	v := fake.NewVault()
-	s, err := Open(env, v, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
+	s, v, _ := open(t)
 	plain := src(base)
 	if r := s.Observe(plain); !r.Staged {
 		t.Fatalf("setup: %+v", r)

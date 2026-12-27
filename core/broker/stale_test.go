@@ -122,13 +122,7 @@ func handleWithin(t *testing.T, b *Broker, req Request) Result {
 	t.Helper()
 	ch := make(chan Result, 1)
 	go func() { ch <- b.Handle(req) }()
-	select {
-	case r := <-ch:
-		return r
-	case <-time.After(5 * time.Second):
-		t.Fatal("Handle did not return: re-asking must not loop")
-		return Result{}
-	}
+	return testutil.Recv(t, ch, 5*time.Second, "Handle did not return: re-asking must not loop")
 }
 
 // approveOnce fills the cache with a login approval for tab (cfgSrc: key
@@ -390,24 +384,12 @@ func TestConcurrentStaleRequestsShareOneReask(t *testing.T) {
 	e.f.ScriptAuth(fake.Answer{Allow: true, Wait: release})
 
 	const n = 6
-	results := make([]Result, n)
-	var wg sync.WaitGroup
-	for i := range results {
-		peer := e.f.Launch(tab.Shell, fake.SSHProc("h"))
-		wg.Add(1)
-		go func(i int) { defer wg.Done(); results[i] = e.b.Handle(e.staleReq("github", peer, s)) }(i)
-	}
+	wait := e.handleAll(t, n, func(int) Request {
+		return e.staleReq("github", e.f.Launch(tab.Shell, fake.SSHProc("h")), s)
+	})
 	time.Sleep(50 * time.Millisecond)
 	close(release)
-	done := make(chan struct{})
-	go func() { wg.Wait(); close(done) }()
-	select {
-	case <-done:
-	case <-time.After(5 * time.Second):
-		t.Fatal("concurrent stale requests did not finish")
-	}
-
-	for i, r := range results {
+	for i, r := range wait() {
 		if !r.Allowed() {
 			t.Fatalf("request %d: %+v", i, r)
 		}
@@ -444,24 +426,12 @@ func TestConcurrentStaleRequestsAllRejectedDoNotLoop(t *testing.T) {
 	release := make(chan struct{})
 	e.f.ScriptAuth(fake.Answer{Allow: true, Wait: release})
 
-	const n = 4
-	results := make([]Result, n)
-	var wg sync.WaitGroup
-	for i := range results {
-		peer := e.f.Launch(tab.Shell, fake.SSHProc("h"))
-		wg.Add(1)
-		go func(i int) { defer wg.Done(); results[i] = e.b.Handle(e.staleReq("github", peer, s)) }(i)
-	}
+	wait := e.handleAll(t, 4, func(int) Request {
+		return e.staleReq("github", e.f.Launch(tab.Shell, fake.SSHProc("h")), s)
+	})
 	time.Sleep(50 * time.Millisecond)
 	close(release)
-	done := make(chan struct{})
-	go func() { wg.Wait(); close(done) }()
-	select {
-	case <-done:
-	case <-time.After(5 * time.Second):
-		t.Fatal("re-asking must not loop")
-	}
-	for i, r := range results {
+	for i, r := range wait() {
 		if r.Decision != audit.Error {
 			t.Fatalf("request %d: %+v, want error", i, r)
 		}
@@ -494,11 +464,7 @@ func TestLateStaleFailureKeepsTheFreshApproval(t *testing.T) {
 	}
 	bres := make(chan Result, 1)
 	go func() { bres <- e.b.Handle(slow) }()
-	select {
-	case <-entered:
-	case <-time.After(2 * time.Second):
-		t.Fatal("B never ran with the stale ref")
-	}
+	testutil.Recv(t, entered, 2*time.Second, "B never ran with the stale ref")
 
 	// A drops the stale entry and re-asks; the fresh approval is remembered.
 	if r := handleWithin(t, e.b, e.staleReq("github", tab.Peer(), s)); r.Decision != audit.Approved {
@@ -511,12 +477,7 @@ func TestLateStaleFailureKeepsTheFreshApproval(t *testing.T) {
 	fresh := refs[0]
 
 	close(unblock)
-	var b Result
-	select {
-	case b = <-bres:
-	case <-time.After(5 * time.Second):
-		t.Fatal("B did not return")
-	}
+	b := testutil.Recv(t, bres, 5*time.Second, "B did not return")
 	if !b.Allowed() {
 		t.Fatalf("B must sign with the fresh approval: %+v", b)
 	}

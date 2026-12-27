@@ -15,8 +15,6 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/atas/nazar/core/layout"
-
 	"github.com/atas/nazar/core/audit"
 	"github.com/atas/nazar/core/broker"
 	"github.com/atas/nazar/core/caller"
@@ -78,14 +76,6 @@ func defaultRunHost(served, uid int) (envpolicy.Host, error) {
 	return h, nil
 }
 
-// runDir is where run sockets are: Options.RunDir, or ~/.nazar/run.
-func (d *Daemon) runDir() string {
-	if d.o.RunDir != "" {
-		return d.o.RunDir
-	}
-	return layout.RunDir(d.o.Home)
-}
-
 // runSocket is a fresh per-run socket path in Options.RunDir: the agent's
 // own ~/.nazar/run unless set (Daemon.listen makes and checks the folder).
 func (d *Daemon) runSocket() (string, error) {
@@ -93,7 +83,7 @@ func (d *Daemon) runSocket() (string, error) {
 	if _, err := rand.Read(b[:]); err != nil {
 		return "", err
 	}
-	p := filepath.Join(d.runDir(), hex.EncodeToString(b[:])+".sock")
+	p := filepath.Join(d.o.RunDir, hex.EncodeToString(b[:])+".sock")
 	if len(p) > unixsock.MaxPathLen {
 		return "", fmt.Errorf("the socket path %s is longer than %d bytes", p, unixsock.MaxPathLen)
 	}
@@ -266,7 +256,7 @@ func runPlan(res *run.Resolution, env []string) (control.RunPlan, error) {
 // Options.RunDir (no run outlives the agent that served it). Only sockets
 // with a run's name are removed.
 func (d *Daemon) sweepRunSockets() {
-	dir := d.runDir()
+	dir := d.o.RunDir
 	ents, err := os.ReadDir(dir)
 	if err != nil {
 		return

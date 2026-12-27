@@ -10,6 +10,7 @@ import (
 	"github.com/atas/nazar/core/configstage"
 	"github.com/atas/nazar/core/control"
 	"github.com/atas/nazar/core/layout"
+	"github.com/atas/nazar/internal/testutil"
 )
 
 // oldForms holds what builds before accepted and this one drops at start:
@@ -52,9 +53,7 @@ func TestOldFormsDroppedAtStartStayApproved(t *testing.T) {
 	if got != string(want) || strings.Contains(got, "expire") || strings.Contains(got, "any") || !strings.Contains(got, "# my terminal") {
 		t.Fatalf("config.yaml:\n%s", got)
 	}
-	if b, err := os.ReadFile(layout.ConfigFile(e.home) + ".bak"); err != nil || string(b) != oldForms {
-		t.Fatalf("backup: %q %v", b, err)
-	}
+	testutil.WantFile(t, layout.ConfigFile(e.home)+".bak", oldForms, "the backup")
 	if !bytes.Equal(e.d.stager.Active().Raw, want) {
 		t.Fatalf("active:\n%s", e.d.stager.Active().Raw)
 	}
@@ -109,10 +108,7 @@ func TestAppleTeamIsLeftForTheUser(t *testing.T) {
 	if item, _ := e.vault.Get(configstage.ApprovedVaultItem); string(item) != appleTeam {
 		t.Fatalf("the vault item changed:\n%s", item)
 	}
-	var chk control.ConfigCheck
-	if err := e.call(t, control.CmdConfigCheck, nil, control.KindConfigCheck, &chk); err != nil {
-		t.Fatal(err)
-	}
+	chk := e.check(t)
 	found := false
 	for _, p := range chk.Problems {
 		found = found || p.Severity == string(config.SevError) && strings.Contains(p.Message, `"Apple" matches nothing; Apple's team is written apple`)
@@ -178,10 +174,7 @@ func TestRuleEditShowsTheWrittenConfigsWarnings(t *testing.T) {
 		t.Fatalf("want the new rule's warning once, got %d: %+v", n, res.Problems)
 	}
 	// What config check shows for the file now, the edit showed.
-	var chk control.ConfigCheck
-	if err := e.call(t, control.CmdConfigCheck, nil, control.KindConfigCheck, &chk); err != nil {
-		t.Fatal(err)
-	}
+	chk := e.check(t)
 	for _, c := range chk.Problems {
 		if c.Severity == string(config.SevWarning) && strings.HasPrefix(c.Path, "ssh_agent") && !seen[c.Severity+c.Path+c.Message] {
 			t.Errorf("config check shows %+v, the edit did not", c)

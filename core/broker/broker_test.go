@@ -107,6 +107,25 @@ func (e *env) req(key string, peer platform.ProcessRef) Request {
 	}
 }
 
+// handleAll sends n requests at once, each built by req in this goroutine
+// and handled in its own; wait returns their results.
+func (e *env) handleAll(t *testing.T, n int, req func(i int) Request) (wait func() []Result) {
+	t.Helper()
+	results := make([]Result, n)
+	var wg sync.WaitGroup
+	for i := range results {
+		r := req(i)
+		wg.Go(func() { results[i] = e.b.Handle(r) })
+	}
+	done := make(chan struct{})
+	go func() { wg.Wait(); close(done) }()
+	return func() []Result {
+		t.Helper()
+		testutil.Recv(t, done, 5*time.Second, "concurrent requests did not finish: re-asking must not loop")
+		return results
+	}
+}
+
 func TestSessionApprovalIsRememberedPerTab(t *testing.T) {
 	e := newEnv(t)
 	e.f.SetDefaults(fake.Answer{}, fake.Answer{Allow: true})
@@ -185,18 +204,13 @@ func TestConcurrentRequestsShareOnePrompt(t *testing.T) {
 	release := make(chan struct{})
 	e.f.ScriptConfirm(fake.Answer{Allow: true, Wait: release})
 	tab := e.f.ITermTab(platform.ProcessRef{}, fake.ClaudeProc())
-	var wg sync.WaitGroup
-	results := make([]Result, 5)
-	for i := range results {
-		peer := e.f.Launch(tab.Procs[0], fake.SSHProc("h"))
-		wg.Add(1)
-		go func(i int) { defer wg.Done(); results[i] = e.b.Handle(e.req("github", peer)) }(i)
-	}
+	wait := e.handleAll(t, 5, func(int) Request {
+		return e.req("github", e.f.Launch(tab.Procs[0], fake.SSHProc("h")))
+	})
 	time.Sleep(50 * time.Millisecond)
 	close(release)
-	wg.Wait()
 	approved := 0
-	for _, r := range results {
+	for _, r := range wait() {
 		if !r.Allowed() {
 			t.Fatalf("%+v", r)
 		}
@@ -214,23 +228,19 @@ func TestDeniedSharedPrompt(t *testing.T) {
 	release := make(chan struct{})
 	e.f.ScriptConfirm(fake.Answer{Allow: false, Wait: release})
 	tab := e.f.ITermTab(platform.ProcessRef{}, fake.ClaudeProc())
-	var wg sync.WaitGroup
-	var denied atomic.Int32
-	for i := 0; i < 3; i++ {
-		peer := e.f.Launch(tab.Procs[0], fake.SSHProc("h"))
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			if r := e.b.Handle(e.req("github", peer)); r.Decision == audit.Denied {
-				denied.Add(1)
-			}
-		}()
-	}
+	wait := e.handleAll(t, 3, func(int) Request {
+		return e.req("github", e.f.Launch(tab.Procs[0], fake.SSHProc("h")))
+	})
 	time.Sleep(50 * time.Millisecond)
 	close(release)
-	wg.Wait()
-	if denied.Load() != 3 || e.calls.Load() != 0 || len(e.cache.List()) != 0 {
-		t.Fatalf("denied %d calls %d", denied.Load(), e.calls.Load())
+	denied := 0
+	for _, r := range wait() {
+		if r.Decision == audit.Denied {
+			denied++
+		}
+	}
+	if denied != 3 || e.calls.Load() != 0 || len(e.cache.List()) != 0 {
+		t.Fatalf("denied %d calls %d", denied, e.calls.Load())
 	}
 }
 
@@ -321,11 +331,7 @@ func TestPromptContent(t *testing.T) {
 	text := p.Title + "\n" + strings.Join(p.Lines, "\n")
 	// Spec 4.4's example dialog, line for line: the command is what the user
 	// ran (git), not the ssh that git started.
-	for _, want := range []string{`iTerm2 wants to use key "github"`, "login to github.com as git", "git push origin main    in ~/projects/foo", "chain: iTerm2 → bash → git → ssh", "Scope: this terminal session, for github.com only (expires in 8h0m0s)"} {
-		if !strings.Contains(text, want) {
-			t.Errorf("prompt missing %q:\n%s", want, text)
-		}
-	}
+	testutil.WantAll(t, "prompt", text, `iTerm2 wants to use key "github"`, "login to github.com as git", "git push origin main    in ~/projects/foo", "chain: iTerm2 → bash → git → ssh", "Scope: this terminal session, for github.com only (expires in 8h0m0s)")
 	// The command line is marked, so the dialog shows it as code.
 	if p.CommandLine < 1 || p.Lines[p.CommandLine-1] != "git push origin main    in ~/projects/foo" {
 		t.Errorf("CommandLine %d does not name the command in %q", p.CommandLine, p.Lines)
@@ -502,30 +508,26 @@ func TestExactlyOneAuditLinePerRequest(t *testing.T) {
 	failing := e.req("deploy", plain.Peer())
 	failing.Do = func(platform.ApprovalRef) error { return errors.New("enclave unavailable") }
 	got = append(got, e.b.Handle(failing)) // error
-	lines := e.sink.Lines()
+	lines := testkit.AuditLines(t, e.sink)
 	if len(lines) != len(got) {
-		t.Fatalf("%d requests wrote %d audit lines:\n%s", len(got), len(lines), strings.Join(lines, "\n"))
+		t.Fatalf("%d requests wrote %d audit lines: %v", len(got), len(lines), lines)
 	}
 	want := []audit.Decision{audit.Approved, audit.Allowed, audit.Allowed, audit.Blocked, audit.Denied, audit.Error}
 	for i, r := range got {
 		if r.Decision != want[i] {
 			t.Errorf("request %d: decision %v, want %v (%+v)", i, r.Decision, want[i], r)
 		}
-		f, err := audit.ParseLine(lines[i])
-		if err != nil {
-			t.Fatalf("line %d unparseable: %v\n%s", i, err, lines[i])
-		}
-		if f["decision"] != string(r.Decision) || f["target"] != r.Outcome.Target {
+		if f := lines[i]; f["decision"] != string(r.Decision) || f["target"] != r.Outcome.Target {
 			t.Errorf("line %d %v does not match result %+v", i, f, r)
 		}
 	}
-	if f, _ := audit.ParseLine(lines[1]); f["reason"] != "cached approval" {
+	if f := lines[1]; f["reason"] != "cached approval" {
 		t.Errorf("cached request reason %q", f["reason"])
 	}
-	if f, _ := audit.ParseLine(lines[2]); f["gate"] != "none" || f["decision"] != "allowed" {
+	if f := lines[2]; f["gate"] != "none" || f["decision"] != "allowed" {
 		t.Errorf("gate none line %v", f)
 	}
-	if f, _ := audit.ParseLine(lines[5]); !strings.Contains(f["reason"], "enclave unavailable") {
+	if f := lines[5]; !strings.Contains(f["reason"], "enclave unavailable") {
 		t.Errorf("error reason %q", f["reason"])
 	}
 }
@@ -536,15 +538,12 @@ func TestConcurrentRequestsEachAudited(t *testing.T) {
 	release := make(chan struct{})
 	e.f.ScriptConfirm(fake.Answer{Allow: true, Wait: release})
 	tab := e.f.ITermTab(platform.ProcessRef{}, fake.ClaudeProc())
-	var wg sync.WaitGroup
-	for i := 0; i < 4; i++ {
-		peer := e.f.Launch(tab.Procs[0], fake.SSHProc("h"))
-		wg.Add(1)
-		go func() { defer wg.Done(); e.b.Handle(e.req("github", peer)) }()
-	}
+	wait := e.handleAll(t, 4, func(int) Request {
+		return e.req("github", e.f.Launch(tab.Procs[0], fake.SSHProc("h")))
+	})
 	time.Sleep(50 * time.Millisecond)
 	close(release)
-	wg.Wait()
+	wait()
 	if n := len(e.sink.Lines()); n != 4 {
 		t.Fatalf("4 requests wrote %d lines", n)
 	}
@@ -716,17 +715,12 @@ func TestDifferentScopesDoNotSharePrompts(t *testing.T) {
 		e.f.ITermTab(platform.ProcessRef{}, fake.ClaudeProc()),
 	}
 	tabs = append(tabs, e.f.ITermTab(tabs[0].App, fake.ClaudeProc()))
-	var wg sync.WaitGroup
-	results := make([]Result, 4)
-	for i := range results {
-		peer := e.f.Launch(tabs[i%2].Procs[0], fake.SSHProc("h"))
-		wg.Add(1)
-		go func(i int) { defer wg.Done(); results[i] = e.b.Handle(e.req("github", peer)) }(i)
-	}
+	wait := e.handleAll(t, 4, func(i int) Request {
+		return e.req("github", e.f.Launch(tabs[i%2].Procs[0], fake.SSHProc("h")))
+	})
 	time.Sleep(50 * time.Millisecond)
 	close(release)
-	wg.Wait()
-	for _, r := range results {
+	for _, r := range wait() {
 		if !r.Allowed() {
 			t.Fatalf("%+v", r)
 		}
@@ -746,16 +740,11 @@ func TestSharedPromptTimeout(t *testing.T) {
 	release := make(chan struct{})
 	e.f.ScriptAuth(fake.Answer{Allow: true, Wait: release})
 	tab := e.f.ITermTab(platform.ProcessRef{}, fake.SSHProc("h"))
-	var wg sync.WaitGroup
-	results := make([]Result, 3)
-	for i := range results {
-		peer := e.f.Launch(tab.Shell, fake.SSHProc("h"))
-		wg.Add(1)
-		go func(i int) { defer wg.Done(); results[i] = e.b.Handle(e.req("github", peer)) }(i)
-	}
-	wg.Wait()
+	wait := e.handleAll(t, 3, func(int) Request {
+		return e.req("github", e.f.Launch(tab.Shell, fake.SSHProc("h")))
+	})
 	timeouts := 0
-	for _, r := range results {
+	for _, r := range wait() {
 		if r.Allowed() {
 			t.Fatalf("a timed-out prompt allowed a request: %+v", r)
 		}
@@ -1189,11 +1178,7 @@ func TestPromptReasonAndUnknownHeader(t *testing.T) {
 	tab := e.f.ITermTab(platform.ProcessRef{}, fake.SSHProc("h"))
 	e.b.Handle(e.req("github", tab.Peer()))
 	p := e.f.Shown()[0].Prompt
-	for _, want := range []string{"github", "iTerm2", "github.com"} {
-		if !strings.Contains(p.Reason, want) {
-			t.Errorf("reason %q lacks %q", p.Reason, want)
-		}
-	}
+	testutil.WantAll(t, "reason", p.Reason, "github", "iTerm2", "github.com")
 	mux := e.f.Launch(platform.ProcessRef{}, fake.SSHProc("[mux]"))
 	e.b.Handle(e.req("unk", mux))
 	u := e.f.Shown()[1].Prompt
@@ -1416,12 +1401,7 @@ func TestSuggestRulePath(t *testing.T) {
 	e := newEnv(t)
 	d := testutil.RealDir(t)
 	cellar := filepath.Join(d, "Cellar/mytool/1.2/bin/mytool")
-	if err := os.MkdirAll(filepath.Dir(cellar), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(cellar, nil, 0o755); err != nil {
-		t.Fatal(err)
-	}
+	testutil.WriteFile(t, cellar, "", 0o755)
 	if err := os.MkdirAll(filepath.Join(d, "opt"), 0o755); err != nil {
 		t.Fatal(err)
 	}

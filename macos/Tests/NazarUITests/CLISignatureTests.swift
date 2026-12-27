@@ -8,13 +8,6 @@ import Testing
 // temporary folder (never the real CLI, never an agent, never a real
 // identity). No keychain is touched: these are code-signature calls only.
 
-/// codesign's own idea of the cdhash (what `make ui` pins).
-func codesignCDHash(_ url: URL) throws -> String {
-    let out = try tool("/usr/bin/codesign", ["-dvvv", url.path])
-    let line = try #require(out.split(separator: "\n").first { $0.hasPrefix("CDHash=") })
-    return String(line.dropFirst("CDHash=".count)).lowercased()
-}
-
 func pinned(_ url: URL) throws -> CLIRequirement {
     try CLIRequirement.make(ownTeam: nil, devPin: try #require(CodeSignature.cdhash(of: url))).get()
 }
@@ -55,7 +48,7 @@ func pinned(_ url: URL) throws -> CLIRequirement {
             let cli = try signedCopy(of: "/bin/echo", to: dir.appendingPathComponent("a/nazar"))
             let other = try signedCopy(of: "/bin/echo", to: dir.appendingPathComponent("b/nazar"), identifier: "dev.nazar.cli.other")
             let h = try #require(CodeSignature.cdhash(of: cli))
-            #expect(h == (try codesignCDHash(cli)) && h.count == 40)
+            #expect(h == (try codesignReport(cli.path)["CDHash"]) && h.count == 40)
             let req = try pinned(cli)
             #expect(CodeSignature.checkFile(cli, req) == nil)
             #expect(CodeSignature.checkFile(other, req) != nil)

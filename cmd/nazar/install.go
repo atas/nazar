@@ -34,10 +34,6 @@ func runProgram(label, argv0 string, args ...string) error {
 // runLaunchctl runs /bin/launchctl.
 func runLaunchctl(args ...string) error { return runProgram("launchctl", "/bin/launchctl", args...) }
 
-// launchAgentPlist is the user LaunchAgent that starts nazar-agent at login
-// (spec 4, 12) and restarts it if it crashes.
-func launchAgentPlist(label, program string) []byte { return launchagent.Plist(label, program) }
-
 // plistSafe reports whether s survives a round trip through an XML plist
 // byte for byte: valid UTF-8 whose every rune XML 1.0 can carry, and no
 // control character (xml.EscapeText would write U+FFFD for one, so launchd
@@ -100,26 +96,21 @@ type installFlags struct {
 func (a *app) parseInstall(name string, args []string) (installFlags, error) {
 	var out installFlags
 	fs := a.flags(name)
-	bin := fs.String("bin-dir", a.defaultBinDir(), "")
-	var sys, nl *bool
+	fs.StringVar(&out.binDir, "bin-dir", a.defaultBinDir(), "")
 	if a.linux {
-		sys = fs.Bool("system", false, "")
+		fs.BoolVar(&out.system, "system", false, "")
 	}
 	if name == "install" {
-		nl = fs.Bool("no-links", false, "")
+		fs.BoolVar(&out.noLinks, "no-links", false, "")
 	}
 	if _, err := a.parse(fs, args, 0); err != nil {
 		return out, err
 	}
-	binSet := false
-	fs.Visit(func(f *flag.Flag) { binSet = binSet || f.Name == "bin-dir" })
-	out.binDir, out.binSet = *bin, binSet
-	out.system = sys != nil && *sys
-	out.noLinks = nl != nil && *nl
-	if out.system && (binSet || out.noLinks) {
+	fs.Visit(func(f *flag.Flag) { out.binSet = out.binSet || f.Name == "bin-dir" })
+	if out.system && (out.binSet || out.noLinks) {
 		return out, usagef(name, "--system takes no other flag")
 	}
-	if out.noLinks && binSet {
+	if out.noLinks && out.binSet {
 		return out, usagef(name, "--no-links and --bin-dir don't go together")
 	}
 	if !out.system && !filepath.IsAbs(out.binDir) {
@@ -298,7 +289,7 @@ func (a *app) writeLaunchAgent(plist, program string) error {
 	if err := os.MkdirAll(filepath.Dir(plist), 0o755); err != nil {
 		return err
 	}
-	return atomicfile.Write(plist, launchAgentPlist(a.launchLabel(), program), 0o644)
+	return atomicfile.Write(plist, launchagent.Plist(a.launchLabel(), program), 0o644)
 }
 
 // printInstallation is the human view of `nazar install`.

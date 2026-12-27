@@ -1,7 +1,6 @@
 package main
 
 import (
-	"crypto/sha256"
 	"crypto/x509"
 	"encoding/pem"
 	"errors"
@@ -16,6 +15,7 @@ import (
 	"github.com/atas/nazar/core/config"
 	"github.com/atas/nazar/core/control"
 	"github.com/atas/nazar/core/display"
+	"github.com/atas/nazar/core/hexsum"
 	"github.com/atas/nazar/core/k8s/cluster"
 	"github.com/atas/nazar/core/k8s/kubeconfig"
 	"github.com/atas/nazar/core/layout"
@@ -23,22 +23,15 @@ import (
 
 // k8s is `nazar k8s …` (k8s design 7, Milestone 12).
 func (a *app) k8s(args []string) int {
-	if len(args) == 0 {
-		return a.usageError("k8s: expected a subcommand (ca, list, rule, forget, credential)")
-	}
-	switch args[0] {
-	case "credential":
-		return a.k8sCredential(args[1:])
-	case "ca":
-		return a.k8sCA(args[1:])
-	case "list":
-		return listCommand(a, "k8s list", control.CmdK8sList, control.KindK8sContextList, args[1:], a.printK8sList)
-	case "rule":
-		return a.ruleEdit(k8sTarget, args[1:])
-	case "forget":
-		return a.k8sForget(args[1:])
-	}
-	return a.usageError("k8s: unknown subcommand %q", args[0])
+	return a.dispatch(args, "k8s: expected a subcommand (ca, list, rule, forget, credential)", "k8s: unknown subcommand %q", map[string]func([]string) int{
+		"credential": a.k8sCredential,
+		"ca":         a.k8sCA,
+		"list": func(args []string) int {
+			return listCommand(a, "k8s list", control.CmdK8sList, control.KindK8sContextList, args, a.printK8sList)
+		},
+		"rule":   func(args []string) int { return a.ruleEdit(k8sTarget, args) },
+		"forget": a.k8sForget,
+	})
 }
 
 // entryArg is the one name argument of a k8s or aws command: a context's
@@ -59,27 +52,23 @@ func (a *app) entryArg(t ruleTarget, cmd string, args []string, flags func(fs *f
 }
 
 func (a *app) k8sCA(args []string) int {
-	if len(args) == 0 {
-		return a.usageError("k8s ca: expected create or show")
-	}
-	switch args[0] {
-	case "create":
-		return a.k8sCACreate(args[1:])
-	case "show":
-		var microk8s bool
-		name, err := a.entryArg(k8sTarget, "k8s ca show", args[1:], func(fs *flag.FlagSet) { fs.BoolVar(&microk8s, "microk8s", false, "") })
-		if err != nil {
-			return a.fail(err)
-		}
-		return showCA(a, k8sTarget, control.CmdK8sCAShow, control.KindK8sCA, name, func(ca control.K8sCA) string { return ca.CertPEM }, func(ca control.K8sCA) {
-			if microk8s {
-				fmt.Fprint(a.stdout, microk8sSteps(name, ca.CertPEM))
-			} else {
-				fmt.Fprint(a.stdout, ca.CertPEM)
+	return a.dispatch(args, "k8s ca: expected create or show", "k8s ca: unknown subcommand %q", map[string]func([]string) int{
+		"create": a.k8sCACreate,
+		"show": func(args []string) int {
+			var microk8s bool
+			name, err := a.entryArg(k8sTarget, "k8s ca show", args, func(fs *flag.FlagSet) { fs.BoolVar(&microk8s, "microk8s", false, "") })
+			if err != nil {
+				return a.fail(err)
 			}
-		})
-	}
-	return a.usageError("k8s ca: unknown subcommand %q", args[0])
+			return showCA(a, k8sTarget, control.CmdK8sCAShow, control.KindK8sCA, name, func(ca control.K8sCA) string { return ca.CertPEM }, func(ca control.K8sCA) {
+				if microk8s {
+					fmt.Fprint(a.stdout, microk8sSteps(name, ca.CertPEM))
+				} else {
+					fmt.Fprint(a.stdout, ca.CertPEM)
+				}
+			})
+		},
+	})
 }
 
 // microk8sCA is where microk8s keeps the cluster CA on the node.
@@ -118,8 +107,7 @@ nazar never touches the cluster: these steps are yours to run.
 }
 
 // fingerprints are the SHA-256 fingerprints of the certificates in
-// pemData, as `openssl x509 -noout -fingerprint -sha256` (OpenSSL 3)
-// prints them, so the two compare by eye.
+// pemData, as openssl prints them (cluster.Fingerprint).
 func fingerprints(pemData []byte) []string {
 	var out []string
 	for b := range cluster.Blocks(pemData) {
@@ -129,12 +117,7 @@ func fingerprints(pemData []byte) []string {
 		if _, err := x509.ParseCertificate(b.Bytes); err != nil {
 			continue
 		}
-		sum := sha256.Sum256(b.Bytes)
-		hex := make([]string, len(sum))
-		for i, c := range sum {
-			hex[i] = fmt.Sprintf("%02X", c)
-		}
-		out = append(out, "sha256 Fingerprint="+strings.Join(hex, ":"))
+		out = append(out, cluster.Fingerprint(hexsum.Of(b.Bytes)))
 	}
 	return out
 }

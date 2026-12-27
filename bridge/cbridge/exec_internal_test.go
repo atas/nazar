@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/atas/nazar/core/platform"
+	"github.com/atas/nazar/internal/testutil"
 )
 
 // Environment waits for the execs queued when it answered, never for
@@ -25,15 +26,7 @@ func TestExecFlushWaitsOnlyForEarlierExecs(t *testing.T) {
 	w.push(platform.ProcessInfo{Path: "/b"})
 	done := make(chan struct{})
 	go func() { w.wait(n); close(done) }()
-	select {
-	case <-done:
-		t.Fatal("wait returned before /a reached fn")
-	case <-time.After(50 * time.Millisecond):
-	}
+	testutil.NoRecv(t, done, 50*time.Millisecond, "wait returned before /a reached fn")
 	close(relA)
-	select {
-	case <-done:
-	case <-time.After(5 * time.Second):
-		t.Fatal("wait waited for an exec queued after its mark")
-	}
+	testutil.Recv(t, done, 5*time.Second, "wait waited for an exec queued after its mark")
 }

@@ -2,7 +2,6 @@ package daemon
 
 import (
 	"fmt"
-	"net"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -120,6 +119,24 @@ func (e *env) check(t *testing.T) control.ConfigCheck {
 	return chk
 }
 
+func (e *env) apps(t *testing.T) control.AppList {
+	t.Helper()
+	var l control.AppList
+	if err := e.call(t, control.CmdAppsList, nil, control.KindAppList, &l); err != nil {
+		t.Fatal(err)
+	}
+	return l
+}
+
+func (e *env) sshKeys(t *testing.T) control.SSHKeyList {
+	t.Helper()
+	var l control.SSHKeyList
+	if err := e.call(t, control.CmdSSHKeyList, nil, control.KindSSHKeyList, &l); err != nil {
+		t.Fatal(err)
+	}
+	return l
+}
+
 func mentionsFix(ps []control.ConfigProblem, id string) bool {
 	fix := configstage.FixTrustApp(id)
 	for _, p := range ps {
@@ -156,11 +173,7 @@ func (e *env) signAs(t *testing.T, peer platform.ProcessRef) error {
 	if err != nil {
 		t.Fatal(err)
 	}
-	conn, err := net.Dial("unix", e.d.AgentSocket())
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer conn.Close()
+	conn := testutil.Dial(t, e.d.AgentSocket())
 	_, err = agent.NewClient(conn).Sign(pub, testutil.SSHSIG("git"))
 	return err
 }
@@ -170,11 +183,7 @@ func (e *env) signAs(t *testing.T, peer platform.ProcessRef) error {
 func (e *env) offeredTo(t *testing.T, peer platform.ProcessRef) int {
 	t.Helper()
 	e.f.SetDefaultPeer(peer)
-	conn, err := net.Dial("unix", e.d.AgentSocket())
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer conn.Close()
+	conn := testutil.Dial(t, e.d.AgentSocket())
 	ks, err := agent.NewClient(conn).List()
 	if err != nil {
 		t.Fatal(err)
@@ -221,7 +230,7 @@ func TestTrustAppEndToEnd(t *testing.T) {
 	}
 
 	e.f.InstallApp("/Applications/Tool.app", toolID, toolCode)
-	authBefore, confirmBefore := e.f.CountShown(fake.KindAuthenticate), e.f.CountShown(fake.KindConfirm)
+	authBefore, confirmBefore := e.logins(), e.f.CountShown(fake.KindConfirm)
 	pin, p := e.trustApp(t, toolID)
 	if p != nil {
 		t.Fatalf("trust --app: %+v", p)
@@ -232,9 +241,7 @@ func TestTrustAppEndToEnd(t *testing.T) {
 	if pin.BundleID != toolID || pin.Team != toolCode.Team() || pin.OldTeam != "" || pin.Path != "/Applications/Tool.app" || !pin.Changed {
 		t.Fatalf("%+v", pin)
 	}
-	if n := e.f.CountShown(fake.KindAuthenticate) - authBefore; n != 1 {
-		t.Fatalf("pinning is a loosening: exactly one login prompt, got %d", n)
-	}
+	e.wantLogins(t, authBefore+1, "pinning is a loosening: exactly one login prompt")
 	if e.f.CountShown(fake.KindConfirm) != confirmBefore {
 		t.Fatal("pinning must never use the dialog gate (spec 4.8: login, never dialog)")
 	}

@@ -12,6 +12,7 @@ import (
 	"github.com/atas/nazar/core/control"
 	"github.com/atas/nazar/core/platform"
 	"github.com/atas/nazar/core/platform/fake"
+	"github.com/atas/nazar/internal/testutil"
 )
 
 // The throttle's edges.
@@ -103,9 +104,7 @@ func TestStaleApprovalReleasesTheClaim(t *testing.T) {
 			if applied || !errors.Is(err, configstage.ErrStale) {
 				t.Fatalf("approveStaged for a stale hash: want (false, ErrStale), got (%v, %v)", applied, err)
 			}
-			if got := e.logins(); got != before {
-				t.Fatalf("no prompt may be shown for a stale hash: %d (was %d)", got, before)
-			}
+			e.wantLogins(t, before, "no prompt may be shown for a stale hash")
 			if e.isOpen() {
 				t.Fatal("a claim whose prompt was never shown must be released: the prompt still counts as open")
 			}
@@ -120,9 +119,7 @@ func TestStaleApprovalReleasesTheClaim(t *testing.T) {
 			if p != nil {
 				t.Fatalf("config apply after a released claim must prompt and apply, got %+v", p)
 			}
-			if got := e.logins(); got != before+1 {
-				t.Fatalf("config apply after a released claim shows exactly one prompt: %d (was %d)", got, before)
-			}
+			e.wantLogins(t, before+1, "config apply after a released claim shows exactly one prompt")
 			if diff.Hash != e.d.stager.Active().Hash || e.stillStaged() {
 				t.Fatalf("the current content must be active now: diff %s, active %s", diff.Hash, e.d.stager.Active().Hash)
 			}
@@ -138,7 +135,7 @@ func (e *env) stillStaged() bool { _, ok := e.d.stager.Pending(); return ok }
 func TestReleaseEndsTheClaim(t *testing.T) {
 	v := fake.NewVault()
 	now := time.Now()
-	c := &loginPrompts{vault: v, logf: t.Logf}
+	c := &loginPrompts{vault: v, logf: t.Logf, timeout: func() time.Duration { return time.Minute }}
 	cl, err := c.claim(func() time.Time { return now }, false)
 	if err != nil {
 		t.Fatalf("first claim: %v", err)
@@ -178,9 +175,7 @@ func TestInheritedCooldownIsCappedAtOneCooldown(t *testing.T) {
 			e.relaunch(t)
 			e.stage(t, rules, false)
 			waitFor(t, func() bool { return len(e.contentBlocked(t)) == 1 })
-			if got := e.logins(); got != 0 {
-				t.Fatalf("a record from the future still cools down: %d prompts", got)
-			}
+			e.wantLogins(t, 0, "a record from the future still cools down")
 			if _, p := e.apply(t); p == nil || p.ExitCode() != control.ExitStaged || !fullCooldown.MatchString(p.Message) {
 				t.Fatalf("config apply on a record from the future: want exit %d with one cooldown left (60 s), got %+v", control.ExitStaged, p)
 			}
@@ -190,9 +185,7 @@ func TestInheritedCooldownIsCappedAtOneCooldown(t *testing.T) {
 			if _, p := e.apply(t); p != nil {
 				t.Fatalf("config apply one cooldown after a relaunch on a record from the future must prompt and apply, got %+v", p)
 			}
-			if got := e.logins(); got != 1 {
-				t.Fatalf("exactly one prompt: %d", got)
-			}
+			e.wantLogins(t, 1, "exactly one prompt")
 		})
 	}
 }
@@ -207,10 +200,7 @@ func TestRelaunchLateInALongPromptInheritsACooldown(t *testing.T) {
 	const gate = 5 * time.Minute
 	for _, via := range []string{"background config prompt", "trust"} {
 		t.Run(via, func(t *testing.T) {
-			e := startWith(t, func(f *fake.Fake, o *Options) {
-				o.Now = f.Now
-				o.GateTimeout = func() time.Duration { return gate }
-			})
+			e := startWith(t, withGate(gate))
 			hold := make(chan struct{})
 			t.Cleanup(func() { close(hold) })
 			trust := func() *control.Problem { return e.probeLogin(t) }
@@ -234,19 +224,13 @@ func TestRelaunchLateInALongPromptInheritsACooldown(t *testing.T) {
 			e.f.Advance(3 * time.Minute) // past a bare cooldown, within the timeout
 			e.relaunch(t)                // the prompt in the old process is never answered
 			if held != nil {
-				select {
-				case <-held:
-				case <-time.After(3 * time.Second):
-					t.Fatal("the old process's trust call must have ended with its daemon")
-				}
+				testutil.Recv(t, held, 3*time.Second, "the old process's trust call must have ended with its daemon")
 			}
 			if via != "trust" {
 				e.stage(t, rules, false) // already on disk; waits for the new process to stage it
 			}
 			settle()
-			if got := e.logins(); got != 1 {
-				t.Fatalf("a relaunch during an open prompt must not open another: %d", got)
-			}
+			e.wantLogins(t, 1, "a relaunch during an open prompt must not open another")
 			if p := trust(); p == nil || p.ExitCode() != control.ExitRefused || !fullCooldown.MatchString(p.Message) {
 				t.Fatalf("trust after a relaunch 3 minutes into a 5-minute prompt: want exit %d with one cooldown left (60 s), got %+v", control.ExitRefused, p)
 			}
@@ -255,9 +239,7 @@ func TestRelaunchLateInALongPromptInheritsACooldown(t *testing.T) {
 					t.Fatalf("config apply after that relaunch: want exit %d with one cooldown left (60 s), got %+v", control.ExitStaged, p)
 				}
 			}
-			if got := e.logins(); got != 1 {
-				t.Fatalf("those refusals must not prompt: %d", got)
-			}
+			e.wantLogins(t, 1, "those refusals must not prompt")
 
 			// One cooldown later the commands ask again, exactly once.
 			e.f.Advance(configApplyCooldown)
@@ -265,9 +247,7 @@ func TestRelaunchLateInALongPromptInheritsACooldown(t *testing.T) {
 			if p := trust(); p != nil {
 				t.Fatalf("trust one cooldown after the relaunch: %+v", p)
 			}
-			if got := e.logins(); got != 2 {
-				t.Fatalf("exactly one prompt after the cooldown: %d", got)
-			}
+			e.wantLogins(t, 2, "exactly one prompt after the cooldown")
 		})
 	}
 }
@@ -345,16 +325,10 @@ func TestBlockWarningNamesTheCause(t *testing.T) {
 			e.stage(t, rev(rules, 7), false)
 			waitFor(t, func() bool { return len(e.contentBlocked(t)) == blocked+1 })
 			settle()
-			if got := e.logins(); got != before {
-				t.Fatalf("the blocked content must not prompt: %d (was %d)", got, before)
-			}
+			e.wantLogins(t, before, "the blocked content must not prompt")
 			w := e.lastStagedWarning(t)
 			text := strings.Join(w.Lines, "\n")
-			for _, s := range c.must {
-				if !strings.Contains(text, s) {
-					t.Errorf("the warning must say %q, got:\n%s", s, text)
-				}
-			}
+			testutil.WantAll(t, "the warning", text, c.must...)
 			for _, s := range c.mustNot {
 				if strings.Contains(text, s) {
 					t.Errorf("the warning must not say %q, got:\n%s", s, text)

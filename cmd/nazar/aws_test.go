@@ -32,10 +32,7 @@ const awsWant = `{"Version":1,"AccessKeyId":"ASIAFAKEAWSTESTKEY01","SecretAccess
 
 func awsHarness(t *testing.T, reply any) (*harness, *[]control.Request, *atomic.Int32) {
 	t.Helper()
-	h := newHarness(t)
-	dir, reqs, dials := credentialServer(t, func(control.Request) any { return reply })
-	h.a.accountHome = func() string { return dir }
-	return h, reqs, dials
+	return credentialServer(t, func(control.Request) any { return reply })
 }
 
 // oneWrite counts the writes to stdout.
@@ -50,9 +47,7 @@ func TestAWSCredentialCLI(t *testing.T) {
 	h, reqs, _ := awsHarness(t, awsCred("dev"))
 	w := &oneWrite{}
 	h.a.stdout = w
-	if code := h.a.run([]string{"aws", "credential", "dev"}); code != control.ExitOK {
-		t.Fatalf("exit %d\n%s", code, h.errb)
-	}
+	h.mustRun(t, "aws", "credential", "dev")
 	if w.String() != awsWant || w.n != 1 || h.errb.Len() != 0 {
 		t.Fatalf("stdout must be exactly the credential_process JSON, in one write (%d):\n%q\nstderr %q", w.n, w.String(), h.errb)
 	}
@@ -127,9 +122,7 @@ func TestAWSCredentialIgnoresTheEnvironment(t *testing.T) {
 	h.env["AWS_PROFILE"] = "other"
 	h.env["AWS_REGION"] = "eu-west-2"
 	h.env["AWS_ENDPOINT_URL"] = "https://evil.example"
-	if code := h.run("aws", "credential", "dev"); code != control.ExitOK {
-		t.Fatalf("exit %d\n%s", code, h.errb)
-	}
+	h.mustRun(t, "aws", "credential", "dev")
 	if dials.Load() != 1 || len(*reqs) != 1 || homeDials.Load() != 0 || sockDials.Load() != 0 || len((*reqs)[0].Args) != 1 {
 		t.Fatalf("the passwd home's socket, the name only: %d %d %d %+v", dials.Load(), homeDials.Load(), sockDials.Load(), *reqs)
 	}
@@ -181,15 +174,13 @@ func TestAWSCACreateCLI(t *testing.T) {
 			CA: &control.AWSCA{TypeMeta: control.Meta(control.KindAWSCA), Name: req.Args["name"], Fingerprint: "ab12", CertFile: "/Users/you/.nazar/keys/aws-ca-dev.crt",
 				CertPEM: cert, WhileLocked: whileLocked.Load()}})
 	})
-	if code := h.run("aws", "ca", "create", "dev"); code != control.ExitOK {
-		t.Fatalf("exit %d: %s", code, h.errb)
-	}
+	h.mustRun(t, "aws", "ca", "create", "dev")
 	r := h.requests()
 	if len(r) != 1 || r[0].Command != control.CmdAWSCACreate || len(r[0].Args) != 1 || r[0].Args["name"] != "dev" {
 		t.Fatalf("%+v", r)
 	}
 	out := h.out.String()
-	for _, want := range []string{
+	testutil.WantAll(t, "output", out,
 		"dev is set up: its CA is in the Secure Enclave (SHA-256 ab12), config.yaml has aws.dev.",
 		"1. A trust anchor holding the CA (this step needs jq: brew install jq):",
 		"--rawfile pem /Users/you/.nazar/keys/aws-ca-dev.crt",
@@ -200,22 +191,14 @@ func TestAWSCACreateCLI(t *testing.T) {
 		"trustAnchorArn: <trust anchor ARN>",
 		"[profile dev]\ncredential_process = /Users/you/.local/bin/nazar aws credential dev\n",
 		"aws sts get-caller-identity --profile dev",
-	} {
-		if !strings.Contains(out, want) {
-			t.Errorf("output lacks %q:\n%s", want, out)
-		}
-	}
+	)
 	// --only-when-unlocked, answered with a CA that works while locked: refused.
-	if code := h.run("aws", "ca", "create", "dev", "--only-when-unlocked"); code != control.ExitError || !strings.Contains(h.errb.String(), "nazar aws forget dev") {
-		t.Fatalf("exit %d: %s", code, h.errb)
-	}
+	h.failsWith(t, control.ExitError, []string{"aws", "ca", "create", "dev", "--only-when-unlocked"}, "nazar aws forget dev")
 	if r := h.requests(); r[len(r)-1].Args["onlyWhenUnlocked"] != "true" {
 		t.Fatalf("%+v", r[len(r)-1])
 	}
 	whileLocked.Store(false)
-	if code := h.run("--json", "aws", "ca", "create", "dev", "--only-when-unlocked"); code != control.ExitOK || !strings.Contains(h.out.String(), `"certPEM":"-----BEGIN CERTIFICATE-----`) {
-		t.Fatalf("exit %d: %s %s", code, h.out, h.errb)
-	}
+	testutil.WantAll(t, "aws ca create --json", h.mustRun(t, "--json", "aws", "ca", "create", "dev", "--only-when-unlocked"), `"certPEM":"-----BEGIN CERTIFICATE-----`)
 	// A path with a space is quoted; one with a character AWS refuses is refused.
 	if got := credentialProcess("/Users/you/my bin/nazar", "dev"); got != `credential_process = "/Users/you/my bin/nazar" aws credential dev` {
 		t.Fatal(got)

@@ -10,9 +10,7 @@ import Testing
 @MainActor
 @Suite(.serialized) struct K8sTests {
     @Test func refreshShowsEachContextsStateAndRules() async throws {
-        let (r, m) = world(K8sModel.init)
-        r.on(["k8s", "list"], try Fixture.result("k8s-list", exit: 0))
-        await m.refresh()
+        let (r, m) = try await loaded(K8sModel.init, "k8s")
         #expect(m.contexts.map(\.name) == ["hydra", "hydra.eks", "loose"] && m.error == nil)
         try #require(m.contexts.count == 3)
         #expect(m.contexts.map(\.state) == ["ok", "no-ca", "no-entry"])
@@ -35,12 +33,10 @@ import Testing
     /// from a draft that names a receiver; no edit has input; no `config
     /// apply` runs.
     @Test func ruleEditsAreTheK8sRuleCommands() async throws {
-        let (r, m) = world(K8sModel.init)
-        r.on(["k8s", "list"], try Fixture.result("k8s-list", exit: 0))
+        let (r, m) = try await loaded(K8sModel.init, "k8s")
         r.on(["k8s", "rule", "add"], try Fixture.result("k8s-rule-approved", exit: 0))
         r.on(["k8s", "rule", "set"], try Fixture.result("k8s-rule-applied", exit: 0))
         r.on(["k8s", "rule", "remove"], try Fixture.result("k8s-rule-applied", exit: 0))
-        await m.refresh()
         let hydra = try #require(m.contexts.first)
         let rule = RuleDraft(apps: ["signed:Q6L2SF6YDW:com.anthropic.claude-code"], to: ["kubectl"], scope: "use", gate: "login")
         #expect(await m.addRule(to: hydra, rule) == .done("Rule added to hydra"))
@@ -73,10 +69,8 @@ import Testing
             ("k8s-forget", 0, .done("Forgot hydra")),
         ]
         for (fixture, exit, want) in cases {
-            let (r, m) = world(K8sModel.init)
-            r.on(["k8s", "list"], try Fixture.result("k8s-list", exit: 0))
+            let (r, m) = try await loaded(K8sModel.init, "k8s")
             r.on(["k8s", "forget"], try Fixture.result(fixture, exit: exit))
-            await m.refresh()
             let hydra = try #require(m.contexts.first, "\(fixture)")
             #expect(await m.forget(hydra) == want, "\(fixture)")
             #expect(r.calls == [["--json", "k8s", "list"], ["--json", "k8s", "forget", "hydra"], ["--json", "k8s", "list"]], "\(fixture)")
@@ -132,10 +126,8 @@ import Testing
     /// changed is refused by the CLI (`--if-hash`), never applied to rules
     /// the user did not see.
     @Test func editsCarryTheHashTheirRulesWereReadFrom() async throws {
-        let (r, m) = world(K8sModel.init)
-        r.on(["k8s", "list"], try Fixture.result("k8s-list", exit: 0))
+        let (r, m) = try await loaded(K8sModel.init, "k8s")
         r.on(["k8s", "rule", "remove"], CLIResult(exitCode: 1, stdout: Data("{\"apiVersion\":\"nazar/v1\",\"kind\":\"Problem\",\"code\":\"error\",\"message\":\"config.yaml changed since it was read; read it again (`nazar k8s list`)\"}\n".utf8)))
-        await m.refresh()
         var hydra = try #require(m.contexts.first)
         hydra.policy?.configHash = "OLD"
         let got = await m.removeRule(of: hydra, index: 1)

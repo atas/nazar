@@ -136,9 +136,7 @@ func TestConfigWriteTighteningApplies(t *testing.T) {
 	if got := string(e.d.stager.Active().Raw); got != tighter {
 		t.Fatalf("after Reload the active config is %q", got)
 	}
-	if e.logins() != before {
-		t.Fatal("a tightening asked for approval")
-	}
+	e.wantLogins(t, before, "a tightening asked for approval")
 }
 
 // The write replaces the file only when it still is what the edit started
@@ -338,26 +336,6 @@ func sharedHome(t *testing.T, o *Options) {
 	}
 }
 
-// closedUnread dials path, sends req and requires the connection to be
-// closed with nothing sent back.
-func closedUnread(t *testing.T, path string, req []byte) {
-	t.Helper()
-	conn, err := net.Dial("unix", path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer conn.Close()
-	conn.Write(req) // may fail when the server closed already
-	conn.SetReadDeadline(time.Now().Add(3 * time.Second))
-	b, err := io.ReadAll(conn)
-	if err != nil && !strings.Contains(err.Error(), "reset") {
-		t.Fatalf("%s: the connection was not closed promptly: %v", path, err)
-	}
-	if len(b) != 0 {
-		t.Fatalf("%s answered a peer of another uid: %q", path, b)
-	}
-}
-
 // With SharedSockets the sockets are open to connect, and the daemon serves
 // one uid: a connection from any other (here the test's own, with UID set
 // to another number) is closed before a byte is read, on both sockets.
@@ -377,8 +355,8 @@ func TestSharedSocketsServeOnlyTheServedUID(t *testing.T) {
 		peers.Add(1)
 		return platform.ProcessRef{}, errors.New("no peer")
 	}
-	closedUnread(t, e.c.Socket, []byte(`{"apiVersion":"nazar/v1","kind":"Request","command":"status"}`+"\n"))
-	closedUnread(t, e.d.AgentSocket(), []byte{0, 0, 0, 1, 11}) // SSH_AGENTC_REQUEST_IDENTITIES
+	testutil.WantClosedUnread(t, e.c.Socket, []byte(`{"apiVersion":"nazar/v1","kind":"Request","command":"status"}`+"\n"))
+	testutil.WantClosedUnread(t, e.d.AgentSocket(), []byte{0, 0, 0, 1, 11}) // SSH_AGENTC_REQUEST_IDENTITIES
 	if n := peers.Load(); n != 0 {
 		t.Fatalf("the peer of a refused connection was looked up %d times", n)
 	}
@@ -398,11 +376,7 @@ func TestSharedSocketsServeTheServedUID(t *testing.T) {
 	if err := e.call(t, control.CmdStatus, nil, control.KindStatus, &st); err != nil {
 		t.Fatalf("status from the served uid: %v", err)
 	}
-	conn, err := net.Dial("unix", e.d.AgentSocket())
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer conn.Close()
+	conn := testutil.Dial(t, e.d.AgentSocket())
 	conn.Write([]byte{0, 0, 0, 1, 11})
 	conn.SetReadDeadline(time.Now().Add(3 * time.Second))
 	head := make([]byte, 5)
@@ -431,8 +405,8 @@ func TestSocketsArePrivateByDefault(t *testing.T) {
 	if fi, err := os.Stat(layout.RunDir(e.home)); err != nil || fi.Mode().Perm() != 0o700 {
 		t.Fatalf("run/: %v %v, want mode 700", fi, err)
 	}
-	if e.d.o.UID != os.Getuid() || e.d.runDir() != layout.RunDir(e.home) {
-		t.Fatalf("defaults: UID %d, run folder %s", e.d.o.UID, e.d.runDir())
+	if e.d.o.UID != os.Getuid() || e.d.o.RunDir != layout.RunDir(e.home) {
+		t.Fatalf("defaults: UID %d, run folder %s", e.d.o.UID, e.d.o.RunDir)
 	}
 }
 
@@ -492,15 +466,12 @@ func TestRunDir(t *testing.T) {
 // dialPair connects to l and returns the accepted end.
 func dialPair(t *testing.T, l *net.UnixListener) *net.UnixConn {
 	t.Helper()
-	c, err := net.Dial("unix", l.Addr().String())
-	if err != nil {
-		t.Fatal(err)
-	}
+	testutil.Dial(t, l.Addr().String())
 	s, err := l.AcceptUnix()
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { c.Close(); s.Close() })
+	t.Cleanup(func() { s.Close() })
 	return s
 }
 
@@ -635,9 +606,7 @@ func TestCanChangeForAnotherUser(t *testing.T) {
 		t.Fatal(err)
 	}
 	file := filepath.Join(dir, "tool")
-	if err := os.WriteFile(file, nil, 0o755); err != nil {
-		t.Fatal(err)
-	}
+	testutil.WriteFile(t, file, "", 0o755)
 	shut := filepath.Join(dir, "shut")
 	if err := os.MkdirAll(filepath.Join(shut, "bin"), 0o755); err != nil {
 		t.Fatal(err)

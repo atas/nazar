@@ -21,9 +21,6 @@ import (
 // /opt/homebrew that is every path. A warning, not an error: the user
 // chose the rule, and it is still narrower than unknown.
 func (d *Daemon) pathAdvice(c *config.Config) []control.ConfigProblem {
-	if c == nil {
-		return nil
-	}
 	var out []control.ConfigProblem
 	seen := map[string]bool{}
 	for _, u := range c.PathMatchers() {

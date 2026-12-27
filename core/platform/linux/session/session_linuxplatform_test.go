@@ -175,13 +175,8 @@ func TestLockedUnknownFailsClosed(t *testing.T) {
 		go func() { _, err := s.Locked(); errs <- err }()
 		start := time.Now()
 		for i := 0; i < 2; i++ {
-			select {
-			case err := <-errs:
-				if err == nil {
-					t.Fatal("a call against a logind that does not answer returned no error")
-				}
-			case <-time.After(bound):
-				t.Fatalf("a call against a logind that does not answer did not return within %v", bound)
+			if err := testutil.Recv(t, errs, bound, fmt.Sprintf("a call against a logind that does not answer did not return within %v", bound)); err == nil {
+				t.Fatal("a call against a logind that does not answer returned no error")
 			}
 		}
 		if d := time.Since(start); d < session.CallTimeout/2 {
@@ -239,11 +234,7 @@ func lockCounterBy(t *testing.T, s *session.Session) func(want int, within time.
 			}
 		}
 		// Make sure no extra run follows.
-		select {
-		case <-fired:
-			t.Fatalf("OnScreenLock ran more than %d times", want)
-		case <-time.After(quiet):
-		}
+		testutil.NoRecv(t, fired, quiet, fmt.Sprintf("OnScreenLock ran more than %d times", want))
 	}
 }
 
@@ -282,14 +273,28 @@ func withLockWatch(t *testing.T) (*fakelogind.Logind, *session.Session, func(wan
 // (to put another logind on it) and the lookup wait.
 func lockWatchOn(t *testing.T) (address string, l *fakelogind.Logind, s *session.Session, found func(id string), expect func(want int)) {
 	t.Helper()
+	return lockWatchFrom(t, func(*fakelogind.Logind) {}, fakelogind.GraphicalSession)
+}
+
+// lockWatchFrom is lockWatchOn with logind as prepare leaves it before the
+// session starts, and first the display session it finds then ("" for none).
+func lockWatchFrom(t *testing.T, prepare func(*fakelogind.Logind), first string) (address string, l *fakelogind.Logind, s *session.Session, found func(id string), expect func(want int)) {
+	t.Helper()
 	address = dbustest.Start(t)
 	l = fakelogind.Serve(t, dbustest.Connect(t, address), uid)
+	prepare(l)
 	s = session.New(dbustest.Connect(t, address), uid)
 	t.Cleanup(s.Close)
 	found = resolveHook(t, s)
 	expect = lockCounter(t, s)
-	found(fakelogind.GraphicalSession)
+	found(first)
 	return address, l, s, found, expect
+}
+
+// noDesktop leaves the user with a tty login only.
+func noDesktop(l *fakelogind.Logind) {
+	l.SetNoDisplay()
+	l.SetNoGraphicalSession()
 }
 
 func TestOnScreenLockSignal(t *testing.T) {
@@ -473,15 +478,7 @@ func TestOnScreenLockLogindArrivesLate(t *testing.T) {
 // elects as the Display later is watched from then on, not from the next
 // periodic retry.
 func TestOnScreenLockDisplayElectedLater(t *testing.T) {
-	address := dbustest.Start(t)
-	l := fakelogind.Serve(t, dbustest.Connect(t, address), uid)
-	l.SetNoDisplay()
-	l.SetNoGraphicalSession()
-	s := session.New(dbustest.Connect(t, address), uid)
-	t.Cleanup(s.Close)
-	found := resolveHook(t, s)
-	expect := lockCounter(t, s)
-	found("")
+	_, l, _, found, expect := lockWatchFrom(t, noDesktop, "")
 
 	l.SetActive(fakelogind.GraphicalSession, true)
 	l.SetDisplay(fakelogind.GraphicalSession)
@@ -496,13 +493,7 @@ func TestOnScreenLockDisplayElectedLater(t *testing.T) {
 // The user logs out of the desktop and in again while the agent runs: the
 // new session is the one whose locks count.
 func TestOnScreenLockFollowsDisplay(t *testing.T) {
-	address := dbustest.Start(t)
-	l := fakelogind.Serve(t, dbustest.Connect(t, address), uid)
-	s := session.New(dbustest.Connect(t, address), uid)
-	t.Cleanup(s.Close)
-	found := resolveHook(t, s)
-	expect := lockCounter(t, s)
-	found(fakelogind.GraphicalSession)
+	_, l, _, found, expect := lockWatchOn(t)
 
 	l.SetDisplay(fakelogind.X11Session)
 	found(fakelogind.X11Session)
@@ -577,15 +568,7 @@ func TestOnScreenLockLookupFails(t *testing.T) {
 // with only a tty login logs in at the desktop: the new graphical session
 // is found at once, not at the next periodic retry.
 func TestOnScreenLockSessionSignals(t *testing.T) {
-	address := dbustest.Start(t)
-	l := fakelogind.Serve(t, dbustest.Connect(t, address), uid)
-	l.SetNoDisplay()
-	l.SetNoGraphicalSession()
-	s := session.New(dbustest.Connect(t, address), uid)
-	t.Cleanup(s.Close)
-	found := resolveHook(t, s)
-	expect := lockCounter(t, s)
-	found("")
+	_, l, _, found, expect := lockWatchFrom(t, noDesktop, "")
 
 	l.SetActive(fakelogind.GraphicalSession, true)
 	l.EmitSessionNew(fakelogind.GraphicalSession)
@@ -682,25 +665,13 @@ func TestOnScreenLockLooksUpOnSessionChangesOnly(t *testing.T) {
 	resolved := make(chan string, 64)
 	s.SetResolveHook(func(id string) { resolved <- id })
 	expect := lockCounter(t, s)
-	select {
-	case <-resolved:
-	case <-time.After(eventWait):
-		t.Fatal("the display session was not looked up")
-	}
+	testutil.Recv(t, resolved, eventWait, "the display session was not looked up")
 
 	l.EmitUserInvalidated("IdleHint", "IdleSinceHint")
-	select {
-	case id := <-resolved:
-		t.Fatalf("an idle hint change made the session look up its display session again (found %q)", id)
-	case <-time.After(quiet):
-	}
+	testutil.NoRecv(t, resolved, quiet, "an idle hint change made the session look up its display session again")
 
 	l.EmitUserInvalidated("Sessions")
-	select {
-	case <-resolved:
-	case <-time.After(eventWait):
-		t.Fatal("a change of the user's sessions did not make the session look up its display session again")
-	}
+	testutil.Recv(t, resolved, eventWait, "a change of the user's sessions did not make the session look up its display session again")
 	l.SetLocked(true)
 	expect(1)
 }
@@ -774,11 +745,7 @@ func TestCloseFromCallback(t *testing.T) {
 	})
 	found(fakelogind.GraphicalSession)
 	l.EmitLock()
-	select {
-	case <-returned:
-	case <-time.After(eventWait):
-		t.Fatal("a callback that calls Close did not return")
-	}
+	testutil.Recv(t, returned, eventWait, "a callback that calls Close did not return")
 	if _, err := s.Locked(); err == nil {
 		t.Fatal("Locked after Close from a callback: nil error")
 	}
@@ -798,16 +765,8 @@ func TestCloseFromCallbackStopsTheRest(t *testing.T) {
 	s.OnScreenLock(func() { second <- struct{}{} })
 	found(fakelogind.GraphicalSession)
 	l.EmitLock()
-	select {
-	case <-first:
-	case <-time.After(eventWait):
-		t.Fatal("the first callback did not run")
-	}
-	select {
-	case <-second:
-		t.Fatal("a callback ran after Close")
-	case <-time.After(quiet):
-	}
+	testutil.Recv(t, first, eventWait, "the first callback did not run")
+	testutil.NoRecv(t, second, quiet, "a callback ran after Close")
 }
 
 // waitCalls waits until the fake notification server saw n Notify calls.
@@ -1043,11 +1002,7 @@ func TestCloseStopsEvents(t *testing.T) {
 	s.Close()
 	l.EmitLock()
 	l.SetLocked(true)
-	select {
-	case <-fired:
-		t.Fatal("OnScreenLock ran after Close")
-	case <-time.After(quiet):
-	}
+	testutil.NoRecv(t, fired, quiet, "OnScreenLock ran after Close")
 	// Close twice is fine, and the other methods still fail closed.
 	s.Close()
 	if _, err := s.Locked(); err == nil {

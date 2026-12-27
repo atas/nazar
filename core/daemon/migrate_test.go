@@ -9,6 +9,7 @@ import (
 	"github.com/atas/nazar/core/audit"
 	"github.com/atas/nazar/core/layout"
 	"github.com/atas/nazar/core/platform/fake"
+	"github.com/atas/nazar/internal/testutil"
 )
 
 // backToOldLayout stops the daemon and puts what it has in ~/.nazar where
@@ -18,16 +19,10 @@ func backToOldLayout(t *testing.T, e *env, body string) {
 	t.Helper()
 	e.halt()
 	e.halt = nil
-	old := layout.OldConfigDir(e.home)
-	if err := os.MkdirAll(old, 0o755); err != nil {
-		t.Fatal(err)
-	}
 	if err := os.Remove(layout.ConfigFile(e.home)); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(old, "config.yaml"), []byte(body), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testutil.WriteFile(t, filepath.Join(layout.OldConfigDir(e.home), "config.yaml"), body, 0o600)
 }
 
 // The approved config is kept by content (the vault's config/approved holds
@@ -50,9 +45,7 @@ func TestMigratedConfigStaysApproved(t *testing.T) {
 
 	backToOldLayout(t, e, rules)
 	e.launch(t)
-	if b, err := os.ReadFile(layout.ConfigFile(e.home)); err != nil || string(b) != rules {
-		t.Fatalf("the config did not move: %q %v", b, err)
-	}
+	testutil.WantFile(t, layout.ConfigFile(e.home), rules, "the config did not move")
 	if _, err := os.Lstat(layout.OldConfigDir(e.home)); !os.IsNotExist(err) {
 		t.Fatalf("~/.config/nazar is left: %v", err)
 	}
@@ -62,9 +55,7 @@ func TestMigratedConfigStaysApproved(t *testing.T) {
 	if e.stillStaged() {
 		t.Fatal("the moved config is staged")
 	}
-	if n := e.logins(); n != logins {
-		t.Fatalf("%d prompts after the move, want none", n-logins)
-	}
+	e.wantLogins(t, logins, "no prompt after the move")
 	if lines := e.configAudit(t, audit.Blocked); len(lines) != 0 {
 		t.Fatalf("config blocked after the move: %v", lines)
 	}

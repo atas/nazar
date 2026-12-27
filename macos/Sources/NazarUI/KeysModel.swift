@@ -1,21 +1,17 @@
 import Foundation
 
-/// The SSH keys tab (spec 6.1): keys, fingerprints, rules, last use, why a
-/// key is unusable; create, delete, copy the public key, add, edit and
+/// The SSH keys tab (spec 6.1): keys, fingerprints, rules, why a key is
+/// unusable; create, delete, copy the public key, add, edit and
 /// remove rules, set a key's own gate. Every read and change is a CLI
 /// command (UIAction).
 @MainActor
 public final class KeysModel: ObservableObject, RuleEditing {
     public typealias Holder = SSHKey
-    public let client: CLIClient
     public let changes: ChangeRunner
     @Published public private(set) var keys: [SSHKey] = []
     @Published public private(set) var error: String?
 
-    public init(client: CLIClient, changes: ChangeRunner) {
-        self.client = client
-        self.changes = changes
-    }
+    public init(changes: ChangeRunner) { self.changes = changes }
 
     public func refresh() async {
         let (l, why) = await client.read(.listKeys, Kind.sshKeyList, as: SSHKeyList.self, orElse: "could not read the key list")
@@ -53,17 +49,14 @@ public final class KeysModel: ObservableObject, RuleEditing {
 /// the fix.
 @MainActor
 public final class AppsModel: ObservableObject {
-    public let client: CLIClient
     public let changes: ChangeRunner
+    public var client: CLIClient { changes.client }
     @Published public private(set) var apps: [AppEntry] = []
     /// The apps with a problem, one per bundle id (a named and an inline
     /// matcher of the same app are one problem), in the list's order.
     @Published public private(set) var problems: [(id: String, reason: String, fix: String?)] = []
 
-    public init(client: CLIClient, changes: ChangeRunner) {
-        self.client = client
-        self.changes = changes
-    }
+    public init(changes: ChangeRunner) { self.changes = changes }
 
     public func refresh() async {
         let out = await client.call(.listApps)

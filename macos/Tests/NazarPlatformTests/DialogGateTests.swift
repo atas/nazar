@@ -30,6 +30,8 @@ final class FakeView: ConfirmView, @unchecked Sendable {
     let actions: ConfirmActions
     var shown = 0, closed = 0
     var lastIgnored = 0
+    /// The time left each update showed, in order.
+    var remaining: [TimeInterval] = []
     /// Every setAllowEnabled call, in order.
     var allowCalls: [Bool] = []
     /// System uptime of each setAllowEnabled(true).
@@ -37,7 +39,10 @@ final class FakeView: ConfirmView, @unchecked Sendable {
     init(_ actions: ConfirmActions) { self.actions = actions }
     var allowEnabled: Bool { allowCalls.last ?? false }
     func show() { shown += 1 }
-    func update(remaining: TimeInterval, ignoredSynthetic: Int) { lastIgnored = ignoredSynthetic }
+    func update(remaining: TimeInterval, ignoredSynthetic: Int) {
+        self.remaining.append(remaining)
+        lastIgnored = ignoredSynthetic
+    }
     func setAllowEnabled(_ enabled: Bool) {
         allowCalls.append(enabled)
         if enabled { enabledAt.append(uptime()) }
@@ -129,12 +134,6 @@ let escapePress = KeyPress(keyCode: KeyPress.escapeKeyCode)
         for code: UInt16 in [0, 36, 40, 48, 49, 51, 117, 126] {
             #expect(!KeyPress(keyCode: code).isEscape, "key code \(code)")
         }
-    }
-
-    @Test func clickCarriesItsSourceAndDownTime() {
-        let c = Click(hardware: true, downAt: 12.5)
-        #expect(c.hardware && c.downAt == 12.5)
-        #expect(Click(hardware: false, downAt: nil) != Click(hardware: true, downAt: nil))
     }
 }
 
@@ -611,15 +610,15 @@ final class DialogHarness {
     /// The countdown the view shows is positive and never more than the
     /// prompt's timeout.
     @Test func remainingTimeShownIsWithinTheTimeout() {
-        let remaining = Box<[TimeInterval]>([])
-        let h = DialogHarness(q, makeView: { _, _ in RemainingView(remaining) })
+        let h = DialogHarness(q)
         let timeout = scaled(800)
         let (done, out) = h.answer(PromptSpec(title: "t", timeoutMillis: timeout))
         done.wait()
         #expect(out.value == .timedOut)
         q.sync {}
-        #expect(!remaining.value.isEmpty)
-        #expect(remaining.value.allSatisfy { $0 > 0 && $0 <= Double(timeout) / 1000 }, "remaining \(remaining.value)")
+        let remaining = h.views.value.flatMap(\.remaining)
+        #expect(!remaining.isEmpty)
+        #expect(remaining.allSatisfy { $0 > 0 && $0 <= Double(timeout) / 1000 }, "remaining \(remaining)")
     }
 }
 
@@ -669,15 +668,6 @@ final class CountingView: ConfirmView, @unchecked Sendable {
     func close() { onClose() }
 }
 
-final class RemainingView: ConfirmView, @unchecked Sendable {
-    let out: Box<[TimeInterval]>
-    init(_ out: Box<[TimeInterval]>) { self.out = out }
-    func show() {}
-    func update(remaining: TimeInterval, ignoredSynthetic: Int) { out.value.append(remaining) }
-    func setAllowEnabled(_ enabled: Bool) {}
-    func close() {}
-}
-
 /// Records what a ConfirmPanel reports to its gate.
 final class PanelRecorder {
     var denied = 0
@@ -707,6 +697,7 @@ final class PanelRecorder {
         #expect(text.contains("login to github.com") && text.contains("chain: iTerm2 → bash → git → ssh"))
         #expect(ViewText.buttons(p.panel.contentView!) == ["Deny", "Allow"])
         #expect(p.panel.title == "nazar 🧿")
+        #expect(pres.presented.isEmpty && pres.dismissed.isEmpty)
         p.show()
         #expect(pres.presented.count == 1 && pres.presented[0] === p.panel)
         p.update(remaining: 12.2, ignoredSynthetic: 2)
@@ -714,7 +705,7 @@ final class PanelRecorder {
         p.denyPressed()
         #expect(rec.denied == 1 && rec.clicks.isEmpty)
         p.close()
-        #expect(pres.dismissed.count == 1)
+        #expect(pres.dismissed.count == 1 && pres.dismissed[0] === p.panel)
         let known = panel()
         #expect(!ViewText.labels(known.panel.contentView!).contains { $0.contains("Unknown app") })
     }
@@ -852,15 +843,6 @@ final class PanelRecorder {
             "Denied automatically in 1 s · ignored 1 click(s) that did not come from the mouse or trackpad"))
     }
 
-    @Test func showAndCloseGoThroughThePresenter() {
-        let pres = RecordingPresenter()
-        let p = panel(presenter: pres)
-        #expect(pres.presented.isEmpty && pres.dismissed.isEmpty)
-        p.show()
-        p.close()
-        #expect(pres.presented.count == 1 && pres.dismissed.count == 1 && pres.dismissed[0] === p.panel)
-    }
-
     /// An NSEvent made in this process (never posted, so synthetic) becomes
     /// a KeyPress by key code: Escape is Escape with any modifiers; other
     /// keys are not.
@@ -889,23 +871,14 @@ final class PanelRecorder {
         m.stop()
         m.stop()
     }
-
-    @Test func realSeamsExistWithoutBeingUsed() {
-        // Built, never called: CarbonSecureInput would turn on Secure Event
-        // Input and AppKitPresenter would activate the app.
-        let si: SecureInput = CarbonSecureInput()
-        let pres: WindowPresenter = AppKitPresenter()
-        let keys: KeySource = LocalKeyMonitor()
-        _ = (si, pres, keys)
-    }
 }
 
 @Suite struct ScriptedConfirmerTests {
     @Test func answersInOrderThenTheDefaultAndRecordsPrompts() throws {
         let c = ScriptedConfirmer()
-        c.push(true)
-        c.push(false)
-        c.push(true)
+        c.answers.push(true)
+        c.answers.push(false)
+        c.answers.push(true)
         #expect(try c.answer(PromptSpec(title: "a")) == .allowed)
         #expect(try c.answer(PromptSpec(title: "b")) == .denied)
         #expect(try c.answer(PromptSpec(title: "c")) == .allowed)
@@ -913,13 +886,13 @@ final class PanelRecorder {
         #expect(c.prompts.map(\.title) == ["a", "b", "c", "d"])
         let yes = ScriptedConfirmer(defaultAnswer: true)
         #expect(try yes.answer(PromptSpec(title: "x")) == .allowed)
-        yes.defaultAnswer = false
+        yes.answers.defaultAnswer = false
         #expect(try yes.answer(PromptSpec(title: "y")) == .denied)
     }
 
     @Test func safeUnderConcurrentCallers() {
         let c = ScriptedConfirmer()
-        for i in 0..<100 { c.push(i % 2 == 0) }
+        for i in 0..<100 { c.answers.push(i % 2 == 0) }
         let yes = Box(0)
         DispatchQueue.concurrentPerform(iterations: 200) { i in
             if (try? c.answer(PromptSpec(title: "p\(i)"))) == .allowed { yes.mutate { $0 += 1 } }

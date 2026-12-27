@@ -3,14 +3,13 @@ package main
 import (
 	"context"
 	"encoding/base64"
-	"encoding/json"
 	"io"
-	"maps"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/atas/nazar/core/control"
+	"github.com/atas/nazar/internal/testutil"
 )
 
 // Secrets design 7.1: nazar secret add, list and rm. The value is
@@ -50,6 +49,12 @@ func (h *harness) pipeIn(s string) {
 	h.a.readHidden = func() ([]byte, error) { panic("not a terminal") }
 }
 
+// typeIn makes stdin a terminal at which s is typed.
+func (h *harness) typeIn(s string) {
+	h.a.stdin = strings.NewReader(s)
+	h.a.stdinTerminal = func() bool { return true }
+}
+
 func TestSecretAddReadsTheValueFromStdin(t *testing.T) {
 	h := newHarness(t)
 	h.secretServer(t)
@@ -75,14 +80,8 @@ func TestSecretAddReadsTheValueFromStdin(t *testing.T) {
 		}
 	}
 	h.pipeIn(cliValue + "\n")
-	h.a.json = true
-	h.out.Reset()
-	if code := h.a.run([]string{"--json", "secret", "add", "GH_TOKEN"}); code != 0 {
-		t.Fatalf("--json exit %d", code)
-	}
-	var s control.Secret
-	if err := json.Unmarshal(h.out.Bytes(), &s); err != nil || s.Kind != control.KindSecret || !s.Stored || strings.Contains(h.out.String(), cliValue) {
-		t.Fatalf("--json %q %v", h.out.String(), err)
+	if s := h.mustJSON(t, control.KindSecret, "secret", "add", "GH_TOKEN"); s["stored"] != true || strings.Contains(h.out.String(), cliValue) {
+		t.Fatalf("--json %q", h.out)
 	}
 }
 
@@ -91,8 +90,7 @@ func TestSecretAddReadsTheValueFromStdin(t *testing.T) {
 func TestSecretAddPromptsHiddenOnATerminal(t *testing.T) {
 	h := newHarness(t)
 	h.secretServer(t)
-	h.a.stdin = strings.NewReader("must not be read")
-	h.a.stdinTerminal = func() bool { return true }
+	h.typeIn("must not be read")
 	asked := 0
 	h.a.readHidden = func() ([]byte, error) { asked++; return []byte(cliValue), nil }
 	h.mustRun(t, "secret", "add", "GH_TOKEN")
@@ -111,15 +109,10 @@ func TestSecretAddPromptsHiddenOnATerminal(t *testing.T) {
 func TestSecretAddAtATerminalWithNoHiddenPrompt(t *testing.T) {
 	h := newHarness(t)
 	h.secretServer(t)
-	h.a.stdin = strings.NewReader("must not be read")
-	h.a.stdinTerminal = func() bool { return true }
+	h.typeIn("must not be read")
 	h.a.readHidden = nil
-	if code := h.run("secret", "add", "GH_TOKEN"); code != control.ExitUsage {
-		t.Fatalf("exit %d: %s", code, h.errb.String())
-	}
-	if reqs := h.requests(); len(reqs) != 0 {
-		t.Fatalf("sent %v", reqs)
-	}
+	h.failsWith(t, control.ExitUsage, []string{"secret", "add", "GH_TOKEN"})
+	h.sentNothing(t, "secret add with no hidden prompt")
 	got := h.errb.String()
 	if !strings.Contains(got, `printf '%s' "$NAME" | nazar secret add NAME`) {
 		t.Fatalf("stderr does not name the piped form: %q", got)
@@ -152,16 +145,12 @@ func TestSecretAddRefusals(t *testing.T) {
 		{[]string{"secret", "add", "GH_TOKEN"}, strings.Repeat("v", 32<<10+1), "larger than 32 KiB"},
 	} {
 		h.pipeIn(c.in)
-		if code := h.run(c.args...); code != control.ExitUsage || !strings.Contains(h.errb.String(), c.want) {
-			t.Errorf("%q: exit %d, stderr %q, want %q", c.args, code, h.errb.String(), c.want)
-		}
+		h.failsWith(t, control.ExitUsage, c.args, c.want)
 		if strings.Contains(h.out.String()+h.errb.String(), cliValue) {
 			t.Errorf("%q: the value was echoed", c.args)
 		}
 	}
-	if n := len(h.requests()); n != 0 {
-		t.Fatalf("%d requests sent", n)
-	}
+	h.sentNothing(t, "a refused value")
 	// 32 KiB exactly is accepted.
 	h.pipeIn(strings.Repeat("v", 32<<10))
 	h.mustRun(t, "secret", "add", "BIG")
@@ -171,22 +160,12 @@ func TestSecretListAndRm(t *testing.T) {
 	h := newHarness(t)
 	h.secretServer(t)
 	out := h.mustRun(t, "secret", "list")
-	for _, want := range []string{"NAME", "CREATED", "RULES", "GH_TOKEN", "2026-10-18", "OLD", "broken", "fix: security delete-generic-password -s dev.nazar -a secret/OLD, then nazar secret add OLD"} {
-		if !strings.Contains(out, want) {
-			t.Errorf("list lacks %q:\n%s", want, out)
-		}
-	}
-	if code := h.run("secret", "rm", "GH_TOKEN"); code != 0 || !strings.Contains(h.out.String(), "deleted secret GH_TOKEN") {
-		t.Fatalf("rm exit %d %q %s", code, h.out.String(), h.errb.String())
-	}
+	testutil.WantAll(t, "list", out, "NAME", "CREATED", "RULES", "GH_TOKEN", "2026-10-18", "OLD", "broken", "fix: security delete-generic-password -s dev.nazar -a secret/OLD, then nazar secret add OLD")
+	testutil.WantAll(t, "secret rm", h.mustRun(t, "secret", "rm", "GH_TOKEN"), "deleted secret GH_TOKEN")
 	if r := h.requests(); r[len(r)-1].Command != control.CmdSecretDelete || r[len(r)-1].Args["name"] != "GH_TOKEN" {
 		t.Fatalf("%+v", r[len(r)-1])
 	}
-	for _, bad := range [][]string{{"secret"}, {"secret", "rm"}, {"secret", "delete", "X"}, {"secret", "list", "x"}} {
-		if code := h.run(bad...); code != control.ExitUsage {
-			t.Errorf("%q: exit %d", bad, code)
-		}
-	}
+	h.usageErrors(t, [][]string{{"secret"}, {"secret", "rm"}, {"secret", "delete", "X"}, {"secret", "list", "x"}})
 }
 
 // Security review: a value typed at the hidden prompt is refused when
@@ -225,12 +204,8 @@ func TestSecretAddRefusedUnderTheTestPeerHook(t *testing.T) {
 	h.env["NAZAR_TEST_PEER"] = "same-user"
 	h.a.verifier = nil
 	h.pipeIn(cliValue)
-	if code := h.run("secret", "add", "X"); code != control.ExitUsage || !strings.Contains(h.errb.String(), "NAZAR_TEST_PEER") {
-		t.Fatalf("exit %d %q", code, h.errb.String())
-	}
-	if n := len(h.requests()); n != 0 {
-		t.Fatalf("%d requests", n)
-	}
+	h.failsWith(t, control.ExitUsage, []string{"secret", "add", "X"}, "NAZAR_TEST_PEER")
+	h.sentNothing(t, "secret add under the test peer hook")
 }
 
 // secret rule add|set|remove send config.edit with secret (never
@@ -238,39 +213,17 @@ func TestSecretAddRefusedUnderTheTestPeerHook(t *testing.T) {
 // anything is sent.
 func TestSecretRuleCommands(t *testing.T) {
 	h := newHarness(t)
-	h.serve(t, func(_ context.Context, req control.Request, out control.Emitter) {
-		out.Emit(control.ConfigEdit{TypeMeta: control.Meta(control.KindConfigEdit), Op: req.Args["op"], Secret: req.Args["secret"],
-			Path: "/c.yaml", Changed: true, Applied: true, Problems: []control.ConfigProblem{}})
-	})
-	for _, c := range []struct {
-		argv []string
-		want map[string]string
-	}{
+	checkRuleCommands(t, h, []ruleCase{
 		{[]string{"secret", "rule", "add", "team/GH_TOKEN", "--apps", "iterm", "--to", "git-https", "--gate", "login", "--scope", "session", "--expire", "8h", "--at", "1", "--if-hash", "abc"},
 			map[string]string{"op": "rule.add", "secret": "team/GH_TOKEN", "apps": `["iterm"]`, "to": `["git-https"]`, "gate": "login", "scope": "session", "expire": "8h", "at": "1", "ifHash": "abc"}},
 		{[]string{"secret", "rule", "set", "GH_TOKEN", "2", "--no-to", "--gate", "dialog", "--no-expire"},
 			map[string]string{"op": "rule.set", "secret": "GH_TOKEN", "index": "2", "to": "", "gate": "dialog", "expire": ""}},
 		{[]string{"secret", "rule", "remove", "GH_TOKEN", "1"}, map[string]string{"op": "rule.remove", "secret": "GH_TOKEN", "index": "1"}},
-	} {
-		h.mustRun(t, append([]string{"--json"}, c.argv...)...)
-		r := h.requests()
-		if got := r[len(r)-1]; got.Command != control.CmdConfigEdit || !maps.Equal(got.Args, c.want) {
-			t.Fatalf("%q sent %s %v", c.argv, got.Command, got.Args)
-		}
-	}
-	sent := len(h.requests())
-	for _, bad := range [][]string{
+	}, [][]string{
 		{"secret", "rule"}, {"secret", "rule", "move", "X"}, {"secret", "rule", "add", "../x", "--apps", "iterm", "--gate", "login"},
 		{"secret", "rule", "add", "X", "--gate", "login"}, {"secret", "rule", "add", "X", "--apps", "iterm", "--gate", "yes"},
 		{"secret", "rule", "set", "X", "0", "--gate", "login"}, {"secret", "rule", "set", "X", "1"}, {"secret", "rule", "add", "X", "--apps", "iterm", "--gate", "login", "--no-expire"},
-	} {
-		if code := h.run(bad...); code != control.ExitUsage {
-			t.Errorf("%q: exit %d", bad, code)
-		}
-	}
-	if len(h.requests()) != sent {
-		t.Fatal("a usage error sent a request")
-	}
+	})
 	if h.run("secret"); !strings.Contains(h.errb.String(), "add, list, rm, rule") {
 		t.Fatalf("secret's usage must list rule: %s", h.errb)
 	}

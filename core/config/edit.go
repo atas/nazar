@@ -24,13 +24,9 @@ func AddSSHKey(src []byte, name string, pol Policy) ([]byte, error) {
 	if err := e.valid(); err != nil {
 		return nil, err
 	}
-	entry := &yaml.Node{Kind: yaml.MappingNode}
-	if pol.Gate.Prompts() {
-		entry.Content = append(entry.Content, scalar("scope"), scalar(string(pol.Scope)))
-	}
-	entry.Content = append(entry.Content, scalar("gate"), scalar(string(pol.Gate)))
-	if pol.Gate.Prompts() && pol.Scope != ScopeUse && pol.Expire > 0 {
-		entry.Content = append(entry.Content, scalar("expire"), scalar(pol.Expire.String()))
+	entry := mapNode()
+	if err := patchPolicy(entry, PolicyPatch{Scope: &pol.Scope, Gate: &pol.Gate, Expire: &pol.Expire}); err != nil {
+		return nil, err
 	}
 	return addEntry(src, e, exactName, entry, nil)
 }

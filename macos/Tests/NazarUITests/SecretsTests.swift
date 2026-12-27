@@ -15,9 +15,7 @@ import Testing
     func argsHoldNoValue(_ r: FakeCLIRunner) -> Bool { !r.calls.joined().contains { $0.contains(Self.value) } }
 
     @Test func refreshShowsEachSecretsStateDeliveryAndRules() async throws {
-        let (r, m) = world(SecretsModel.init)
-        r.on(["secret", "list"], try Fixture.result("secret-list", exit: 0))
-        await m.refresh()
+        let (r, m) = try await loaded(SecretsModel.init, "secret")
         #expect(m.secrets.map(\.name) == ["GH_TOKEN", "NOTES"] && m.error == nil)
         try #require(m.secrets.count == 2)
         let gh = m.secrets[0], notes = m.secrets[1]
@@ -108,12 +106,10 @@ import Testing
     /// config the rules were read from and the flag, no edit has input, and
     /// no `config apply` runs.
     @Test func ruleEditsAreTheSecretRuleCommands() async throws {
-        let (r, m) = world(SecretsModel.init)
-        r.on(["secret", "list"], try Fixture.result("secret-list", exit: 0))
+        let (r, m) = try await loaded(SecretsModel.init, "secret")
         r.on(["secret", "rule", "add"], try Fixture.result("secret-rule-approved", exit: 0))
         r.on(["secret", "rule", "set"], try Fixture.result("secret-rule-applied", exit: 0))
         r.on(["secret", "rule", "remove"], try Fixture.result("secret-rule-applied", exit: 0))
-        await m.refresh()
         let notes = try #require(m.ruleless("NOTES"))
         let rule = RuleDraft(apps: ["iterm"], to: ["git-https"], scope: "session", gate: "login", expire: "8h")
         #expect(await m.addRule(to: notes, rule) == .done("Rule added to NOTES"))
@@ -138,16 +134,12 @@ import Testing
     /// Delete runs `nazar secret rm NAME`; the agent asks on its own screen.
     /// A denial is reported, never retried.
     @Test func deleteRunsSecretRm() async throws {
-        let (r, m) = world(SecretsModel.init)
-        r.on(["secret", "list"], try Fixture.result("secret-list", exit: 0))
+        let (r, m) = try await loaded(SecretsModel.init, "secret")
         r.on(["secret", "rm"], try Fixture.result("secret-rm-denied", exit: 3))
-        await m.refresh()
         #expect(await m.delete(try #require(m.secrets.first)) == .notApproved("not deleted: user denied"))
         #expect(r.calls.filter { $0.contains("rm") } == [["--json", "secret", "rm", "GH_TOKEN"]])
-        let (r2, m2) = world(SecretsModel.init)
-        r2.on(["secret", "list"], try Fixture.result("secret-list", exit: 0))
+        let (r2, m2) = try await loaded(SecretsModel.init, "secret")
         r2.on(["secret", "rm"], try Fixture.result("secret-rm", exit: 0))
-        await m2.refresh()
         #expect(await m2.delete(try #require(m2.secrets.last)) == .done("Deleted NOTES"))
         #expect(r2.calls == [["--json", "secret", "list"], ["--json", "secret", "rm", "NOTES"], ["--json", "secret", "list"]])
     }

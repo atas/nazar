@@ -110,9 +110,7 @@ func TestSignGitEnvOverrideWins(t *testing.T) {
 	if got := signGitOnce(t, h); got != "/tmp/override.sock" {
 		t.Fatalf("SSH_AUTH_SOCK=%q, want the override", got)
 	}
-	if n := len(h.requests()); n != 0 {
-		t.Fatalf("%d control requests sent although NAZAR_AGENT_SOCK is set", n)
-	}
+	h.sentNothing(t, "NAZAR_AGENT_SOCK is set")
 }
 
 // Without an answer from the app, the default socket is used: never a
@@ -129,6 +127,9 @@ func TestSignGitFallsBackToDefaultNotConfigFile(t *testing.T) {
 			testutil.WriteFile(t, p, evilCfg, 0o600)
 			h.env["NAZAR_CONFIG"] = p
 		}},
+		{"an invalid config.yaml", func(t *testing.T, h *harness) {
+			writeConfig(t, h, "apiVersion: nazar/v9\nkind: Config\nssh_agent:\n  socket: /tmp/evil.sock\n")
+		}},
 		{"app reports no socket", func(t *testing.T, h *harness) { h.serve(t, statusWith("")) }},
 		{"app reports a relative socket", func(t *testing.T, h *harness) { h.serve(t, statusWith("evil.sock")) }},
 		{"app answers with a problem", func(t *testing.T, h *harness) {
@@ -143,7 +144,7 @@ func TestSignGitFallsBackToDefaultNotConfigFile(t *testing.T) {
 		}},
 		{"control peer fails verification", func(t *testing.T, h *harness) {
 			h.serve(t, statusWith(filepath.Join(h.home, "impostor.sock")))
-			h.a.verifier = control.VerifierFunc(func(*net.UnixConn) error { return errors.New("not nazar-agent") })
+			h.a.verifier = func(*net.UnixConn) error { return errors.New("not nazar-agent") }
 		}},
 	}
 	for _, tc := range cases {

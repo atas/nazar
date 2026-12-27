@@ -62,13 +62,7 @@ func (c *Config) DropPathMatchers() {
 }
 
 func withoutPaths(ms []Matcher) []Matcher {
-	var out []Matcher
-	for _, m := range ms {
-		if m.Kind != MatchPath {
-			out = append(out, m)
-		}
-	}
-	return out
+	return slices.DeleteFunc(slices.Clone(ms), func(m Matcher) bool { return m.Kind == MatchPath })
 }
 
 // EachMatcher calls f with every matcher of c's rules: the entries in
@@ -78,9 +72,6 @@ func withoutPaths(ms []Matcher) []Matcher {
 // visited on their own, only where a rule uses them.
 func (c *Config) EachMatcher(f func(entry, side string, r Rule, m Matcher)) {
 	c.eachRules(func(entry string, rules *[]Rule) {
-		if rules == nil {
-			return
-		}
 		for _, r := range *rules {
 			for _, m := range r.Apps {
 				f(entry, "apps", r, m)

@@ -29,15 +29,20 @@ func StartChild(t testing.TB, cmd *exec.Cmd) (*exec.Cmd, io.WriteCloser, *bufio.
 	if cmd.Stderr == nil {
 		cmd.Stderr = os.Stderr
 	}
+	return StartKilled(t, cmd), stdin, bufio.NewReader(stdout)
+}
+
+// StartKilled starts cmd and has it killed and reaped when the test ends.
+func StartKilled(t testing.TB, cmd *exec.Cmd) *exec.Cmd {
+	t.Helper()
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() {
-		stdin.Close()
 		cmd.Process.Kill()
 		cmd.Wait()
 	})
-	return cmd, stdin, bufio.NewReader(stdout)
+	return cmd
 }
 
 // ReadLine reads one line of r, without the space around it. ok is false

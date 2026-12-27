@@ -1,7 +1,9 @@
 // Command nazar-testd runs the nazar core with the fake platform and a
 // software "enclave", for integration tests. It is never installed.
 //
-//	nazar-testd -home DIR [-script FILE] [-audit FILE] [-known-hosts FILE] [-timeout 5s]
+//	nazar-testd -home DIR [-script FILE] [-known-hosts FILE] [-timeout 5s]
+//
+// Its audit log is DIR/audit.log.
 package main
 
 import (
@@ -11,6 +13,7 @@ import (
 	"log"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"syscall"
 	"time"
 
@@ -23,7 +26,6 @@ import (
 func main() {
 	home := flag.String("home", "", "home directory to use instead of $HOME (required)")
 	script := flag.String("script", "", "scenario JSON file (re-read on every use)")
-	auditPath := flag.String("audit", "", "file to append audit lines to (default stderr)")
 	knownHosts := flag.String("known-hosts", "", "known_hosts file (default <home>/.ssh/known_hosts)")
 	timeout := flag.Duration("timeout", 5*time.Second, "gate timeout")
 	flag.Parse()
@@ -33,17 +35,8 @@ func main() {
 	}
 	f := fake.New(time.Now())
 	testd.New(f, *script)
-	var sink audit.Sink = &testd.WriterSink{W: os.Stderr}
-	if *auditPath != "" {
-		af, err := os.OpenFile(*auditPath, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
-		if err != nil {
-			log.Fatal(err)
-		}
-		defer af.Close()
-		sink = &testd.WriterSink{W: af}
-	}
 	d, err := daemon.New(daemon.Options{
-		Platform: f, Vault: fake.NewVault(), AuditSink: sink, Home: *home, KnownHosts: *knownHosts,
+		Platform: f, Vault: fake.NewVault(), AuditSink: &audit.FileSink{Path: filepath.Join(*home, "audit.log")}, Home: *home, KnownHosts: *knownHosts,
 		PollInterval: 100 * time.Millisecond, GateTimeout: func() time.Duration { return *timeout },
 		Logf: func(format string, args ...any) { log.Printf(format, args...) },
 	})

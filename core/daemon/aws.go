@@ -35,15 +35,6 @@ const errAWSStdout = "the credential's output does not go straight to the progra
 // aws-ca/<name> item (spec 9): the check that loses nothing comes first.
 const awsCACheckRest = "and run nazar aws list again (deleting the item destroys the CA for good, and AWS must then trust a new one); if the CA is still unreadable: "
 
-// awsClient is the Roles Anywhere client: the daemon option (set by tests
-// only), else AWS itself.
-func (d *Daemon) awsClient() *aws.Client {
-	if d.o.AWS != nil {
-		return d.o.AWS
-	}
-	return &aws.Client{}
-}
-
 // awsCredential mints a session for entry name (aws design 3.3, 6). Before
 // the broker: a valid, configured name (else usage: exit 2), an entry that
 // is connected and has a usable CA (else exit 1 with the fix, or refused
@@ -110,7 +101,7 @@ func (d *Daemon) awsCredential(ctx context.Context, args map[string]string, peer
 			return err
 		}
 		defer func() { leaf.Key = nil }() // used once; never in a reply, a log or a file
-		s, err := d.awsClient().CreateSession(ctx, now, leaf, at)
+		s, err := d.o.AWS.CreateSession(ctx, now, leaf, at)
 		if err != nil {
 			return err
 		}

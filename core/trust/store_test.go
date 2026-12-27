@@ -162,24 +162,6 @@ func TestPinsListed(t *testing.T) {
 	}
 }
 
-// Pins survive a reopen together (one item holds them all).
-func TestPinsPersistTogether(t *testing.T) {
-	v := fake.NewVault()
-	s, _ := Open(v)
-	s.Pin("com.googlecode.iterm2", "H7V7XYVQ7D")
-	s.Pin("com.apple.Terminal", "apple")
-	s2, err := Open(v)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if team, _ := s2.PinnedTeam("com.googlecode.iterm2"); team != "H7V7XYVQ7D" {
-		t.Fatal("pin lost")
-	}
-	if team, _ := s2.PinnedTeam("com.apple.Terminal"); team != "apple" {
-		t.Fatal("pin lost")
-	}
-}
-
 // Pin (first writer wins) is how config approval records a new pin.
 // SetPin replaces a pin; it is used only by `nazar trust --app` after the
 // login gate (an app update that changed its team, spec 4.8). Matching

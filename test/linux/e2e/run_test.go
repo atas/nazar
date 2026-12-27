@@ -10,8 +10,6 @@ import (
 	"strings"
 	"testing"
 
-	"golang.org/x/sys/unix"
-
 	"github.com/atas/nazar/internal/rune2e"
 	"github.com/atas/nazar/internal/testutil"
 )
@@ -127,7 +125,9 @@ func TestRunDeliversLateEnv(t *testing.T) {
 	}
 	w.wantDialogs(1)
 	w.wantLog([]string{"--decision", "approved", "--target", "secret:" + rune2e.Secret}, "delivery=late-env")
-	w.wantRootOwnedLoaders()
+	// The loaders are install's, in root's folder.
+	python := filepath.Join(w.sys.LoaderDir(), "python")
+	wantRootOwned(t, w.sys.LoaderDir(), python, filepath.Join(python, "sitecustomize.py"))
 	// The run's socket is gone, and no file of the home holds the value.
 	w.wantNoRunSocketLeft()
 	rune2e.NoValueIn(t, []string{w.home})
@@ -167,23 +167,6 @@ func TestRunFromASandboxRunsNothing(t *testing.T) {
 	}
 	w.wantNoPrompt("the run")
 	w.wantDialogs(0)
-}
-
-// wantRootOwnedLoaders checks that the loaders are install's, in root's
-// folder: root owns the folder and the file, and nobody else can write
-// either.
-func (w *world) wantRootOwnedLoaders() {
-	t := w.t
-	t.Helper()
-	for _, p := range []string{w.sys.LoaderDir(), filepath.Join(w.sys.LoaderDir(), "python"), filepath.Join(w.sys.LoaderDir(), "python", "sitecustomize.py")} {
-		var st unix.Stat_t
-		if err := unix.Lstat(p, &st); err != nil {
-			t.Fatal(err)
-		}
-		if st.Uid != 0 || st.Mode&0o022 != 0 {
-			t.Errorf("%s: owner %d, mode %o; want root's and not writable by others", p, st.Uid, st.Mode&0o7777)
-		}
-	}
 }
 
 // wantNoRunSocketLeft checks that the run folder, which is the agent's to
