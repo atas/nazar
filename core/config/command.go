@@ -52,12 +52,7 @@ func fileShaped(a string) bool {
 	if strings.HasPrefix(a, "-") {
 		return false
 	}
-	for _, e := range scriptExts {
-		if strings.HasSuffix(a, e) {
-			return true
-		}
-	}
-	return false
+	return slices.ContainsFunc(scriptExts, func(e string) bool { return strings.HasSuffix(a, e) })
 }
 
 // FileElements returns the file elements of argv[1:] (secrets design

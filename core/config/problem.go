@@ -2,6 +2,7 @@ package config
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 )
 
@@ -37,12 +38,7 @@ func (p Problem) String() string {
 type Problems []Problem
 
 func (ps Problems) HasErrors() bool {
-	for _, p := range ps {
-		if p.Severity == SevError {
-			return true
-		}
-	}
-	return false
+	return slices.ContainsFunc(ps, func(p Problem) bool { return p.Severity == SevError })
 }
 
 // Error renders every problem, one per line, errors and warnings alike.

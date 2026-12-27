@@ -3,6 +3,7 @@ package config
 import (
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -296,10 +297,8 @@ var errToAny = errors.New("config: any in to: is the same as no to:; leave to: o
 
 // toList is matcherList for to:, without any.
 func toList(refs []string) (*yaml.Node, error) {
-	for _, r := range refs {
-		if r == "any" {
-			return nil, errToAny
-		}
+	if slices.Contains(refs, "any") {
+		return nil, errToAny
 	}
 	return matcherList(refs)
 }

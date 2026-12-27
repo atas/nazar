@@ -207,12 +207,7 @@ func union(a, b []string) []string {
 // delivers reports whether some request can get past these slots (a slot
 // whose gate is not block): only then can a delivery method matter.
 func delivers(ss []slot) bool {
-	for _, s := range ss {
-		if s.pol.Gate != config.GateBlock {
-			return true
-		}
-	}
-	return false
+	return slices.ContainsFunc(ss, func(s slot) bool { return s.pol.Gate != config.GateBlock })
 }
 
 // deliveries classifies a secret's deliver: list (secrets design 4). A
@@ -429,15 +424,7 @@ func loosenings(target string, os, ns []slot) []Finding {
 // same policies in the same order (by Canonical, so spelling and app names
 // don't count). Under first-match that is the same behaviour exactly.
 func sameSlots(os, ns []slot) bool {
-	if len(os) != len(ns) {
-		return false
-	}
-	for k := range os {
-		if slotText(os[k]) != slotText(ns[k]) {
-			return false
-		}
-	}
-	return true
+	return slices.EqualFunc(os, ns, func(a, b slot) bool { return slotText(a) == slotText(b) })
 }
 
 // firstCovering returns, for each slot j of b, the lowest index i such that
