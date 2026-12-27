@@ -1149,21 +1149,12 @@ struct EmptyHome {
     // are skipped, a grant dressed as one is a grant to any application,
     // the bare ChangeACL entry may trust any subset of `trusted`, and every
     // other entry must trust exactly `trusted`.
-    @Test(arguments: VaultRules.entries)
+    @Test(arguments: VaultRules.entries + VaultRules.bundled)
     func managedEntriesAreSkippedAndGrantsAreJudged(row: VaultRules.Verdict) {
         #expect(AccessRules.classify(auths: row.auths, apps: row.apps, trusted: row.trusted) == row.verdict)
     }
 
-    // The subset rule belongs to the BARE ChangeACL entry only. An entry
-    // bundling ChangeACL with a grant is a grant: with no applications it
-    // is answered by a password prompt, not by this process, and must trust
-    // exactly `trusted` like any grant.
-    @Test(arguments: VaultRules.bundled)
-    func theSubsetRuleIsTheBareChangeACLEntrysOnly(row: VaultRules.Verdict) {
-        #expect(AccessRules.classify(auths: row.auths, apps: row.apps, trusted: row.trusted) == row.verdict)
-    }
-
-    // What the two rules above stand on: which entries are securityd's own,
+    // What the rule above stands on: which entries are securityd's own,
     // which one is the bare ChangeACL entry, and that the forged identity
     // differs from Nazar's by its requirement alone.
     @Test func managedAndBareChangeACLEntriesAreToldApart() {
@@ -1242,6 +1233,10 @@ enum VaultRules {
         ([change], [other], two, .trusted),
     ]
 
+    // The subset rule belongs to the BARE ChangeACL entry only. An entry
+    // bundling ChangeACL with a grant is a grant: with no applications it
+    // is answered by a password prompt, not by this process, and must trust
+    // exactly `trusted` like any grant.
     static let bundled: [Verdict] = [
         ([change, decrypt], [], trusted, .refused(another([change, decrypt]))),
         ([change, decrypt, encrypt], [], trusted, .refused(another([change, decrypt, encrypt]))),
