@@ -46,6 +46,14 @@ const blockedReason = "config change staged; run nazar config apply"
 // crossed without sleeping.
 func withClock(f *fake.Fake, o *Options) { o.Now = f.Now }
 
+// withGate is withClock with a prompt that times out after d.
+func withGate(d time.Duration) func(*fake.Fake, *Options) {
+	return func(f *fake.Fake, o *Options) {
+		withClock(f, o)
+		o.GateTimeout = func() time.Duration { return d }
+	}
+}
+
 // rev is rules (a loosening against the built-in default) with a comment
 // that makes its content, and so its hash, distinct: the cheapest rewrite
 // an attacker can make.
@@ -220,10 +228,7 @@ func TestConfigPromptTimeoutOrErrorSuppressesToo(t *testing.T) {
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			e := startWith(t, func(f *fake.Fake, o *Options) {
-				o.Now = f.Now
-				o.GateTimeout = func() time.Duration { return 300 * time.Millisecond }
-			})
+			e := startWith(t, withGate(300 * time.Millisecond))
 			e.f.ScriptAuth(tc.ans(t))
 			e.stage(t, rules, false)
 			waitFor(t, func() bool { return len(e.configAudit(t, tc.dec)) == 1 })
@@ -247,10 +252,7 @@ func TestConfigPromptTimeoutOrErrorSuppressesToo(t *testing.T) {
 // While a config prompt is open no second one appears, for new contents or
 // for `config apply`; when it ends denied, later rewrites stay silent.
 func TestNoSecondConfigPromptWhileOneIsOpen(t *testing.T) {
-	e := startWith(t, func(f *fake.Fake, o *Options) {
-		o.Now = f.Now
-		o.GateTimeout = func() time.Duration { return 10 * time.Second }
-	})
+	e := startWith(t, withGate(10 * time.Second))
 	hold := make(chan struct{})
 	released := false
 	release := func() {
@@ -591,10 +593,7 @@ func TestRelaunchAfterDenialStaysSuppressed(t *testing.T) {
 func TestRelaunchDuringOpenPromptStaysSuppressed(t *testing.T) {
 	for _, via := range []string{"background", "config apply"} {
 		t.Run(via, func(t *testing.T) {
-			e := startWith(t, func(f *fake.Fake, o *Options) {
-				o.Now = f.Now
-				o.GateTimeout = func() time.Duration { return 30 * time.Second }
-			})
+			e := startWith(t, withGate(30 * time.Second))
 			hold := make(chan struct{})
 			t.Cleanup(func() { close(hold) })
 			var applied chan *control.Problem
@@ -685,10 +684,7 @@ func TestRelaunchDuringOpenPromptStaysSuppressed(t *testing.T) {
 func TestRelaunchAfterActivityDuringOpenPromptStaysSuppressed(t *testing.T) {
 	for _, via := range []string{"config apply", "second content"} {
 		t.Run(via, func(t *testing.T) {
-			e := startWith(t, func(f *fake.Fake, o *Options) {
-				o.Now = f.Now
-				o.GateTimeout = func() time.Duration { return 30 * time.Second }
-			})
+			e := startWith(t, withGate(30 * time.Second))
 			hold := make(chan struct{})
 			t.Cleanup(func() { close(hold) })
 			e.f.ScriptAuth(fake.Answer{Wait: hold})

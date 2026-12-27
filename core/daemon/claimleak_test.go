@@ -195,10 +195,7 @@ func claimSites() []claimSite {
 func TestFailureAfterApprovalEndsTheClaim(t *testing.T) {
 	for _, s := range claimSites() {
 		t.Run(s.name, func(t *testing.T) {
-			e := startWith(t, func(f *fake.Fake, o *Options) {
-				o.Now = f.Now
-				o.GateTimeout = func() time.Duration { return 10 * time.Second }
-			})
+			e := startWith(t, withGate(10 * time.Second))
 			s.setup(t, e)
 			base := e.logins()
 			release := e.holdLogin(t, true) // the user WILL approve

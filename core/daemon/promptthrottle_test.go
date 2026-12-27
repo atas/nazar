@@ -200,10 +200,7 @@ func TestRelaunchLateInALongPromptInheritsACooldown(t *testing.T) {
 	const gate = 5 * time.Minute
 	for _, via := range []string{"background config prompt", "trust"} {
 		t.Run(via, func(t *testing.T) {
-			e := startWith(t, func(f *fake.Fake, o *Options) {
-				o.Now = f.Now
-				o.GateTimeout = func() time.Duration { return gate }
-			})
+			e := startWith(t, withGate(gate))
 			hold := make(chan struct{})
 			t.Cleanup(func() { close(hold) })
 			trust := func() *control.Problem { return e.probeLogin(t) }
