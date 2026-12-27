@@ -203,9 +203,10 @@ func (r dirRule) check(dir string) error {
 	return nil
 }
 
-// WithFD runs fn with the connection's file descriptor, which stays valid
-// for the duration of fn. On a closed connection fn does not run.
-func WithFD(c *net.UnixConn, fn func(fd int) error) error {
+// WithFD runs fn with the file descriptor of c, a connection or an open
+// file, which stays valid for the duration of fn. On a closed one fn does
+// not run.
+func WithFD(c syscall.Conn, fn func(fd int) error) error {
 	rc, err := c.SyscallConn()
 	if err != nil {
 		return err

@@ -23,6 +23,7 @@ import (
 
 	"github.com/atas/nazar/core/platform"
 	"github.com/atas/nazar/core/ssh/knownhosts"
+	"github.com/atas/nazar/core/unixsock"
 	"github.com/atas/nazar/internal/testutil"
 	"golang.org/x/sys/unix"
 )
@@ -808,14 +809,11 @@ func TestPromptTooLargeIsAnError(t *testing.T) {
 // pendingBytes is how many bytes wait unread in c's socket.
 func pendingBytes(t *testing.T, c *net.UnixConn) int {
 	t.Helper()
-	rc, err := c.SyscallConn()
-	if err != nil {
-		t.Fatal(err)
-	}
 	n := -1
 	buf := make([]byte, 4096)
-	if err := rc.Control(func(fd uintptr) {
-		n, _, err = unix.Recvfrom(int(fd), buf, unix.MSG_PEEK|unix.MSG_DONTWAIT)
+	if err := unixsock.WithFD(c, func(fd int) error {
+		n, _, _ = unix.Recvfrom(fd, buf, unix.MSG_PEEK|unix.MSG_DONTWAIT)
+		return nil
 	}); err != nil {
 		t.Fatal(err)
 	}

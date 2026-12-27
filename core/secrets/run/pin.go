@@ -11,6 +11,7 @@ import (
 	"strings"
 	"syscall"
 
+	"github.com/atas/nazar/core/unixsock"
 	"golang.org/x/sys/unix"
 )
 
@@ -18,17 +19,9 @@ import (
 // platform's mountOwner reads it (0 is the system). A variable: the tests'
 // seam.
 var mountedBy = func(f *os.File) (uint32, error) {
-	c, err := f.SyscallConn()
-	if err != nil {
-		return 0, err
-	}
 	var st unix.Statfs_t
-	var serr error
-	if err := c.Control(func(fd uintptr) { serr = unix.Fstatfs(int(fd), &st) }); err != nil {
+	if err := unixsock.WithFD(f, func(fd int) error { return unix.Fstatfs(fd, &st) }); err != nil {
 		return 0, err
-	}
-	if serr != nil {
-		return 0, serr
 	}
 	return mountOwner(&st), nil
 }
