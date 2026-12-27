@@ -7,8 +7,9 @@ package pipes
 // writer is its child set up by internal/linuxtest/stdoutcase. No /dev/tpm,
 // bus or desktop is touched; the children are /bin/sleep, /bin/cat and the
 // shells that exec them, and this test binary run again as a process whose
-// main thread has exited. The tests share the readFDs seam, so none runs in
-// parallel.
+// main thread has exited. The contract's own cases (a piped fd 1, every
+// other fd 1, an exited writer, wrong refs) run in TestLinuxConforms. The
+// tests here share the readFDs seam, so none runs in parallel.
 
 import (
 	"errors"
@@ -64,75 +65,6 @@ func hiddenHolder() {
 func TestNewOnLinux(t *testing.T) {
 	if New() == nil {
 		t.Fatal("pipes.New() is nil on Linux: nazar-agent would refuse every k8s credential")
-	}
-}
-
-// The one yes, asked three times: the answer is read from /proc each time
-// and nothing in the check changes it.
-func TestPiped(t *testing.T) {
-	w, r := stdoutcase.Start(t, conformance.StdoutPiped)
-	for i := range 3 {
-		if ok, err := New().StdoutReadBy(w, r); !ok || err != nil {
-			t.Fatalf("StdoutReadBy of a pipe the parent reads (call %d) = %v, %v; want true", i+1, ok, err)
-		}
-	}
-}
-
-// Every other fd 1 is a plain no with no error: the pipe is matched by its
-// inode, a read end someone else holds as well is no pipe to the reader
-// alone, a write end someone else holds as well is no pipe from the writer
-// alone, one the reader inherited is no pipe it opened, and a file, a
-// terminal, a socket, the wrong end or a closed fd is no pipe to it.
-func TestOtherCases(t *testing.T) {
-	for _, c := range []conformance.StdoutCase{
-		conformance.StdoutPipedElsewhere, conformance.StdoutSharedReadEnd, conformance.StdoutSharedWriteEnd,
-		conformance.StdoutInheritedReadEnd, conformance.StdoutRelayed, conformance.StdoutFile,
-		conformance.StdoutTerminal, conformance.StdoutSocket, conformance.StdoutReadEnd, conformance.StdoutClosed,
-	} {
-		t.Run(string(c), func(t *testing.T) {
-			w, r := stdoutcase.Start(t, c)
-			if ok, err := New().StdoutReadBy(w, r); ok || err != nil {
-				t.Fatalf("StdoutReadBy with fd 1 %s = %v, %v; want false and no error", c, ok, err)
-			}
-		})
-	}
-}
-
-// A writer that has exited is ErrNoProcess, never an answer.
-func TestGone(t *testing.T) {
-	w, r := stdoutcase.Start(t, conformance.StdoutGone)
-	if ok, err := New().StdoutReadBy(w, r); ok || !errors.Is(err, platform.ErrNoProcess) {
-		t.Fatalf("StdoutReadBy of an exited writer = %v, %v; want ErrNoProcess", ok, err)
-	}
-}
-
-// Only the live instances the full refs name are asked about: a stale
-// generation, a PID-only ref or the zero ref of either side is
-// ErrNoProcess, and the question is not symmetric.
-func TestRefs(t *testing.T) {
-	w, r := stdoutcase.Start(t, conformance.StdoutPiped)
-	stale := func(ref platform.ProcessRef) platform.ProcessRef {
-		return platform.ProcessRef{PID: ref.PID, Generation: ref.Generation + 1}
-	}
-	for name, refs := range map[string][2]platform.ProcessRef{
-		"writer's generation tampered": {stale(w), r},
-		"reader's generation tampered": {w, stale(r)},
-		"writer PID-only":              {{PID: w.PID}, r},
-		"reader PID-only":              {w, {PID: r.PID}},
-		"zero writer":                  {{}, r},
-		"zero reader":                  {w, {}},
-		"negative writer":              {{PID: -1, Generation: 1}, r},
-	} {
-		if ok, err := New().StdoutReadBy(refs[0], refs[1]); ok || !errors.Is(err, platform.ErrNoProcess) {
-			t.Errorf("StdoutReadBy(%s) = %v, %v; want ErrNoProcess", name, ok, err)
-		}
-	}
-	if ok, err := New().StdoutReadBy(r, w); ok || err != nil {
-		t.Errorf("StdoutReadBy(reader, writer) = %v, %v; want false and no error", ok, err)
-	}
-	// The refusals left the true answer as it was.
-	if ok, err := New().StdoutReadBy(w, r); !ok || err != nil {
-		t.Fatalf("StdoutReadBy after the refusals = %v, %v; want true", ok, err)
 	}
 }
 
@@ -444,7 +376,7 @@ func TestZombieLeaderWithUnreadableThreadsIsAnError(t *testing.T) {
 // there counts. The seam stands in for unshare(CLONE_FILES), which a
 // container's seccomp profile refuses: a thread of the reader, not its main
 // one, has a second fd on the pipe, and the same fd number in every thread
-// (TestPiped) is one reference.
+// (any piped case) is one reference.
 func TestReferenceInAThreadTableCounts(t *testing.T) {
 	w, r := stdoutcase.Start(t, conformance.StdoutPiped)
 	target, err := os.Readlink(fdPath(w.PID, 1))

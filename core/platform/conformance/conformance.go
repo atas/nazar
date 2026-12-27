@@ -320,6 +320,7 @@ func keyOutOfRange(t *testing.T, newEnv NewEnv) {
 	for _, purpose := range []platform.Purpose{0, 3, -1, math.MaxInt32} {
 		wantNoKey(t, p, purpose, platform.AuthNone, platform.AccessAfterFirstUnlock)
 	}
+	// An unknown policy never becomes "no presence needed".
 	for _, auth := range []platform.AuthPolicy{2, -1, math.MaxInt32} {
 		wantNoKey(t, p, platform.PurposeSign, auth, platform.AccessAfterFirstUnlock)
 	}
@@ -1361,6 +1362,7 @@ func pipeRefs(t *testing.T, newEnv NewEnv) {
 		"reader PID-only":              {w, {PID: r.PID}},
 		"zero writer":                  {{}, r},
 		"zero reader":                  {w, {}},
+		"negative writer":              {{PID: -1, Generation: 1}, r},
 	} {
 		if ok, err := env.Pipes.StdoutReadBy(refs[0], refs[1]); ok || !errors.Is(err, platform.ErrNoProcess) {
 			t.Errorf("StdoutReadBy(%s) = %v, %v; want ErrNoProcess", name, ok, err)
