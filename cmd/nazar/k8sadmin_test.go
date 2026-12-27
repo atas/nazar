@@ -247,11 +247,10 @@ func TestK8sCACreateWithoutATerminal(t *testing.T) {
 	// --json: a K8sSetup.
 	w2 := kubeHarness(t)
 	w2.serveSetUp(t)
-	w2.mustRun(t, append([]string{"--json"}, createHydraNazar...)...)
-	var s control.K8sSetup
-	if err := json.Unmarshal(w2.out.Bytes(), &s); err != nil || s.Kind != control.KindK8sSetup || !s.Added || s.Kubeconfig != w2.kc ||
+	w2.mustJSON(t, control.KindK8sSetup, createHydraNazar...)
+	if s := decodeOut[control.K8sSetup](t, w2.harness); !s.Added || s.Kubeconfig != w2.kc ||
 		!strings.HasPrefix(s.Backup, w2.kc+".nazar-backup-") || s.Context.Name != "hydra-nazar" {
-		t.Fatalf("%+v %v", s, err)
+		t.Fatalf("%+v", s)
 	}
 }
 
@@ -590,9 +589,8 @@ func TestK8sCACommands(t *testing.T) {
 		t.Errorf("the steps restart the control plane, never microk8s as a whole (microk8s stop stops every pod):\n%s", steps)
 	}
 	h.mustRun(t, "--json", "k8s", "ca", "show", "hydra")
-	var ca control.K8sCA
-	if err := json.Unmarshal(h.out.Bytes(), &ca); err != nil || ca.CertPEM != caPEM {
-		t.Fatalf("%v %+v", err, ca)
+	if ca := decodeOut[control.K8sCA](t, h); ca.CertPEM != caPEM {
+		t.Fatalf("%+v", ca)
 	}
 	h.usageErrors(t, [][]string{{"k8s", "ca"}, {"k8s", "ca", "rotate", "hydra"}, {"k8s", "import", "hydra"}, {"k8s", "ca", "show"}})
 }

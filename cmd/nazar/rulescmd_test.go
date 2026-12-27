@@ -307,8 +307,7 @@ func TestRuleCommandsAgainstDaemon(t *testing.T) {
 	f.SetDefaults(fake.Answer{Allow: true}, fake.Answer{Allow: true})
 	cfg := layout.ConfigFile(h.home)
 	h.mustRun(t, "ssh-key", "create", "github")
-	h.mustRun(t, "--json", "ssh-key", "rules", "github")
-	r := jsonLines(t, h.out.String())[0]
+	r := h.mustJSON(t, control.KindSSHKeyRules, "ssh-key", "rules", "github")
 	hash, _ := r["configHash"].(string)
 	if r["fallbackSource"] != "key-gate" || hash == "" {
 		t.Fatalf("rules %v", r)
@@ -337,8 +336,7 @@ func TestRuleCommandsAgainstDaemon(t *testing.T) {
 	h.failsWith(t, control.ExitError, []string{"ssh-key", "rule", "remove", "github", "1", "--if-hash", hash})
 	testutil.WantAll(t, "config apply with nothing staged", h.mustRun(t, "config", "apply"), "nothing is staged")
 	h.mustRun(t, "ssh-key", "rule", "remove", "github", "1")
-	h.mustRun(t, "--json", "ssh-key", "rules", "github")
-	if rules, _ := jsonLines(t, h.out.String())[0]["rules"].([]any); len(rules) != 0 {
+	if rules, _ := h.mustJSON(t, control.KindSSHKeyRules, "ssh-key", "rules", "github")["rules"].([]any); len(rules) != 0 {
 		t.Fatalf("rules after remove: %v", rules)
 	}
 	h.mustRun(t, "--json", "apps", "list")
@@ -614,8 +612,7 @@ func TestConfigApplyShowsAndBindsTheStagedChange(t *testing.T) {
 		t.Fatalf("a person never sees the hash:\n%s", out)
 	}
 	// --json: the ConfigDiff only (the check is the CLI's own read).
-	h.mustRun(t, "--json", "config", "apply")
-	if objs := jsonLines(t, h.out.String()); len(objs) != 1 || objs[0]["kind"] != control.KindConfigDiff || objs[0]["applied"] != true {
+	if d := h.mustJSON(t, control.KindConfigDiff, "config", "apply"); d["applied"] != true {
 		t.Fatalf("--json stdout %s", h.out)
 	}
 	// Nothing staged: no hash, "nothing is staged".

@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"encoding/base64"
-	"encoding/json"
 	"io"
 	"strings"
 	"testing"
@@ -81,10 +80,8 @@ func TestSecretAddReadsTheValueFromStdin(t *testing.T) {
 		}
 	}
 	h.pipeIn(cliValue + "\n")
-	h.mustRun(t, "--json", "secret", "add", "GH_TOKEN")
-	var s control.Secret
-	if err := json.Unmarshal(h.out.Bytes(), &s); err != nil || s.Kind != control.KindSecret || !s.Stored || strings.Contains(h.out.String(), cliValue) {
-		t.Fatalf("--json %q %v", h.out.String(), err)
+	if s := h.mustJSON(t, control.KindSecret, "secret", "add", "GH_TOKEN"); s["stored"] != true || strings.Contains(h.out.String(), cliValue) {
+		t.Fatalf("--json %q", h.out)
 	}
 }
 

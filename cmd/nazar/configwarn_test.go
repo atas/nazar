@@ -45,11 +45,7 @@ func jsonCheck(t *testing.T, h *harness) control.ConfigCheck {
 	if len(objs) != 1 || objs[0]["kind"] != control.KindConfigCheck {
 		t.Fatalf("want one ConfigCheck object: %s", h.out)
 	}
-	var c control.ConfigCheck
-	if err := json.Unmarshal([]byte(strings.TrimSpace(h.out.String())), &c); err != nil {
-		t.Fatal(err)
-	}
-	return c
+	return decodeOut[control.ConfigCheck](t, h)
 }
 
 func countMessages(ps []control.ConfigProblem, msg string) int {

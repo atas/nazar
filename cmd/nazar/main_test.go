@@ -246,6 +246,17 @@ func (h *harness) failsJSON(t *testing.T, code int, args ...string) control.Prob
 	return decodeOut[control.Problem](t, h)
 }
 
+// mustJSON is mustRun for a command run with --json in front: stdout must be
+// exactly one object of this kind, which it returns.
+func (h *harness) mustJSON(t *testing.T, kind string, args ...string) map[string]any {
+	t.Helper()
+	objs := jsonLines(t, h.mustRun(t, append([]string{"--json"}, args...)...))
+	if len(objs) != 1 || objs[0]["kind"] != kind {
+		t.Fatalf("--json %v: want one %s on stdout: %q", args, kind, h.out)
+	}
+	return objs[0]
+}
+
 // usageErrors runs each command, which must be a usage error (exit 2).
 func (h *harness) usageErrors(t *testing.T, cmds [][]string) {
 	t.Helper()
@@ -405,8 +416,7 @@ func TestVersion(t *testing.T) {
 	if code := h.run("version"); code != 0 || !strings.HasPrefix(h.out.String(), "nazar ") {
 		t.Fatalf("version: %d %q", code, h.out)
 	}
-	h.mustRun(t, "--json", "version")
-	if objs := jsonLines(t, h.out.String()); len(objs) != 1 || objs[0]["version"] == nil {
+	if v := h.mustJSON(t, "Version", "version"); v["version"] == nil {
 		t.Fatalf("%s", h.out)
 	}
 }
@@ -445,11 +455,7 @@ func TestJSONObjectsCarryVersionAndKind(t *testing.T) {
 	h.serve(t, func(_ context.Context, req control.Request, out control.Emitter) {
 		out.Emit(control.SSHKeyList{TypeMeta: control.Meta(control.KindSSHKeyList), Items: []control.SSHKey{{TypeMeta: control.Meta(control.KindSSHKey), Name: "github", Configured: true, Rules: []string{"fallback: gate=block"}}}})
 	})
-	h.mustRun(t, "ssh-key", "list", "--json")
-	var m map[string]any
-	if err := json.Unmarshal(h.out.Bytes(), &m); err != nil || m["apiVersion"] != "nazar/v1" || m["kind"] != "SSHKeyList" {
-		t.Fatalf("%s", h.out)
-	}
+	h.mustJSON(t, control.KindSSHKeyList, "ssh-key", "list")
 	testutil.WantAll(t, "ssh-key list", h.mustRun(t, "ssh-key", "list"), "github")
 }
 
@@ -478,8 +484,7 @@ func TestCommandsMapToControlRequests(t *testing.T) {
 	}
 	for _, c := range cases {
 		before := len(h.requests())
-		args := append([]string{"--json"}, c.args...)
-		h.mustRun(t, args...)
+		h.mustJSON(t, c.kind, c.args...)
 		reqs := h.requests()[before:]
 		want := 1
 		if c.cmd == control.CmdConfigApply { // reads what is staged (status) first
@@ -516,10 +521,6 @@ func TestCommandsMapToControlRequests(t *testing.T) {
 					t.Errorf("%v: unexpected %s=%q", c.args, k, v)
 				}
 			}
-		}
-		objs := jsonLines(t, h.out.String())
-		if len(objs) != 1 || objs[0]["kind"] != c.kind {
-			t.Errorf("%v: stdout %q, want one %s", c.args, h.out, c.kind)
 		}
 	}
 }
@@ -614,9 +615,7 @@ func TestConfigCheck(t *testing.T) {
 			Valid: true, Staged: &control.ConfigDiff{TypeMeta: control.Meta(control.KindConfigDiff), Loosens: true, Changes: []string{"ssh:github: added rule 1"}}})
 	})
 	h.failsWith(t, control.ExitStaged, []string{"--json", "config", "check"})
-	var c control.ConfigCheck
-	json.Unmarshal(h.out.Bytes(), &c)
-	if c.Staged == nil || c.Staged.Changes[0] != "ssh:github: added rule 1" {
+	if c := jsonCheck(t, h); c.Staged == nil || c.Staged.Changes[0] != "ssh:github: added rule 1" {
 		t.Fatalf("%s", h.out)
 	}
 	// An invalid file beats a staged diff: exit 1, never 4 or 0.
@@ -630,9 +629,7 @@ func TestConfigCheck(t *testing.T) {
 func TestConfigCheckWithoutTheApp(t *testing.T) {
 	h := newHarness(t)
 	// No file at all: valid (everything is blocked), exit 0.
-	h.mustRun(t, "--json", "config", "check")
-	objs := jsonLines(t, h.out.String())
-	if len(objs) != 1 || objs[0]["kind"] != control.KindConfigCheck || objs[0]["valid"] != true || objs[0]["staged"] != nil {
+	if c := h.mustJSON(t, control.KindConfigCheck, "config", "check"); c["valid"] != true || c["staged"] != nil {
 		t.Fatalf("%s", h.out)
 	}
 	// NAZAR_CONFIG points at another file.
@@ -689,15 +686,8 @@ func TestStatusFollowStreamsLines(t *testing.T) {
 		out.Emit(control.Approval{TypeMeta: control.Meta(control.KindApproval), Event: "removed", Target: "ssh:github"})
 	})
 	h.mustRun(t, "status", "--follow", "--json")
-	lines := strings.Split(strings.TrimSpace(h.out.String()), "\n")
-	if len(lines) != 3 {
-		t.Fatalf("want 3 JSON lines, got %q", lines)
-	}
-	for _, l := range lines {
-		var m map[string]any
-		if json.Unmarshal([]byte(l), &m) != nil || m["apiVersion"] != "nazar/v1" {
-			t.Fatalf("line %q", l)
-		}
+	if len(jsonLines(t, h.out.String())) != 3 {
+		t.Fatalf("want 3 JSON lines, got %q", h.out)
 	}
 	// Human follow output shows each event.
 	h.mustRun(t, "status", "--follow")
@@ -822,11 +812,7 @@ func TestTestPeerOverrideJSONHasNoWarning(t *testing.T) {
 	h.a.verifier = nil
 	h.env["NAZAR_TEST_PEER"] = "same-user"
 	h.serve(t, replyFor)
-	h.mustRun(t, "--json", "status")
-	objs := jsonLines(t, h.out.String())
-	if len(objs) != 1 || objs[0]["kind"] != control.KindStatus {
-		t.Fatalf("stdout %q", h.out)
-	}
+	h.mustJSON(t, control.KindStatus, "status")
 	if strings.Contains(h.out.String()+h.errb.String(), "NAZAR_TEST_PEER") {
 		t.Fatalf("--json output carries the override warning: stdout %q stderr %q", h.out, h.errb)
 	}
@@ -1124,11 +1110,8 @@ func TestLogParsesFiltersAndSummarises(t *testing.T) {
 		gotArgs = args
 		return logLines(auditLines()...)(ctx, args, line)
 	}
-	h.mustRun(t, "--json", "log", "--target", "github", "--decision", "blocked")
-	lines := strings.Split(strings.TrimSpace(h.out.String()), "\n")
-	if len(lines) != 1 || !strings.Contains(lines[0], `"kind":"AuditEvent"`) || !strings.Contains(lines[0], `"decision":"blocked"`) {
-		t.Fatalf("%q", lines)
-	}
+	h.mustJSON(t, control.KindAuditEvent, "log", "--target", "github", "--decision", "blocked")
+	testutil.WantAll(t, "log --json", h.out.String(), `"decision":"blocked"`)
 	checkLogArgs(t, gotArgs, "show", 1440)
 	h.mustRun(t, "--json", "log", "summary")
 	if !strings.Contains(h.out.String(), `"target":"ssh:github","total":2`) || !strings.Contains(h.out.String(), `"python3":1`) {
@@ -1222,10 +1205,7 @@ func TestLogHumanOutputIsEscaped(t *testing.T) {
 	if n := strings.Count(strings.TrimSpace(out), "\n") + 1; n != 1 {
 		t.Fatalf("want exactly the one well-formed entry, got %d lines: %q", n, out)
 	}
-	h.mustRun(t, "--json", "log")
-	if objs := jsonLines(t, h.out.String()); len(objs) != 1 {
-		t.Fatalf("--json: %q", h.out)
-	}
+	h.mustJSON(t, control.KindAuditEvent, "log")
 }
 
 // The human summary prints parsed (unquoted) values, so it re-escapes them:

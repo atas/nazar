@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"encoding/json"
 	"os"
 	"path/filepath"
 	"slices"
@@ -96,9 +95,7 @@ func TestLinuxVersionSaysPreview(t *testing.T) {
 	if code := h.run("version"); code != 0 || h.out.String() != "nazar 1.2.3 (Linux preview)\n" {
 		t.Fatalf("exit %d, %q", code, h.out)
 	}
-	h.mustRun(t, "--json", "version")
-	objs := jsonLines(t, h.out.String())
-	if len(objs) != 1 || objs[0]["kind"] != "Version" || objs[0]["version"] != "1.2.3" || objs[0]["preview"] != "linux" {
+	if v := h.mustJSON(t, "Version", "version"); v["version"] != "1.2.3" || v["preview"] != "linux" {
 		t.Fatalf("%s", h.out)
 	}
 	// macOS: no preview, in either view.
@@ -120,9 +117,9 @@ func TestLinuxConfigCheckRefusesSigned(t *testing.T) {
 		t.Fatalf("exit %d\n%s%s", code, h.out, h.errb)
 	}
 	h.failsWith(t, control.ExitError, []string{"--json", "config", "check"})
-	var c control.ConfigCheck
-	if err := json.Unmarshal(h.out.Bytes(), &c); err != nil || c.Valid {
-		t.Fatalf("%s (%v)", h.out, err)
+	c := decodeOut[control.ConfigCheck](t, h)
+	if c.Valid {
+		t.Fatalf("%s", h.out)
 	}
 	found := false
 	for _, p := range c.Problems {

@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -83,15 +82,8 @@ func TestLinuxLogReadsFile(t *testing.T) {
 	}
 
 	// --json, as on macOS.
-	h.mustRun(t, "--json", "log", "--decision", "blocked")
-	objs := jsonLines(t, h.out.String())
-	if len(objs) != 1 || objs[0]["kind"] != control.KindAuditEvent {
-		t.Fatalf("%s", h.out)
-	}
-	var ev control.AuditEvent
-	if err := json.Unmarshal(h.out.Bytes(), &ev); err != nil {
-		t.Fatal(err)
-	}
+	h.mustJSON(t, control.KindAuditEvent, "log", "--decision", "blocked")
+	ev := decodeOut[control.AuditEvent](t, h)
 	if !ev.Time.Equal(recent) || ev.Fields["decision"] != "blocked" || ev.Fields["target"] != "ssh:github" || ev.Fields["chain"] != "python3(9) > ssh(10)" {
 		t.Fatalf("%+v", ev)
 	}

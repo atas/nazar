@@ -192,14 +192,10 @@ func TestTrustAppAgainstDaemon(t *testing.T) {
 	if len(words) < 2 || words[0] != "nazar" {
 		t.Fatalf("fix %q", configstage.FixTrustApp(appID))
 	}
-	h.mustRun(t, append([]string{"--json"}, words[1:]...)...)
-	objs := jsonLines(t, h.out.String())
-	if len(objs) != 1 || objs[0]["kind"] != control.KindAppPin || objs[0]["team"] != "TOOLTEAM01" || objs[0]["bundleId"] != appID {
+	if pin := h.mustJSON(t, control.KindAppPin, words[1:]...); pin["team"] != "TOOLTEAM01" || pin["bundleId"] != appID {
 		t.Fatalf("%q", h.out)
 	}
 	// status shows the pin.
-	h.mustRun(t, "--json", "status")
-	if objs := jsonLines(t, h.out.String()); len(objs) != 1 || !strings.Contains(h.out.String(), `"`+appID+`":"TOOLTEAM01"`) {
-		t.Fatalf("status lacks the pin: %q", h.out)
-	}
+	h.mustJSON(t, control.KindStatus, "status")
+	testutil.WantAll(t, "status with the pin", h.out.String(), `"`+appID+`":"TOOLTEAM01"`)
 }

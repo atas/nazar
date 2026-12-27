@@ -44,10 +44,8 @@ func TestStatusAndListShowUnreadableItems(t *testing.T) {
 		!strings.Contains(out, "fix: security delete-generic-password -s dev.nazar -a ssh-key/github, then nazar ssh-key create github") {
 		t.Fatalf("ssh-key list:\n%s", out)
 	}
-	h.mustRun(t, "--json", "status")
-	objs := jsonLines(t, h.out.String())
-	if v, _ := objs[0]["vault"].([]any); len(v) != 2 {
-		t.Fatalf("--json status vault: %v", objs[0]["vault"])
+	if v, _ := h.mustJSON(t, control.KindStatus, "status")["vault"].([]any); len(v) != 2 {
+		t.Fatalf("--json status vault: %v", v)
 	}
 }
 

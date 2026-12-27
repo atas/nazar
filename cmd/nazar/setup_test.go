@@ -17,6 +17,7 @@ import (
 
 	"golang.org/x/crypto/ssh"
 
+	"github.com/atas/nazar/core/control"
 	"github.com/atas/nazar/core/layout"
 	"github.com/atas/nazar/core/ssh/agentproto"
 	"github.com/atas/nazar/internal/testutil"
@@ -168,11 +169,9 @@ func TestStatusChecksTheClientSide(t *testing.T) {
 	if n := conns.Load(); n != 1 {
 		t.Errorf("the other agent got %d connections, want 1", n)
 	}
-	h.mustRun(t, "--json", "status")
-	objs := jsonLines(t, h.out.String())
-	setup, _ := objs[0]["setup"].([]any)
+	setup, _ := h.mustJSON(t, control.KindStatus, "status")["setup"].([]any)
 	if len(setup) != 6 {
-		t.Fatalf("--json setup: %v", objs[0]["setup"])
+		t.Fatalf("--json setup: %v", setup)
 	}
 	if first, _ := setup[0].(map[string]any); first["severity"] != "warning" || first["path"] != "~/.ssh/config" || first["message"] == "" {
 		t.Fatalf("--json setup[0]: %v", setup[0])
@@ -195,8 +194,7 @@ func TestStatusChecksTheClientSide(t *testing.T) {
 	if code := h.run("status"); code != 0 || strings.Contains(h.out.String(), "setup:") {
 		t.Fatalf("all well: exit %d\n%s", code, h.out)
 	}
-	h.mustRun(t, "--json", "status")
-	if _, has := jsonLines(t, h.out.String())[0]["setup"]; has {
+	if _, has := h.mustJSON(t, control.KindStatus, "status")["setup"]; has {
 		t.Fatalf("all well: --json has a setup field:\n%s", h.out)
 	}
 	if n := nazar.Load(); n != 0 {
