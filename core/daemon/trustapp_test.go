@@ -119,6 +119,15 @@ func (e *env) check(t *testing.T) control.ConfigCheck {
 	return chk
 }
 
+func (e *env) sshKeys(t *testing.T) control.SSHKeyList {
+	t.Helper()
+	var l control.SSHKeyList
+	if err := e.call(t, control.CmdSSHKeyList, nil, control.KindSSHKeyList, &l); err != nil {
+		t.Fatal(err)
+	}
+	return l
+}
+
 func mentionsFix(ps []control.ConfigProblem, id string) bool {
 	fix := configstage.FixTrustApp(id)
 	for _, p := range ps {

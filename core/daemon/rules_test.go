@@ -469,8 +469,7 @@ func TestKeyListCarriesPolicyAndLastUse(t *testing.T) {
 	// the allowed login gate) and the key is created under it.
 	e.activate(t, "apiVersion: nazar/v1\nkind: Config\nssh_agent:\n  keys:\n    github:\n      scope: session\n      gate: dialog\n")
 	e.mustCreateKey(t, "github")
-	var l control.SSHKeyList
-	e.call(t, control.CmdSSHKeyList, nil, control.KindSSHKeyList, &l)
+	l := e.sshKeys(t)
 	k := l.Items[0]
 	if k.LastUsed != nil || k.Policy == nil || k.Policy.FallbackSource != "key-gate" || k.Policy.Own.Gate != "dialog" || l.Since.IsZero() {
 		t.Fatalf("before use: %+v since %v", k, l.Since)
@@ -479,7 +478,7 @@ func TestKeyListCarriesPolicyAndLastUse(t *testing.T) {
 	if err := e.signAs(t, tab.Peer()); err != nil {
 		t.Fatal(err)
 	}
-	e.call(t, control.CmdSSHKeyList, nil, control.KindSSHKeyList, &l)
+	l = e.sshKeys(t)
 	use := l.Items[0].LastUsed
 	if use == nil || use.Decision != "approved" || use.App != "com.googlecode.iterm2" || !strings.Contains(use.Chain, "ssh") {
 		t.Fatalf("last use: %+v", use)
@@ -516,12 +515,8 @@ ssh_agent:
 		e.mustCreateKey(t, name)
 	}
 	list := func() map[string]control.SSHKey {
-		var l control.SSHKeyList
-		if err := e.call(t, control.CmdSSHKeyList, nil, control.KindSSHKeyList, &l); err != nil {
-			t.Fatal(err)
-		}
 		m := map[string]control.SSHKey{}
-		for _, k := range l.Items {
+		for _, k := range e.sshKeys(t).Items {
 			m[k.Name] = k
 		}
 		return m

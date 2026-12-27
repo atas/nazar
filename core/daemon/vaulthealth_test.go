@@ -115,10 +115,7 @@ func startAfterRebuildWith(t *testing.T, mod func(*fake.Fake, *Options), cfg fun
 // trust store, approved config, keys); nothing fails open.
 func TestStartsWithItemsOfAnotherBuild(t *testing.T) {
 	e, _ := startAfterRebuild(t)
-	var st control.Status
-	if err := e.call(t, control.CmdStatus, nil, control.KindStatus, &st); err != nil {
-		t.Fatal(err)
-	}
+	st := e.status(t)
 	var items []string
 	for _, p := range st.Vault {
 		items = append(items, p.Item)
@@ -142,10 +139,7 @@ func TestStartsWithItemsOfAnotherBuild(t *testing.T) {
 		t.Fatalf("want the default active and config.yaml staged: active %+v staged %+v", e.d.stager.Active().SSHAgent.Keys, st.Staged)
 	}
 	e.wantLogins(t, 0, "no prompt may open while the prompt record can't be written")
-	var list control.SSHKeyList
-	if err := e.call(t, control.CmdSSHKeyList, nil, control.KindSSHKeyList, &list); err != nil {
-		t.Fatal(err)
-	}
+	list := e.sshKeys(t)
 	if len(list.Items) != 1 || list.Items[0].Usable || !strings.Contains(list.Items[0].UnusableReason, "another signature of the agent") ||
 		!strings.Contains(list.Items[0].Remedy, "nazar ssh-key create github") {
 		t.Fatalf("%+v", list.Items)
@@ -190,8 +184,7 @@ func TestRemediesInOrderRecover(t *testing.T) {
 	if e.readConfig(t) != keyConfig {
 		t.Fatalf("re-creating must keep config.yaml as it is:\n%s", e.readConfig(t))
 	}
-	var st control.Status
-	e.call(t, control.CmdStatus, nil, control.KindStatus, &st)
+	st := e.status(t)
 	if len(st.Vault) != 0 {
 		t.Fatalf("still reported: %+v", st.Vault)
 	}
@@ -335,10 +328,7 @@ func TestRemediesListedInOrderRecoverWithMatchers(t *testing.T) {
 			t.Fatalf("matcher %s still unusable: %s (fix %s)", a.Name, a.Problem, a.Fix)
 		}
 	}
-	var list control.SSHKeyList
-	if err := e.call(t, control.CmdSSHKeyList, nil, control.KindSSHKeyList, &list); err != nil {
-		t.Fatal(err)
-	}
+	list := e.sshKeys(t)
 	if len(list.Items) != 1 || !list.Items[0].Usable {
 		t.Fatalf("ssh-key list %+v", list.Items)
 	}
@@ -460,17 +450,11 @@ func TestForeignKeyItemWithHostileNameGetsNoCommand(t *testing.T) {
 			if err := e.vault.Put(keys.VaultPrefix+name, []byte("planted")); err != nil {
 				t.Fatal(err)
 			}
-			var st control.Status
-			if err := e.call(t, control.CmdStatus, nil, control.KindStatus, &st); err != nil {
-				t.Fatal(err)
-			}
+			st := e.status(t)
 			if len(st.Vault) != 1 {
 				t.Fatalf("vault problems %+v", st.Vault)
 			}
-			var list control.SSHKeyList
-			if err := e.call(t, control.CmdSSHKeyList, nil, control.KindSSHKeyList, &list); err != nil {
-				t.Fatal(err)
-			}
+			list := e.sshKeys(t)
 			if len(list.Items) != 1 || list.Items[0].Usable {
 				t.Fatalf("ssh-key list %+v", list.Items)
 			}
@@ -582,10 +566,7 @@ func TestRecreateDeniedIsRefused(t *testing.T) {
 		t.Fatalf("denied re-create: %+v", p)
 	}
 	e.wantLogins(t, 3, "create, delete, create again")
-	var list control.SSHKeyList
-	if err := e.call(t, control.CmdSSHKeyList, nil, control.KindSSHKeyList, &list); err != nil {
-		t.Fatal(err)
-	}
+	list := e.sshKeys(t)
 	if len(list.Items) != 0 {
 		t.Fatalf("a key was created on a denied prompt: %+v", list.Items)
 	}
@@ -625,14 +606,8 @@ func TestForeignKeyItemWithNULGetsNoCommand(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	var st control.Status
-	if err := e.call(t, control.CmdStatus, nil, control.KindStatus, &st); err != nil {
-		t.Fatal(err)
-	}
-	var list control.SSHKeyList
-	if err := e.call(t, control.CmdSSHKeyList, nil, control.KindSSHKeyList, &list); err != nil {
-		t.Fatal(err)
-	}
+	st := e.status(t)
+	list := e.sshKeys(t)
 	if len(st.Vault) != 3 {
 		t.Fatalf("vault problems %+v, want the three planted items", st.Vault)
 	}

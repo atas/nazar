@@ -126,10 +126,7 @@ func TestK8sListCarriesPolicyStateAndWarnings(t *testing.T) {
 	if lo.State != control.CAStateCAUnusable || !lo.CABroken || lo.CA != nil || !strings.Contains(lo.Remedy, "security delete-generic-password -s dev.nazar -a k8s-ca/loose") {
 		t.Fatalf("unreadable CA: %+v", lo)
 	}
-	var st control.Status
-	if err := e.call(t, control.CmdStatus, nil, control.KindStatus, &st); err != nil {
-		t.Fatal(err)
-	}
+	st := e.status(t)
 	found := false
 	for _, v := range st.Vault {
 		if v.Item == "k8s-ca/loose" {
@@ -144,9 +141,7 @@ func TestK8sListCarriesPolicyStateAndWarnings(t *testing.T) {
 	if err := e.vault.Put("k8s-ca/a:b", []byte("x")); err != nil {
 		t.Fatal(err)
 	}
-	if err := e.call(t, control.CmdStatus, nil, control.KindStatus, &st); err != nil {
-		t.Fatal(err)
-	}
+	st = e.status(t)
 	found = false
 	for _, v := range st.Vault {
 		if v.Item == `"k8s-ca/a:b"` {
@@ -186,10 +181,7 @@ func TestK8sListCarriesNoCredential(t *testing.T) {
 	if err := e.call(t, control.CmdK8sList, nil, control.KindK8sContextList, &l); err != nil {
 		t.Fatal(err)
 	}
-	var st control.Status
-	if err := e.call(t, control.CmdStatus, nil, control.KindStatus, &st); err != nil {
-		t.Fatal(err)
-	}
+	st := e.status(t)
 	for name, v := range map[string]any{"k8s list": l, "status": st} {
 		b, err := json.Marshal(v)
 		if err != nil {

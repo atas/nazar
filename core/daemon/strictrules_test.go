@@ -109,10 +109,7 @@ func TestAppleTeamIsLeftForTheUser(t *testing.T) {
 	if item, _ := e.vault.Get(configstage.ApprovedVaultItem); string(item) != appleTeam {
 		t.Fatalf("the vault item changed:\n%s", item)
 	}
-	var chk control.ConfigCheck
-	if err := e.call(t, control.CmdConfigCheck, nil, control.KindConfigCheck, &chk); err != nil {
-		t.Fatal(err)
-	}
+	chk := e.check(t)
 	found := false
 	for _, p := range chk.Problems {
 		found = found || p.Severity == string(config.SevError) && strings.Contains(p.Message, `"Apple" matches nothing; Apple's team is written apple`)
@@ -178,10 +175,7 @@ func TestRuleEditShowsTheWrittenConfigsWarnings(t *testing.T) {
 		t.Fatalf("want the new rule's warning once, got %d: %+v", n, res.Problems)
 	}
 	// What config check shows for the file now, the edit showed.
-	var chk control.ConfigCheck
-	if err := e.call(t, control.CmdConfigCheck, nil, control.KindConfigCheck, &chk); err != nil {
-		t.Fatal(err)
-	}
+	chk := e.check(t)
 	for _, c := range chk.Problems {
 		if c.Severity == string(config.SevWarning) && strings.HasPrefix(c.Path, "ssh_agent") && !seen[c.Severity+c.Path+c.Message] {
 			t.Errorf("config check shows %+v, the edit did not", c)

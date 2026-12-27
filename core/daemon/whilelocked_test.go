@@ -62,9 +62,9 @@ func TestSSHKeyCreateAccess(t *testing.T) {
 	if _, err := e.f.Sign(e.enclaveHandle(t, "github"), []byte("d"), 0); !errors.Is(err, platform.ErrLocked) {
 		t.Fatalf("the --only-when-unlocked key must not sign while locked: %v", err)
 	}
-	var l control.SSHKeyList
-	if err := e.call(t, control.CmdSSHKeyList, nil, control.KindSSHKeyList, &l); err != nil || len(l.Items) != 2 {
-		t.Fatalf("list: %+v %v", l, err)
+	l := e.sshKeys(t)
+	if len(l.Items) != 2 {
+		t.Fatalf("list: %+v", l)
 	}
 	for _, it := range l.Items {
 		if it.WhileLocked != (it.Name == "bot") {
@@ -119,10 +119,7 @@ func TestLegacyKeyIsListedOnlyWhenUnlocked(t *testing.T) {
 	if b, _ := e.vault.Get(keys.VaultPrefix + "legacy"); strings.Contains(string(b), "access") {
 		t.Fatalf("the record of a when-unlocked key names an access: %s", b)
 	}
-	var l control.SSHKeyList
-	if err := e.call(t, control.CmdSSHKeyList, nil, control.KindSSHKeyList, &l); err != nil {
-		t.Fatal(err)
-	}
+	l := e.sshKeys(t)
 	for _, it := range l.Items {
 		if it.WhileLocked {
 			t.Errorf("%s is listed as working while locked", it.Name)

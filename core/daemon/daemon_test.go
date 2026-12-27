@@ -313,8 +313,7 @@ func TestCreateKeyRuleWithoutAPinStaysInactive(t *testing.T) {
 	if text := strings.Join(e.f.Shown()[0].Prompt.Lines, "\n"); strings.Contains(text, "pinned") {
 		t.Fatalf("no pin was shown: %s", text)
 	}
-	var chk control.ConfigCheck
-	e.call(t, control.CmdConfigCheck, nil, control.KindConfigCheck, &chk)
+	chk := e.check(t)
 	found := false
 	for _, p := range chk.Problems {
 		if strings.Contains(p.Message, "com.googlecode.iterm2") && strings.Contains(p.Message, "nazar trust --app") {
@@ -427,8 +426,7 @@ func TestCreateDeniedIsRefused(t *testing.T) {
 	if _, p := e.sshKeyCreate(t, "k"); p.ExitCode() != control.ExitRefused {
 		t.Fatalf("%+v", p)
 	}
-	var list control.SSHKeyList
-	e.call(t, control.CmdSSHKeyList, nil, control.KindSSHKeyList, &list)
+	list := e.sshKeys(t)
 	if len(list.Items) != 0 || e.readConfig(t) != "" {
 		t.Fatal("nothing may be created")
 	}
@@ -472,10 +470,7 @@ func TestLooseningIsStagedUntilApproved(t *testing.T) {
 	waitFor(t, func() bool { return len(e.auditFor(t, "config")) == 1 })
 	// After a denial, `config apply` is refused for a cooldown.
 	e.f.Advance(configApplyCooldown + time.Second)
-	var chk control.ConfigCheck
-	if err := e.call(t, control.CmdConfigCheck, nil, control.KindConfigCheck, &chk); err != nil {
-		t.Fatal(err)
-	}
+	chk := e.check(t)
 	if !chk.Valid || chk.Staged == nil || !chk.Staged.Loosens {
 		t.Fatalf("%+v", chk)
 	}
@@ -492,17 +487,15 @@ func TestLooseningIsStagedUntilApproved(t *testing.T) {
 	}
 	// Approving the change records the pin it showed: the team of the
 	// installed iTerm2 (spec 4.2 "pinned on first load").
-	var pinned control.Status
-	e.call(t, control.CmdStatus, nil, control.KindStatus, &pinned)
+	pinned := e.status(t)
 	if pinned.Pins["com.googlecode.iterm2"] != fake.ITermCode.Team() {
 		t.Fatalf("approved change must pin the installed app's team: %+v", pinned.Pins)
 	}
 	if !promptMentions(e.f, fake.KindAuthenticate, fake.ITermCode.Team()) {
 		t.Fatal("the config approval prompt must show the team it pins")
 	}
-	chk = control.ConfigCheck{}
-	if err := e.call(t, control.CmdConfigCheck, nil, control.KindConfigCheck, &chk); err != nil || chk.Staged != nil {
-		t.Fatalf("%+v %v", chk, err)
+	if chk = e.check(t); chk.Staged != nil {
+		t.Fatalf("%+v", chk)
 	}
 	// Tightening applies at once, without a prompt.
 	shown := len(e.f.Shown())
@@ -519,13 +512,11 @@ func TestLooseningIsStagedUntilApproved(t *testing.T) {
 func TestInvalidConfigKeepsLastApproved(t *testing.T) {
 	e := start(t)
 	e.writeConfig(t, "apiVersion: nazar/v2\nkind: Config\n")
-	var chk control.ConfigCheck
-	e.call(t, control.CmdConfigCheck, nil, control.KindConfigCheck, &chk)
+	chk := e.check(t)
 	if chk.Valid || len(chk.Problems) == 0 {
 		t.Fatalf("%+v", chk)
 	}
-	var st control.Status
-	e.call(t, control.CmdStatus, nil, control.KindStatus, &st)
+	st := e.status(t)
 	if len(st.Problems) == 0 {
 		t.Fatal("status must show why the file was not applied")
 	}
@@ -555,8 +546,7 @@ func TestAgentSignsThroughDaemonAndRevoke(t *testing.T) {
 	if err := pub.Verify(testutil.SSHSIG("git"), sig); err != nil {
 		t.Fatal(err)
 	}
-	var st control.Status
-	e.call(t, control.CmdStatus, nil, control.KindStatus, &st)
+	st := e.status(t)
 	if len(st.Approvals) != 1 || st.Approvals[0].Target != "ssh:github" || st.Approvals[0].Op != "sign:git" || st.Approvals[0].Covers != "git commits and tags" {
 		t.Fatalf("%+v", st.Approvals)
 	}
@@ -625,8 +615,7 @@ func TestDeleteNeedsLogin(t *testing.T) {
 	if err := e.call(t, control.CmdSSHKeyDelete, map[string]string{"name": "k"}, control.KindSSHKey, &control.SSHKey{}); err != nil {
 		t.Fatal(err)
 	}
-	var list control.SSHKeyList
-	e.call(t, control.CmdSSHKeyList, nil, control.KindSSHKeyList, &list)
+	list := e.sshKeys(t)
 	if len(list.Items) != 0 {
 		t.Fatal("key not deleted")
 	}

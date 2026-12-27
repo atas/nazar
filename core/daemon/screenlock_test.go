@@ -43,9 +43,7 @@ func TestScreenLockedEndsApprovals(t *testing.T) {
 	}
 	approvals := func() int {
 		t.Helper()
-		var st control.Status
-		e.call(t, control.CmdStatus, nil, control.KindStatus, &st)
-		return len(st.Approvals)
+		return len(e.status(t).Approvals)
 	}
 	sign()
 	if n := approvals(); n != 1 {

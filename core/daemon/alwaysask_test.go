@@ -86,9 +86,8 @@ func TestCreateAlwaysAskWritesALoginUseRule(t *testing.T) {
 	if text := strings.Join(lines, "\n"); !strings.Contains(text, "com.googlecode.iterm2") || strings.Contains(text, "user presence: off") {
 		t.Errorf("prompt: %s", text)
 	}
-	var l control.SSHKeyList
-	if err := e.call(t, control.CmdSSHKeyList, nil, control.KindSSHKeyList, &l); err != nil || len(l.Items) != 1 || !l.Items[0].UserPresence {
-		t.Fatalf("list: %+v %v", l, err)
+	if l := e.sshKeys(t); len(l.Items) != 1 || !l.Items[0].UserPresence {
+		t.Fatalf("list: %+v", l)
 	}
 }
 

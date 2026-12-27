@@ -476,10 +476,7 @@ func TestConfiguredButNotStoredIsAWarning(t *testing.T) {
 	e := startSecrets(t)
 	e.approved(t, "apiVersion: nazar/v1\nkind: Config\nsecrets:\n  WANTED: {gate: block}\n")
 	want := "secret WANTED is configured but not stored; run `nazar secret add WANTED`"
-	var cc control.ConfigCheck
-	if err := e.call(t, control.CmdConfigCheck, nil, control.KindConfigCheck, &cc); err != nil {
-		t.Fatal(err)
-	}
+	cc := e.check(t)
 	has := func(ps []control.ConfigProblem) bool {
 		for _, p := range ps {
 			if p.Message == want && p.Severity == "warning" && p.Path == "secrets.WANTED" {

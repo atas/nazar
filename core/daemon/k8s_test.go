@@ -357,10 +357,7 @@ func TestK8sCredentialChecksAgainAtMint(t *testing.T) {
 // config.yaml, a file of the home or the vault.
 func wantNowhere(t *testing.T, e *env, logs *testutil.SyncBuf, problem string, needles []string) {
 	t.Helper()
-	var st control.Status
-	if err := e.call(t, control.CmdStatus, nil, control.KindStatus, &st); err != nil {
-		t.Fatal(err)
-	}
+	st := e.status(t)
 	stJSON, _ := json.Marshal(st)
 	hay := map[string]string{
 		"audit":   strings.Join(e.sink.Lines(), "\n"),

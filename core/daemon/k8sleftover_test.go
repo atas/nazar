@@ -50,10 +50,7 @@ func TestK8sLeftoverClientsLineKeepsTheRestWorking(t *testing.T) {
 	if f := testkit.LastAudit(t, e.sink); f["decision"] != "blocked" || f["target"] != "k8s:hydra" || !strings.Contains(f["reason"], "clients: line") {
 		t.Fatalf("audit %v", f)
 	}
-	var chk control.ConfigCheck
-	if err := e.call(t, control.CmdConfigCheck, nil, control.KindConfigCheck, &chk); err != nil {
-		t.Fatal(err)
-	}
+	chk := e.check(t)
 	found := false
 	for _, pr := range chk.Problems {
 		if pr.Path == "k8s.contexts.hydra.clients" && strings.Contains(pr.Message, "remove the line") {

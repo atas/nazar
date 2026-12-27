@@ -501,10 +501,7 @@ func TestK8sListAndAdvice(t *testing.T) {
 	if n := got["nocas"]; !n.Configured || n.CA != nil || n.Remedy != "nazar k8s forget nocas, then nazar k8s ca create nocas" {
 		t.Fatalf("an entry without a CA: %+v", n)
 	}
-	var cc control.ConfigCheck
-	if err := e.call(t, control.CmdConfigCheck, nil, control.KindConfigCheck, &cc); err != nil {
-		t.Fatal(err)
-	}
+	cc := e.check(t)
 	found := false
 	for _, pr := range cc.Problems {
 		if strings.Contains(pr.Message, "nazar k8s forget nocas`, then `nazar k8s ca create nocas") {

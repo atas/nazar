@@ -120,10 +120,7 @@ func TestConfigCheckWarnsAboutWritablePath(t *testing.T) {
 	e.writeConfig(t, "apiVersion: nazar/v1\nkind: Config\nssh_agent:\n  keys:\n    github:\n      rules:\n"+
 		"        - apps: [{path: "+opt+"}]\n          gate: none\n"+
 		"        - apps: [{path: /usr/bin/true}]\n          gate: login\n")
-	var chk control.ConfigCheck
-	if err := e.call(t, control.CmdConfigCheck, nil, control.KindConfigCheck, &chk); err != nil {
-		t.Fatal(err)
-	}
+	chk := e.check(t)
 	if !chk.Valid {
 		t.Fatalf("a writable path is a warning, not an error: %+v", chk)
 	}

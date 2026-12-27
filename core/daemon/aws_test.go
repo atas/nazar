@@ -597,10 +597,7 @@ func TestAWSAdvice(t *testing.T) {
 	if err := e.d.awsCA.Delete("dev"); err != nil {
 		t.Fatal(err)
 	}
-	var st control.Status
-	if err := e.call(t, control.CmdStatus, nil, control.KindStatus, &st); err != nil {
-		t.Fatal(err)
-	}
+	st := e.status(t)
 	found := false
 	for _, p := range st.Problems {
 		if p.Path == "aws.dev" && strings.Contains(p.Message, "has no CA") {
