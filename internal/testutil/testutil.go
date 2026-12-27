@@ -111,6 +111,31 @@ func RealPath(t testing.TB, path string) string {
 	return real
 }
 
+// GoSources is the text of the Go files the globs match, by path, without
+// the tests, for a test that checks what the source says. Each glob has to
+// match something.
+func GoSources(t testing.TB, globs ...string) map[string]string {
+	t.Helper()
+	srcs := map[string]string{}
+	for _, g := range globs {
+		files, err := filepath.Glob(g)
+		if err != nil || len(files) == 0 {
+			t.Fatalf("no Go files at %s (%v)", g, err)
+		}
+		for _, f := range files {
+			if strings.HasSuffix(f, "_test.go") {
+				continue
+			}
+			b, err := os.ReadFile(f)
+			if err != nil {
+				t.Fatal(err)
+			}
+			srcs[f] = string(b)
+		}
+	}
+	return srcs
+}
+
 // Dial connects to the unix socket at path. The connection is closed after
 // the test.
 func Dial(t testing.TB, path string) net.Conn {

@@ -2,8 +2,6 @@ package daemon
 
 import (
 	"bytes"
-	"os"
-	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -16,6 +14,7 @@ import (
 	"github.com/atas/nazar/core/platform"
 	"github.com/atas/nazar/core/platform/fake"
 	"github.com/atas/nazar/internal/testkit"
+	"github.com/atas/nazar/internal/testutil"
 )
 
 // What the final security review of Milestone 5 found.
@@ -373,24 +372,9 @@ func TestUIShowIsGone(t *testing.T) {
 // to reach: no command constant, no reply type, no window hook in the
 // options, in the control API or the daemon.
 func TestNoWindowInTheCore(t *testing.T) {
-	var srcs []string
-	for _, g := range []string{"*.go", "../control/*.go"} {
-		m, err := filepath.Glob(g)
-		if err != nil || len(m) == 0 {
-			t.Fatal(g, m, err)
-		}
-		srcs = append(srcs, m...)
-	}
-	for _, f := range srcs {
-		if strings.HasSuffix(f, "_test.go") {
-			continue
-		}
-		b, err := os.ReadFile(f)
-		if err != nil {
-			t.Fatal(err)
-		}
+	for f, src := range testutil.GoSources(t, "*.go", "../control/*.go") {
 		for _, bad := range []string{`"ui.show"`, "CmdUIShow", "UIShown", "ShowWindow", "uiShow"} {
-			if strings.Contains(string(b), bad) {
+			if strings.Contains(src, bad) {
 				t.Errorf("%s still has %s", f, bad)
 			}
 		}

@@ -1324,13 +1324,7 @@ func TestYesIsAccepted(t *testing.T) {
 // are used only inside those functions (checked on the syntax tree, so no
 // other function of the same file can ask a question either).
 func TestNeverReadsStdin(t *testing.T) {
-	files, _ := filepath.Glob("*.go")
-	for _, f := range files {
-		if strings.HasSuffix(f, "_test.go") {
-			continue
-		}
-		b, _ := os.ReadFile(f)
-		src := string(b)
+	for f, src := range testutil.GoSources(t, "*.go") {
 		if f == "main.go" {
 			src = regexp.MustCompile(`stdin:\s+os\.Stdin,`).ReplaceAllString(src, "")
 		}
