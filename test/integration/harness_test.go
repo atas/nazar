@@ -461,9 +461,7 @@ func (w *world) ssh(s *sshd, pubFile string, command string) (string, int) {
 
 func (w *world) sshWith(s *sshd, pubFile string, o sshOpts, command string) (string, int) {
 	w.t.Helper()
-	cmd := exec.Command("/usr/bin/ssh", append(w.sshArgs(s, pubFile, o), testutil.CurrentUser(w.t)+"@127.0.0.1", command)...)
-	cmd.Env = w.env()
-	return testutil.RunCombined(w.t, cmd, 30*time.Second)
+	return w.run(nil, "/usr/bin/ssh", append(w.sshArgs(s, pubFile, o), testutil.CurrentUser(w.t)+"@127.0.0.1", command)...)
 }
 
 // run runs a program with the world's environment plus extra and returns
