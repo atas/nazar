@@ -268,23 +268,17 @@ import Testing
         #expect(LAEvaluator.policy == .deviceOwnerAuthentication) // spec 4.4
     }
 
-    @Test func laErrorsMapToDeniedOrFailed() {
-        for c: LAError.Code in [.userCancel, .appCancel, .systemCancel, .authenticationFailed, .userFallback, .notInteractive] {
-            #expect(LAEvaluator.map(LAError(c)) == .denied)
-        }
-        if case .failed = LAEvaluator.map(LAError(.passcodeNotSet)) {} else { Issue.record("passcodeNotSet must be an error") }
-        if case .failed = LAEvaluator.map(NSError(domain: "x", code: 1)) {} else { Issue.record("foreign error must be an error") }
-    }
-
     /// LocalAuthentication's reply hands over an NSError in LAErrorDomain,
-    /// not a Swift LAError value.
-    @Test func laErrorsArrivingAsNSErrorMapTheSame() {
+    /// not a Swift LAError value: both forms map the same.
+    @Test func laErrorsMapToDeniedOrFailed() {
+        func forms(_ c: LAError.Code) -> [Error] { [LAError(c), NSError(domain: LAErrorDomain, code: c.rawValue)] }
         for c: LAError.Code in [.userCancel, .appCancel, .systemCancel, .authenticationFailed, .userFallback, .notInteractive] {
-            #expect(LAEvaluator.map(NSError(domain: LAErrorDomain, code: c.rawValue)) == .denied)
+            for e in forms(c) { #expect(LAEvaluator.map(e) == .denied, "\(e)") }
         }
-        if case .failed = LAEvaluator.map(NSError(domain: LAErrorDomain, code: LAError.Code.passcodeNotSet.rawValue)) {} else {
-            Issue.record("passcodeNotSet as NSError must be an error")
+        for e in forms(.passcodeNotSet) {
+            if case .failed = LAEvaluator.map(e) {} else { Issue.record("passcodeNotSet must be an error: \(e)") }
         }
+        if case .failed = LAEvaluator.map(NSError(domain: "x", code: 1)) {} else { Issue.record("foreign error must be an error") }
     }
 
     @Test func platformErrorsPassThroughTheMapping() {
