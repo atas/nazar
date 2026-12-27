@@ -76,9 +76,13 @@ func pollLog(t *testing.T, sub string, want int, keep func(logEntry) bool) (all,
 	}
 }
 
-// logTag is a tag unique to this run.
+// logTag is a tag unique to this run. It skips a test that has no swiftc
+// for buildLogger.
 func logTag(t *testing.T) string {
 	t.Helper()
+	if _, err := exec.LookPath("swiftc"); err != nil {
+		t.Skip("swiftc not available")
+	}
 	return hex.EncodeToString(testutil.RandomBytes(t, 6))
 }
 
@@ -88,15 +92,8 @@ func logTag(t *testing.T) string {
 // LC_UUID keeps A's entry and drops B's. A test subsystem is used, so
 // nothing is ever written under the real dev.nazar subsystem.
 func TestLogKeepsOnlyNazarsOwnEntries(t *testing.T) {
-	if _, err := exec.LookPath("swiftc"); err != nil {
-		t.Skip("swiftc not available")
-	}
-	dir, err := os.MkdirTemp("", "nzlog")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer os.RemoveAll(dir)
 	tag := logTag(t)
+	dir := testutil.ShortDir(t)
 	a, b := filepath.Join(dir, "nazar-like"), filepath.Join(dir, "forger")
 	buildLogger(t, dir, a, tag, "a")
 	buildLogger(t, dir, b, tag, "b")
@@ -131,18 +128,8 @@ func TestLogKeepsOnlyNazarsOwnEntries(t *testing.T) {
 // another path is dropped. A test subsystem is used, so nothing is ever
 // written under the real dev.nazar subsystem.
 func TestLogKeepsEveryBuildAtTheInstalledPath(t *testing.T) {
-	if _, err := exec.LookPath("swiftc"); err != nil {
-		t.Skip("swiftc not available")
-	}
-	dir, err := os.MkdirTemp("", "nzlogb")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer os.RemoveAll(dir)
-	if dir, err = filepath.EvalSymlinks(dir); err != nil { // the log records real paths
-		t.Fatal(err)
-	}
 	tag := logTag(t)
+	dir := testutil.RealShortDir(t) // the log records real paths
 	installed := filepath.Join(dir, "Nazar.app", "Contents", "MacOS", "nazar-agent")
 	if err := os.MkdirAll(filepath.Dir(installed), 0o755); err != nil {
 		t.Fatal(err)
