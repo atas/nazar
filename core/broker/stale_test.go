@@ -384,20 +384,12 @@ func TestConcurrentStaleRequestsShareOneReask(t *testing.T) {
 	e.f.ScriptAuth(fake.Answer{Allow: true, Wait: release})
 
 	const n = 6
-	results := make([]Result, n)
-	var wg sync.WaitGroup
-	for i := range results {
-		peer := e.f.Launch(tab.Shell, fake.SSHProc("h"))
-		wg.Add(1)
-		go func(i int) { defer wg.Done(); results[i] = e.b.Handle(e.staleReq("github", peer, s)) }(i)
-	}
+	wait := e.handleAll(t, n, func(int) Request {
+		return e.staleReq("github", e.f.Launch(tab.Shell, fake.SSHProc("h")), s)
+	})
 	time.Sleep(50 * time.Millisecond)
 	close(release)
-	done := make(chan struct{})
-	go func() { wg.Wait(); close(done) }()
-	testutil.Recv(t, done, 5*time.Second, "concurrent stale requests did not finish")
-
-	for i, r := range results {
+	for i, r := range wait() {
 		if !r.Allowed() {
 			t.Fatalf("request %d: %+v", i, r)
 		}
@@ -434,20 +426,12 @@ func TestConcurrentStaleRequestsAllRejectedDoNotLoop(t *testing.T) {
 	release := make(chan struct{})
 	e.f.ScriptAuth(fake.Answer{Allow: true, Wait: release})
 
-	const n = 4
-	results := make([]Result, n)
-	var wg sync.WaitGroup
-	for i := range results {
-		peer := e.f.Launch(tab.Shell, fake.SSHProc("h"))
-		wg.Add(1)
-		go func(i int) { defer wg.Done(); results[i] = e.b.Handle(e.staleReq("github", peer, s)) }(i)
-	}
+	wait := e.handleAll(t, 4, func(int) Request {
+		return e.staleReq("github", e.f.Launch(tab.Shell, fake.SSHProc("h")), s)
+	})
 	time.Sleep(50 * time.Millisecond)
 	close(release)
-	done := make(chan struct{})
-	go func() { wg.Wait(); close(done) }()
-	testutil.Recv(t, done, 5*time.Second, "re-asking must not loop")
-	for i, r := range results {
+	for i, r := range wait() {
 		if r.Decision != audit.Error {
 			t.Fatalf("request %d: %+v, want error", i, r)
 		}

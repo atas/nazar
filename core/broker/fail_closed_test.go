@@ -120,13 +120,7 @@ func TestConcurrentForwardedGateNoneEachAsk(t *testing.T) {
 	e := newEnv(t)
 	e.f.SetDefaults(fake.Answer{}, fake.Answer{Allow: true})
 	tab := e.f.ITermTab(platform.ProcessRef{}, fake.SSHProc("h"))
-	var wg sync.WaitGroup
-	results := make([]Result, 4)
-	for i := range results {
-		wg.Add(1)
-		go func(i int) { defer wg.Done(); results[i] = e.b.Handle(e.fwdReq("deploy", tab.Peer())) }(i)
-	}
-	wg.Wait()
+	results := e.handleAll(t, 4, func(int) Request { return e.fwdReq("deploy", tab.Peer()) })()
 	for i, r := range results {
 		if r.Decision != audit.Approved {
 			t.Fatalf("request %d: %+v", i, r)

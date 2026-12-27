@@ -107,6 +107,25 @@ func (e *env) req(key string, peer platform.ProcessRef) Request {
 	}
 }
 
+// handleAll sends n requests at once, each built by req in this goroutine
+// and handled in its own; wait returns their results.
+func (e *env) handleAll(t *testing.T, n int, req func(i int) Request) (wait func() []Result) {
+	t.Helper()
+	results := make([]Result, n)
+	var wg sync.WaitGroup
+	for i := range results {
+		r := req(i)
+		wg.Go(func() { results[i] = e.b.Handle(r) })
+	}
+	done := make(chan struct{})
+	go func() { wg.Wait(); close(done) }()
+	return func() []Result {
+		t.Helper()
+		testutil.Recv(t, done, 5*time.Second, "concurrent requests did not finish: re-asking must not loop")
+		return results
+	}
+}
+
 func TestSessionApprovalIsRememberedPerTab(t *testing.T) {
 	e := newEnv(t)
 	e.f.SetDefaults(fake.Answer{}, fake.Answer{Allow: true})
@@ -185,18 +204,13 @@ func TestConcurrentRequestsShareOnePrompt(t *testing.T) {
 	release := make(chan struct{})
 	e.f.ScriptConfirm(fake.Answer{Allow: true, Wait: release})
 	tab := e.f.ITermTab(platform.ProcessRef{}, fake.ClaudeProc())
-	var wg sync.WaitGroup
-	results := make([]Result, 5)
-	for i := range results {
-		peer := e.f.Launch(tab.Procs[0], fake.SSHProc("h"))
-		wg.Add(1)
-		go func(i int) { defer wg.Done(); results[i] = e.b.Handle(e.req("github", peer)) }(i)
-	}
+	wait := e.handleAll(t, 5, func(int) Request {
+		return e.req("github", e.f.Launch(tab.Procs[0], fake.SSHProc("h")))
+	})
 	time.Sleep(50 * time.Millisecond)
 	close(release)
-	wg.Wait()
 	approved := 0
-	for _, r := range results {
+	for _, r := range wait() {
 		if !r.Allowed() {
 			t.Fatalf("%+v", r)
 		}
@@ -214,23 +228,19 @@ func TestDeniedSharedPrompt(t *testing.T) {
 	release := make(chan struct{})
 	e.f.ScriptConfirm(fake.Answer{Allow: false, Wait: release})
 	tab := e.f.ITermTab(platform.ProcessRef{}, fake.ClaudeProc())
-	var wg sync.WaitGroup
-	var denied atomic.Int32
-	for i := 0; i < 3; i++ {
-		peer := e.f.Launch(tab.Procs[0], fake.SSHProc("h"))
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			if r := e.b.Handle(e.req("github", peer)); r.Decision == audit.Denied {
-				denied.Add(1)
-			}
-		}()
-	}
+	wait := e.handleAll(t, 3, func(int) Request {
+		return e.req("github", e.f.Launch(tab.Procs[0], fake.SSHProc("h")))
+	})
 	time.Sleep(50 * time.Millisecond)
 	close(release)
-	wg.Wait()
-	if denied.Load() != 3 || e.calls.Load() != 0 || len(e.cache.List()) != 0 {
-		t.Fatalf("denied %d calls %d", denied.Load(), e.calls.Load())
+	denied := 0
+	for _, r := range wait() {
+		if r.Decision == audit.Denied {
+			denied++
+		}
+	}
+	if denied != 3 || e.calls.Load() != 0 || len(e.cache.List()) != 0 {
+		t.Fatalf("denied %d calls %d", denied, e.calls.Load())
 	}
 }
 
@@ -528,15 +538,12 @@ func TestConcurrentRequestsEachAudited(t *testing.T) {
 	release := make(chan struct{})
 	e.f.ScriptConfirm(fake.Answer{Allow: true, Wait: release})
 	tab := e.f.ITermTab(platform.ProcessRef{}, fake.ClaudeProc())
-	var wg sync.WaitGroup
-	for i := 0; i < 4; i++ {
-		peer := e.f.Launch(tab.Procs[0], fake.SSHProc("h"))
-		wg.Add(1)
-		go func() { defer wg.Done(); e.b.Handle(e.req("github", peer)) }()
-	}
+	wait := e.handleAll(t, 4, func(int) Request {
+		return e.req("github", e.f.Launch(tab.Procs[0], fake.SSHProc("h")))
+	})
 	time.Sleep(50 * time.Millisecond)
 	close(release)
-	wg.Wait()
+	wait()
 	if n := len(e.sink.Lines()); n != 4 {
 		t.Fatalf("4 requests wrote %d lines", n)
 	}
@@ -708,17 +715,12 @@ func TestDifferentScopesDoNotSharePrompts(t *testing.T) {
 		e.f.ITermTab(platform.ProcessRef{}, fake.ClaudeProc()),
 	}
 	tabs = append(tabs, e.f.ITermTab(tabs[0].App, fake.ClaudeProc()))
-	var wg sync.WaitGroup
-	results := make([]Result, 4)
-	for i := range results {
-		peer := e.f.Launch(tabs[i%2].Procs[0], fake.SSHProc("h"))
-		wg.Add(1)
-		go func(i int) { defer wg.Done(); results[i] = e.b.Handle(e.req("github", peer)) }(i)
-	}
+	wait := e.handleAll(t, 4, func(i int) Request {
+		return e.req("github", e.f.Launch(tabs[i%2].Procs[0], fake.SSHProc("h")))
+	})
 	time.Sleep(50 * time.Millisecond)
 	close(release)
-	wg.Wait()
-	for _, r := range results {
+	for _, r := range wait() {
 		if !r.Allowed() {
 			t.Fatalf("%+v", r)
 		}
@@ -738,16 +740,11 @@ func TestSharedPromptTimeout(t *testing.T) {
 	release := make(chan struct{})
 	e.f.ScriptAuth(fake.Answer{Allow: true, Wait: release})
 	tab := e.f.ITermTab(platform.ProcessRef{}, fake.SSHProc("h"))
-	var wg sync.WaitGroup
-	results := make([]Result, 3)
-	for i := range results {
-		peer := e.f.Launch(tab.Shell, fake.SSHProc("h"))
-		wg.Add(1)
-		go func(i int) { defer wg.Done(); results[i] = e.b.Handle(e.req("github", peer)) }(i)
-	}
-	wg.Wait()
+	wait := e.handleAll(t, 3, func(int) Request {
+		return e.req("github", e.f.Launch(tab.Shell, fake.SSHProc("h")))
+	})
 	timeouts := 0
-	for _, r := range results {
+	for _, r := range wait() {
 		if r.Allowed() {
 			t.Fatalf("a timed-out prompt allowed a request: %+v", r)
 		}
