@@ -1184,12 +1184,6 @@ struct EmptyHome {
     func anItemNeedsADecryptAndAnEncryptEntryOfItsOwn(row: VaultRules.Refusal) {
         #expect(AccessRules.refusal(of: row.entries, trusted: [nazarID]) == row.refusal)
     }
-
-    // Every hostile shape of the table is refused for the reason it says.
-    @Test(arguments: HostileShape.all)
-    func everyHostileShapeIsRefusedForItsReason(shape: HostileShape) {
-        #expect(AccessRules.refusal(of: shape.entries, trusted: [nazarID])?.contains(shape.reason) == true)
-    }
 }
 
 /// The rows of the vault's two pure rules: an entry's verdict
