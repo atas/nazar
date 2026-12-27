@@ -90,6 +90,12 @@ func TestInstallIgnoresALookAlikeAgentLink(t *testing.T) {
 				t.Fatal(err)
 			}
 		},
+		"run by the bundle's own path": func(_ *testing.T, h *harness, _ string) {
+			h.a.selfPath = func() (string, error) { return h.app.CLI, nil }
+		},
+		"a relative path": func(_ *testing.T, h *harness, _ string) {
+			h.a.selfPath = func() (string, error) { return "nazar", nil }
+		},
 	}
 	for name, setup := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -103,24 +109,6 @@ func TestInstallIgnoresALookAlikeAgentLink(t *testing.T) {
 			wantLinks(t, filepath.Join(h.home, ".local", "bin"), h.app.CLI, linkNames...)
 		})
 	}
-	t.Run("run by the bundle's own path", func(t *testing.T) {
-		h := newHarness(t)
-		h.a.selfPath = func() (string, error) { return h.app.CLI, nil }
-		h.mustRun(t, "install")
-		if got := installedProgram(t, h); got != h.app.MainExe {
-			t.Fatalf("program %q, want %q", got, h.app.MainExe)
-		}
-		wantLinks(t, filepath.Join(h.home, ".local", "bin"), h.app.CLI, linkNames...)
-	})
-	t.Run("a relative path", func(t *testing.T) {
-		h := newHarness(t)
-		pkgBin(t, h)
-		h.a.selfPath = func() (string, error) { return "nazar", nil }
-		h.mustRun(t, "install")
-		if got := installedProgram(t, h); got != h.app.MainExe {
-			t.Fatalf("program %q, want %q", got, h.app.MainExe)
-		}
-	})
 }
 
 // The link's path goes into the plist, so it is checked like the bundle's.
