@@ -761,7 +761,7 @@ func TestParseDurationEdges(t *testing.T) {
 			t.Errorf("ParseDuration(%q) = %v, %v", in, got, err)
 		}
 	}
-	for _, bad := range []string{"0", "0s", "0h0m", " ", "1.5d", "-1d", "+-1d", "1d1h", "1D", "１d", "NaNd", "1e3d",
+	for _, bad := range []string{"0", "0s", "0h0m", " ", "1.5d", "-1d", "+1d", "+-1d", "1d1h", "1D", "１d", "NaNd", "1e3d",
 		"106752d", "9223372036854775807d", "99999999999999h", "9223372036854775808ns"} {
 		if got, err := ParseDuration(bad); err == nil {
 			t.Errorf("ParseDuration(%q) = %v, want error", bad, got)
