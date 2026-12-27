@@ -383,14 +383,10 @@ func TestHelperKilledWithThePromptOpen(t *testing.T) {
 	if err := w.helper.Cmd.Process.Signal(syscall.SIGKILL); err != nil {
 		t.Fatal(err)
 	}
-	select {
-	case r := <-done:
-		if r.code == 0 || strings.Contains(r.out, "nazar-ok") {
-			t.Fatalf("ssh logged in though the helper died with the prompt open: exit %d\n%s", r.code, r.out)
-		}
-	case <-time.After(8 * time.Second):
-		// fakedialog would give up at 10 s; the agent must not wait for it.
-		t.Fatal("the request was still open 8 s after the helper died")
+	// fakedialog would give up at 10 s; the agent must not wait for it.
+	r := testutil.Recv(t, done, 8*time.Second, "the request was still open 8 s after the helper died")
+	if r.code == 0 || strings.Contains(r.out, "nazar-ok") {
+		t.Fatalf("ssh logged in though the helper died with the prompt open: exit %d\n%s", r.code, r.out)
 	}
 	if took := time.Since(killed); took > 5*time.Second {
 		t.Errorf("the request ended %v after the helper died", took)

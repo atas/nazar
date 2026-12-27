@@ -275,16 +275,11 @@ func (s *terminal) run(command string) (string, int) {
 			out.WriteString(line)
 		}
 	}()
-	select {
-	case r := <-ch:
-		if r.err != nil {
-			s.w.t.Fatalf("the terminal ended: %v\n%s", r.err, r.out)
-		}
-		return r.out, r.code
-	case <-time.After(60 * time.Second):
-		s.w.t.Fatalf("the terminal did not finish %q", command)
+	r := testutil.Recv(s.w.t, ch, 60*time.Second, fmt.Sprintf("the terminal did not finish %q", command))
+	if r.err != nil {
+		s.w.t.Fatalf("the terminal ended: %v\n%s", r.err, r.out)
 	}
-	return "", -1
+	return r.out, r.code
 }
 
 // wantLogin fails the test unless an ssh login to srv with the key works
