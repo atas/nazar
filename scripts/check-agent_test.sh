@@ -332,8 +332,7 @@ expect_fail "a stripped nazar-agent using NSStatusBar is refused too" "$R" "$B" 
 unsigned_bundle "$B"
 cp "$bin/app-statusitem" "$B/Contents/MacOS/nazar-agent"
 /usr/bin/strip -x "$B/Contents/MacOS/nazar-agent" 2>/dev/null
-sign_cli "$B"
-sign_adhoc "$B"
+sign_bundle "$B"
 expect_fail "a stripped nazar-agent referencing only NSStatusItem is refused" "$R" "$B" "nazar-agent has a menu bar item (NSStatusBar)"
 
 if [ -x "$bin/app-swiftui" ]; then
@@ -382,8 +381,7 @@ if [ -f "$plist" ] && compgen -G "$repo/macos/Sources/NazarAgent/*.swift" >/dev/
     cp "$repo"/macos/Sources/NazarAgent/*.swift "$T/macos/Sources/NazarAgent/"
     unsigned_bundle "$B"
     cp "$plist" "$B/Contents/Info.plist"
-    sign_cli "$B"
-    sign_adhoc "$B" 2>/dev/null || true
+    sign_bundle "$B" || true
     expect_ok "the tree's Info.plist and NazarAgent sources pass check-agent.sh" "$T" "$B"
 else
     bad "the tree has macos/Resources/Agent/Info.plist and macos/Sources/NazarAgent/*.swift"
