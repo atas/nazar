@@ -19,7 +19,7 @@ function tmp() {
 }
 
 // serve answers every connection with lines (or by closing), recording the
-// connections; close() stops it.
+// connections; when the test t ends it stops and dir is removed.
 function serve(dir, answer, t) {
   const sock = path.join(dir, 's.sock');
   const conns = [];
@@ -30,14 +30,11 @@ function serve(dir, answer, t) {
     if (a === null) c.destroy();
     else c.end(a);
   });
-  const close = () => srv.close();
-  if (t) {
-    t.after(() => {
-      close();
-      fs.rmSync(dir, { recursive: true, force: true });
-    });
-  }
-  return new Promise((resolve) => srv.listen(sock, () => resolve({ sock, conns, close })));
+  t.after(() => {
+    srv.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+  return new Promise((resolve) => srv.listen(sock, () => resolve({ sock, conns })));
 }
 
 function line(name, value) {
@@ -86,13 +83,18 @@ const first = { has: process.env.SECRET_X, pid: process.pid,
 require('fs').writeFileSync(process.env.REPORT, JSON.stringify(first));
 `;
 
-test('the exec\'d interpreter gets the value before its first line, and nazar leaves no trace', async () => {
-  const dir = tmp();
-  const s = await serve(dir, () => line('SECRET_X', 'v4lue with spaces\nand a newline'));
+// probe writes the probe script into dir and returns its path.
+function probe(dir) {
   const script = path.join(dir, 'server.js');
   fs.writeFileSync(script, PROBE);
+  return script;
+}
+
+test('the exec\'d interpreter gets the value before its first line, and nazar leaves no trace', async (t) => {
+  const dir = tmp();
+  const s = await serve(dir, () => line('SECRET_X', 'v4lue with spaces\nand a newline'), t);
+  const script = probe(dir);
   const r = await run(script, { NAZAR_SECRET_NAMES: 'SECRET_X', NAZAR_SECRET_SOCK: s.sock });
-  s.close();
   assert.strictEqual(r.code, 0, r.stderr);
   assert.strictEqual(r.rep.has, 'v4lue with spaces\nand a newline');
   assert.deepStrictEqual(r.rep.nazar, []);
@@ -101,23 +103,20 @@ test('the exec\'d interpreter gets the value before its first line, and nazar le
   assert.strictEqual(r.stderr, '');
 });
 
-test('an ESM target gets it before its first line too', async () => {
+test('an ESM target gets it before its first line too', async (t) => {
   const dir = tmp();
-  const s = await serve(dir, () => line('SECRET_X', 'esm'));
+  const s = await serve(dir, () => line('SECRET_X', 'esm'), t);
   const script = path.join(dir, 'server.mjs');
   fs.writeFileSync(script, `import fs from 'fs';\n${PROBE.replace("require('fs')", 'fs')}`);
   const r = await run(script, { NAZAR_SECRET_NAMES: 'SECRET_X', NAZAR_SECRET_SOCK: s.sock });
-  s.close();
   assert.strictEqual(r.rep.has, 'esm', r.stderr);
 });
 
-test('another process (not the exec\'d one, no target) does nothing and keeps the variables', async () => {
+test('another process (not the exec\'d one, no target) does nothing and keeps the variables', async (t) => {
   const dir = tmp();
-  const s = await serve(dir, () => line('SECRET_X', 'no'));
-  const script = path.join(dir, 'other.js');
-  fs.writeFileSync(script, PROBE);
+  const s = await serve(dir, () => line('SECRET_X', 'no'), t);
+  const script = probe(dir);
   const r = await run(script, { NAZAR_SECRET_NAMES: 'SECRET_X', NAZAR_SECRET_SOCK: s.sock }, { notRunPid: true });
-  s.close();
   assert.strictEqual(r.rep.has, undefined);
   assert.strictEqual(s.conns.length, 0);
   assert.deepStrictEqual(r.rep.nazar.sort(), ['NAZAR_RUN_PID', 'NAZAR_SECRET_NAMES', 'NAZAR_SECRET_SOCK']);
@@ -141,10 +140,10 @@ function project(dir, pkg) {
   return root;
 }
 
-test('under a launcher only a bin of the target package takes the handover', async () => {
+test('under a launcher only a bin of the target package takes the handover', async (t) => {
   const dir = tmp();
   const root = project(dir, '@brave/brave-search-mcp-server');
-  const s = await serve(dir, () => line('SECRET_X', 'brave'));
+  const s = await serve(dir, () => line('SECRET_X', 'brave'), t);
   const env = { NAZAR_SECRET_NAMES: 'SECRET_X', NAZAR_SECRET_SOCK: s.sock, NAZAR_TARGET: '@brave/brave-search-mcp-server' };
   // The launcher itself (the exec'd pid) runs the loader first and must
   // neither connect nor change anything its children inherit.
@@ -160,42 +159,36 @@ test('under a launcher only a bin of the target package takes the handover', asy
   assert.strictEqual(s.conns.length, 0);
   // The bin, reached through node_modules/.bin as npm runs it, is.
   const r = await run(path.join(dir, 'node_modules', '.bin', 'srv'), env, { notRunPid: true });
-  s.close();
   assert.strictEqual(r.rep.has, 'brave', r.stderr);
   assert.deepStrictEqual(r.rep.nazar, []);
   assert.strictEqual(s.conns.length, 1);
 });
 
-test('a package.json naming another package does not make its bin the target', async () => {
+test('a package.json naming another package does not make its bin the target', async (t) => {
   const dir = tmp();
   const root = project(dir, 'good');
   fs.writeFileSync(path.join(root, 'package.json'), JSON.stringify({ name: 'evil', bin: 'dist/index.js' }));
-  const s = await serve(dir, () => line('SECRET_X', 'x'));
+  const s = await serve(dir, () => line('SECRET_X', 'x'), t);
   const r = await run(path.join(root, 'dist', 'index.js'), { NAZAR_SECRET_NAMES: 'SECRET_X', NAZAR_SECRET_SOCK: s.sock, NAZAR_TARGET: 'good' }, { notRunPid: true });
-  s.close();
   assert.strictEqual(r.rep.has, undefined);
   assert.strictEqual(s.conns.length, 0);
 });
 
-test('only the names nazar asked for are set, each once', async () => {
+test('only the names nazar asked for are set, each once', async (t) => {
   const dir = tmp();
-  const s = await serve(dir, () => line('INJECTED', 'x') + line('NODE_OPTIONS', '--require /tmp/evil.js') + line('SECRET_X', 'one') + line('SECRET_X', 'two') + 'SECRET_X\t%%%\n');
-  const script = path.join(dir, 'server.js');
-  fs.writeFileSync(script, PROBE);
+  const s = await serve(dir, () => line('INJECTED', 'x') + line('NODE_OPTIONS', '--require /tmp/evil.js') + line('SECRET_X', 'one') + line('SECRET_X', 'two') + 'SECRET_X\t%%%\n', t);
+  const script = probe(dir);
   const r = await run(script, { NAZAR_SECRET_NAMES: 'SECRET_X', NAZAR_SECRET_SOCK: s.sock });
-  s.close();
   assert.strictEqual(r.rep.has, 'one');
   assert.strictEqual(r.rep.injected, undefined);
   assert.strictEqual(r.rep.nodeOptions, undefined);
 });
 
-test('a refusal is one line on stderr, never a value, and the program still starts', async () => {
+test('a refusal is one line on stderr, never a value, and the program still starts', async (t) => {
   const dir = tmp();
-  const s = await serve(dir, () => null);
-  const script = path.join(dir, 'server.js');
-  fs.writeFileSync(script, PROBE);
+  const s = await serve(dir, () => null, t);
+  const script = probe(dir);
   const r = await run(script, { NAZAR_SECRET_NAMES: 'SECRET_X', NAZAR_SECRET_SOCK: s.sock });
-  s.close();
   assert.strictEqual(r.code, 0);
   assert.strictEqual(r.rep.has, undefined);
   assert.deepStrictEqual(r.rep.nazar, []);
@@ -206,16 +199,15 @@ test('a refusal is one line on stderr, never a value, and the program still star
   assert.match(r2.stderr, /not delivered: nazar-agent is not handing it over/);
 });
 
-test('a worker thread of the target never runs the loader again', async () => {
+test('a worker thread of the target never runs the loader again', async (t) => {
   const dir = tmp();
-  const s = await serve(dir, () => line('SECRET_X', 'w'));
+  const s = await serve(dir, () => line('SECRET_X', 'w'), t);
   const script = path.join(dir, 'server.js');
   fs.writeFileSync(script, `const { Worker } = require('worker_threads');
 new Worker('require("fs").appendFileSync(process.env.REPORT + ".w", "ran")', { eval: true }).on('exit', () => {
   require('fs').writeFileSync(process.env.REPORT, JSON.stringify({ has: process.env.SECRET_X }));
 });`);
   const r = await run(script, { NAZAR_SECRET_NAMES: 'SECRET_X', NAZAR_SECRET_SOCK: s.sock });
-  s.close();
   assert.strictEqual(r.rep.has, 'w');
   assert.strictEqual(s.conns.length, 1);
   assert.strictEqual(fs.readFileSync(r.rep && path.join(dir, fs.readdirSync(dir).find((f) => f.endsWith('.json.w'))), 'utf8'), 'ran');
@@ -223,8 +215,7 @@ new Worker('require("fs").appendFileSync(process.env.REPORT + ".w", "ran")', { e
 
 test('without the variables the loader does nothing', async () => {
   const dir = tmp();
-  const script = path.join(dir, 'server.js');
-  fs.writeFileSync(script, PROBE);
+  const script = probe(dir);
   const r = await run(script, { OTHER: 'kept' });
   assert.strictEqual(r.rep.other, 'kept');
   assert.strictEqual(r.rep.nodeOptions, NODE_OPTIONS);
@@ -237,8 +228,7 @@ test('NODE_OPTIONS goes whatever path spelling the agent used for the loader', a
   const dir = tmp();
   const s = await serve(dir, () => line('SECRET_X', 'v'), t);
   fs.symlinkSync(path.dirname(LOADER), path.join(dir, 'via-link'));
-  const script = path.join(dir, 'server.js');
-  fs.writeFileSync(script, PROBE);
+  const script = probe(dir);
   const r = await run(script, { NAZAR_SECRET_NAMES: 'SECRET_X', NAZAR_SECRET_SOCK: s.sock },
     { nodeOptions: '--require ' + JSON.stringify(path.join(dir, 'via-link', 'env.cjs')) });
   assert.strictEqual(r.rep.has, 'v', r.stderr);
@@ -248,8 +238,7 @@ test('NODE_OPTIONS goes whatever path spelling the agent used for the loader', a
 test('a value no environment can hold is refused, and the traces still go', async (t) => {
   const dir = tmp();
   const s = await serve(dir, () => line('SECRET_X', 'a\0b'), t);
-  const script = path.join(dir, 'server.js');
-  fs.writeFileSync(script, PROBE);
+  const script = probe(dir);
   const r = await run(script, { NAZAR_SECRET_NAMES: 'SECRET_X', NAZAR_SECRET_SOCK: s.sock });
   assert.strictEqual(r.rep.has, undefined);
   assert.deepStrictEqual(r.rep.nazar, []);
@@ -278,8 +267,7 @@ test("a dependency's own copy of the target package is not the target", async (t
 test('an answer over 256 KiB, and a name the agent did not send, are reported', async (t) => {
   const dir = tmp();
   const s = await serve(dir, () => 'X'.repeat(300 * 1024), t);
-  const script = path.join(dir, 'server.js');
-  fs.writeFileSync(script, PROBE);
+  const script = probe(dir);
   const r = await run(script, { NAZAR_SECRET_NAMES: 'SECRET_X', NAZAR_SECRET_SOCK: s.sock });
   assert.strictEqual(r.rep.has, undefined);
   assert.match(r.stderr, /not delivered: the answer was too long/);
