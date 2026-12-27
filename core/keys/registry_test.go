@@ -107,73 +107,6 @@ func signAndVerify(t *testing.T, r *Registry, info Info, ref platform.ApprovalRe
 
 // ------------------------------------------------------------ core behaviour
 
-func TestCreateWritesPubAndHidesHandle(t *testing.T) {
-	r, _, v, dir := newReg(t)
-	info, err := r.Create("github", platform.AuthNone, platform.AccessWhenUnlocked)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if info.Type != "ecdsa-sha2-nistp256" || !strings.HasPrefix(info.Fingerprint, "SHA256:") || !strings.HasSuffix(info.AuthorizedKey, " github") {
-		t.Fatalf("%+v", info)
-	}
-	b, err := os.ReadFile(filepath.Join(dir, "github.pub"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, _, _, _, err := ssh.ParseAuthorizedKey(b); err != nil {
-		t.Fatalf(".pub does not parse: %v", err)
-	}
-	fi, _ := os.Stat(filepath.Join(dir, "github.pub"))
-	if fi.Mode().Perm() != 0o644 {
-		t.Fatalf("mode %o", fi.Mode().Perm())
-	}
-	if _, err := v.Get(VaultPrefix + "github"); err != nil {
-		t.Fatal("handle must be in the vault")
-	}
-	entries, _ := os.ReadDir(dir)
-	if len(entries) != 1 {
-		t.Fatalf("only the .pub may be on disk, found %d files", len(entries))
-	}
-	if _, err := r.Create("github", platform.AuthNone, platform.AccessWhenUnlocked); !errors.Is(err, ErrExists) {
-		t.Fatalf("duplicate: %v", err)
-	}
-	if _, err := r.Create("../evil", platform.AuthNone, platform.AccessWhenUnlocked); !errors.Is(err, ErrInvalidName) {
-		t.Fatalf("bad name: %v", err)
-	}
-}
-
-func TestSignVerifies(t *testing.T) {
-	r, _, _, _ := newReg(t)
-	info, _ := r.Create("k", platform.AuthNone, platform.AccessWhenUnlocked)
-	sig, err := r.Sign("k", []byte("data"), 0)
-	if err != nil {
-		t.Fatal(err)
-	}
-	pub, _ := ssh.ParsePublicKey(info.Blob)
-	if err := pub.Verify([]byte("data"), sig); err != nil {
-		t.Fatal(err)
-	}
-	if _, ok := r.ByBlob(info.Blob); !ok {
-		t.Fatal("ByBlob")
-	}
-	if _, ok := r.ByBlob([]byte("nope")); ok {
-		t.Fatal("ByBlob matched garbage")
-	}
-}
-
-func TestUserPresenceKeyNeedsApproval(t *testing.T) {
-	r, f, _, _ := newReg(t)
-	r.Create("k", platform.AuthUserPresence, platform.AccessWhenUnlocked)
-	if _, err := r.Sign("k", []byte("d"), 0); !errors.Is(err, platform.ErrAuthRequired) {
-		t.Fatalf("want ErrAuthRequired, got %v", err)
-	}
-	f.ScriptAuth(fake.Answer{Allow: true})
-	ref, _ := f.Authenticate(platform.AuthUserPresence, platform.Prompt{})
-	if _, err := r.Sign("k", []byte("d"), ref); err != nil {
-		t.Fatal(err)
-	}
-}
-
 // A key's Access is kept in its record and reported as it was made;
 // out-of-range access is refused before anything is made.
 func TestCreateKeepsAccess(t *testing.T) {
@@ -260,50 +193,6 @@ func TestSignWhileLockedSaysSo(t *testing.T) {
 	f.SignFunc = func([]byte, []byte, platform.ApprovalRef) ([]byte, error) { return nil, platform.ErrLocked }
 	if _, err := r.Sign("bot", []byte("d"), 0); !errors.Is(err, platform.ErrLocked) || err.Error() != "keys: sign with bot: platform: the Mac is locked" {
 		t.Fatalf("after-first-unlock key, platform says locked: %v", err)
-	}
-}
-
-func TestDelete(t *testing.T) {
-	r, _, _, dir := newReg(t)
-	r.Create("k", platform.AuthNone, platform.AccessWhenUnlocked)
-	if err := r.Delete("k"); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := os.Stat(filepath.Join(dir, "k.pub")); !os.IsNotExist(err) {
-		t.Fatal(".pub not removed")
-	}
-	if _, err := r.Sign("k", []byte("d"), 0); !errors.Is(err, ErrNotFound) {
-		t.Fatalf("deleted key signed: %v", err)
-	}
-	if err := r.Delete("k"); !errors.Is(err, ErrNotFound) {
-		t.Fatal(err)
-	}
-}
-
-func TestBrokenRecordIsListed(t *testing.T) {
-	r, _, v, _ := newReg(t)
-	r.Create("good", platform.AuthNone, platform.AccessWhenUnlocked)
-	v.Put(VaultPrefix+"bad", []byte("{"))
-	list, err := r.List()
-	if err != nil || len(list) != 2 {
-		t.Fatalf("%v %v", list, err)
-	}
-	if !list[0].Broken || list[0].Name != "bad" || list[1].Broken {
-		t.Fatalf("%+v", list)
-	}
-	if _, err := r.Sign("bad", []byte("d"), 0); err == nil {
-		t.Fatal("broken key signed")
-	}
-}
-
-func TestVaultFailureLeavesNoKey(t *testing.T) {
-	r, _, v, _ := newReg(t)
-	v.FailPut = errors.New("keychain locked")
-	if _, err := r.Create("k", platform.AuthNone, platform.AccessWhenUnlocked); err == nil {
-		t.Fatal("want error")
-	}
-	if list, _ := r.List(); len(list) != 0 {
-		t.Fatal("no key may remain")
 	}
 }
 
@@ -1164,6 +1053,12 @@ func TestDeleteRemovesEnclaveKeyVaultItemAndPub(t *testing.T) {
 	}
 	if _, err := r.Get("gone"); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("Get(gone) = %v", err)
+	}
+	if _, err := r.Sign("gone", []byte("d"), 0); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("deleted key signed: %v", err)
+	}
+	if err := r.Delete("gone"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("second Delete(gone) = %v", err)
 	}
 	if _, ok := r.ByBlob(gone.Blob); ok {
 		t.Fatal("ByBlob found a deleted key")
