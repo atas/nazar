@@ -377,11 +377,7 @@ func TestRunRefusedAtExec(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			r := startRun(t, nil)
 			r.ready(t, itermRule)
-			cli := r.asCLI(fake.NazarCLIProc("run"))
-			plan, p := r.run(t, []string{"node", r.srv}, nil, nil)
-			if p != nil {
-				t.Fatal(p)
-			}
+			cli, plan := r.runNode(t)
 			if tc.hide {
 				r.f.SetEnvironmentUnreadable(cli, true)
 			}
@@ -406,11 +402,7 @@ func TestRunRefusedAtExec(t *testing.T) {
 func TestRunSecondExecIsRefused(t *testing.T) {
 	r := startRun(t, nil)
 	r.ready(t, itermRule)
-	cli := r.asCLI(fake.NazarCLIProc("run"))
-	plan, p := r.run(t, []string{"node", r.srv}, nil, nil)
-	if p != nil {
-		t.Fatal(p)
-	}
+	cli, plan := r.runNode(t)
 	r.execAs(t, cli, plan, nil)
 	r.f.Exec(cli, fake.Proc{Path: "/bin/sh", Args: []string{"sh"}, Cwd: "/"}, plan.Env)
 	if got := r.connect(t, plan, cli); got != "" && !strings.HasPrefix(got, "dial:") {
@@ -425,20 +417,13 @@ func TestRunWithoutExecOrConnection(t *testing.T) {
 	r := startRun(t, func(_ *fake.Fake, o *Options) { o.RunExecTimeout, o.RunHandoverTimeout = time.Second, time.Second })
 	r.ready(t, itermRule)
 	// The CLI dies instead of exec'ing.
-	cli := r.asCLI(fake.NazarCLIProc("run"))
-	if _, p := r.run(t, []string{"node", r.srv}, nil, nil); p != nil {
-		t.Fatal(p)
-	}
+	cli, _ := r.runNode(t)
 	r.f.Exit(cli)
 	if f := r.lastAudit(t, audit.Error); f["reason"] != "target never exec'd" {
 		t.Fatalf("audit %v", f)
 	}
 	// It execs, and nobody connects before the deadline.
-	cli = r.asCLI(fake.NazarCLIProc("run"))
-	plan, p := r.run(t, []string{"node", r.srv}, nil, nil)
-	if p != nil {
-		t.Fatal(p)
-	}
+	cli, plan := r.runNode(t)
 	r.execAs(t, cli, plan, nil)
 	waitFor(t, func() bool {
 		for _, l := range r.sink.Lines() {
@@ -458,11 +443,7 @@ func TestRunWithoutExecOrConnection(t *testing.T) {
 func TestRunLauncherServesOnlyTheTargetsBin(t *testing.T) {
 	r := startRun(t, nil)
 	r.ready(t, itermRule)
-	cli := r.asCLI(fake.NazarCLIProc("run"))
-	plan, p := r.run(t, []string{"npx", "-y", "@brave/brave-search-mcp-server"}, nil, nil)
-	if p != nil {
-		t.Fatal(p)
-	}
+	cli, plan := r.started(t, "npx", "-y", "@brave/brave-search-mcp-server")
 	if envVal(plan.Env, "NAZAR_TARGET") != "@brave/brave-search-mcp-server" ||
 		!slices.Equal(plan.ExecArgv, []string{r.node, r.npxCLI, "-y", "@brave/brave-search-mcp-server"}) {
 		t.Fatalf("plan %+v", plan)

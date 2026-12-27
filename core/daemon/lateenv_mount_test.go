@@ -119,11 +119,7 @@ func TestRunWithoutAMountWatchIsRefused(t *testing.T) {
 // plan and a bin of the target below it, ready to connect.
 func (r *runEnv) npxRun(t *testing.T) (platform.ProcessRef, control.RunPlan, platform.ProcessRef) {
 	t.Helper()
-	cli := r.asCLI(fake.NazarCLIProc("run"))
-	plan, p := r.run(t, []string{"npx", "-y", "@brave/brave-search-mcp-server"}, nil, nil)
-	if p != nil {
-		t.Fatal(p)
-	}
+	cli, plan := r.started(t, "npx", "-y", "@brave/brave-search-mcp-server")
 	r.serving(t, cli, plan)
 	pkg := filepath.Join(r.root, "npm/_npx/abc/node_modules/@brave/brave-search-mcp-server")
 	do(t, os.MkdirAll(filepath.Join(pkg, "dist"), 0o755))

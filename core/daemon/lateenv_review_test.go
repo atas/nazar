@@ -67,14 +67,21 @@ func (r *runEnv) serving(t *testing.T, cli platform.ProcessRef, plan control.Run
 	waitFor(t, func() bool { return r.auditCount("unexpected socket peer") > 0 })
 }
 
-func (r *runEnv) runNode(t *testing.T) (platform.ProcessRef, control.RunPlan) {
+// started has the CLI ask for the run of argv and returns the CLI's process
+// and the plan it was given.
+func (r *runEnv) started(t *testing.T, argv ...string) (platform.ProcessRef, control.RunPlan) {
 	t.Helper()
 	cli := r.asCLI(fake.NazarCLIProc("run"))
-	plan, p := r.run(t, []string{"node", r.srv}, nil, nil)
+	plan, p := r.run(t, argv, nil, nil)
 	if p != nil {
 		t.Fatal(p)
 	}
 	return cli, plan
+}
+
+func (r *runEnv) runNode(t *testing.T) (platform.ProcessRef, control.RunPlan) {
+	t.Helper()
+	return r.started(t, "node", r.srv)
 }
 
 // Connections made before the exec wait; each is judged only after the
@@ -133,11 +140,7 @@ func TestRunScriptSwappedAfterTheExecCheck(t *testing.T) {
 func TestRunFIFOPackageJSONDoesNotHang(t *testing.T) {
 	r := startRun(t, func(_ *fake.Fake, o *Options) { o.RunHandoverTimeout = time.Second })
 	r.ready(t, itermRule)
-	cli := r.asCLI(fake.NazarCLIProc("run"))
-	plan, p := r.run(t, []string{"npx", "-y", "@brave/brave-search-mcp-server"}, nil, nil)
-	if p != nil {
-		t.Fatal(p)
-	}
+	cli, plan := r.started(t, "npx", "-y", "@brave/brave-search-mcp-server")
 	r.execAs(t, cli, plan, nil)
 	pkg := filepath.Join(r.root, "npm/_npx/abc/node_modules/@brave/brave-search-mcp-server")
 	os.MkdirAll(filepath.Join(pkg, "dist"), 0o755)
@@ -324,11 +327,7 @@ func TestRunPythonPlan(t *testing.T) {
 		t.Fatal(err)
 	}
 	r.f.SetDefaults(fake.Answer{}, fake.Answer{Allow: true})
-	r.asCLI(fake.NazarCLIProc("run"))
-	plan, p := r.run(t, []string{"python3", app}, nil, nil)
-	if p != nil {
-		t.Fatal(p)
-	}
+	_, plan := r.started(t, "python3", app)
 	if envVal(plan.Env, "PYTHONPATH") != filepath.Join(r.loaders, "python") {
 		t.Fatalf("env %q", plan.Env)
 	}

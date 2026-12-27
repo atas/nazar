@@ -174,11 +174,7 @@ func TestRunLoaderChangedDuringTheRunIsNeverServed(t *testing.T) {
 			} else {
 				r.ready(t, itermRule)
 			}
-			cli := r.asCLI(fake.NazarCLIProc("run"))
-			plan, p := r.run(t, argv, nil, nil)
-			if p != nil {
-				t.Fatal(p)
-			}
+			cli, plan := r.started(t, argv...)
 			loaderTick()
 			if tc.beforeExec {
 				tc.mod(t, r.loaders)
