@@ -198,9 +198,6 @@ func TestWhenUnlockedKeyWhileLocked(t *testing.T) {
 // have an app in their chain, so a scope: session rule can remember them.
 func installTerminalApp(w *world) {
 	dir := filepath.Join(w.home, "apps")
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		w.t.Fatal(err)
-	}
 	exe := filepath.Join(dir, "e2eterm")
 	testutil.CopyFile(w.t, "/bin/bash", exe)
 	// The script the app runs: a shell that reads its commands from stdin
@@ -216,7 +213,6 @@ func installTerminalApp(w *world) {
 // they print.
 type terminal struct {
 	w   *world
-	cmd *exec.Cmd
 	in  io.WriteCloser
 	out *bufio.Reader
 }
@@ -242,7 +238,7 @@ func (w *world) openTerminal() *terminal {
 			<-p.Exited
 		}
 	})
-	return &terminal{w: w, cmd: cmd, in: in, out: bufio.NewReader(out)}
+	return &terminal{w: w, in: in, out: bufio.NewReader(out)}
 }
 
 // run runs one command line in the shell and returns what it printed and

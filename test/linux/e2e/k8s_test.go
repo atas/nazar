@@ -162,10 +162,8 @@ func (w *world) install(version string, extra ...byte) string {
 	t.Helper()
 	dir := filepath.Join(w.home, ".local", "lib", "nazar", version)
 	link := filepath.Join(w.home, ".local", "bin", "nazar")
-	for _, d := range []string{dir, filepath.Dir(link)} {
-		if err := os.MkdirAll(d, 0o755); err != nil {
-			t.Fatal(err)
-		}
+	if err := os.MkdirAll(filepath.Dir(link), 0o755); err != nil {
+		t.Fatal(err)
 	}
 	testutil.CopyFile(t, filepath.Join(bin, "nazar"), filepath.Join(dir, "nazar"), extra...)
 	testutil.CopyFile(t, filepath.Join(bin, "nazar-agent"), filepath.Join(dir, "nazar-agent"))

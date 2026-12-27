@@ -275,7 +275,6 @@ type world struct {
 	dialogLog string        // fakedialog's record of every window it stood for
 	q         *answers.Queue
 	logind    *fakelogind.Logind
-	notify    *fakenotify.Server
 	pk        *polkitagent.Agent
 	subject   polkit.Subject // the polkit subject the agent asks about: a process of the test user
 	tpm       string         // the swtpm socket
@@ -327,7 +326,7 @@ func newWorld(t *testing.T, setup ...func(w *world)) *world {
 	w.tpm = swtpm.StartShared(t)
 	w.bus = dbustest.StartShared(t)
 	w.logind = fakelogind.Serve(t, w.connect(), os.Getuid())
-	w.notify = fakenotify.Serve(t, w.connect())
+	fakenotify.Serve(t, w.connect())
 	w.writeDialog()
 	for _, f := range setup {
 		f(w)
@@ -390,12 +389,7 @@ func (w *world) writeDialog() {
 func (w *world) startSessionProcess() {
 	t := w.t
 	t.Helper()
-	session := exec.Command("/bin/sleep", "86400")
-	p, err := testutil.Start(session)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { p.Stop(os.Kill, 0) })
+	session := testutil.StartKilled(t, exec.Command("/bin/sleep", "86400"))
 	system := dbustest.SystemBus(t)
 	st, err := procfs.ReadStat(session.Process.Pid)
 	if err != nil {
