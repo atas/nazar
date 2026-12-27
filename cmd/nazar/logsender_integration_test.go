@@ -4,7 +4,6 @@ package main
 
 import (
 	"context"
-	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
 	"os"
@@ -78,10 +77,9 @@ func pollLog(t *testing.T, sub string, want int, keep func(logEntry) bool) (all,
 }
 
 // logTag is a tag unique to this run.
-func logTag() string {
-	var nonce [6]byte
-	rand.Read(nonce[:])
-	return hex.EncodeToString(nonce[:])
+func logTag(t *testing.T) string {
+	t.Helper()
+	return hex.EncodeToString(testutil.RandomBytes(t, 6))
 }
 
 // TestLogKeepsOnlyNazarsOwnEntries runs the sender check against the
@@ -98,7 +96,7 @@ func TestLogKeepsOnlyNazarsOwnEntries(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer os.RemoveAll(dir)
-	tag := logTag()
+	tag := logTag(t)
 	a, b := filepath.Join(dir, "nazar-like"), filepath.Join(dir, "forger")
 	buildLogger(t, dir, a, tag, "a")
 	buildLogger(t, dir, b, tag, "b")
@@ -144,7 +142,7 @@ func TestLogKeepsEveryBuildAtTheInstalledPath(t *testing.T) {
 	if dir, err = filepath.EvalSymlinks(dir); err != nil { // the log records real paths
 		t.Fatal(err)
 	}
-	tag := logTag()
+	tag := logTag(t)
 	installed := filepath.Join(dir, "Nazar.app", "Contents", "MacOS", "nazar-agent")
 	if err := os.MkdirAll(filepath.Dir(installed), 0o755); err != nil {
 		t.Fatal(err)

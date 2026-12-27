@@ -22,7 +22,6 @@
 package e2e
 
 import (
-	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
@@ -347,11 +346,7 @@ func newHome(t *testing.T) *world {
 	// the nazar user: the agent pins the programs nazar run starts and
 	// reads the test's desktop entries by path (design 15.5).
 	home := testutil.OpenDir(t)
-	var rnd [6]byte
-	if _, err := rand.Read(rnd[:]); err != nil {
-		t.Fatal(err)
-	}
-	name := "w" + hex.EncodeToString(rnd[:])
+	name := "w" + hex.EncodeToString(testutil.RandomBytes(t, 6))
 	base := filepath.Join(worldBase, name)
 	w := &world{t: t, home: home, name: name,
 		sys:       layout.System{State: filepath.Join(base, "state"), Run: filepath.Join(base, "run"), Lib: filepath.Join(base, "lib")},

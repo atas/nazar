@@ -3,18 +3,17 @@
 package main
 
 import (
-	"crypto/rand"
 	"encoding/hex"
 	"errors"
 	"testing"
+
+	"github.com/atas/nazar/internal/testutil"
 )
 
 // The Launch Services lookup behind `nazar ui` reports an unknown bundle
 // id as not installed (and opens nothing: it is a lookup only).
 func TestAppForBundleIDAbsent(t *testing.T) {
-	b := make([]byte, 8)
-	rand.Read(b)
-	id := "dev.nazar.test.absent." + hex.EncodeToString(b)
+	id := "dev.nazar.test.absent." + hex.EncodeToString(testutil.RandomBytes(t, 8))
 	if p, err := appForBundleID(id); !errors.Is(err, errUINotInstalled) {
 		t.Fatalf("appForBundleID(%q) = %q, %v; want errUINotInstalled", id, p, err)
 	}
@@ -24,9 +23,7 @@ func TestAppForBundleIDAbsent(t *testing.T) {
 // Services does not know is errUINotInstalled with no path, so /usr/bin/open
 // is never asked to open (or search for) an app that is not there.
 func TestOpenUIAppAbsent(t *testing.T) {
-	b := make([]byte, 8)
-	rand.Read(b)
-	id := "dev.nazar.test.absent." + hex.EncodeToString(b)
+	id := "dev.nazar.test.absent." + hex.EncodeToString(testutil.RandomBytes(t, 8))
 	if p, err := openUIApp(id); !errors.Is(err, errUINotInstalled) || p != "" {
 		t.Fatalf("openUIApp(%q) = %q, %v; want errUINotInstalled", id, p, err)
 	}

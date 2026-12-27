@@ -3,7 +3,6 @@
 package integration
 
 import (
-	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
 	"os"
@@ -81,9 +80,7 @@ func newSwiftWorld(t *testing.T) (*world, string) {
 	host := smokeHost(t)
 	searchBefore := userSearchList(t)
 	w := newHome(t, "nzsw")
-	var n [6]byte
-	rand.Read(n[:])
-	sub := "dev.nazar.test." + hex.EncodeToString(n[:])
+	sub := "dev.nazar.test." + hex.EncodeToString(testutil.RandomBytes(t, 6))
 	kc := filepath.Join(w.home, "kc")
 	w.startDaemon(exec.Command(host, "--home", w.home, "--keychain-dir", kc, "--log-subsystem", sub), "host.log", 5*time.Second, func() {
 		if _, err := os.Stat(kc); !os.IsNotExist(err) {

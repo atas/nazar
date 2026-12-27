@@ -3,7 +3,6 @@
 package main
 
 import (
-	"crypto/rand"
 	"encoding/hex"
 	"os"
 	"os/exec"
@@ -23,9 +22,7 @@ import (
 // real dev.nazar label and the real HOME are never touched.
 func TestInstallWithRealLaunchd(t *testing.T) {
 	home := testutil.ShortDir(t)
-	var n [4]byte
-	rand.Read(n[:])
-	label := "dev.nazar.test." + hex.EncodeToString(n[:])
+	label := "dev.nazar.test." + hex.EncodeToString(testutil.RandomBytes(t, 4))
 	uid := strconv.Itoa(os.Getuid())
 	defer exec.Command("/bin/launchctl", "bootout", "gui/"+uid+"/"+label).Run() // whatever happens
 
