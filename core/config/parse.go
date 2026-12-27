@@ -246,13 +246,9 @@ func (p *parser) required(f map[string]*yaml.Node, n *yaml.Node, path, field, fo
 // mapping checks n is a mapping whose keys are all in allowed and returns
 // key → value node. A non-mapping yields nil after an error.
 func (p *parser) mapping(n *yaml.Node, path string, allowed ...string) map[string]*yaml.Node {
-	ok := map[string]bool{}
-	for _, a := range allowed {
-		ok[a] = true
-	}
 	out := map[string]*yaml.Node{}
 	for _, kv := range p.pairs(n, path) {
-		if !ok[kv[0].Value] {
+		if !slices.Contains(allowed, kv[0].Value) {
 			p.errorf(kv[0], join(path, kv[0].Value), "unknown field %q", kv[0].Value)
 			continue
 		}
@@ -318,6 +314,20 @@ func (p *parser) matching(n *yaml.Node, path string, valid func(string) bool, fo
 		p.errorf(n, path, format, args...)
 	}
 	return s
+}
+
+// oneOf reads an optional scalar that must be one of allowed (want lists
+// them): "" when it is absent or wrong (reported).
+func oneOf[T ~string](p *parser, n *yaml.Node, path, want string, allowed ...T) T {
+	s, ok := p.text(n, path)
+	if n == nil || !ok {
+		return ""
+	}
+	if !slices.Contains(allowed, T(s)) {
+		p.errorf(n, path, "must be %s, not %q", want, s)
+		return ""
+	}
+	return T(s)
 }
 
 // readEntries reads the named entries of n, the section of kind, into into:
@@ -476,17 +486,8 @@ func (p *parser) audit(n *yaml.Node, c *Config) {
 	if f == nil {
 		return
 	}
-	if a := f["args"]; a != nil {
-		t, ok := p.text(a, "audit.args")
-		if !ok {
-			return
-		}
-		switch v := ArgsMode(t); v {
-		case ArgsRedacted, ArgsNone:
-			c.Audit.Args = v
-		default:
-			p.errorf(a, "audit.args", "must be redacted or none, not %q", v)
-		}
+	if v := oneOf(p, f["args"], "audit.args", "redacted or none", ArgsRedacted, ArgsNone); v != "" {
+		c.Audit.Args = v
 	}
 }
 
@@ -506,27 +507,10 @@ func (p *parser) policy(n *yaml.Node, path string) (Policy, bool) {
 func (p *parser) policyFields(f map[string]*yaml.Node, n *yaml.Node, path string) (Policy, bool) {
 	pol := Policy{Scope: ScopeUse}
 	before := len(p.probs)
-	if g := f["gate"]; g != nil {
-		t, ok := p.text(g, join(path, "gate"))
-		switch v := Gate(t); {
-		case !ok:
-		case v == GateLogin, v == GateDialog, v == GateNone, v == GateBlock:
-			pol.Gate = v
-		default:
-			p.errorf(g, join(path, "gate"), "must be login, dialog, none or block, not %q", v)
-		}
-	} else {
-		p.errorf(n, join(path, "gate"), "missing gate (login, dialog, none or block)")
-	}
-	if s := f["scope"]; s != nil {
-		t, ok := p.text(s, join(path, "scope"))
-		switch v := Scope(t); {
-		case !ok:
-		case v == ScopeUse, v == ScopeSession, v == ScopeApp:
-			pol.Scope = v
-		default:
-			p.errorf(s, join(path, "scope"), "must be use, session or app, not %q", v)
-		}
+	gate := p.required(f, n, path, "gate", "missing gate (login, dialog, none or block)")
+	pol.Gate = oneOf(p, gate, join(path, "gate"), "login, dialog, none or block", GateLogin, GateDialog, GateNone, GateBlock)
+	if v := oneOf(p, f["scope"], join(path, "scope"), "use, session or app", ScopeUse, ScopeSession, ScopeApp); v != "" {
+		pol.Scope = v
 	}
 	if e := f["expire"]; e != nil {
 		pol.Expire = p.duration(e, join(path, "expire"))
