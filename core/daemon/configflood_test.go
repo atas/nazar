@@ -133,9 +133,7 @@ func (e *env) wantLogins(t *testing.T, want int, why string) {
 
 func (e *env) apply(t *testing.T) (control.ConfigDiff, *control.Problem) {
 	t.Helper()
-	var diff control.ConfigDiff
-	err := e.call(t, control.CmdConfigApply, nil, control.KindConfigDiff, &diff)
-	return diff, control.AsProblem(err)
+	return ask[control.ConfigDiff](t, e, control.CmdConfigApply, nil, control.KindConfigDiff)
 }
 
 // mustApply is apply for a change that must be put in force.

@@ -126,9 +126,7 @@ func (e *adminEnv) createArgs(name string) map[string]string {
 
 func (e *adminEnv) create(t *testing.T, args map[string]string) (control.K8sContext, *control.Problem) {
 	t.Helper()
-	var c control.K8sContext
-	err := e.call(t, control.CmdK8sCACreate, args, control.KindK8sContext, &c)
-	return c, control.AsProblem(err)
+	return ask[control.K8sContext](t, e.env, control.CmdK8sCACreate, args, control.KindK8sContext)
 }
 
 func (e *adminEnv) caCreate(t *testing.T, name string) (control.K8sContext, *control.Problem) {
@@ -223,10 +221,7 @@ func TestK8sCACreateMintsForUserNazarWithNoGroups(t *testing.T) {
 	e.mustCACreate(t, "hydra")
 	tab := e.f.ITermTab(platform.ProcessRef{}, fake.KubectlProc("get", "pods"), credCLI("hydra"))
 	e.f.SetDefaultPeer(tab.Peer())
-	var cred control.K8sCredential
-	if err := e.call(t, control.CmdK8sCredential, map[string]string{"name": "hydra", "execInfo": execInfo(t, e.pin.Server, e.clusterPEM)}, control.KindK8sCredential, &cred); err != nil {
-		t.Fatal(err)
-	}
+	cred := mustAsk[control.K8sCredential](t, e.env, control.CmdK8sCredential, map[string]string{"name": "hydra", "execInfo": execInfo(t, e.pin.Server, e.clusterPEM)}, control.KindK8sCredential)
 	b, _ := pem.Decode([]byte(cred.ClientCertificateData))
 	if b == nil {
 		t.Fatal("no certificate")
@@ -406,10 +401,7 @@ func TestK8sCAShow(t *testing.T) {
 	e := startAdmin(t)
 	e.mustCACreate(t, "hydra")
 	logins := e.logins()
-	var ca control.K8sCA
-	if err := e.call(t, control.CmdK8sCAShow, map[string]string{"name": "hydra"}, control.KindK8sCA, &ca); err != nil {
-		t.Fatal(err)
-	}
+	ca := mustAsk[control.K8sCA](t, e.env, control.CmdK8sCAShow, map[string]string{"name": "hydra"}, control.KindK8sCA)
 	stored, _ := e.d.k8sCA.Get("hydra")
 	if ca.CertPEM != string(stored.CertPEM()) || e.logins() != logins {
 		t.Fatal("show reads the Vault record, no prompt")
@@ -468,10 +460,7 @@ func TestK8sListAndAdvice(t *testing.T) {
 	// A context configured by hand with no CA.
 	body := e.readConfig(t) + "    nocas:\n      credential: ca-cert\n      identity:\n        user: dev\n      cluster:\n        server: https://n.example\n        ca_sha256: " + e.pin.CASHA256 + "\n      gate: block\n"
 	e.approved(t, body)
-	var l control.K8sContextList
-	if err := e.call(t, control.CmdK8sList, nil, control.KindK8sContextList, &l); err != nil {
-		t.Fatal(err)
-	}
+	l := mustAsk[control.K8sContextList](t, e.env, control.CmdK8sList, nil, control.KindK8sContextList)
 	got := map[string]control.K8sContext{}
 	for _, c := range l.Items {
 		got[c.Name] = c
@@ -515,19 +504,13 @@ func TestK8sForget(t *testing.T) {
 	tab := e.f.ITermTab(platform.ProcessRef{}, fake.KubectlProc("get", "pods"), credCLI("hydra"))
 	e.f.SetDefaultPeer(tab.Peer())
 	info := execInfo(t, e.pin.Server, e.clusterPEM)
-	var cred control.K8sCredential
-	if err := e.call(t, control.CmdK8sCredential, map[string]string{"name": "hydra", "execInfo": info}, control.KindK8sCredential, &cred); err != nil {
-		t.Fatal(err)
-	}
+	cred := mustAsk[control.K8sCredential](t, e.env, control.CmdK8sCredential, map[string]string{"name": "hydra", "execInfo": info}, control.KindK8sCredential)
 	if n := len(e.d.cache.List()); n != 1 {
 		t.Fatalf("one remembered approval, got %d", n)
 	}
 	e.asCLI(fake.NazarCLIProc("k8s", "forget", "hydra"))
 	logins := e.logins()
-	var c control.K8sContext
-	if err := e.call(t, control.CmdK8sForget, map[string]string{"name": "hydra", "kubeconfig": "/Users/dev/.kube/config"}, control.KindK8sContext, &c); err != nil {
-		t.Fatal(err)
-	}
+	c := mustAsk[control.K8sContext](t, e.env, control.CmdK8sForget, map[string]string{"name": "hydra", "kubeconfig": "/Users/dev/.kube/config"}, control.KindK8sContext)
 	if e.logins() != logins+1 || c.Configured || c.CA != nil {
 		t.Fatalf("one prompt, nothing left: %+v", c)
 	}

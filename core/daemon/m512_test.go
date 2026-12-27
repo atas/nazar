@@ -399,9 +399,7 @@ func TestNoWindowInTheCore(t *testing.T) {
 // applyHash is `nazar config apply --hash want`.
 func (e *env) applyHash(t *testing.T, want string) (control.ConfigDiff, *control.Problem) {
 	t.Helper()
-	var diff control.ConfigDiff
-	err := e.call(t, control.CmdConfigApply, map[string]string{"hash": want}, control.KindConfigDiff, &diff)
-	return diff, control.AsProblem(err)
+	return ask[control.ConfigDiff](t, e, control.CmdConfigApply, map[string]string{"hash": want}, control.KindConfigDiff)
 }
 
 // The CLI answers its own staged edit with a config.apply bound to the

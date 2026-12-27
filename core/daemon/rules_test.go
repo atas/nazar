@@ -77,9 +77,7 @@ func startEditOn(t *testing.T, body string, ready func(*config.Config) bool) *en
 
 func (e *env) rules(t *testing.T, name string) (control.SSHKeyRules, *control.Problem) {
 	t.Helper()
-	var r control.SSHKeyRules
-	err := e.call(t, control.CmdSSHKeyRules, map[string]string{"name": name}, control.KindSSHKeyRules, &r)
-	return r, control.AsProblem(err)
+	return ask[control.SSHKeyRules](t, e, control.CmdSSHKeyRules, map[string]string{"name": name}, control.KindSSHKeyRules)
 }
 
 // edit sends config.edit as the CLI does with --allow-loosen-access
@@ -101,9 +99,7 @@ func (e *env) edit(t *testing.T, args map[string]string) (control.ConfigEdit, *c
 
 func (e *env) editPlain(t *testing.T, args map[string]string) (control.ConfigEdit, *control.Problem) {
 	t.Helper()
-	var r control.ConfigEdit
-	err := e.call(t, control.CmdConfigEdit, args, control.KindConfigEdit, &r)
-	return r, control.AsProblem(err)
+	return ask[control.ConfigEdit](t, e, control.CmdConfigEdit, args, control.KindConfigEdit)
 }
 
 // editRefusal is an edit that must be refused with code and a message that

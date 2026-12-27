@@ -47,9 +47,7 @@ func helperCLI() fake.Proc {
 
 func (e *env) helper(t *testing.T, args map[string]string) (control.SecretValue, *control.Problem) {
 	t.Helper()
-	var v control.SecretValue
-	err := e.call(t, control.CmdSecretHelper, args, control.KindSecretValue, &v)
-	return v, control.AsProblem(err)
+	return ask[control.SecretValue](t, e, control.CmdSecretHelper, args, control.KindSecretValue)
 }
 
 func startHelper(t *testing.T) *env {

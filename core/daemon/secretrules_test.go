@@ -51,11 +51,7 @@ func startSecretEdit(t *testing.T) *env {
 
 func (e *env) secrets(t *testing.T) control.SecretList {
 	t.Helper()
-	var l control.SecretList
-	if err := e.call(t, control.CmdSecretList, nil, control.KindSecretList, &l); err != nil {
-		t.Fatal(err)
-	}
-	return l
+	return mustAsk[control.SecretList](t, e, control.CmdSecretList, nil, control.KindSecretList)
 }
 
 func (e *env) secretList(t *testing.T) map[string]control.Secret {

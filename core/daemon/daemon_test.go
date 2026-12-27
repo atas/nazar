@@ -140,6 +140,25 @@ func (e *env) call(t *testing.T, cmd string, args map[string]string, kind string
 	return e.c.Call(context.Background(), control.NewRequest(cmd, args), kind, out)
 }
 
+// ask is env.call with the answer returned as a T and the error as the
+// problem the CLI would show.
+func ask[T any](t *testing.T, e *env, cmd string, args map[string]string, kind string) (T, *control.Problem) {
+	t.Helper()
+	var out T
+	err := e.call(t, cmd, args, kind, &out)
+	return out, control.AsProblem(err)
+}
+
+// mustAsk is ask for a call that must succeed.
+func mustAsk[T any](t *testing.T, e *env, cmd string, args map[string]string, kind string) T {
+	t.Helper()
+	out, p := ask[T](t, e, cmd, args, kind)
+	if p != nil {
+		t.Fatal(p)
+	}
+	return out
+}
+
 // sshKeyCreate sends ssh-key create for name; args are argument names and
 // their values, in pairs ("alwaysAsk", "true").
 func (e *env) sshKeyCreate(t *testing.T, name string, args ...string) (control.SSHKey, *control.Problem) {
@@ -148,9 +167,7 @@ func (e *env) sshKeyCreate(t *testing.T, name string, args ...string) (control.S
 	for i := 0; i+1 < len(args); i += 2 {
 		m[args[i]] = args[i+1]
 	}
-	var k control.SSHKey
-	err := e.call(t, control.CmdSSHKeyCreate, m, control.KindSSHKey, &k)
-	return k, control.AsProblem(err)
+	return ask[control.SSHKey](t, e, control.CmdSSHKeyCreate, m, control.KindSSHKey)
 }
 
 // deleteKey is `ssh-key delete name`.

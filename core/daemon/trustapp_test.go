@@ -72,9 +72,7 @@ func toolPeer(f *fake.Fake, code platform.CodeIdentity) platform.ProcessRef {
 
 func (e *env) trustApp(t *testing.T, id string) (control.AppPin, *control.Problem) {
 	t.Helper()
-	var pin control.AppPin
-	err := e.call(t, control.CmdTrustApp, map[string]string{"app": id}, control.KindAppPin, &pin)
-	return pin, control.AsProblem(err)
+	return ask[control.AppPin](t, e, control.CmdTrustApp, map[string]string{"app": id}, control.KindAppPin)
 }
 
 // probes numbers the apps probeApp installs.
@@ -103,38 +101,22 @@ func (e *env) probeLogin(t *testing.T) *control.Problem {
 
 func (e *env) status(t *testing.T) control.Status {
 	t.Helper()
-	var st control.Status
-	if err := e.call(t, control.CmdStatus, nil, control.KindStatus, &st); err != nil {
-		t.Fatal(err)
-	}
-	return st
+	return mustAsk[control.Status](t, e, control.CmdStatus, nil, control.KindStatus)
 }
 
 func (e *env) check(t *testing.T) control.ConfigCheck {
 	t.Helper()
-	var chk control.ConfigCheck
-	if err := e.call(t, control.CmdConfigCheck, nil, control.KindConfigCheck, &chk); err != nil {
-		t.Fatal(err)
-	}
-	return chk
+	return mustAsk[control.ConfigCheck](t, e, control.CmdConfigCheck, nil, control.KindConfigCheck)
 }
 
 func (e *env) apps(t *testing.T) control.AppList {
 	t.Helper()
-	var l control.AppList
-	if err := e.call(t, control.CmdAppsList, nil, control.KindAppList, &l); err != nil {
-		t.Fatal(err)
-	}
-	return l
+	return mustAsk[control.AppList](t, e, control.CmdAppsList, nil, control.KindAppList)
 }
 
 func (e *env) sshKeys(t *testing.T) control.SSHKeyList {
 	t.Helper()
-	var l control.SSHKeyList
-	if err := e.call(t, control.CmdSSHKeyList, nil, control.KindSSHKeyList, &l); err != nil {
-		t.Fatal(err)
-	}
-	return l
+	return mustAsk[control.SSHKeyList](t, e, control.CmdSSHKeyList, nil, control.KindSSHKeyList)
 }
 
 func mentionsFix(ps []control.ConfigProblem, id string) bool {

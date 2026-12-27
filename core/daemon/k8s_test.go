@@ -114,9 +114,7 @@ func startK8sWith(t *testing.T, mod func(f *fake.Fake, o *Options)) *k8sEnv {
 
 func (e *k8sEnv) credential(t *testing.T, name, info string) (control.K8sCredential, *control.Problem) {
 	t.Helper()
-	var c control.K8sCredential
-	err := e.call(t, control.CmdK8sCredential, map[string]string{"name": name, "execInfo": info}, control.KindK8sCredential, &c)
-	return c, control.AsProblem(err)
+	return ask[control.K8sCredential](t, e.env, control.CmdK8sCredential, map[string]string{"name": name, "execInfo": info}, control.KindK8sCredential)
 }
 
 func (e *k8sEnv) ok(t *testing.T) string { return execInfo(t, e.server, e.ca) }

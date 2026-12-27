@@ -202,10 +202,7 @@ func TestK8sCACreateAccess(t *testing.T) {
 			t.Fatalf("%s again with the other access: %+v", name, p)
 		}
 	}
-	var l control.K8sContextList
-	if err := e.call(t, control.CmdK8sList, nil, control.KindK8sContextList, &l); err != nil {
-		t.Fatal(err)
-	}
+	l := mustAsk[control.K8sContextList](t, e.env, control.CmdK8sList, nil, control.KindK8sContextList)
 	for _, it := range l.Items {
 		if it.CA == nil || it.CA.WhileLocked != (it.Name == "bot") {
 			t.Errorf("list: %s %+v", it.Name, it.CA)

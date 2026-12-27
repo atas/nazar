@@ -39,16 +39,12 @@ func startConfigOverControl(t *testing.T) *env {
 
 func (e *env) configRead(t *testing.T) (control.ConfigFile, *control.Problem) {
 	t.Helper()
-	var f control.ConfigFile
-	err := e.call(t, control.CmdConfigRead, nil, control.KindConfigFile, &f)
-	return f, control.AsProblem(err)
+	return ask[control.ConfigFile](t, e, control.CmdConfigRead, nil, control.KindConfigFile)
 }
 
 func (e *env) configWrite(t *testing.T, data, base string) (control.ConfigFile, *control.Problem) {
 	t.Helper()
-	var f control.ConfigFile
-	err := e.call(t, control.CmdConfigWrite, map[string]string{"data": b64(data), "base": base}, control.KindConfigFile, &f)
-	return f, control.AsProblem(err)
+	return ask[control.ConfigFile](t, e, control.CmdConfigWrite, map[string]string{"data": b64(data), "base": base}, control.KindConfigFile)
 }
 
 // tighter is rules with a stronger gate: a tightening against rules.
