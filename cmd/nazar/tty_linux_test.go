@@ -4,7 +4,6 @@ package main
 
 import (
 	"bytes"
-	"errors"
 	"os"
 	"os/exec"
 	"strings"
@@ -350,18 +349,14 @@ func TestSecretAddWithStdinFromDevNull(t *testing.T) {
 	}
 	defer null.Close()
 
-	var stderr bytes.Buffer
 	cmd := exec.Command(cli, "secret", "add", "GH_TOKEN")
 	cmd.Stdin = null
-	cmd.Stderr = &stderr
 	cmd.Env = []string{"HOME=" + t.TempDir(), "PATH=/usr/bin:/bin"}
-	err = cmd.Run()
-
-	var exit *exec.ExitError
-	if !errors.As(err, &exit) || exit.ExitCode() != control.ExitUsage {
-		t.Fatalf("exit: %v, want %d; stderr %q", err, control.ExitUsage, stderr.String())
+	_, stderr, code := testutil.RunCmd(t, cmd, 30*time.Second)
+	if code != control.ExitUsage {
+		t.Fatalf("exit: %d, want %d; stderr %q", code, control.ExitUsage, stderr)
 	}
-	if got := stderr.String(); !strings.Contains(got, "the value is empty") || strings.Contains(got, "no hidden prompt") {
-		t.Fatalf("stderr: %q, want the value called empty, not a terminal refusal", got)
+	if !strings.Contains(stderr, "the value is empty") || strings.Contains(stderr, "no hidden prompt") {
+		t.Fatalf("stderr: %q, want the value called empty, not a terminal refusal", stderr)
 	}
 }

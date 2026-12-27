@@ -1083,10 +1083,8 @@ func TestSignGitBinaryReachesNazarAgent(t *testing.T) {
 	// Invoked as plain `nazar`, git's arguments are not a command.
 	cmd := exec.Command(bin, "-Y", "sign", "-n", "git", "-f", key+".pub", buf)
 	cmd.Env = []string{"HOME=" + dir, "PATH=" + fake + ":/usr/bin:/bin"}
-	err := cmd.Run()
-	var ee *exec.ExitError
-	if !errors.As(err, &ee) || ee.ExitCode() != control.ExitUsage {
-		t.Fatalf("nazar -Y ...: %v, want exit 2", err)
+	if out, code := testutil.RunCombined(t, cmd, 30*time.Second); code != control.ExitUsage {
+		t.Fatalf("nazar -Y ...: exit %d, want 2\n%s", code, out)
 	}
 	if _, err := os.Stat(marker); err == nil {
 		t.Fatal("a ssh-keygen from PATH ran")

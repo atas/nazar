@@ -12,7 +12,6 @@ package main
 // root-owned launcher, because it starts no other way.
 
 import (
-	"bytes"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -22,6 +21,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/atas/nazar/internal/linuxtest/container"
 	"github.com/atas/nazar/internal/linuxtest/swtpm"
@@ -63,21 +63,18 @@ func TestAgentWithoutTPMExplains(t *testing.T) {
 		"NAZAR_TEST_SESSION_BUS=unix:path="+filepath.Join(dir, "nobus"),
 		"NAZAR_TEST_DIALOG="+filepath.Join(dir, "nodialog"),
 		agent, strconv.Itoa(os.Getuid()))
-	var stdout, stderr bytes.Buffer
-	cmd.Stdout, cmd.Stderr = &stdout, &stderr
-	err := cmd.Run()
-	var ee *exec.ExitError
-	if !errors.As(err, &ee) || ee.ExitCode() != 1 {
-		t.Fatalf("nazar-agent: %v, want exit 1\nstdout: %s\nstderr: %s", err, stdout.String(), stderr.String())
+	stdout, stderr, code := testutil.RunCmd(t, cmd, 30*time.Second)
+	if code != 1 {
+		t.Fatalf("nazar-agent: exit %d, want 1\nstdout: %s\nstderr: %s", code, stdout, stderr)
 	}
-	got := strings.TrimSuffix(stderr.String(), "\n")
+	got := strings.TrimSuffix(stderr, "\n")
 	wantPrefix := "nazar-agent: can't open " + tpmDevice + ": "
 	wantSuffix := fmt.Sprintf("; run: sudo %s install --system", filepath.Join(dir, "nazar"))
 	if !strings.HasPrefix(got, wantPrefix) || !strings.HasSuffix(got, wantSuffix) || strings.Count(got, "\n") != 0 {
 		t.Fatalf("stderr %q\nwant one line %q…%q", got, wantPrefix, wantSuffix)
 	}
-	if stdout.Len() != 0 {
-		t.Fatalf("stdout %q, want nothing", stdout.String())
+	if stdout != "" {
+		t.Fatalf("stdout %q, want nothing", stdout)
 	}
 	if entries, _ := os.ReadDir(offered); len(entries) != 0 {
 		t.Fatalf("the agent wrote %v into the folders it was offered: the release build must ignore NAZAR_TEST_*", entries)

@@ -246,15 +246,14 @@ func TestAgentStartsOnlyAsItsOwnUserWithItsCapability(t *testing.T) {
 	agent := filepath.Join(bin, "nazar-agent")
 	uid := strconv.Itoa(os.Getuid())
 
-	out, err := exec.Command(agent, uid).CombinedOutput()
-	var ee *exec.ExitError
-	if !errors.As(err, &ee) || ee.ExitCode() != 1 || !strings.Contains(string(out), "the user it serves") || strings.Count(string(out), "\n") != 1 {
-		t.Fatalf("as the served user: %v\n%s", err, out)
+	out, code := testutil.RunCombined(t, exec.Command(agent, uid), 30*time.Second)
+	if code != 1 || !strings.Contains(out, "the user it serves") || strings.Count(out, "\n") != 1 {
+		t.Fatalf("as the served user: exit %d\n%s", code, out)
 	}
 
-	out, err = exec.Command(sudoPath, "-n", asAgentPath, "--no-cap", "PATH=/usr/bin:/bin", agent, uid).CombinedOutput()
-	if !errors.As(err, &ee) || ee.ExitCode() != 1 || !strings.Contains(string(out), "CAP_SYS_PTRACE") || strings.Count(string(out), "\n") != 1 {
-		t.Fatalf("as nazar without the capability: %v\n%s", err, out)
+	out, code = testutil.RunCombined(t, exec.Command(sudoPath, "-n", asAgentPath, "--no-cap", "PATH=/usr/bin:/bin", agent, uid), 30*time.Second)
+	if code != 1 || !strings.Contains(out, "CAP_SYS_PTRACE") || strings.Count(out, "\n") != 1 {
+		t.Fatalf("as nazar without the capability: exit %d\n%s", code, out)
 	}
 
 	// With it, the next thing in its way is the TPM it was not given.

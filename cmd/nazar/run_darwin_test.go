@@ -3,7 +3,6 @@
 package main
 
 import (
-	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -14,6 +13,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"golang.org/x/sys/unix"
 
@@ -149,10 +149,9 @@ func TestRunWithoutCgoRefuses(t *testing.T) {
 	h.serveRun(t, func() control.RunPlan { t.Error("no request expected"); return control.RunPlan{} }, nil)
 	cmd := exec.Command(bin, "run", "--secret", "API_KEY", "--", "node", "x")
 	cmd.Env = []string{"HOME=" + h.home, "PATH=/usr/bin:/bin", "NAZAR_CONTROL_SOCKET=" + h.env["NAZAR_CONTROL_SOCKET"], "NAZAR_TEST_PEER=same-user"}
-	out, err := cmd.CombinedOutput()
-	var ee *exec.ExitError
-	if !errors.As(err, &ee) || ee.ExitCode() != control.ExitError || !strings.Contains(string(out), "run: not available in this build yet") {
-		t.Fatalf("err %v, output %q", err, out)
+	out, code := testutil.RunCombined(t, cmd, 30*time.Second)
+	if code != control.ExitError || !strings.Contains(out, "run: not available in this build yet") {
+		t.Fatalf("exit %d, output %q", code, out)
 	}
 	h.sentNothing(t, "a CLI that can't exec must not ask the agent")
 }

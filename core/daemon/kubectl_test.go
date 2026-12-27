@@ -1,8 +1,6 @@
 package daemon
 
 import (
-	"bytes"
-	"context"
 	"crypto/sha256"
 	"net"
 	"os"
@@ -94,20 +92,10 @@ type kubectlRun struct {
 
 func runKubectl(t *testing.T, kubectl, kc, socket string) kubectlRun {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
-	defer cancel()
-	cmd := exec.CommandContext(ctx, kubectl, "--kubeconfig", kc, "get", "--raw", "/api/v1/namespaces/default/pods")
+	cmd := exec.Command(kubectl, "--kubeconfig", kc, "get", "--raw", "/api/v1/namespaces/default/pods")
 	cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + t.TempDir(), "NAZAR_TEST_CONTROL_SOCKET=" + socket}
-	var out, errb bytes.Buffer
-	cmd.Stdout, cmd.Stderr = &out, &errb
-	err := cmd.Run()
-	r := kubectlRun{stdout: out.String(), stderr: errb.String()}
-	if ee, ok := err.(*exec.ExitError); ok {
-		r.code = ee.ExitCode()
-	} else if err != nil {
-		t.Fatalf("kubectl: %v", err)
-	}
-	return r
+	out, errb, code := testutil.RunCmd(t, cmd, 60*time.Second)
+	return kubectlRun{code, out, errb}
 }
 
 func TestKubectlThroughNazar(t *testing.T) {
