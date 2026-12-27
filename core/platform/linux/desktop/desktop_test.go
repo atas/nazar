@@ -17,6 +17,7 @@ import (
 
 	"github.com/atas/nazar/core/platform"
 	"github.com/atas/nazar/core/platform/linux/procfs"
+	"github.com/atas/nazar/internal/linuxtest/stdoutcase"
 	"github.com/atas/nazar/internal/testutil"
 )
 
@@ -94,11 +95,7 @@ func startRunning(t *testing.T, want string, argv ...string) *exec.Cmd {
 // infoOf is the live record of pid, as core/caller would hold it.
 func infoOf(t *testing.T, pid int) platform.ProcessInfo {
 	t.Helper()
-	st, err := procfs.ReadStat(pid)
-	if err != nil {
-		t.Fatal(err)
-	}
-	info, err := procfs.New().Process(platform.ProcessRef{PID: pid, Generation: procfs.Generation(st.StartTicks)})
+	info, err := procfs.New().Process(stdoutcase.Ref(t, pid))
 	if err != nil {
 		t.Fatalf("Process(%d): %v", pid, err)
 	}
