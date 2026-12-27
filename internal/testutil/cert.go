@@ -46,3 +46,17 @@ func CertPEM(t testing.TB, cn string, orgs []string, isCA bool) []byte {
 		IsCA: isCA, BasicConstraintsValid: true})
 	return pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: cert.Raw})
 }
+
+// ParseCert is the certificate in the first PEM block of pemData.
+func ParseCert(t testing.TB, pemData []byte) *x509.Certificate {
+	t.Helper()
+	b, _ := pem.Decode(pemData)
+	if b == nil || b.Type != "CERTIFICATE" {
+		t.Fatal("no PEM certificate")
+	}
+	cert, err := x509.ParseCertificate(b.Bytes)
+	if err != nil {
+		t.Fatalf("the certificate does not parse: %v", err)
+	}
+	return cert
+}

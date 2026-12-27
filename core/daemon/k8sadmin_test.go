@@ -1,8 +1,6 @@
 package daemon
 
 import (
-	"crypto/x509"
-	"encoding/pem"
 	"errors"
 	"os"
 	"path/filepath"
@@ -222,14 +220,7 @@ func TestK8sCACreateMintsForUserNazarWithNoGroups(t *testing.T) {
 	tab := e.f.ITermTab(platform.ProcessRef{}, fake.KubectlProc("get", "pods"), credCLI("hydra"))
 	e.f.SetDefaultPeer(tab.Peer())
 	cred := mustAsk[control.K8sCredential](t, e.env, control.CmdK8sCredential, map[string]string{"name": "hydra", "execInfo": execInfo(t, e.pin.Server, e.clusterPEM)}, control.KindK8sCredential)
-	b, _ := pem.Decode([]byte(cred.ClientCertificateData))
-	if b == nil {
-		t.Fatal("no certificate")
-	}
-	cert, err := x509.ParseCertificate(b.Bytes)
-	if err != nil {
-		t.Fatal(err)
-	}
+	cert := testutil.ParseCert(t, []byte(cred.ClientCertificateData))
 	ca, _ := e.d.k8sCA.Get("hydra")
 	if cert.Subject.CommonName != "dev-nazar" || len(cert.Subject.Organization) != 0 || cert.CheckSignatureFrom(ca.Cert) != nil {
 		t.Fatalf("subject %v", cert.Subject)

@@ -23,7 +23,6 @@ import (
 	"crypto/sha256"
 	"crypto/x509"
 	"encoding/hex"
-	"encoding/pem"
 	"errors"
 	"fmt"
 	"math"
@@ -418,14 +417,7 @@ func k8sCA(t *testing.T, p platform.Platform) {
 		t.Fatalf("Issue: %v", err)
 	}
 	defer clear(cred.KeyPEM)
-	block, _ := pem.Decode(cred.CertPEM)
-	if block == nil || block.Type != "CERTIFICATE" {
-		t.Fatal("Issue returned no PEM certificate")
-	}
-	leaf, err := x509.ParseCertificate(block.Bytes)
-	if err != nil {
-		t.Fatalf("the issued certificate does not parse: %v", err)
-	}
+	leaf := testutil.ParseCert(t, cred.CertPEM)
 	if !ecdsa.VerifyASN1(caPub, digest(leaf.RawTBSCertificate), leaf.Signature) {
 		t.Fatal("the issued certificate's signature does not verify with the CA's public key")
 	}

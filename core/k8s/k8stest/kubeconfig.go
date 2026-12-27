@@ -4,11 +4,12 @@ import (
 	"crypto/x509"
 	"encoding/base64"
 	"encoding/json"
-	"encoding/pem"
 	"os"
 	"strconv"
 	"strings"
 	"testing"
+
+	"github.com/atas/nazar/internal/testutil"
 )
 
 // ExecEntry is a kubeconfig with one cluster, one user whose credential is
@@ -92,13 +93,5 @@ func CreatedCA(t testing.TB, jsonOut string) *x509.Certificate {
 	if err != nil {
 		t.Fatal(err)
 	}
-	block, _ := pem.Decode(certPEM)
-	if block == nil {
-		t.Fatalf("%s holds no PEM certificate", setup.Context.CA.CertFile)
-	}
-	caCert, err := x509.ParseCertificate(block.Bytes)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return caCert
+	return testutil.ParseCert(t, certPEM)
 }
