@@ -193,13 +193,8 @@ func main() { os.Exit(agentMain(os.Args[1:], os.Stderr)) }
 
 // servedUID reads the agent's one argument: a uid in plain digits.
 func servedUID(arg string) (int, bool) {
-	if arg == "" || len(arg) > 10 {
+	if len(arg) > 10 {
 		return 0, false
-	}
-	for _, c := range arg {
-		if c < '0' || c > '9' {
-			return 0, false
-		}
 	}
 	uid, err := strconv.ParseUint(arg, 10, 31)
 	return int(uid), err == nil
