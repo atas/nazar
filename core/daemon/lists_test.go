@@ -10,6 +10,7 @@ import (
 	"github.com/atas/nazar/core/configstage"
 	"github.com/atas/nazar/core/hexsum"
 	"github.com/atas/nazar/core/layout"
+	"github.com/atas/nazar/internal/testutil"
 )
 
 // legacyRules writes apps: and to: as one matcher each, as builds before
@@ -78,9 +79,7 @@ func TestLegacyApprovedConfigIsRewrittenAndStaysApproved(t *testing.T) {
 		t.Fatal("a comment was lost")
 	}
 	bak := layout.ConfigFile(e.home) + ".bak"
-	if b, err := os.ReadFile(bak); err != nil || string(b) != legacyRules {
-		t.Fatalf("backup: %q %v", b, err)
-	}
+	testutil.WantFile(t, bak, legacyRules, "the backup")
 	if fi, err := os.Stat(bak); err != nil || fi.Mode().Perm() != 0o600 {
 		t.Fatalf("backup mode: %v %v", fi, err)
 	}
@@ -103,9 +102,7 @@ func TestLegacyApprovedConfigIsRewrittenAndStaysApproved(t *testing.T) {
 	if got := e.readConfig(t); got != string(want) {
 		t.Fatalf("config.yaml changed on the second start:\n%s", got)
 	}
-	if b, _ := os.ReadFile(bak); string(b) != legacyRules {
-		t.Fatalf("the backup was replaced: %q", b)
-	}
+	testutil.WantFile(t, bak, legacyRules, "the backup was replaced")
 	if _, staged := e.pending(); staged || e.logins() != logins {
 		t.Fatal("the second start staged or prompted")
 	}
@@ -131,9 +128,7 @@ func TestLegacyUnapprovedFileStaysStaged(t *testing.T) {
 	if got := e.readConfig(t); got != string(wantFile) {
 		t.Fatalf("config.yaml:\n%s", got)
 	}
-	if b, _ := os.ReadFile(layout.ConfigFile(e.home) + ".bak"); string(b) != forged {
-		t.Fatalf("backup: %q", b)
-	}
+	testutil.WantFile(t, layout.ConfigFile(e.home)+".bak", forged, "the backup")
 	if !bytes.Equal(e.d.stager.Active().Raw, wantApproved) {
 		t.Fatalf("active:\n%s", e.d.stager.Active().Raw)
 	}

@@ -23,9 +23,7 @@ func wantFile(t *testing.T, p, body string, mode fs.FileMode) {
 	if !fi.Mode().IsRegular() || fi.Mode().Perm() != mode {
 		t.Errorf("%s: mode %v, want a regular file %o", p, fi.Mode(), mode)
 	}
-	if b, _ := os.ReadFile(p); string(b) != body {
-		t.Errorf("%s holds %q, want %q", p, b, body)
-	}
+	testutil.WantFile(t, p, body, "the file")
 }
 
 func wantGone(t *testing.T, p string) {

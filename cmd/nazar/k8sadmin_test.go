@@ -180,9 +180,7 @@ func (w *kubeWorld) onlyAdded(t *testing.T, name string) {
 // unchanged fails unless the kubeconfig is byte for byte its old body.
 func (w *kubeWorld) unchanged(t *testing.T, what string) {
 	t.Helper()
-	if b, _ := os.ReadFile(w.kc); string(b) != w.body {
-		t.Fatalf("%s: the kubeconfig must be as it was:\n%s", what, b)
-	}
+	testutil.WantFile(t, w.kc, w.body, what+": the kubeconfig changed")
 }
 
 func dirFiles(t *testing.T, dir string) []string {
@@ -233,9 +231,7 @@ func TestK8sCACreateWithoutATerminal(t *testing.T) {
 	if len(backups) != 1 {
 		t.Fatalf("one backup: %v", dirFiles(t, filepath.Dir(w.kc)))
 	}
-	if b, _ := os.ReadFile(backups[0]); string(b) != w.body {
-		t.Fatal("the backup is the old file")
-	}
+	testutil.WantFile(t, backups[0], w.body, "the backup is not the old file")
 	if fi, _ := os.Stat(w.kc); fi.Mode().Perm() != 0o600 {
 		t.Fatal("the kubeconfig is 0600")
 	}
@@ -379,9 +375,7 @@ func TestK8sCACreateAlreadySetUp(t *testing.T) {
 	if r := w.requests(); len(r) != 2 || r[1].Args["kubeconfig"] != "" {
 		t.Fatalf("asked again (nazar-agent answers at once when it is set up), with no kubeconfig to change: %+v", r)
 	}
-	if after, _ := os.ReadFile(w.kc); string(after) != string(before) {
-		t.Fatal("nothing rewritten")
-	}
+	testutil.WantFile(t, w.kc, string(before), "rewritten")
 	// Another nazar's entry of that name: refused, never "set up".
 	testutil.WriteFile(t, w.kc, strings.Replace(string(before), `command: "/Users/u/.local/bin/nazar"`, `command: "/opt/homebrew/bin/nazar"`, 1), 0o600)
 	if code := w.create(); code != control.ExitError || !strings.Contains(w.errb.String(), "nazar never changes an entry it did not write") {
@@ -657,9 +651,7 @@ func TestK8sForgetRemovesNazarsKubeconfigEntries(t *testing.T) {
 	set, _ := os.ReadFile(w.kc)
 	// Denied: nothing removed.
 	w.failsWith(t, control.ExitRefused, []string{"k8s", "forget", "hydra-nazar"})
-	if b, _ := os.ReadFile(w.kc); string(b) != string(set) {
-		t.Fatal("a denied forget changes nothing")
-	}
+	testutil.WantFile(t, w.kc, string(set), "a denied forget changed the kubeconfig")
 	forgetReply = nil
 	w.mustRun(t, "k8s", "forget", "hydra-nazar")
 	if r := w.requests(); r[len(r)-1].Args["kubeconfig"] != w.kc {

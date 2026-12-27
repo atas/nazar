@@ -5,6 +5,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/atas/nazar/internal/testutil"
 )
 
 func TestWrite(t *testing.T) {
@@ -13,18 +15,14 @@ func TestWrite(t *testing.T) {
 	if err := Write(p, []byte("one"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if b, _ := os.ReadFile(p); string(b) != "one" {
-		t.Fatalf("%q", b)
-	}
+	testutil.WantFile(t, p, "one", "the first write")
 	if fi, _ := os.Stat(p); fi.Mode().Perm() != 0o644 {
 		t.Fatalf("mode %o", fi.Mode().Perm())
 	}
 	if err := Write(p, []byte("two"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if b, _ := os.ReadFile(p); string(b) != "two" {
-		t.Fatalf("%q", b)
-	}
+	testutil.WantFile(t, p, "two", "the replacement")
 	if fi, _ := os.Stat(p); fi.Mode().Perm() != 0o600 {
 		t.Fatalf("mode %o after replace", fi.Mode().Perm())
 	}
@@ -36,9 +34,7 @@ func TestWrite(t *testing.T) {
 	if err := Write(l, []byte("new"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if b, _ := os.ReadFile(victim); string(b) != "v" {
-		t.Fatalf("wrote through a link: %q", b)
-	}
+	testutil.WantFile(t, victim, "v", "wrote through a link")
 	if fi, err := os.Lstat(l); err != nil || !fi.Mode().IsRegular() {
 		t.Fatalf("%v %v", fi, err)
 	}

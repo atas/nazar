@@ -200,18 +200,14 @@ func TestPrepareCommitAbort(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got, _ := os.ReadFile(c.path); string(got) != "new: content\n" {
-		t.Fatal("the target holds the new content")
-	}
+	testutil.WantFile(t, c.path, "new: content\n", "the target after the write")
 	if fi, _ := os.Stat(c.path); fi.Mode().Perm() != 0o600 {
 		t.Fatalf("a group-readable original ends 0600: %v", fi.Mode())
 	}
 	if backup != filepath.Join(c.dir, "config.nazar-backup-20261018T000000Z") {
 		t.Fatal(backup)
 	}
-	if b, _ := os.ReadFile(backup); string(b) != c.body {
-		t.Fatal("the backup is the original, byte for byte")
-	}
+	testutil.WantFile(t, backup, c.body, "the backup is not the original")
 	if fi, _ := os.Stat(backup); fi.Mode().Perm() != 0o600 {
 		t.Fatalf("the backup is 0600: %v", fi.Mode())
 	}
@@ -233,9 +229,7 @@ func TestPrepareCommitAbort(t *testing.T) {
 		t.Fatal(err)
 	}
 	p3.Abort()
-	if after, _ := os.ReadFile(c.path); string(after) != string(before) {
-		t.Fatal("abort must leave the file")
-	}
+	testutil.WantFile(t, c.path, string(before), "abort changed the file")
 	if _, err := os.Stat(p3.TempPath()); !os.IsNotExist(err) {
 		t.Fatal("abort removes the temp file")
 	}
@@ -251,9 +245,7 @@ func TestCommitRefusesAChangedFile(t *testing.T) {
 	if _, err := p.Commit([]byte(c.body), time.Now()); err == nil {
 		t.Fatal("a file edited after it was read must not be overwritten")
 	}
-	if got, _ := os.ReadFile(c.path); string(got) != "edited meanwhile\n" {
-		t.Fatal("left as it was")
-	}
+	testutil.WantFile(t, c.path, "edited meanwhile\n", "not left as it was")
 	if _, err := os.Stat(p.TempPath()); !os.IsNotExist(err) {
 		t.Fatal("no temp file left")
 	}
@@ -283,9 +275,7 @@ func TestCommitFollowsTheLinkAndKeepsIt(t *testing.T) {
 	if fi, err := os.Lstat(link); err != nil || fi.Mode()&os.ModeSymlink == 0 {
 		t.Fatal("the link is kept")
 	}
-	if got, _ := os.ReadFile(c.path); string(got) != "new\n" {
-		t.Fatal("the target is rewritten")
-	}
+	testutil.WantFile(t, c.path, "new\n", "the target is not rewritten")
 	// Security review: the backup sits beside the path the user
 	// named, not in the link's target directory (a dotfiles repo).
 	if filepath.Dir(backup) != linkDir {
@@ -310,9 +300,7 @@ func TestTempAndBackupNeverFollowAPlantedFile(t *testing.T) {
 	if err == nil && b == filepath.Join(c.dir, "config.nazar-backup-20261018T000000Z") {
 		t.Fatal("the planted link must not be written through")
 	}
-	if got, _ := os.ReadFile(victim); string(got) != "victim" {
-		t.Fatal("the link's target was written")
-	}
+	testutil.WantFile(t, victim, "victim", "the link's target was written")
 	// A stale-temp-looking link is removed, never followed.
 	planted := filepath.Join(c.dir, ".config.nazar-tmp.zzz")
 	if err := os.Symlink(victim, planted); err != nil {
@@ -322,9 +310,7 @@ func TestTempAndBackupNeverFollowAPlantedFile(t *testing.T) {
 	if p, err := Prepare(c.path, []byte("x\n")); err == nil {
 		p.Abort()
 	}
-	if got, _ := os.ReadFile(victim); string(got) != "victim" {
-		t.Fatal("the link's target was touched")
-	}
+	testutil.WantFile(t, victim, "victim", "the link's target was touched")
 	if _, err := os.Lstat(planted); !os.IsNotExist(err) {
 		t.Fatal("the planted link is removed")
 	}
@@ -379,9 +365,7 @@ func TestCommitLockAndMode(t *testing.T) {
 	if _, err := p.Commit([]byte(c.body), time.Now()); err == nil || !strings.Contains(err.Error(), "lock") {
 		t.Fatalf("a kubeconfig another program is writing: %v", err)
 	}
-	if b, _ := os.ReadFile(c.path); string(b) != c.body {
-		t.Fatal("left as it was")
-	}
+	testutil.WantFile(t, c.path, c.body, "not left as it was")
 	_ = os.Remove(c.path + ".lock")
 	_ = os.Chmod(c.path, 0o400)
 	p, err = Prepare(c.path, []byte("new\n"))

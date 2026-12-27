@@ -80,9 +80,7 @@ func TestInstallNeverClobbersTheUsersFiles(t *testing.T) {
 	mine := filepath.Join(bin, "nazar")
 	testutil.WriteFile(t, mine, "my script", 0o755)
 	h.failsWith(t, 1, []string{"install", "--bin-dir", bin})
-	if b, _ := os.ReadFile(mine); string(b) != "my script" {
-		t.Fatal("the user's file changed")
-	}
+	testutil.WantFile(t, mine, "my script", "the user's file changed")
 	os.Remove(mine)
 	testutil.Symlink(t, "/usr/local/bin/other", mine)
 	h.failsWith(t, 1, []string{"install", "--bin-dir", bin})
@@ -305,9 +303,7 @@ func TestInstallRefusesADotNazarThatIsNotAPrivateDirectory(t *testing.T) {
 	os.Remove(dot)
 	testutil.WriteFile(t, dot, "x", 0o600)
 	h.failsWith(t, 1, []string{"install"})
-	if b, _ := os.ReadFile(dot); string(b) != "x" {
-		t.Fatal("the user's file changed")
-	}
+	testutil.WantFile(t, dot, "x", "the user's file changed")
 	// The 0755 case also leaves the folder's mode alone (no silent chmod).
 	os.Remove(dot)
 	os.Mkdir(dot, 0o755)
@@ -332,9 +328,7 @@ func TestInstallDoesNotWriteThroughASymlinkedPlist(t *testing.T) {
 	testutil.WriteFile(t, victim, "untouched", 0o600)
 	testutil.Symlink(t, victim, filepath.Join(dir, "dev.nazar.agent.plist"))
 	h.mustRun(t, "install", "--bin-dir", filepath.Join(h.home, "bin"))
-	if b, _ := os.ReadFile(victim); string(b) != "untouched" {
-		t.Fatalf("install wrote through the link: %q", b)
-	}
+	testutil.WantFile(t, victim, "untouched", "install wrote through the link")
 	if fi, err := os.Lstat(filepath.Join(dir, "dev.nazar.agent.plist")); err != nil || !fi.Mode().IsRegular() {
 		t.Fatalf("plist is not a regular file: %v %v", fi, err)
 	}

@@ -249,9 +249,7 @@ func TestAddToANewFile(t *testing.T) {
 	if b, err := pend.Commit(nil, time.Now()); err != nil || b != "" {
 		t.Fatalf("no backup of a new file: %q %v", b, err)
 	}
-	if got, _ := os.ReadFile(p); !bytes.Equal(got, ch.Data) {
-		t.Fatal("written")
-	}
+	testutil.WantFile(t, p, string(ch.Data), "not written")
 	if fi, _ := os.Stat(p); fi.Mode().Perm() != 0o600 {
 		t.Fatalf("0600: %v", fi.Mode())
 	}
@@ -269,9 +267,7 @@ func TestAddToANewFile(t *testing.T) {
 	if _, err := pend.Commit(nil, time.Now()); err == nil {
 		t.Fatal("a file put there meanwhile must stay")
 	}
-	if got, _ := os.ReadFile(q); string(got) != "theirs\n" {
-		t.Fatal("left alone")
-	}
+	testutil.WantFile(t, q, "theirs\n", "not left alone")
 }
 
 func TestAddRefusesNamesItDidNotWrite(t *testing.T) {

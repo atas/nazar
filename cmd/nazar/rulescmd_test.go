@@ -323,9 +323,7 @@ func TestRuleCommandsAgainstDaemon(t *testing.T) {
 	h.failsWith(t, control.ExitUsage, add)
 	testutil.WantAll(t, "the refusal", h.errb.String(), "this change loosens access; nothing was changed:", "added rule 1", "loosens ssh:github: ",
 		"to make it, run (Touch ID):\n  nazar "+strings.Join(add, " ")+" --allow-loosen-access\n")
-	if after, _ := os.ReadFile(cfg); string(after) != string(before) {
-		t.Fatal("a refused edit wrote config.yaml")
-	}
+	testutil.WantFile(t, cfg, string(before), "a refused edit wrote config.yaml")
 	if f.CountShown(fake.KindAuthenticate) != logins {
 		t.Fatal("a refused edit must not prompt")
 	}
@@ -577,10 +575,7 @@ func TestEditRefusedWhileStagedEndToEnd(t *testing.T) {
 		if strings.Contains(h.out.String(), "loosens") {
 			t.Fatalf("%v: a refused edit must not say it loosens access: %q", args, h.out)
 		}
-		after, _ := os.ReadFile(cfg)
-		if string(after) != string(before) {
-			t.Fatalf("%v wrote config.yaml", args)
-		}
+		testutil.WantFile(t, cfg, string(before), fmt.Sprintf("%v wrote config.yaml", args))
 	}
 	if f.CountShown(fake.KindAuthenticate) != logins {
 		t.Fatal("a refused edit must not prompt")

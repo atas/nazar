@@ -45,9 +45,7 @@ func TestMigratedConfigStaysApproved(t *testing.T) {
 
 	backToOldLayout(t, e, rules)
 	e.launch(t)
-	if b, err := os.ReadFile(layout.ConfigFile(e.home)); err != nil || string(b) != rules {
-		t.Fatalf("the config did not move: %q %v", b, err)
-	}
+	testutil.WantFile(t, layout.ConfigFile(e.home), rules, "the config did not move")
 	if _, err := os.Lstat(layout.OldConfigDir(e.home)); !os.IsNotExist(err) {
 		t.Fatalf("~/.config/nazar is left: %v", err)
 	}

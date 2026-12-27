@@ -359,9 +359,7 @@ func TestLinuxInstallReplacesOnlyLinks(t *testing.T) {
 	l.mustRun(t, "install")
 	testutil.WriteFile(t, filepath.Join(root, "notes.txt"), "mine", 0o600)
 	l.mustRun(t, "install")
-	if b, err := os.ReadFile(filepath.Join(root, "notes.txt")); err != nil || string(b) != "mine" {
-		t.Fatalf("the user's file: %q %v", b, err)
-	}
+	testutil.WantFile(t, filepath.Join(root, "notes.txt"), "mine", "the user's file")
 	lstatGone(t, root+".v1", "a folder of links was moved aside")
 	// A real file where a link goes.
 	if err := os.Remove(filepath.Join(root, "log")); err != nil {
@@ -369,9 +367,7 @@ func TestLinuxInstallReplacesOnlyLinks(t *testing.T) {
 	}
 	testutil.WriteFile(t, filepath.Join(root, "log", "audit.log"), "old entries", 0o600)
 	l.mustRun(t, "install")
-	if b, err := os.ReadFile(filepath.Join(root+".v1", "log", "audit.log")); err != nil || string(b) != "old entries" {
-		t.Fatalf("the real folder was not kept: %q %v", b, err)
-	}
+	testutil.WantFile(t, filepath.Join(root+".v1", "log", "audit.log"), "old entries", "the real folder was not kept")
 	if got, err := os.Readlink(filepath.Join(root, "log")); err != nil || got != filepath.Join(l.state(), "log") {
 		t.Fatalf("log -> %q %v", got, err)
 	}
@@ -493,9 +489,7 @@ func TestLinuxUninstallRemovesOnlyLinks(t *testing.T) {
 	testutil.WriteFile(t, filepath.Join(root, "config", "config.yaml"), "mine", 0o600)
 	testutil.Symlink(t, "/anywhere", filepath.Join(root, "keys"))
 	l.mustRun(t, "uninstall")
-	if b, err := os.ReadFile(filepath.Join(root, "config", "config.yaml")); err != nil || string(b) != "mine" {
-		t.Fatalf("a real file went: %q %v", b, err)
-	}
+	testutil.WantFile(t, filepath.Join(root, "config", "config.yaml"), "mine", "a real file went")
 	lstatGone(t, filepath.Join(root, "keys"), "the link stayed")
 }
 

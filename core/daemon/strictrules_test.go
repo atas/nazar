@@ -10,6 +10,7 @@ import (
 	"github.com/atas/nazar/core/configstage"
 	"github.com/atas/nazar/core/control"
 	"github.com/atas/nazar/core/layout"
+	"github.com/atas/nazar/internal/testutil"
 )
 
 // oldForms holds what builds before accepted and this one drops at start:
@@ -52,9 +53,7 @@ func TestOldFormsDroppedAtStartStayApproved(t *testing.T) {
 	if got != string(want) || strings.Contains(got, "expire") || strings.Contains(got, "any") || !strings.Contains(got, "# my terminal") {
 		t.Fatalf("config.yaml:\n%s", got)
 	}
-	if b, err := os.ReadFile(layout.ConfigFile(e.home) + ".bak"); err != nil || string(b) != oldForms {
-		t.Fatalf("backup: %q %v", b, err)
-	}
+	testutil.WantFile(t, layout.ConfigFile(e.home)+".bak", oldForms, "the backup")
 	if !bytes.Equal(e.d.stager.Active().Raw, want) {
 		t.Fatalf("active:\n%s", e.d.stager.Active().Raw)
 	}

@@ -64,9 +64,7 @@ func untouched(t *testing.T, h *harness) {
 		layout.ConfigFile(h.home):                           "apiVersion: nazar/v1\nkind: Config\n",
 		filepath.Join(layout.KeysDir(h.home), "github.pub"): "ecdsa-sha2-nistp256 AAAA github\n",
 	} {
-		if b, err := os.ReadFile(p); err != nil || string(b) != v {
-			t.Fatalf("%s changed: %q, %v", p, b, err)
-		}
+		testutil.WantFile(t, p, v, "install")
 	}
 	h.sentNothing(t, "install")
 }
@@ -129,9 +127,7 @@ func TestInstallNoLinks(t *testing.T) {
 	testutil.WriteFile(t, filepath.Join(bin, "nazar-sign-git"), "mine", 0o755)
 	h.mustRun(t, "--json", "install", "--no-links")
 	lstatGone(t, filepath.Join(bin, "nazar"), "the old CLI link")
-	if b, err := os.ReadFile(filepath.Join(bin, "nazar-sign-git")); err != nil || string(b) != "mine" {
-		t.Fatalf("the user's file changed: %q %v", b, err)
-	}
+	testutil.WantFile(t, filepath.Join(bin, "nazar-sign-git"), "mine", "the user's file changed")
 	inst := decodeOut[Installation](t, h)
 	if len(inst.Links) != 0 || inst.PathHint != "" ||
 		inst.Migrated == nil || strings.Join(inst.Migrated.Links, "|") != filepath.Join(bin, "nazar") {
@@ -305,9 +301,7 @@ func TestInstallMigrationRemovesASymlinkedLegacyPlistOnly(t *testing.T) {
 		return nil
 	}
 	h.mustRun(t, "--json", "install", "--bin-dir", filepath.Join(h.home, "bin"))
-	if b, err := os.ReadFile(victim); err != nil || string(b) != "untouched" {
-		t.Fatalf("the legacy link's target changed: %q %v", b, err)
-	}
+	testutil.WantFile(t, victim, "untouched", "the legacy link's target changed")
 	lstatGone(t, legacy, "the legacy plist link")
 	if len(calls) == 0 || calls[0] != "bootout gui/501/dev.nazar" {
 		t.Fatalf("launchctl %q: the old agent is booted out first", calls)

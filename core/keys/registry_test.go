@@ -419,10 +419,7 @@ func TestCreateDuplicateKeepsTheOriginalKey(t *testing.T) {
 	if f.Live() != 1 {
 		t.Fatalf("live enclave keys = %d after refused duplicates, want 1", f.Live())
 	}
-	after, _ := os.ReadFile(filepath.Join(dir, "k.pub"))
-	if !bytes.Equal(before, after) {
-		t.Fatal("duplicate Create rewrote the .pub")
-	}
+	testutil.WantFile(t, filepath.Join(dir, "k.pub"), string(before), "duplicate Create rewrote the .pub")
 	got, err := r.Get("k")
 	if err != nil || !bytes.Equal(got.Blob, orig.Blob) || got.Auth != platform.AuthNone {
 		t.Fatalf("Get(k) = %+v, %v", got, err)
@@ -444,10 +441,7 @@ func TestCreateRefusesNamesDifferingOnlyInCase(t *testing.T) {
 	if f.Live() != 1 {
 		t.Fatalf("live enclave keys = %d, want 1", f.Live())
 	}
-	b, err := os.ReadFile(filepath.Join(dir, "github.pub"))
-	if err != nil || string(b) != orig.AuthorizedKey+"\n" {
-		t.Fatalf("github.pub = %q, %v; want the original key", b, err)
-	}
+	testutil.WantFile(t, filepath.Join(dir, "github.pub"), orig.AuthorizedKey+"\n", "not the original key")
 	list, _ := r.List()
 	if len(list) != 1 || list[0].Name != "github" {
 		t.Fatalf("List = %+v", list)
@@ -460,10 +454,7 @@ func TestCreateReplacesStalePubFile(t *testing.T) {
 	r, _, _, dir := newReg(t)
 	testutil.WriteFile(t, filepath.Join(dir, "k.pub"), "ssh-ed25519 AAAAstale old\n", 0o600)
 	info := mustCreate(t, r, "k", platform.AuthNone)
-	b, _ := os.ReadFile(filepath.Join(dir, "k.pub"))
-	if string(b) != info.AuthorizedKey+"\n" {
-		t.Fatalf(".pub = %q", b)
-	}
+	testutil.WantFile(t, filepath.Join(dir, "k.pub"), info.AuthorizedKey+"\n", "the .pub")
 	fi, _ := os.Stat(filepath.Join(dir, "k.pub"))
 	if fi.Mode().Perm() != 0o644 {
 		t.Fatalf("mode %o, want 644", fi.Mode().Perm())
@@ -483,9 +474,7 @@ func TestCreateDoesNotWriteThroughPlantedSymlink(t *testing.T) {
 		t.Fatal(err)
 	}
 	info := mustCreate(t, r, "k", platform.AuthNone)
-	if b, _ := os.ReadFile(victim); string(b) != "precious\n" {
-		t.Fatalf("symlink target was written: %q", b)
-	}
+	testutil.WantFile(t, victim, "precious\n", "symlink target was written")
 	if fi, _ := os.Stat(victim); fi.Mode().Perm() != 0o600 {
 		t.Fatalf("symlink target mode changed to %o", fi.Mode().Perm())
 	}
@@ -493,9 +482,7 @@ func TestCreateDoesNotWriteThroughPlantedSymlink(t *testing.T) {
 	if err != nil || !fi.Mode().IsRegular() {
 		t.Fatalf("k.pub is not a regular file: %v %v", fi, err)
 	}
-	if b, _ := os.ReadFile(filepath.Join(dir, "k.pub")); string(b) != info.AuthorizedKey+"\n" {
-		t.Fatalf(".pub = %q", b)
-	}
+	testutil.WantFile(t, filepath.Join(dir, "k.pub"), info.AuthorizedKey+"\n", "the .pub")
 }
 
 // The .pub is world-readable (0644) whatever the process umask is, and the
@@ -668,9 +655,7 @@ func TestCreateFailsWhenPubCannotBeWritten(t *testing.T) {
 	if f.Live() != 1 {
 		t.Fatalf("live enclave keys = %d after retry, want 1", f.Live())
 	}
-	if b, _ := os.ReadFile(filepath.Join(dir, "k.pub")); string(b) != info.AuthorizedKey+"\n" {
-		t.Fatalf("k.pub = %q after retry", b)
-	}
+	testutil.WantFile(t, filepath.Join(dir, "k.pub"), info.AuthorizedKey+"\n", "the .pub after the retry")
 	signAndVerify(t, r, info, 0)
 }
 
@@ -1285,9 +1270,7 @@ func TestDeleteRemovesSymlinkNotTarget(t *testing.T) {
 	if err := r.Delete("k"); err != nil {
 		t.Fatal(err)
 	}
-	if b, err := os.ReadFile(victim); err != nil || string(b) != "precious\n" {
-		t.Fatalf("symlink target touched: %q, %v", b, err)
-	}
+	testutil.WantFile(t, victim, "precious\n", "symlink target touched")
 	if _, err := os.Lstat(pubPath); !errors.Is(err, fs.ErrNotExist) {
 		t.Fatalf("k.pub link still there: %v", err)
 	}
@@ -1623,9 +1606,7 @@ func TestConcurrentUse(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if b, _ := os.ReadFile(filepath.Join(dir, "same.pub")); string(b) != same.AuthorizedKey+"\n" {
-		t.Fatalf("same.pub = %q does not match the surviving key", b)
-	}
+	testutil.WantFile(t, filepath.Join(dir, "same.pub"), same.AuthorizedKey+"\n", "the .pub does not match the surviving key")
 
 	for i := 0; i < n; i++ {
 		wg.Add(3)

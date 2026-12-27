@@ -102,9 +102,7 @@ func TestInstallRepairsAFolderThatIsNotExact(t *testing.T) {
 			}
 			wantExact(t, dir)
 			// A link is removed, never followed: what it named is as it was.
-			if b, err := os.ReadFile(keep); err != nil || string(b) != "kept" {
-				t.Fatalf("the file a link named was touched: %q, %v", b, err)
-			}
+			testutil.WantFile(t, keep, "kept", "the file a link named was touched")
 		})
 	}
 }

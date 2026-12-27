@@ -170,9 +170,7 @@ func TestLinuxConfigEditKeepsARefusedEdit(t *testing.T) {
 	if got := f.h.errb.String(); !strings.Contains(got, "changed since the edit started") || !strings.Contains(got, f.edited[0]) {
 		t.Fatalf("stderr %q names neither the reason nor the copy", got)
 	}
-	if b, err := os.ReadFile(f.edited[0]); err != nil || string(b) != editConfig+"# mine\n" {
-		t.Fatalf("the copy: %q, %v", b, err)
-	}
+	testutil.WantFile(t, f.edited[0], editConfig+"# mine\n", "the copy")
 }
 
 // The copy goes to the system temp folder when $XDG_RUNTIME_DIR is unset

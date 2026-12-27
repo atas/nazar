@@ -135,6 +135,15 @@ func WriteFile(t testing.TB, path, body string, mode fs.FileMode) {
 	}
 }
 
+// WantFile fails the test, naming what, unless the file at path holds
+// exactly want.
+func WantFile(t testing.TB, path, want, what string) {
+	t.Helper()
+	if b, err := os.ReadFile(path); err != nil || string(b) != want {
+		t.Fatalf("%s: %s holds %q (%v), want %q", what, path, b, err, want)
+	}
+}
+
 // Script writes an executable shell script that does nothing to path.
 func Script(t testing.TB, path string) {
 	t.Helper()

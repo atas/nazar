@@ -210,9 +210,7 @@ func TestListenRefusesNonSocketFile(t *testing.T) {
 	if _, err := Listen(p); err == nil || !strings.Contains(err.Error(), "not a socket") {
 		t.Fatalf("want not-a-socket error, got %v", err)
 	}
-	if b, _ := os.ReadFile(p); string(b) != "x" {
-		t.Fatal("regular file was modified")
-	}
+	testutil.WantFile(t, p, "x", "regular file was modified")
 }
 
 // A planted symlink at the socket path is never followed, removed or
@@ -249,9 +247,7 @@ func TestListenRefusesSymlinkAtSocketPath(t *testing.T) {
 			t.Errorf("%s: symlink was replaced or removed (readlink=%q, %v)", name, dst, err)
 		}
 	}
-	if b, _ := os.ReadFile(victim); string(b) != "keep" {
-		t.Fatal("symlink target was modified")
-	}
+	testutil.WantFile(t, victim, "keep", "symlink target was modified")
 	if fi, err := os.Lstat(live); err != nil || fi.Mode().Type() != fs.ModeSocket {
 		t.Fatalf("live socket behind the symlink was disturbed: %v", err)
 	}
@@ -291,9 +287,7 @@ func TestListenRefusesParentThatIsAFile(t *testing.T) {
 	if _, err := Listen(filepath.Join(f, "a.sock")); err == nil {
 		t.Fatal("want error when the socket folder is a regular file")
 	}
-	if b, _ := os.ReadFile(f); string(b) != "x" {
-		t.Fatal("file was modified")
-	}
+	testutil.WantFile(t, f, "x", "file was modified")
 }
 
 func TestListenReplacesStaleSocket(t *testing.T) {

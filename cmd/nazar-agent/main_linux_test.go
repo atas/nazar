@@ -289,13 +289,9 @@ func TestKnownHostsCopy(t *testing.T) {
 	if err != nil || fi.Mode().Perm() != 0o600 || !fi.Mode().IsRegular() {
 		t.Fatalf("the copy: %v, %v", fi, err)
 	}
-	if b, _ := os.ReadFile(sys.KnownHosts()); string(b) != string(answer) {
-		t.Fatalf("the copy holds %q", b)
-	}
+	testutil.WantFile(t, sys.KnownHosts(), string(answer), "the copy")
 	answer = []byte("other.example ssh-ed25519 BBBB\n")
-	if b, _ := os.ReadFile(path()); string(b) != string(answer) {
-		t.Fatalf("after a new answer the copy holds %q", b)
-	}
+	testutil.WantFile(t, path(), string(answer), "the copy after a new answer")
 	if ents, _ := os.ReadDir(sys.Run); len(ents) != 1 {
 		t.Fatalf("temporary files left in the run folder: %v", ents)
 	}

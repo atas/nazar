@@ -1,7 +1,6 @@
 package daemon
 
 import (
-	"bytes"
 	"crypto/x509"
 	"encoding/pem"
 	"errors"
@@ -181,9 +180,7 @@ func TestK8sCACreateSetsUpOnOnePrompt(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if b, err := os.ReadFile(e.certFile("hydra")); err != nil || !bytes.Equal(b, stored.CertPEM()) {
-		t.Fatalf("the certificate file: %v", err)
-	}
+	testutil.WantFile(t, e.certFile("hydra"), string(stored.CertPEM()), "the certificate file")
 	active := e.d.stager.Active()
 	k := active.K8s["hydra"]
 	if k == nil || k.Cluster != e.pin || k.Identity.User != "dev-nazar" || len(k.Identity.Groups) != 0 || k.Credential != "ca-cert" ||
@@ -439,9 +436,7 @@ func TestK8sCACreateNeverFollowsAPlantedLink(t *testing.T) {
 	if _, p := e.caCreate(t, "hydra"); p != nil {
 		t.Fatal(p)
 	}
-	if b, _ := os.ReadFile(victim); string(b) != "victim" {
-		t.Fatal("the link's target was written")
-	}
+	testutil.WantFile(t, victim, "victim", "the link's target was written")
 	if fi, err := os.Lstat(e.certFile("hydra")); err != nil || fi.Mode()&os.ModeSymlink != 0 {
 		t.Fatal("the link is replaced by the certificate file")
 	}

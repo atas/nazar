@@ -161,12 +161,8 @@ func TestInstallSystemRecord(t *testing.T) {
 	if rec, err = peertrust.Read(l.a.recordDir()); err != nil || rec.CLI.SHA256 != newHash || newHash == cliHash {
 		t.Fatalf("after an upgrade: %+v %v", rec, err)
 	}
-	if got, _ := os.ReadFile(filepath.Join(l.lib(), "nazar")); string(got) != "the cli "+filepath.Dir(l.cli) {
-		t.Fatalf("installed CLI %q", got)
-	}
-	if b, err := os.ReadFile(filepath.Join(l.state(), "config", "config.yaml")); err != nil || string(b) != "version: 1\n" {
-		t.Fatalf("the config after an upgrade: %q %v", b, err)
-	}
+	testutil.WantFile(t, filepath.Join(l.lib(), "nazar"), "the cli "+filepath.Dir(l.cli), "the installed CLI")
+	testutil.WantFile(t, filepath.Join(l.state(), "config", "config.yaml"), "version: 1\n", "the config after an upgrade")
 	// No second account, and no temporary file left behind.
 	if made := append(l.ran("useradd"), l.ran("groupadd")...); len(made) != 0 {
 		t.Fatalf("the upgrade made an account: %q", made)
@@ -442,9 +438,7 @@ func TestInstallSystemLinkSlots(t *testing.T) {
 	if code := l.run("install", "--system"); code != control.ExitError || !strings.Contains(l.errb.String(), "not a nazar link") || strings.Contains(l.errb.String(), "--bin-dir") {
 		t.Fatalf("exit %d %q", code, l.errb)
 	}
-	if b, _ := os.ReadFile(mine); string(b) != "the admin's script" {
-		t.Fatalf("it changed: %q", b)
-	}
+	testutil.WantFile(t, mine, "the admin's script", "the admin's script changed")
 	for _, p := range []string{l.lib(), l.sysPath("etc"), l.sysPath("var")} {
 		lstatGone(t, p, "was written")
 	}
@@ -534,9 +528,7 @@ func TestUninstallSystem(t *testing.T) {
 	if got := fileTree(t, l.sysPath("var")); got != stateBefore {
 		t.Fatalf("the state changed:\n%s\nwas:\n%s", got, stateBefore)
 	}
-	if b, err := os.ReadFile(filepath.Join(l.state(), "vault", itemKey)); err != nil || string(b) != "the key blob" {
-		t.Fatalf("a key went: %q %v", b, err)
-	}
+	testutil.WantFile(t, filepath.Join(l.state(), "vault", itemKey), "the key blob", "a key went")
 	// No account or group is removed, and nobody's membership changes.
 	if len(l.sys) != 0 {
 		t.Fatalf("commands ran: %q", l.sys)
