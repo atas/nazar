@@ -8,7 +8,6 @@ import (
 	"golang.org/x/crypto/ssh/agent"
 
 	"github.com/atas/nazar/core/audit"
-	"github.com/atas/nazar/core/control"
 	"github.com/atas/nazar/core/platform/fake"
 	"github.com/atas/nazar/internal/testkit"
 	"github.com/atas/nazar/internal/testutil"
@@ -25,7 +24,7 @@ func TestScreenLockedEndsApprovals(t *testing.T) {
 	e.f.SetDefaults(fake.Answer{Allow: true}, fake.Answer{Allow: true})
 	e.sshKeyCreate(t, "github")
 	e.writeConfig(t, "apiVersion: nazar/v1\nkind: Config\nssh_agent:\n  keys:\n    github:\n      gate: dialog\n      rules:\n        - apps: [{app: com.googlecode.iterm2}]\n          scope: session\n          gate: dialog\n")
-	e.call(t, control.CmdConfigApply, nil, control.KindConfigDiff, &control.ConfigDiff{})
+	e.apply(t)
 	waitFor(t, func() bool { k := e.d.stager.Active().SSHAgent.Keys["github"]; return k != nil && len(k.Rules) == 1 })
 
 	conn := testutil.Dial(t, e.d.AgentSocket())

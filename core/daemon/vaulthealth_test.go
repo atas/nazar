@@ -252,11 +252,7 @@ func (e *env) followStep(t *testing.T, v *otherBuildVault, item, step string) {
 	t.Helper()
 	switch m := []string(nil); {
 	case step == retrust:
-		var apps control.AppList
-		if err := e.call(t, control.CmdAppsList, nil, control.KindAppList, &apps); err != nil {
-			t.Fatalf("%s: apps list: %v", item, err)
-		}
-		for _, a := range apps.Items {
+		for _, a := range e.apps(t).Items {
 			if a.Fix == "" {
 				continue
 			}
@@ -319,11 +315,7 @@ func TestRemediesListedInOrderRecoverWithMatchers(t *testing.T) {
 	if team, ok := e.d.trust.PinnedTeam("com.googlecode.iterm2"); !ok || team != fake.ITermCode.Team() {
 		t.Fatalf("iTerm not pinned again: %q %v", team, ok)
 	}
-	var apps control.AppList
-	if err := e.call(t, control.CmdAppsList, nil, control.KindAppList, &apps); err != nil {
-		t.Fatal(err)
-	}
-	for _, a := range apps.Items {
+	for _, a := range e.apps(t).Items {
 		if a.Problem != "" {
 			t.Fatalf("matcher %s still unusable: %s (fix %s)", a.Name, a.Problem, a.Fix)
 		}
@@ -412,8 +404,8 @@ func TestRecreateRefusals(t *testing.T) {
 	if _, p := e.sshKeyCreate(t, "github"); p.ExitCode() != control.ExitError || !strings.Contains(p.Message, "delete it first") {
 		t.Fatalf("existing key: %+v", p)
 	}
-	if err := e.call(t, control.CmdSSHKeyDelete, map[string]string{"name": "github"}, control.KindSSHKey, &control.SSHKey{}); err != nil {
-		t.Fatal(err)
+	if p := e.deleteKey(t, "github"); p != nil {
+		t.Fatal(p)
 	}
 	k, p := e.sshKeyCreate(t, "github")
 	if p != nil || !k.Usable || k.UserPresence {
@@ -555,8 +547,8 @@ func TestRecreateDeniedIsRefused(t *testing.T) {
 	e := start(t)
 	e.f.SetDefaults(fake.Answer{Allow: true}, fake.Answer{})
 	e.mustCreateKey(t, "github")
-	if err := e.call(t, control.CmdSSHKeyDelete, map[string]string{"name": "github"}, control.KindSSHKey, &control.SSHKey{}); err != nil {
-		t.Fatal(err)
+	if p := e.deleteKey(t, "github"); p != nil {
+		t.Fatal(p)
 	}
 	written := e.readConfig(t)
 	before := len(e.sink.Lines())
@@ -648,7 +640,7 @@ func TestDeleteOfAnUnreadableKeyIsRefusedWithTheFix(t *testing.T) {
 	if err := v.securityDelete(PromptsVaultItem); err != nil {
 		t.Fatal(err)
 	}
-	p := control.AsProblem(e.call(t, control.CmdSSHKeyDelete, map[string]string{"name": "github"}, control.KindSSHKey, &control.SSHKey{}))
+	p := e.deleteKey(t, "github")
 	want := "SSH key github can't be deleted by this nazar-agent: its Keychain item belongs to another signature of the agent, " +
 		"or the login keychain is locked; nothing was changed. To fix it: " + keyRemedy("github")
 	if p.ExitCode() != control.ExitError || p.Message != want {
@@ -685,14 +677,11 @@ func TestDeleteOfAGoneKeyNamesCreate(t *testing.T) {
 		t.Fatal(err)
 	}
 	before := e.logins()
-	del := func(name string) *control.Problem {
-		return control.AsProblem(e.call(t, control.CmdSSHKeyDelete, map[string]string{"name": name}, control.KindSSHKey, &control.SSHKey{}))
-	}
-	if p := del("github"); p.ExitCode() != control.ExitError ||
+	if p := e.deleteKey(t, "github"); p.ExitCode() != control.ExitError ||
 		p.Message != `no SSH key named "github"; config.yaml keeps its entry: nazar ssh-key create github makes a key for it` {
 		t.Fatalf("delete of a gone key with an entry: %+v", p)
 	}
-	if p := del("nope"); p.ExitCode() != control.ExitError || p.Message != `no SSH key named "nope"` {
+	if p := e.deleteKey(t, "nope"); p.ExitCode() != control.ExitError || p.Message != `no SSH key named "nope"` {
 		t.Fatalf("delete of a name with no entry: %+v", p)
 	}
 	e.wantLogins(t, before, "a delete of no key showed a prompt")

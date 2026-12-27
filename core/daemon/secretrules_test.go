@@ -49,14 +49,19 @@ func startSecretEdit(t *testing.T) *env {
 	return startEditOn(t, secretEditBase, func(c *config.Config) bool { return c.Secrets["GH_TOKEN"] != nil })
 }
 
-func (e *env) secretList(t *testing.T) map[string]control.Secret {
+func (e *env) secrets(t *testing.T) control.SecretList {
 	t.Helper()
 	var l control.SecretList
 	if err := e.call(t, control.CmdSecretList, nil, control.KindSecretList, &l); err != nil {
 		t.Fatal(err)
 	}
+	return l
+}
+
+func (e *env) secretList(t *testing.T) map[string]control.Secret {
+	t.Helper()
 	m := map[string]control.Secret{}
-	for _, s := range l.Items {
+	for _, s := range e.secrets(t).Items {
 		m[s.Name] = s
 	}
 	return m

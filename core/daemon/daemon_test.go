@@ -153,6 +153,12 @@ func (e *env) sshKeyCreate(t *testing.T, name string, args ...string) (control.S
 	return k, control.AsProblem(err)
 }
 
+// deleteKey is `ssh-key delete name`.
+func (e *env) deleteKey(t *testing.T, name string) *control.Problem {
+	t.Helper()
+	return control.AsProblem(e.call(t, control.CmdSSHKeyDelete, map[string]string{"name": name}, control.KindSSHKey, &control.SSHKey{}))
+}
+
 // mustCreateKey is sshKeyCreate for a key that must be created.
 func (e *env) mustCreateKey(t *testing.T, name string, args ...string) control.SSHKey {
 	t.Helper()
@@ -471,9 +477,9 @@ func TestLooseningIsStagedUntilApproved(t *testing.T) {
 		t.Fatal("staged config must not be active")
 	}
 	e.f.ScriptAuth(fake.Answer{Allow: true})
-	var diff control.ConfigDiff
-	if err := e.call(t, control.CmdConfigApply, nil, control.KindConfigDiff, &diff); err != nil {
-		t.Fatal(err)
+	diff, p := e.apply(t)
+	if p != nil {
+		t.Fatal(p)
 	}
 	if !diff.Applied || len(e.d.stager.Active().SSHAgent.Keys) != 1 {
 		t.Fatalf("%+v", diff)
@@ -522,7 +528,7 @@ func TestAgentSignsThroughDaemonAndRevoke(t *testing.T) {
 	// `ssh-key create` wrote gate block plus the tab's login rule; this test
 	// signs through a dialog rule instead.
 	e.writeConfig(t, "apiVersion: nazar/v1\nkind: Config\nssh_agent:\n  keys:\n    github:\n      gate: dialog\n      rules:\n        - apps: [{app: com.googlecode.iterm2}]\n          scope: session\n          gate: dialog\n")
-	e.call(t, control.CmdConfigApply, nil, control.KindConfigDiff, &control.ConfigDiff{})
+	e.apply(t)
 	waitFor(t, func() bool { k := e.d.stager.Active().SSHAgent.Keys["github"]; return k != nil && len(k.Rules) == 1 })
 
 	conn := testutil.Dial(t, e.d.AgentSocket())
@@ -601,12 +607,12 @@ func TestDeleteNeedsLogin(t *testing.T) {
 	e.f.SetDefaults(fake.Answer{Allow: true}, fake.Answer{})
 	e.sshKeyCreate(t, "k")
 	e.f.ScriptAuth(fake.Answer{Allow: false})
-	if p := control.AsProblem(e.call(t, control.CmdSSHKeyDelete, map[string]string{"name": "k"}, control.KindSSHKey, &control.SSHKey{})); p.ExitCode() != control.ExitRefused {
+	if p := e.deleteKey(t, "k"); p.ExitCode() != control.ExitRefused {
 		t.Fatalf("%+v", p)
 	}
 	e.f.Advance(configApplyCooldown) // a denial cools every login prompt down
-	if err := e.call(t, control.CmdSSHKeyDelete, map[string]string{"name": "k"}, control.KindSSHKey, &control.SSHKey{}); err != nil {
-		t.Fatal(err)
+	if p := e.deleteKey(t, "k"); p != nil {
+		t.Fatal(p)
 	}
 	list := e.sshKeys(t)
 	if len(list.Items) != 0 {

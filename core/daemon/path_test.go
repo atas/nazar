@@ -234,10 +234,7 @@ func TestAppsListPathEntry(t *testing.T) {
 	e := start(t)
 	opt, _ := brewTool(t)
 	e.approved(t, "apiVersion: nazar/v1\nkind: Config\napps:\n  mytool: {path: "+opt+"}\nssh_agent:\n  keys:\n    github:\n      rules:\n        - apps: [mytool]\n          gate: login\n")
-	var l control.AppList
-	if err := e.call(t, control.CmdAppsList, nil, control.KindAppList, &l); err != nil {
-		t.Fatal(err)
-	}
+	l := e.apps(t)
 	if len(l.Items) != 1 || l.Items[0].Matcher.Ref != "mytool" || l.Items[0].Matcher.Kind != "path" || l.Items[0].Matcher.Path != opt || l.Items[0].Problem != "" {
 		t.Fatalf("apps list: %+v", l.Items)
 	}

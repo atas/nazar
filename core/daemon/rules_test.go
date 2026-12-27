@@ -454,10 +454,7 @@ func TestEditRefusals(t *testing.T) {
 
 func TestAppsList(t *testing.T) {
 	e := startEdit(t)
-	var l control.AppList
-	if err := e.call(t, control.CmdAppsList, nil, control.KindAppList, &l); err != nil {
-		t.Fatal(err)
-	}
+	l := e.apps(t)
 	if len(l.Items) != 3 || l.Items[0].Name != "claude" || l.Items[1].Name != "iterm" || l.Items[2].Name != "tool" {
 		t.Fatalf("%+v", l.Items)
 	}
@@ -691,10 +688,7 @@ ssh_agent:
 `)
 	e.d.Reload()
 	waitFor(t, func() bool { return e.d.stager.Active().SSHAgent.Keys["hydra"] != nil })
-	var l control.AppList
-	if err := e.call(t, control.CmdAppsList, nil, control.KindAppList, &l); err != nil {
-		t.Fatal(err)
-	}
+	l := e.apps(t)
 	if len(l.Items) != 2 {
 		t.Fatalf("%+v", l.Items)
 	}
@@ -767,10 +761,7 @@ aws:
 `)
 	e.d.Reload()
 	waitFor(t, func() bool { return e.d.stager.Active().AWS["dev"] != nil })
-	var l control.AppList
-	if err := e.call(t, control.CmdAppsList, nil, control.KindAppList, &l); err != nil {
-		t.Fatal(err)
-	}
+	l := e.apps(t)
 	got := map[string]string{}
 	for _, it := range l.Items {
 		got[it.Matcher.Ref] = strings.Join(it.UsedBy, ",")
@@ -836,9 +827,8 @@ ssh_agent:
 		t.Fatalf("plain: %+v %+v", r, p)
 	}
 	e.f.Advance(2 * time.Minute)
-	var d control.ConfigDiff
-	if err := e.call(t, control.CmdConfigApply, nil, control.KindConfigDiff, &d); err != nil || !d.Applied {
-		t.Fatalf("apply: %+v %v", d, err)
+	if d, p := e.apply(t); p != nil || !d.Applied {
+		t.Fatalf("apply: %+v %v", d, p)
 	}
 	// A fitting rule (login + use) and a tightening (block) on the presence
 	// key go through: the rule applied at once (it loosens nothing against
@@ -858,15 +848,15 @@ ssh_agent:
 	// shadow it) is staged as any loosening, and a key created under the
 	// new entry comes back without user presence, so the rule can serve.
 	e.f.Advance(2 * time.Minute)
-	if err := e.call(t, control.CmdSSHKeyDelete, map[string]string{"name": "hydra"}, control.KindSSHKey, &control.SSHKey{}); err != nil {
-		t.Fatalf("delete hydra: %v", err)
+	if p := e.deleteKey(t, "hydra"); p != nil {
+		t.Fatalf("delete hydra: %v", p)
 	}
 	if r, p := e.edit(t, map[string]string{"op": control.EditRuleAdd, "key": "hydra", "apps": refs("iterm"), "gate": "dialog", "at": "1"}); p != nil || r.Staged == nil {
 		t.Fatalf("dialog rule on hydra once the key is gone: want it staged, got %+v %+v", r, p)
 	}
 	e.f.Advance(2 * time.Minute)
-	if err := e.call(t, control.CmdConfigApply, nil, control.KindConfigDiff, &d); err != nil || !d.Applied {
-		t.Fatalf("apply the dialog rule: %+v %v", d, err)
+	if d, p := e.apply(t); p != nil || !d.Applied {
+		t.Fatalf("apply the dialog rule: %+v %v", d, p)
 	}
 	e.f.Advance(2 * time.Minute)
 	k, err := e.sshKeyCreate(t, "hydra")

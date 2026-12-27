@@ -119,6 +119,15 @@ func (e *env) check(t *testing.T) control.ConfigCheck {
 	return chk
 }
 
+func (e *env) apps(t *testing.T) control.AppList {
+	t.Helper()
+	var l control.AppList
+	if err := e.call(t, control.CmdAppsList, nil, control.KindAppList, &l); err != nil {
+		t.Fatal(err)
+	}
+	return l
+}
+
 func (e *env) sshKeys(t *testing.T) control.SSHKeyList {
 	t.Helper()
 	var l control.SSHKeyList

@@ -223,8 +223,8 @@ ssh_agent:
 		e.f.Advance(10 * time.Second)
 	}
 	// Without the flag the block-only entry still gets no presence.
-	if err := e.call(t, control.CmdSSHKeyDelete, map[string]string{"name": "blk"}, control.KindSSHKey, &control.SSHKey{}); err != nil {
-		t.Fatal(err)
+	if p := e.deleteKey(t, "blk"); p != nil {
+		t.Fatal(p)
 	}
 	e.f.Advance(10 * time.Second)
 	plain, err := e.sshKeyCreate(t, "blk")
@@ -287,9 +287,8 @@ func TestAlwaysAskKeyRefusesLooserEdits(t *testing.T) {
 		t.Fatalf("a fitting login rule: want it staged, got %+v %+v", r, p)
 	}
 	e.f.Advance(2 * time.Minute)
-	var d control.ConfigDiff
-	if err := e.call(t, control.CmdConfigApply, nil, control.KindConfigDiff, &d); err != nil || !d.Applied {
-		t.Fatalf("apply: %+v %v", d, err)
+	if d, p := e.apply(t); p != nil || !d.Applied {
+		t.Fatalf("apply: %+v %v", d, p)
 	}
 	if r, p := e.edit(t, map[string]string{"op": control.EditRuleRemove, "key": "prod", "index": "2"}); p != nil || !r.Applied {
 		t.Fatalf("a tightening applies at once: %+v %+v", r, p)

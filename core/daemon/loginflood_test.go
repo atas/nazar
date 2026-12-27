@@ -218,7 +218,7 @@ func loosenCommands(t *testing.T) []loosenCommand {
 				e.mustCreateKey(t, "github")
 			},
 			call: func(t *testing.T, e *env) *control.Problem {
-				return control.AsProblem(e.call(t, control.CmdSSHKeyDelete, map[string]string{"name": "github"}, control.KindSSHKey, &control.SSHKey{}))
+				return e.deleteKey(t, "github")
 			},
 			undone: func(t *testing.T, e *env) bool { _, err := e.d.keys.Get("github"); return err == nil },
 		},
@@ -310,16 +310,13 @@ func TestLoginCooldownIsSharedAndSurvivesRelaunch(t *testing.T) {
 	e := startWith(t, withGate(300*time.Millisecond))
 	e.f.ScriptAuth(fake.Answer{Allow: true})
 	e.mustCreateKey(t, "github")
-	del := func() *control.Problem {
-		return control.AsProblem(e.call(t, control.CmdSSHKeyDelete, map[string]string{"name": "github"}, control.KindSSHKey, &control.SSHKey{}))
-	}
 	trust := func() *control.Problem { return e.probeLogin(t) }
 
 	// A denied background config prompt cools the commands down.
 	e.stage(t, rules, false) // the fake's default denies
 	waitFor(t, func() bool { return e.logins() == 2 })
 	waitFor(t, func() bool { return len(e.configAudit(t, audit.Denied)) == 1 })
-	if p := del(); p == nil || p.ExitCode() != control.ExitRefused || !cooldownMsg.MatchString(p.Message) {
+	if p := e.deleteKey(t, "github"); p == nil || p.ExitCode() != control.ExitRefused || !cooldownMsg.MatchString(p.Message) {
 		t.Fatalf("ssh-key delete after a denied config prompt: %+v", p)
 	}
 	if p := trust(); p == nil || p.ExitCode() != control.ExitRefused || !cooldownMsg.MatchString(p.Message) {
@@ -332,7 +329,7 @@ func TestLoginCooldownIsSharedAndSurvivesRelaunch(t *testing.T) {
 
 	// A denied ssh-key delete cools config apply and trust down.
 	e.f.Advance(configApplyCooldown)
-	if p := del(); p == nil || p.ExitCode() != control.ExitRefused || e.logins() != 3 {
+	if p := e.deleteKey(t, "github"); p == nil || p.ExitCode() != control.ExitRefused || e.logins() != 3 {
 		t.Fatalf("ssh-key delete after the cooldown: %+v, %d prompts", p, e.logins())
 	}
 	if _, p := e.apply(t); p == nil || p.ExitCode() != control.ExitStaged || !cooldownMsg.MatchString(p.Message) {
@@ -350,7 +347,7 @@ func TestLoginCooldownIsSharedAndSurvivesRelaunch(t *testing.T) {
 	// The relaunched process inherits the cooldown from the vault.
 	e.f.Advance(time.Second)
 	e.relaunch(t)
-	if p := del(); p == nil || p.ExitCode() != control.ExitRefused || !secondsLeft.MatchString(p.Message) {
+	if p := e.deleteKey(t, "github"); p == nil || p.ExitCode() != control.ExitRefused || !secondsLeft.MatchString(p.Message) {
 		t.Fatalf("ssh-key delete after a relaunch must be refused with the cooldown left (59 s): %+v", p)
 	}
 	e.wantLogins(t, 3, "the relaunched process must not prompt during the cooldown")
@@ -363,12 +360,12 @@ func TestLoginCooldownIsSharedAndSurvivesRelaunch(t *testing.T) {
 	if p := trust(); p == nil || p.ExitCode() != control.ExitRefused || e.logins() != 4 {
 		t.Fatalf("timed-out trust: %+v, %d prompts", p, e.logins())
 	}
-	if p := del(); p == nil || !cooldownMsg.MatchString(p.Message) || e.logins() != 4 {
+	if p := e.deleteKey(t, "github"); p == nil || !cooldownMsg.MatchString(p.Message) || e.logins() != 4 {
 		t.Fatalf("after a timed-out trust, ssh-key delete is refused for the cooldown: %+v", p)
 	}
 	e.f.Advance(configApplyCooldown)
 	e.f.ScriptAuth(fake.Answer{Err: errors.New("LAContext: unexpected failure")})
-	if p := del(); p == nil || p.ExitCode() != control.ExitRefused || e.logins() != 5 {
+	if p := e.deleteKey(t, "github"); p == nil || p.ExitCode() != control.ExitRefused || e.logins() != 5 {
 		t.Fatalf("failed ssh-key delete: %+v, %d prompts", p, e.logins())
 	}
 	if p := trust(); p == nil || !cooldownMsg.MatchString(p.Message) || e.logins() != 5 {
@@ -405,7 +402,7 @@ func TestOneLoginPromptAtATimeAcrossCommands(t *testing.T) {
 	release := e.holdLogin(t, true)
 	done := make(chan *control.Problem, 1)
 	go func() {
-		done <- control.AsProblem(e.call(t, control.CmdSSHKeyDelete, map[string]string{"name": "github"}, control.KindSSHKey, &control.SSHKey{}))
+		done <- e.deleteKey(t, "github")
 	}()
 	waitFor(t, func() bool { return e.logins() == 2 })
 

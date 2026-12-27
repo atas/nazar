@@ -147,10 +147,7 @@ func TestSecretAddAccess(t *testing.T) {
 	if p := control.AsProblem(e.call(t, control.CmdSecretAdd, map[string]string{"name": "X", "valueBase64": b64(testValue), "onlyWhenUnlocked": "1"}, control.KindSecret, &s)); p.ExitCode() != control.ExitUsage {
 		t.Fatalf("onlyWhenUnlocked=1: %+v", p)
 	}
-	var l control.SecretList
-	if err := e.call(t, control.CmdSecretList, nil, control.KindSecretList, &l); err != nil {
-		t.Fatal(err)
-	}
+	l := e.secrets(t)
 	for _, it := range l.Items {
 		if it.WhileLocked != (it.Name == "BOT") {
 			t.Errorf("list: %s whileLocked=%v", it.Name, it.WhileLocked)
@@ -158,7 +155,7 @@ func TestSecretAddAccess(t *testing.T) {
 	}
 	e.f.SetLocked(true)
 	e.asCLI(fake.NazarCLIProc("get", "GH"))
-	p := control.AsProblem(e.call(t, control.CmdSecretGet, map[string]string{"name": "GH"}, control.KindSecretValue, &control.SecretValue{}))
+	_, p := e.secretGet(t, "GH")
 	const why = "secrets: the Mac is locked; GH opens only while it's unlocked"
 	if p == nil || p.ExitCode() != control.ExitError || !strings.Contains(p.Message, why) {
 		t.Fatalf("locked get: an error (exit 1), not a refusal: %+v", p)
@@ -167,9 +164,8 @@ func TestSecretAddAccess(t *testing.T) {
 		t.Fatalf("audit %v", f)
 	}
 	e.asCLI(fake.NazarCLIProc("get", "BOT"))
-	var v control.SecretValue
-	if err := e.call(t, control.CmdSecretGet, map[string]string{"name": "BOT"}, control.KindSecretValue, &v); err != nil || v.ValueBase64 != b64(testValue) {
-		t.Fatalf("locked get of a while-locked secret: %v", err)
+	if v, p := e.secretGet(t, "BOT"); p != nil || v.ValueBase64 != b64(testValue) {
+		t.Fatalf("locked get of a while-locked secret: %v", p)
 	}
 }
 
