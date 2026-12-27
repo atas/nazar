@@ -74,11 +74,7 @@ func TestSecretAddReadsTheValueFromStdin(t *testing.T) {
 		}
 	}
 	h.pipeIn(cliValue + "\n")
-	h.a.json = true
-	h.out.Reset()
-	if code := h.a.run([]string{"--json", "secret", "add", "GH_TOKEN"}); code != 0 {
-		t.Fatalf("--json exit %d", code)
-	}
+	h.mustRun(t, "--json", "secret", "add", "GH_TOKEN")
 	var s control.Secret
 	if err := json.Unmarshal(h.out.Bytes(), &s); err != nil || s.Kind != control.KindSecret || !s.Stored || strings.Contains(h.out.String(), cliValue) {
 		t.Fatalf("--json %q %v", h.out.String(), err)

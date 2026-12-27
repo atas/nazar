@@ -32,9 +32,7 @@ func TestTrustAppMapsToControlRequest(t *testing.T) {
 		{"--json", "trust", "--app=" + appID},
 		{"trust", "--json", "--app", appID},
 	} {
-		if code := h.run(args...); code != control.ExitOK {
-			t.Fatalf("%v: exit %d stdout %q stderr %q", args, code, h.out, h.errb)
-		}
+		h.mustRun(t, args...)
 		reqs := h.requests()
 		if len(reqs) != i+1 {
 			t.Fatalf("%v: %d requests", args, len(reqs))
@@ -229,9 +227,7 @@ func TestTrustAppAgainstDaemon(t *testing.T) {
 	if len(words) < 2 || words[0] != "nazar" {
 		t.Fatalf("fix %q", configstage.FixTrustApp(appID))
 	}
-	if code := h.run(append([]string{"--json"}, words[1:]...)...); code != control.ExitOK {
-		t.Fatalf("%v: exit %d %q %q", words, code, h.out, h.errb)
-	}
+	h.mustRun(t, append([]string{"--json"}, words[1:]...)...)
 	objs := jsonLines(t, h.out.String())
 	if len(objs) != 1 || objs[0]["kind"] != control.KindAppPin || objs[0]["team"] != "TOOLTEAM01" || objs[0]["bundleId"] != appID {
 		t.Fatalf("%q", h.out)

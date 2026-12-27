@@ -55,9 +55,7 @@ func TestOnlyWhenUnlockedSendsTheRequestArg(t *testing.T) {
 		c.CA.WhileLocked = req.Args["onlyWhenUnlocked"] != "true"
 		_ = out.Emit(c)
 	})
-	if code := w.run("k8s", "ca", "create", "hydra-nazar", "https://hydra.example:16443", "--only-when-unlocked"); code != control.ExitOK {
-		t.Fatalf("k8s ca create: %d %s", code, w.errb)
-	}
+	w.mustRun(t, "k8s", "ca", "create", "hydra-nazar", "https://hydra.example:16443", "--only-when-unlocked")
 	if r := w.requests()[0]; r.Args["onlyWhenUnlocked"] != "true" {
 		t.Fatalf("k8s ca create request %+v", r.Args)
 	}
@@ -130,7 +128,6 @@ func TestListsMarkOnlyWhenUnlocked(t *testing.T) {
 		}
 	})
 	marked := func(cmd ...string) map[string]bool {
-		h.out.Reset()
 		h.mustRun(t, cmd...)
 		m := map[string]bool{}
 		name := ""

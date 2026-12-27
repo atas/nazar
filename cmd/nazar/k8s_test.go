@@ -76,9 +76,7 @@ func credHarness(t *testing.T, reply *control.Problem) (*harness, *[]control.Req
 
 func TestK8sCredentialCLI(t *testing.T) {
 	h, reqs, _ := credHarness(t, nil)
-	if code := h.run("k8s", "credential", "hydra"); code != control.ExitOK {
-		t.Fatalf("exit %d\n%s", code, h.errb)
-	}
+	h.mustRun(t, "k8s", "credential", "hydra")
 	want, err := k8s.EncodeExecCredential([]byte("-----BEGIN CERTIFICATE-----\nCERT\n-----END CERTIFICATE-----\n"),
 		[]byte("-----BEGIN EC PRIVATE KEY-----\nKEY\n-----END EC PRIVATE KEY-----\n"), credExp)
 	if err != nil {
@@ -159,9 +157,7 @@ func TestK8sCredentialIgnoresTheEnvironment(t *testing.T) {
 	h.env["NAZAR_CONTROL_SOCKET"] = filepath.Join(decoy, "sock")
 	h.env["NAZAR_CONFIG"] = filepath.Join(decoy, "config.yaml")
 	h.env["NAZAR_TEST_CONTROL_SOCKET"] = filepath.Join(decoy, "sock") // only the nazartest build reads it
-	if code := h.run("k8s", "credential", "hydra"); code != control.ExitOK {
-		t.Fatalf("exit %d\n%s", code, h.errb)
-	}
+	h.mustRun(t, "k8s", "credential", "hydra")
 	if dials.Load() != 1 || len(*reqs) != 1 || homeDials.Load() != 0 || sockDials.Load() != 0 {
 		t.Fatalf("the passwd home's socket must be dialled, and nothing else: %d %d %d", dials.Load(), homeDials.Load(), sockDials.Load())
 	}

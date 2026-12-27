@@ -477,10 +477,7 @@ func TestLinuxLogHelp(t *testing.T) {
 // program can write it.
 func TestLinuxLogHelpSaysWhoWritesTheFile(t *testing.T) {
 	h := linuxHarness(t)
-	if code := h.run("log", "--help"); code != control.ExitOK {
-		t.Fatalf("exit %d %q", code, h.errb)
-	}
-	out := h.out.String()
+	out := h.mustRun(t, "log", "--help")
 	if !strings.Contains(out, "Only nazar-agent writes that file.") || !strings.Contains(out, "~/.nazar/log/audit.log") {
 		t.Fatalf("log --help:\n%s", out)
 	}

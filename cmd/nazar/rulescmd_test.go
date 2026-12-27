@@ -804,9 +804,7 @@ func oneStepHarness(t *testing.T, applyReply any) *harness {
 func TestEditWithTheFlagAppliesInOneStep(t *testing.T) {
 	h := oneStepHarness(t, control.ConfigDiff{TypeMeta: control.Meta(control.KindConfigDiff), Hash: stubStagedHash, Applied: true, Changes: []string{"ssh:github: rule added"}})
 	add := oneStepAdd
-	if code := h.run(add...); code != control.ExitOK {
-		t.Fatalf("exit %d\nstdout %s\nstderr %s", code, h.out, h.errb)
-	}
+	h.mustRun(t, add...)
 	reqs := h.requests()
 	if len(reqs) != 2 || reqs[0].Command != control.CmdConfigEdit || reqs[0].Args["allowLoosen"] != "true" || reqs[1].Command != control.CmdConfigApply || reqs[1].Args["hash"] != stubStagedHash {
 		t.Fatalf("requests %+v, want config.edit (allowLoosen) then config.apply with hash %s", reqs, stubStagedHash)
@@ -821,9 +819,7 @@ func TestEditWithTheFlagAppliesInOneStep(t *testing.T) {
 	}
 
 	// --json: the same two requests; the ConfigEdit, then the ConfigDiff.
-	if code := h.run(append([]string{"--json"}, add...)...); code != control.ExitOK {
-		t.Fatalf("--json: exit %d, want 0 (%s)", code, h.out)
-	}
+	h.mustRun(t, append([]string{"--json"}, add...)...)
 	if r := h.requests(); len(r) != 4 || r[2].Command != control.CmdConfigEdit || r[3].Command != control.CmdConfigApply {
 		t.Fatalf("--json must send the edit then the apply: %+v", r[2:])
 	}
@@ -911,9 +907,7 @@ func TestTighteningEditSendsNoApply(t *testing.T) {
 	h := oneStepHarness(t, control.NewProblem(control.CodeError, "no apply expected"))
 	for _, args := range [][]string{{"ssh-key", "rule", "remove", "github", "1"}, {"ssh-key", "rule", "remove", "github", "1", "--allow-loosen-access"}} {
 		before := len(h.requests())
-		if code := h.run(args...); code != control.ExitOK {
-			t.Fatalf("%v: exit %d", args, code)
-		}
+		h.mustRun(t, args...)
 		if r := h.requests(); len(r) != before+1 || r[before].Command != control.CmdConfigEdit {
 			t.Fatalf("a tightening must send the edit only: %+v", r[before:])
 		}

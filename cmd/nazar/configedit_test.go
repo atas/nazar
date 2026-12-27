@@ -96,9 +96,7 @@ func TestLinuxConfigEditWritesAChange(t *testing.T) {
 	f.h.env["XDG_RUNTIME_DIR"] = runtime
 	var seen string
 	f.editor(t, func(old string) string { seen = old; return old + "# edited\n" })
-	if code := f.h.run("config", "edit"); code != control.ExitOK {
-		t.Fatalf("exit %d, stderr %q", code, f.h.errb)
-	}
+	f.h.mustRun(t, "config", "edit")
 	if seen != editConfig {
 		t.Fatalf("the editor saw %q, want the agent's file", seen)
 	}
@@ -126,9 +124,7 @@ func TestLinuxConfigEditWritesAChange(t *testing.T) {
 func TestLinuxConfigEditUnchangedWritesNothing(t *testing.T) {
 	f := newEditFixture(t, editConfig)
 	f.editor(t, func(old string) string { return old })
-	if code := f.h.run("config", "edit"); code != control.ExitOK {
-		t.Fatalf("exit %d, stderr %q", code, f.h.errb)
-	}
+	f.h.mustRun(t, "config", "edit")
 	if len(f.written) != 0 || slices.Contains(f.commands(), control.CmdConfigWrite) {
 		t.Fatalf("an unchanged file was written: %v", f.commands())
 	}
@@ -194,9 +190,7 @@ func TestLinuxConfigEditTempDir(t *testing.T) {
 		f := newEditFixture(t, editConfig)
 		f.h.env["XDG_RUNTIME_DIR"] = dir
 		f.editor(t, func(old string) string { return old })
-		if code := f.h.run("config", "edit"); code != control.ExitOK {
-			t.Fatalf("exit %d, stderr %q", code, f.h.errb)
-		}
+		f.h.mustRun(t, "config", "edit")
 		if got := filepath.Dir(f.edited[0]); got != filepath.Clean(os.TempDir()) {
 			t.Fatalf("XDG_RUNTIME_DIR=%q: the copy was in %s, want %s", dir, got, os.TempDir())
 		}

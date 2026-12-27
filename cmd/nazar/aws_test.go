@@ -50,9 +50,7 @@ func TestAWSCredentialCLI(t *testing.T) {
 	h, reqs, _ := awsHarness(t, awsCred("dev"))
 	w := &oneWrite{}
 	h.a.stdout = w
-	if code := h.a.run([]string{"aws", "credential", "dev"}); code != control.ExitOK {
-		t.Fatalf("exit %d\n%s", code, h.errb)
-	}
+	h.mustRun(t, "aws", "credential", "dev")
 	if w.String() != awsWant || w.n != 1 || h.errb.Len() != 0 {
 		t.Fatalf("stdout must be exactly the credential_process JSON, in one write (%d):\n%q\nstderr %q", w.n, w.String(), h.errb)
 	}
@@ -127,9 +125,7 @@ func TestAWSCredentialIgnoresTheEnvironment(t *testing.T) {
 	h.env["AWS_PROFILE"] = "other"
 	h.env["AWS_REGION"] = "eu-west-2"
 	h.env["AWS_ENDPOINT_URL"] = "https://evil.example"
-	if code := h.run("aws", "credential", "dev"); code != control.ExitOK {
-		t.Fatalf("exit %d\n%s", code, h.errb)
-	}
+	h.mustRun(t, "aws", "credential", "dev")
 	if dials.Load() != 1 || len(*reqs) != 1 || homeDials.Load() != 0 || sockDials.Load() != 0 || len((*reqs)[0].Args) != 1 {
 		t.Fatalf("the passwd home's socket, the name only: %d %d %d %+v", dials.Load(), homeDials.Load(), sockDials.Load(), *reqs)
 	}
@@ -181,9 +177,7 @@ func TestAWSCACreateCLI(t *testing.T) {
 			CA: &control.AWSCA{TypeMeta: control.Meta(control.KindAWSCA), Name: req.Args["name"], Fingerprint: "ab12", CertFile: "/Users/you/.nazar/keys/aws-ca-dev.crt",
 				CertPEM: cert, WhileLocked: whileLocked.Load()}})
 	})
-	if code := h.run("aws", "ca", "create", "dev"); code != control.ExitOK {
-		t.Fatalf("exit %d: %s", code, h.errb)
-	}
+	h.mustRun(t, "aws", "ca", "create", "dev")
 	r := h.requests()
 	if len(r) != 1 || r[0].Command != control.CmdAWSCACreate || len(r[0].Args) != 1 || r[0].Args["name"] != "dev" {
 		t.Fatalf("%+v", r)
