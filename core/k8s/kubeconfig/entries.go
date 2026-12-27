@@ -127,8 +127,7 @@ func names(list, context string) string {
 }
 
 // isNazars reports whether entry it of list is exactly nazar's for
-// context; with e set, also with e's values (an empty e.Command accepts
-// any nazar path).
+// context; with e set, also with e's values.
 func isNazars(list string, it *yaml.Node, context string, e *Entries) bool {
 	switch list {
 	case "clusters":
@@ -153,7 +152,7 @@ func isNazars(list string, it *yaml.Node, context string, e *Entries) bool {
 			return false
 		}
 		cmd, ok := exactEntry(mapping(it, "user"), context)
-		return ok && (e == nil || e.Command == "" || cmd == e.Command)
+		return ok && (e == nil || cmd == e.Command)
 	case "contexts":
 		b := mapping(it, "context")
 		return keysAre(it, []string{"name", "context"}) && keysAre(b, []string{"cluster", "user"}) &&
