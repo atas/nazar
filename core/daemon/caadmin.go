@@ -31,7 +31,7 @@ type caKind struct {
 	item    itemKind // its CA records in the vault
 	cli     string   // "k8s", "aws": the command noun and the certificate file's prefix
 	store   func(*Daemon) *certs.Store
-	errs    certs.Errors                   // the store's NotFound, Broken and Unreadable
+	errs    certs.Errors                   // the store's errors
 	objKind string                         // the kind of its control.K8sCA
 	entry   func(name string) config.Entry // its entry in config.yaml
 	names   func(*config.Config) []string  // the configured entries
@@ -64,7 +64,7 @@ var k8sKind = &caKind{
 		effect: func(name string) string { return "kubectl gets no credential for context " + name },
 	},
 	cli: "k8s", store: func(d *Daemon) *certs.Store { return d.k8sCA },
-	errs:    certs.Errors{NotFound: k8s.ErrNotFound, Broken: k8s.ErrBroken, Unreadable: k8s.ErrUnreadable},
+	errs:    k8s.Errors,
 	objKind: control.KindK8sCA, entry: config.K8sEntry, names: (*config.Config).K8sNames, remove: config.RemoveK8sContext,
 	noun: "context", called: "context", aCalled: "a context", title: "Kubernetes context",
 	finish:  " to finish its setup",
@@ -87,7 +87,7 @@ var awsKind = &caKind{
 		effect: func(name string) string { return "the AWS CLI and SDKs get no credential for aws entry " + name },
 	},
 	cli: "aws", store: func(d *Daemon) *certs.Store { return d.awsCA },
-	errs:    certs.Errors{NotFound: aws.ErrNotFound, Broken: aws.ErrBroken, Unreadable: aws.ErrUnreadable},
+	errs:    aws.Errors,
 	objKind: control.KindAWSCA, entry: config.AWSRef, names: (*config.Config).AWSNames, remove: config.RemoveAWSEntry,
 	noun: "entry", called: "aws entry", aCalled: "an aws entry", title: "AWS entry",
 	outlive: "Sessions it gave", noCA: "so it gets no credential",

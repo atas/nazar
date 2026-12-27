@@ -114,7 +114,7 @@ func TestCACertProvider(t *testing.T) {
 		t.Fatal("KeyPEM is the certificate's key")
 	}
 	ctx.Name = "nope"
-	if _, err := IssueCACert(s, p, IssueInput{Context: ctx, Now: t0}); !errors.Is(err, ErrNotFound) {
+	if _, err := IssueCACert(s, p, IssueInput{Context: ctx, Now: t0}); !errors.Is(err, Errors.NotFound) {
 		t.Fatalf("no CA: %v", err)
 	}
 	ctx.Name, ctx.Credential = "hydra", "stored"

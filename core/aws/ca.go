@@ -19,16 +19,8 @@ const VaultPrefix = "aws-ca/"
 // kind is the aws entries' CA records: never a k8s one's (aws design 1).
 var kind = certs.NewKind("aws", VaultPrefix, "entry", "nazar aws CA ", config.ValidAWSName)
 
-var (
-	ErrExists      = kind.Errors().Exists
-	ErrNotFound    = kind.Errors().NotFound
-	ErrInvalidName = kind.Errors().InvalidName
-	// ErrUnreadable: the Vault refused to return the record (spec 9); such
-	// a record is never deleted by the store.
-	ErrUnreadable = kind.Errors().Unreadable
-	// ErrBroken: the record reads but can't be used.
-	ErrBroken = kind.Errors().Broken
-)
+// Errors are the errors of the aws entries' CA records.
+var Errors = kind.Errors()
 
 // NewCAStore returns the store of the aws entries' CAs over p and v.
 func NewCAStore(p platform.Platform, v platform.Vault, now func() time.Time) *certs.Store {

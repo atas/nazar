@@ -174,7 +174,7 @@ func TestKindIsItsOwn(t *testing.T) {
 	if _, err := as.Create("hydra", platform.AccessWhenUnlocked); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := ks.Get("hydra"); !errors.Is(err, k8s.ErrNotFound) {
+	if _, err := ks.Get("hydra"); !errors.Is(err, k8s.Errors.NotFound) {
 		t.Fatalf("a k8s store reads an aws CA: %v", err)
 	}
 	if l, _ := ks.List(); len(l) != 0 {
@@ -187,10 +187,10 @@ func TestKindIsItsOwn(t *testing.T) {
 	if ca.Cert.Subject.CommonName != "nazar aws CA hydra" || ca.Access != platform.AccessWhenUnlocked {
 		t.Fatal(ca.Cert.Subject)
 	}
-	if _, err := as.Get("Hydra"); !errors.Is(err, ErrNotFound) && !errors.Is(err, ErrBroken) {
+	if _, err := as.Get("Hydra"); !errors.Is(err, Errors.NotFound) && !errors.Is(err, Errors.Broken) {
 		t.Fatalf("Hydra: %v", err)
 	}
-	if _, err := as.Get("bad/name"); !errors.Is(err, ErrInvalidName) {
+	if _, err := as.Get("bad/name"); !errors.Is(err, Errors.InvalidName) {
 		t.Fatalf("bad/name: %v", err)
 	}
 }

@@ -145,7 +145,7 @@ func (e *adminEnv) certFile(name string) string {
 // entry, and config.yaml is as it was.
 func (e *adminEnv) nothingMade(t *testing.T, name, cfg string) {
 	t.Helper()
-	if _, err := e.d.k8sCA.Get(name); !errors.Is(err, k8s.ErrNotFound) {
+	if _, err := e.d.k8sCA.Get(name); !errors.Is(err, k8s.Errors.NotFound) {
 		t.Errorf("no CA for %s: %v", name, err)
 	}
 	if _, err := os.Stat(e.certFile(name)); !os.IsNotExist(err) {
@@ -403,7 +403,7 @@ func TestK8sCACreateRefusesUnapprovedChanges(t *testing.T) {
 	if _, p := e.caCreate(t, "hydra"); p == nil || p.Code != control.CodeStaged || e.logins() != logins {
 		t.Fatalf("pending: %+v", p)
 	}
-	if _, err := e.d.k8sCA.Get("hydra"); !errors.Is(err, k8s.ErrNotFound) {
+	if _, err := e.d.k8sCA.Get("hydra"); !errors.Is(err, k8s.Errors.NotFound) {
 		t.Fatal("no CA")
 	}
 }
@@ -553,7 +553,7 @@ func TestK8sForget(t *testing.T) {
 	if lines := strings.Join(e.f.Shown()[len(e.f.Shown())-1].Prompt.Lines, "\n"); !strings.Contains(lines, `removes nazar's entries for hydra from "/Users/dev/.kube/config"`) {
 		t.Fatalf("the prompt:\n%s", lines)
 	}
-	if _, err := e.d.k8sCA.Get("hydra"); !errors.Is(err, k8s.ErrNotFound) {
+	if _, err := e.d.k8sCA.Get("hydra"); !errors.Is(err, k8s.Errors.NotFound) {
 		t.Fatal("the CA is gone")
 	}
 	if _, err := os.Stat(e.certFile("hydra")); !os.IsNotExist(err) {

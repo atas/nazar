@@ -43,31 +43,31 @@ func TestCAStoreCreateGetDelete(t *testing.T) {
 		t.Fatalf("get: %v", err)
 	}
 	for _, again := range []string{"hydra", "HYDRA"} {
-		if _, err := s.Create(again, platform.AccessWhenUnlocked); !errors.Is(err, ErrExists) {
+		if _, err := s.Create(again, platform.AccessWhenUnlocked); !errors.Is(err, Errors.Exists) {
 			t.Fatalf("create %s again: %v", again, err)
 		}
 	}
-	if _, err := s.Create("a/b", platform.AccessWhenUnlocked); !errors.Is(err, ErrInvalidName) {
+	if _, err := s.Create("a/b", platform.AccessWhenUnlocked); !errors.Is(err, Errors.InvalidName) {
 		t.Fatalf("an invalid name: %v", err)
 	}
 	if err := v.Vault.Put("k8s-ca/junk", []byte("{")); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.Get("junk"); !errors.Is(err, ErrBroken) {
+	if _, err := s.Get("junk"); !errors.Is(err, Errors.Broken) {
 		t.Fatalf("junk: %v", err)
 	}
 	v.FailGetOf = map[string]error{"k8s-ca/hydra": errors.New("errSecInteractionNotAllowed")}
-	if _, err := s.Get("hydra"); !errors.Is(err, ErrUnreadable) {
+	if _, err := s.Get("hydra"); !errors.Is(err, Errors.Unreadable) {
 		t.Fatalf("unreadable: %v", err)
 	}
 	v.FailGetOf = nil
 	if err := s.Delete("hydra"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.Get("hydra"); !errors.Is(err, ErrNotFound) {
+	if _, err := s.Get("hydra"); !errors.Is(err, Errors.NotFound) {
 		t.Fatalf("after delete: %v", err)
 	}
-	if err := s.Delete("hydra"); !errors.Is(err, ErrNotFound) {
+	if err := s.Delete("hydra"); !errors.Is(err, Errors.NotFound) {
 		t.Fatalf("a second delete: %v", err)
 	}
 }
