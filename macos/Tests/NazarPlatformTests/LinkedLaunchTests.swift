@@ -1,4 +1,3 @@
-import Darwin
 import Foundation
 import Testing
 @testable import NazarPlatform
@@ -10,12 +9,8 @@ import Testing
     /// A folder with a file `real/nazar-agent` and a link `bin/nazar-agent`
     /// to it, both by resolved paths (/var is /private/var).
     func world(_ body: (_ real: String, _ link: String) throws -> Void) throws {
-        let made = FileManager.default.temporaryDirectory.appendingPathComponent("nazar-ll-\(UUID().uuidString)")
-        try FileManager.default.createDirectory(at: made, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: made) }
-        let r = try #require(realpath(made.path, nil))
-        defer { free(r) }
-        let dir = URL(fileURLWithPath: String(cString: r))
+        let dir = URL(fileURLWithPath: KeychainVault.realPath(try tempDir("nazar-ll").path))
+        defer { try? FileManager.default.removeItem(at: dir) }
         for sub in ["real", "bin"] {
             try FileManager.default.createDirectory(at: dir.appendingPathComponent(sub), withIntermediateDirectories: true)
         }

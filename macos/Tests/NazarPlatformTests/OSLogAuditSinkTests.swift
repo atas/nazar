@@ -8,24 +8,13 @@ import Testing
         let sink = OSLogAuditSink(subsystem: sub)
         let line = "decision=allowed reason=\"cached approval\" target=ssh:test cwd=~/x marker=\(UUID().uuidString)"
         try sink.write(unixNanos: 0, line: line)
-        var found = false
-        let end = Date().addingTimeInterval(30)
-        while !found && Date() < end {
-            let p = Process()
-            p.executableURL = URL(fileURLWithPath: "/usr/bin/log")
-            p.arguments = ["show", "--last", "2m", "--style", "ndjson", "--predicate", "subsystem == \"\(sub)\" AND category == \"audit\""]
-            let pipe = Pipe()
-            p.standardOutput = pipe
-            try p.run()
-            let out = pipe.fileHandleForReading.readDataToEndOfFile()
-            p.waitUntilExit()
-            for l in out.split(separator: UInt8(ascii: "\n")) {
-                if let obj = try? JSONSerialization.jsonObject(with: Data(l)) as? [String: Any],
-                   obj["eventMessage"] as? String == line, obj["messageType"] as? String == "Default" {
-                    found = true
-                }
+        let found = waitUntil(timeout: 30, interval: 1) {
+            let out = (try? tool("/usr/bin/log", ["show", "--last", "2m", "--style", "ndjson", "--predicate",
+                                                  "subsystem == \"\(sub)\" AND category == \"audit\""])) ?? ""
+            return out.split(separator: "\n").contains {
+                let obj = try? JSONSerialization.jsonObject(with: Data($0.utf8)) as? [String: Any]
+                return obj?["eventMessage"] as? String == line && obj?["messageType"] as? String == "Default"
             }
-            if !found { Thread.sleep(forTimeInterval: 1) }
         }
         #expect(found, "the line never showed up public and in full at default level")
     }
