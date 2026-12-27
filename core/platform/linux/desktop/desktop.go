@@ -468,15 +468,6 @@ func validID(id string) bool {
 	return true
 }
 
-// folders are the applications folders of the data dirs, in precedence order.
-func (x *Index) folders() []string {
-	folders := make([]string, len(x.dirs))
-	for i, dir := range x.dirs {
-		folders[i] = filepath.Join(dir, "applications")
-	}
-	return folders
-}
-
 // scan reads every desktop file under the folders and returns the table
 // with the state of everything it looked at. An id found in an earlier
 // folder is that folder's, whatever it says: a hidden entry in the user's
@@ -499,8 +490,8 @@ func (x *Index) scan() (*table, map[string]fileState) {
 	for _, dir := range x.bins {
 		st.note(dir)
 	}
-	for _, folder := range x.folders() {
-		s.walk(folder, s.addApp)
+	for _, dir := range x.dirs {
+		s.walk(filepath.Join(dir, "applications"), s.addApp)
 	}
 	for _, dir := range x.exports {
 		s.walk(filepath.Join(dir, "applications"), s.addExport)
