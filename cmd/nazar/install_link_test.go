@@ -135,7 +135,5 @@ func TestInstallRefusesAnAgentLinkThatCannotBeWrittenIntoAPlist(t *testing.T) {
 	h.a.selfPath = func() (string, error) { return filepath.Join(bin, cliExeName), nil }
 	h.failsWith(t, 1, []string{"install"})
 	lstatGone(t, filepath.Join(h.home, "Library", "LaunchAgents", "dev.nazar.agent.plist"), "plist")
-	if len(h.launchctl) != 0 {
-		t.Fatalf("launchctl ran: %q", h.launchctl)
-	}
+	h.noLaunchctl(t, "a refused install")
 }

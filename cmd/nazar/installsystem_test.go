@@ -557,9 +557,7 @@ func TestInstallSystemIsLinuxOnly(t *testing.T) {
 			t.Fatalf("%s help: exit %d\n%s", cmd, code, h.out)
 		}
 	}
-	if len(h.launchctl) != 0 {
-		t.Fatalf("launchctl %q", h.launchctl)
-	}
+	h.noLaunchctl(t, "--system on macOS")
 
 	l := newLinuxInstall(t)
 	for _, cmd := range []string{"install", "uninstall"} {

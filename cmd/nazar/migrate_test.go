@@ -220,9 +220,7 @@ func TestInstallMigrationRefusals(t *testing.T) {
 	h.failsWith(t, 1, []string{"uninstall"})
 	lstatGone(t, filepath.Join(agents, "dev.nazar.agent.plist"), "plist")
 	lstatGone(t, filepath.Join(h.home, ".local", "bin", "nazar"), "link")
-	if len(h.launchctl) != 0 {
-		t.Fatalf("launchctl %q", h.launchctl)
-	}
+	h.noLaunchctl(t, "uninstall with a legacy folder")
 }
 
 // uninstall removes the agent's LaunchAgent and the old one when it is
@@ -348,9 +346,7 @@ func TestInstallRefusalLeavesTheOldInstall(t *testing.T) {
 	other := filepath.Join(h.home, "other")
 	testutil.WriteFile(t, filepath.Join(other, "nazar"), "mine", 0o755)
 	h.failsWith(t, 1, []string{"install", "--bin-dir", other})
-	if len(h.launchctl) != 0 {
-		t.Fatalf("launchctl %q", h.launchctl)
-	}
+	h.noLaunchctl(t, "a refused install")
 	if _, err := os.Lstat(legacy); err != nil {
 		t.Fatalf("legacy plist: %v", err)
 	}
@@ -393,9 +389,7 @@ func TestNoLinksUsage(t *testing.T) {
 		{"install", "-no-links", "-bin-dir", b},
 		{"uninstall", "--no-links"},
 	})
-	if len(h.launchctl) != 0 {
-		t.Fatalf("launchctl %q", h.launchctl)
-	}
+	h.noLaunchctl(t, "usage errors")
 	lstatGone(t, filepath.Join(h.home, "Library"), "Library")
 	lstatGone(t, b, "bin dir")
 }

@@ -194,6 +194,15 @@ func (h *harness) sentNothing(t *testing.T, what string) {
 	}
 }
 
+// noLaunchctl fails the test, naming what must not reach launchd, if
+// install or uninstall called launchctl.
+func (h *harness) noLaunchctl(t *testing.T, what string) {
+	t.Helper()
+	if len(h.launchctl) != 0 {
+		t.Fatalf("%s: launchctl ran: %q", what, h.launchctl)
+	}
+}
+
 func (h *harness) run(args ...string) int {
 	h.out.Reset()
 	h.errb.Reset()

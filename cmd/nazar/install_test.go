@@ -66,9 +66,7 @@ func TestInstallOnlyFromTheBundledCLI(t *testing.T) {
 			t.Fatalf("%s: exit %d %q", exe, code, h.errb)
 		}
 	}
-	if len(h.launchctl) != 0 {
-		t.Fatal("launchctl ran")
-	}
+	h.noLaunchctl(t, "install outside the bundle")
 	if _, err := os.Stat(filepath.Join(h.home, "Library", "LaunchAgents")); err == nil {
 		t.Fatal("something was written")
 	}
@@ -224,9 +222,7 @@ func TestInstallRefusesABundlePathAPlistCannotHold(t *testing.T) {
 	}
 	lstatGone(t, filepath.Join(h.home, "Library", "LaunchAgents", "dev.nazar.agent.plist"), "plist")
 	lstatGone(t, filepath.Join(bin, "nazar"), "link")
-	if len(h.launchctl) != 0 {
-		t.Fatalf("launchctl %q", h.launchctl)
-	}
+	h.noLaunchctl(t, "a refused install")
 }
 
 // A refused link slot stops install before anything is written: not the
@@ -265,9 +261,7 @@ func TestInstallRefusedLinkSlotChangesNothing(t *testing.T) {
 		}
 		lstatGone(t, filepath.Join(bin, "nazar"), name+": first link")
 		lstatGone(t, filepath.Join(h.home, "Library", "LaunchAgents", "dev.nazar.agent.plist"), name+": plist")
-		if len(h.launchctl) != 0 {
-			t.Fatalf("%s: launchctl %q", name, h.launchctl)
-		}
+		h.noLaunchctl(t, name)
 	}
 }
 
@@ -312,9 +306,7 @@ func TestInstallRefusesADotNazarThatIsNotAPrivateDirectory(t *testing.T) {
 	if fi, _ := os.Stat(dot); fi.Mode().Perm() != 0o755 {
 		t.Fatalf("install changed ~/.nazar to %o", fi.Mode().Perm())
 	}
-	if len(h.launchctl) != 0 {
-		t.Fatalf("launchctl %q", h.launchctl)
-	}
+	h.noLaunchctl(t, "a refused install")
 	lstatGone(t, filepath.Join(h.home, "Library", "LaunchAgents", "dev.nazar.agent.plist"), "plist")
 }
 
@@ -406,9 +398,7 @@ func TestInstallUsageErrors(t *testing.T) {
 			}
 		}
 	}
-	if len(h.launchctl) != 0 {
-		t.Fatalf("launchctl %q", h.launchctl)
-	}
+	h.noLaunchctl(t, "usage errors")
 	lstatGone(t, filepath.Join(h.home, "Library"), "Library")
 	lstatGone(t, layout.Root(h.home), ".nazar")
 	lstatGone(t, filepath.Join(h.home, "bin"), "bin")
@@ -440,9 +430,7 @@ func TestInstallRefusesEveryOtherExecutable(t *testing.T) {
 	if code := h.run("install"); code != 1 {
 		t.Errorf("nil executable: exit %d", code)
 	}
-	if len(h.launchctl) != 0 {
-		t.Fatalf("launchctl %q", h.launchctl)
-	}
+	h.noLaunchctl(t, "a refused install")
 	lstatGone(t, filepath.Join(h.home, "Library"), "Library")
 	lstatGone(t, filepath.Join(h.home, ".local"), ".local")
 }
