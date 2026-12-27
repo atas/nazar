@@ -54,27 +54,7 @@ func TestAWSCredentialCLI(t *testing.T) {
 	if len(*reqs) != 1 || (*reqs)[0].Command != control.CmdAWSCredential || len((*reqs)[0].Args) != 1 || (*reqs)[0].Args["name"] != "dev" {
 		t.Fatalf("request %+v", *reqs)
 	}
-	for name, tc := range map[string]struct {
-		args []string
-		code int
-	}{
-		"invalid name":   {[]string{"aws", "credential", "a/b"}, control.ExitUsage},
-		"no name":        {[]string{"aws", "credential"}, control.ExitUsage},
-		"two names":      {[]string{"aws", "credential", "a", "b"}, control.ExitUsage},
-		"--json":         {[]string{"--json", "aws", "credential", "dev"}, control.ExitUsage},
-		"unknown option": {[]string{"aws", "credential", "--x", "dev"}, control.ExitUsage},
-	} {
-		h, reqs, dials := awsHarness(t, awsCred("dev"))
-		if code := h.run(tc.args...); code != tc.code {
-			t.Errorf("%s: exit %d, want %d", name, code, tc.code)
-		}
-		if h.out.Len() != 0 || len(*reqs) != 0 || dials.Load() != 0 {
-			t.Errorf("%s: nothing sent, nothing on stdout: %q", name, h.out)
-		}
-		if strings.Count(h.errb.String(), "\n") != 1 || !strings.HasPrefix(h.errb.String(), "nazar: ") {
-			t.Errorf("%s: exactly one stderr line: %q", name, h.errb)
-		}
-	}
+	credentialRefusals(t, "aws", func() (*harness, *[]control.Request, *atomic.Int32) { return awsHarness(t, awsCred("dev")) })
 	// Each exit code of aws design 6.3, nothing on stdout, one stderr line.
 	for name, tc := range map[string]struct {
 		reply any
@@ -98,13 +78,6 @@ func TestAWSCredentialCLI(t *testing.T) {
 		if strings.Contains(h.errb.String(), "Secret") || strings.Contains(h.errb.String(), "FakeToken") {
 			t.Errorf("%s: a credential on stderr", name)
 		}
-	}
-	// nazar-agent not running: exit 5.
-	h = newHarness(t)
-	dir := t.TempDir()
-	h.a.accountHome = func() string { return dir }
-	if code := h.run("aws", "credential", "dev"); code != control.ExitUnavailable || h.out.Len() != 0 || strings.Count(h.errb.String(), "\n") != 1 {
-		t.Fatalf("not running: exit %d, err %q", code, h.errb)
 	}
 }
 

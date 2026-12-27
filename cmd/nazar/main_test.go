@@ -167,6 +167,44 @@ func credentialServer(t *testing.T, reply func(control.Request) any) (h *harness
 	return h, &got, dials
 }
 
+// refusesUsage runs args on a credentialServer's harness and wants exit 2,
+// one stderr line (kubectl shows it), nothing on stdout and nothing sent.
+func refusesUsage(t *testing.T, name string, h *harness, reqs *[]control.Request, dials *atomic.Int32, args ...string) {
+	t.Helper()
+	if code := h.run(args...); code != control.ExitUsage {
+		t.Errorf("%s: exit %d, want %d", name, code, control.ExitUsage)
+	}
+	if h.out.Len() != 0 || len(*reqs) != 0 || dials.Load() != 0 {
+		t.Errorf("%s: nothing sent, nothing on stdout: %q, %d requests", name, h.out, len(*reqs))
+	}
+	if strings.Count(h.errb.String(), "\n") != 1 || !strings.HasPrefix(h.errb.String(), "nazar: ") {
+		t.Errorf("%s: exactly one stderr line: %q", name, h.errb)
+	}
+}
+
+// credentialRefusals checks the command lines `nazar <cmd> credential`
+// refuses, and its exit 5 when nazar-agent is not running. newH is a
+// credentialServer that would answer.
+func credentialRefusals(t *testing.T, cmd string, newH func() (*harness, *[]control.Request, *atomic.Int32)) {
+	t.Helper()
+	for name, args := range map[string][]string{
+		"invalid name":   {cmd, "credential", "a/b"},
+		"no name":        {cmd, "credential"},
+		"two names":      {cmd, "credential", "a", "b"},
+		"--json":         {"--json", cmd, "credential", "dev"},
+		"unknown option": {cmd, "credential", "--x", "dev"},
+	} {
+		h, reqs, dials := newH()
+		refusesUsage(t, name, h, reqs, dials, args...)
+	}
+	h, _, _ := newH()
+	dir := t.TempDir()
+	h.a.accountHome = func() string { return dir }
+	if code := h.run(cmd, "credential", "dev"); code != control.ExitUnavailable || h.out.Len() != 0 || strings.Count(h.errb.String(), "\n") != 1 {
+		t.Fatalf("not running: exit %d, out %q, err %q", code, h.out, h.errb)
+	}
+}
+
 // serve runs a stub nazar-agent control server.
 func (h *harness) serve(t *testing.T, fn handlerFunc) {
 	t.Helper()

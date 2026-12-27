@@ -56,33 +56,12 @@ func TestK8sCredentialCLI(t *testing.T) {
 		t.Fatalf("request %+v", *reqs)
 	}
 
-	for name, tc := range map[string]struct {
-		args []string
-		env  map[string]string
-		code int
-	}{
-		"no exec info":   {[]string{"k8s", "credential", "hydra"}, map[string]string{"KUBERNETES_EXEC_INFO": ""}, control.ExitUsage},
-		"too large":      {[]string{"k8s", "credential", "hydra"}, map[string]string{"KUBERNETES_EXEC_INFO": strings.Repeat("x", k8s.MaxExecInfo+1)}, control.ExitUsage},
-		"invalid name":   {[]string{"k8s", "credential", "a/b"}, nil, control.ExitUsage},
-		"no name":        {[]string{"k8s", "credential"}, nil, control.ExitUsage},
-		"two names":      {[]string{"k8s", "credential", "a", "b"}, nil, control.ExitUsage},
-		"--json":         {[]string{"--json", "k8s", "credential", "hydra"}, nil, control.ExitUsage},
-		"unknown option": {[]string{"k8s", "credential", "--x", "hydra"}, nil, control.ExitUsage},
-	} {
+	for name, info := range map[string]string{"no exec info": "", "too large": strings.Repeat("x", k8s.MaxExecInfo+1)} {
 		h, reqs, dials := credHarness(t, k8sReply)
-		for k, v := range tc.env {
-			h.env[k] = v
-		}
-		if code := h.run(tc.args...); code != tc.code {
-			t.Errorf("%s: exit %d, want %d", name, code, tc.code)
-		}
-		if h.out.Len() != 0 || len(*reqs) != 0 || dials.Load() != 0 {
-			t.Errorf("%s: nothing sent, nothing on stdout: %q, %d requests", name, h.out, len(*reqs))
-		}
-		if lines := strings.Count(h.errb.String(), "\n"); lines != 1 || !strings.HasPrefix(h.errb.String(), "nazar: ") {
-			t.Errorf("%s: exactly one stderr line (kubectl shows it): %q", name, h.errb)
-		}
+		h.env["KUBERNETES_EXEC_INFO"] = info
+		refusesUsage(t, name, h, reqs, dials, "k8s", "credential", "hydra")
 	}
+	credentialRefusals(t, "k8s", func() (*harness, *[]control.Request, *atomic.Int32) { return credHarness(t, k8sReply) })
 
 	// Refused by nazar-agent: exit 3, one line, nothing on stdout.
 	h, _, _ = credHarness(t, func(control.Request) any {
@@ -90,14 +69,6 @@ func TestK8sCredentialCLI(t *testing.T) {
 	})
 	if code := h.run("k8s", "credential", "hydra"); code != control.ExitRefused || h.out.Len() != 0 || h.errb.String() != "nazar: refused: the program that ran nazar can't be identified\n" {
 		t.Fatalf("refused: exit %d, out %q, err %q", code, h.out, h.errb)
-	}
-	// nazar-agent not running: exit 5.
-	h = newHarness(t)
-	dir := t.TempDir()
-	h.a.accountHome = func() string { return dir }
-	h.env["KUBERNETES_EXEC_INFO"] = execInfoJSON
-	if code := h.run("k8s", "credential", "hydra"); code != control.ExitUnavailable || h.out.Len() != 0 || strings.Count(h.errb.String(), "\n") != 1 {
-		t.Fatalf("not running: exit %d, err %q", code, h.errb)
 	}
 }
 
