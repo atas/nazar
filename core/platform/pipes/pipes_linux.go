@@ -422,44 +422,33 @@ func readFDInfo(path string) (fdInfo, error) {
 // file. All three must be there: one without an ino line is errOldFDInfo.
 func parseFDInfo(data []byte) (fdInfo, error) {
 	var info fdInfo
-	var haveFlags, haveMnt, haveIno bool
+	seen := map[string]bool{} // the first line of each name counts
 	for _, line := range bytes.Split(data, []byte("\n")) {
 		name, value, ok := bytes.Cut(line, []byte(":"))
-		if !ok {
+		if !ok || seen[string(name)] {
 			continue
 		}
+		seen[string(name)] = true
 		v := string(bytes.TrimSpace(value))
 		var err error
 		switch string(name) {
 		case "flags":
-			if haveFlags {
-				continue
-			}
 			info.flags, err = strconv.ParseUint(v, 8, 64)
-			haveFlags = true
 		case "mnt_id":
-			if haveMnt {
-				continue
-			}
 			info.mnt, err = strconv.ParseInt(v, 10, 64)
-			haveMnt = true
 		case "ino":
-			if haveIno {
-				continue
-			}
 			info.ino, err = strconv.ParseUint(v, 10, 64)
-			haveIno = true
 		}
 		if err != nil {
 			return fdInfo{}, fmt.Errorf("pipes: fdinfo %s line: %w", name, err)
 		}
 	}
 	switch {
-	case !haveFlags:
+	case !seen["flags"]:
 		return fdInfo{}, errors.New("pipes: fdinfo has no flags line")
-	case !haveMnt:
+	case !seen["mnt_id"]:
 		return fdInfo{}, errors.New("pipes: fdinfo has no mnt_id line")
-	case !haveIno:
+	case !seen["ino"]:
 		return fdInfo{}, errOldFDInfo
 	}
 	return info, nil
