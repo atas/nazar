@@ -147,6 +147,16 @@ func (w *world) confirm(p platform.Prompt) chan confirmed {
 	return ch
 }
 
+// confirmLong is confirm with a prompt that waits a minute, and the request
+// h reads for it.
+func (w *world) confirmLong(h *raw) (request, chan confirmed) {
+	w.t.Helper()
+	long := prompt
+	long.Timeout = time.Minute
+	ch := w.confirm(long)
+	return h.next(), ch
+}
+
 func wait(t *testing.T, ch chan confirmed) confirmed {
 	t.Helper()
 	return testutil.Recv(t, ch, 10*time.Second, "Confirm did not return")
@@ -221,10 +231,7 @@ func TestHelperAnswers(t *testing.T) {
 func TestHelperLeavesMidPrompt(t *testing.T) {
 	w := newWorld(t)
 	h := w.dial()
-	long := prompt
-	long.Timeout = time.Minute
-	ch := w.confirm(long)
-	h.next()
+	_, ch := w.confirmLong(h)
 	start := time.Now()
 	h.conn.Close()
 	wantError(t, wait(t, ch), "the helper left")
@@ -333,10 +340,7 @@ func TestNonBooleanAllow(t *testing.T) {
 		t.Run(line, func(t *testing.T) {
 			w := newWorld(t)
 			h := w.dial()
-			long := prompt
-			long.Timeout = time.Minute
-			ch := w.confirm(long)
-			h.next()
+			_, ch := w.confirmLong(h)
 			h.send(line)
 			wantError(t, wait(t, ch), line)
 			if !h.closed() {
@@ -351,10 +355,7 @@ func TestNonBooleanAllow(t *testing.T) {
 func TestOversizedLine(t *testing.T) {
 	w := newWorld(t)
 	h := w.dial()
-	long := prompt
-	long.Timeout = time.Minute
-	ch := w.confirm(long)
-	m := h.next()
+	m, ch := w.confirmLong(h)
 	junk := strings.Repeat("x", 64<<10)
 	go func() {
 		// {"id":N,"allow":true,"pad":"xxxx…"}: valid JSON, were it read whole.
@@ -379,10 +380,7 @@ func TestOversizedLine(t *testing.T) {
 func TestLineUnderTheCap(t *testing.T) {
 	w := newWorld(t)
 	h := w.dial()
-	long := prompt
-	long.Timeout = time.Minute
-	ch := w.confirm(long)
-	m := h.next()
+	m, ch := w.confirmLong(h)
 	head := fmt.Sprintf(`{"id":%d,"allow":true,"pad":"`, m.ID)
 	h.send(head + strings.Repeat("x", maxLine-len(head)-3) + `"}`)
 	if c := wait(t, ch); !c.ok || c.err != nil {
@@ -395,10 +393,7 @@ func TestLineUnderTheCap(t *testing.T) {
 func TestReplacedHelper(t *testing.T) {
 	w := newWorld(t)
 	old := w.dial()
-	long := prompt
-	long.Timeout = time.Minute
-	ch := w.confirm(long)
-	m := old.next()
+	m, ch := w.confirmLong(old)
 	fresh := w.dial()
 	wantError(t, wait(t, ch), "a prompt open on the replaced helper")
 	if !old.closed() {
@@ -602,10 +597,7 @@ func TestLongLineOnlyAnswersKnownHosts(t *testing.T) {
 	w := newWorld(t)
 	w.s.hostsWait = 30 * time.Second
 	h := w.dial()
-	long := prompt
-	long.Timeout = time.Minute
-	ch := w.confirm(long)
-	m := h.next()
+	m, ch := w.confirmLong(h)
 	hosts := make(chan bool, 1)
 	go func() { _, ok := w.s.KnownHosts(); hosts <- ok }()
 	h.next()
