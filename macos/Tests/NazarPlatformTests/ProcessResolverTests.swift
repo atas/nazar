@@ -387,27 +387,17 @@ final class FakeLocator: AppLocator {
         #expect(b.path == "/Applications/E.app" && b.code.teamId == "AAAAAAAAAA")
     }
 
+    /// Two teams; so are a team-signed copy and an ad hoc, an Apple-signed
+    /// or an unsigned one.
     @Test func differentTeamsAreAmbiguous() {
-        let a = apps(["/Applications/E.app", "/Users/u/Applications/E.app"],
-                     codes: ["/Applications/E.app": teamA, "/Users/u/Applications/E.app": teamB])
-        #expect(throws: PlatformError.ambiguous) { try a.installedApp("com.example.app") }
         var adhoc = teamA
         adhoc.adHoc = true
-        let c = apps(["/Applications/E.app", "/Users/u/Applications/E.app"],
-                     codes: ["/Applications/E.app": teamA, "/Users/u/Applications/E.app": adhoc])
-        #expect(throws: PlatformError.ambiguous) { try c.installedApp("com.example.app") }
-    }
-
-    /// An Apple-signed copy and a team-signed copy are two teams; so are a
-    /// signed and an unsigned copy.
-    @Test func appleAndUnsignedCopiesAreTeamsToo() {
         let apple = CodeIdentity(signed: true, signingId: "com.example.app", apple: true)
-        let a = apps(["/Applications/E.app", "/Users/u/Applications/E.app"],
-                     codes: ["/Applications/E.app": apple, "/Users/u/Applications/E.app": teamA])
-        #expect(throws: PlatformError.ambiguous) { try a.installedApp("com.example.app") }
-        let b = apps(["/Applications/E.app", "/Users/u/Applications/E.app"],
-                     codes: ["/Applications/E.app": teamA, "/Users/u/Applications/E.app": CodeIdentity()])
-        #expect(throws: PlatformError.ambiguous) { try b.installedApp("com.example.app") }
+        for (one, two) in [(teamA, teamB), (teamA, adhoc), (apple, teamA), (teamA, CodeIdentity())] {
+            let a = apps(["/Applications/E.app", "/Users/u/Applications/E.app"],
+                         codes: ["/Applications/E.app": one, "/Users/u/Applications/E.app": two])
+            #expect(throws: PlatformError.ambiguous, "\(one) and \(two)") { try a.installedApp("com.example.app") }
+        }
     }
 
     @Test func outsideRootsMismatchedIdsAndAbsent() {
