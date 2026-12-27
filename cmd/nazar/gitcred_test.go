@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"encoding/base64"
-	"encoding/json"
 	"os/exec"
 	"path/filepath"
 	"strings"
@@ -152,13 +151,8 @@ func TestNazarGet(t *testing.T) {
 	if code := r.run("get", "GH_TOKEN"); code != control.ExitRefused || r.out.Len() != 0 {
 		t.Fatalf("refused: exit %d, stdout %q", code, r.out.String())
 	}
-	r.out.Reset()
-	if code := r.a.run([]string{"--json", "get", "GH_TOKEN"}); code != control.ExitRefused {
-		t.Fatalf("--json refused: exit %d", code)
-	}
-	var p control.Problem
-	if err := json.Unmarshal(r.out.Bytes(), &p); err != nil || p.Kind != control.KindProblem || p.Code != control.CodeRefused {
-		t.Fatalf("--json failure is a Problem: %q %v", r.out.String(), err)
+	if p := r.failsJSON(t, control.ExitRefused, "get", "GH_TOKEN"); p.Code != control.CodeRefused {
+		t.Fatalf("--json failure is a refusal: %q", r.out.String())
 	}
 }
 

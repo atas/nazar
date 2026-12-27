@@ -170,8 +170,7 @@ func TestRefusedLooseningPrintsTheCommandToRun(t *testing.T) {
 	if s := h.errb.String(); !strings.Contains(s, "to make it, add --allow-loosen-access to the command (Touch ID)") || strings.Contains(s, "nazar ssh-key rule add") {
 		t.Fatalf("stderr %q", s)
 	}
-	h.failsWith(t, control.ExitUsage, []string{"--json", "ssh-key", "rule", "add", "github", "--apps", "app:com.x!y", "--gate", "dialog"})
-	if _, ok := jsonLines(t, h.out.String())[0]["fix"]; ok {
+	if p := h.failsJSON(t, control.ExitUsage, "ssh-key", "rule", "add", "github", "--apps", "app:com.x!y", "--gate", "dialog"); p.Fix != "" {
 		t.Fatalf("an unquotable command must not be suggested: %s", h.out)
 	}
 }
@@ -464,10 +463,7 @@ func TestRuleCommandAttackInputsSendNothing(t *testing.T) {
 	}
 	h.sentNothing(t, "refused input")
 	// --json: the usage error is one Problem object on stdout.
-	h.failsWith(t, control.ExitUsage, []string{"--json", "ssh-key", "rule", "add", "github", "--apps", "claude"})
-	if objs := jsonLines(t, h.out.String()); len(objs) != 1 || objs[0]["kind"] != control.KindProblem {
-		t.Fatalf("stdout %q", h.out)
-	}
+	h.failsJSON(t, control.ExitUsage, "ssh-key", "rule", "add", "github", "--apps", "claude")
 }
 
 // More flag forms map to the right config.edit args.

@@ -226,6 +226,17 @@ func (h *harness) failsWith(t *testing.T, code int, args []string, wants ...stri
 	}
 }
 
+// failsJSON is failsWith for a command run with --json in front: stdout must
+// be exactly one Problem, which it returns.
+func (h *harness) failsJSON(t *testing.T, code int, args ...string) control.Problem {
+	t.Helper()
+	h.failsWith(t, code, append([]string{"--json"}, args...))
+	if objs := jsonLines(t, h.out.String()); len(objs) != 1 || objs[0]["kind"] != control.KindProblem {
+		t.Fatalf("--json %v: want one Problem on stdout: %q", args, h.out)
+	}
+	return decodeOut[control.Problem](t, h)
+}
+
 // usageErrors runs each command, which must be a usage error (exit 2).
 func (h *harness) usageErrors(t *testing.T, cmds [][]string) {
 	t.Helper()
@@ -384,9 +395,7 @@ func TestUsageErrorsSendNothing(t *testing.T) {
 // With --json, a problem is one versioned Problem object on stdout.
 func TestUsageErrorAsJSONProblem(t *testing.T) {
 	h := newHarness(t)
-	h.failsWith(t, control.ExitUsage, []string{"--json", "bogus"})
-	objs := jsonLines(t, h.out.String())
-	if len(objs) != 1 || objs[0]["kind"] != control.KindProblem || objs[0]["code"] != control.CodeUsage {
+	if p := h.failsJSON(t, control.ExitUsage, "bogus"); p.Code != control.CodeUsage {
 		t.Fatalf("stdout %q", h.out)
 	}
 }
@@ -412,9 +421,7 @@ func TestUnavailableIsExit5(t *testing.T) {
 	h := newHarness(t)
 	// spec 9: `nazar status` explains and suggests `nazar install`.
 	h.failsWith(t, control.ExitUnavailable, []string{"status"}, "isn't running", "nazar install")
-	h.failsWith(t, control.ExitUnavailable, []string{"--json", "status"})
-	var p control.Problem
-	if err := json.Unmarshal(h.out.Bytes(), &p); err != nil || p.Kind != "Problem" || p.Code != "unavailable" {
+	if p := h.failsJSON(t, control.ExitUnavailable, "status"); p.Code != "unavailable" {
 		t.Fatalf("--json problem: %s", h.out)
 	}
 }
@@ -570,8 +577,7 @@ func TestRefusedAndStagedExitCodes(t *testing.T) {
 	}
 	h.failsWith(t, control.ExitStaged, []string{"config", "apply"})
 	h.failsWith(t, control.ExitRefused, []string{"ssh-key", "delete", "work"}, "timed out")
-	h.failsWith(t, control.ExitError, []string{"--json", "trust", "--app", "com.nope"})
-	if objs := jsonLines(t, h.out.String()); len(objs) != 1 || objs[0]["kind"] != control.KindProblem || objs[0]["message"] != "no such app" {
+	if p := h.failsJSON(t, control.ExitError, "trust", "--app", "com.nope"); p.Message != "no such app" {
 		t.Fatalf("trust --json: %q", h.out)
 	}
 }

@@ -111,13 +111,8 @@ func TestLinuxCLIRefusesUnrecordedAgent(t *testing.T) {
 		t.Fatalf("requests reached an unverified peer: %q", got)
 	}
 	// --json: the same refusal as one Problem on stdout.
-	h.failsWith(t, control.ExitError, []string{"--json", "status"})
-	objs := jsonLines(t, h.out.String())
-	if len(objs) != 1 || objs[0]["kind"] != control.KindProblem {
-		t.Fatalf("--json stdout %q", h.out)
-	}
-	if msg, _ := objs[0]["message"].(string); !strings.Contains(msg, peertrust.ErrAgentMismatch.Error()) {
-		t.Fatalf("--json problem message %q", msg)
+	if p := h.failsJSON(t, control.ExitError, "status"); !strings.Contains(p.Message, peertrust.ErrAgentMismatch.Error()) {
+		t.Fatalf("--json problem message %q", p.Message)
 	}
 	if got := childRequests(t, h); got != "" {
 		t.Fatalf("requests reached an unverified peer: %q", got)

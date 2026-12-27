@@ -78,12 +78,7 @@ func TestConfigApplyCooldownAgainstDaemon(t *testing.T) {
 	if !cooldownLeft.MatchString(h.errb.String()) {
 		t.Fatalf("stderr must say how long the cooldown still runs: %q", h.errb.String())
 	}
-	h.failsWith(t, control.ExitStaged, []string{"--json", "config", "apply"})
-	objs := jsonLines(t, h.out.String())
-	if len(objs) != 1 || objs[0]["kind"] != control.KindProblem {
-		t.Fatalf("--json must print exactly one Problem: %q", h.out.String())
-	}
-	if msg, _ := objs[0]["message"].(string); !cooldownLeft.MatchString(msg) {
+	if p := h.failsJSON(t, control.ExitStaged, "config", "apply"); !cooldownLeft.MatchString(p.Message) {
 		t.Fatalf("the Problem must carry the remaining cooldown: %q", h.out.String())
 	}
 	if h.errb.Len() != 0 {

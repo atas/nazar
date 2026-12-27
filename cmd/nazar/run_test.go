@@ -265,14 +265,8 @@ func TestRunJSONProblem(t *testing.T) {
 	h := newHarness(t)
 	f := newRunFixture(t, h)
 	h.serveRun(t, nil, control.NewProblem(control.CodeRefused, "refused: to: mismatch"))
-	h.out.Reset()
-	h.errb.Reset()
-	if code := h.a.run([]string{"--json", "run", "--secret", "API_KEY", "--", "node", f.srv}); code != control.ExitRefused {
-		t.Fatalf("exit %d", code)
-	}
-	objs := jsonLines(t, h.out.String())
-	if len(objs) != 1 || objs[0]["kind"] != control.KindProblem || h.errb.Len() != 0 {
-		t.Fatalf("stdout %q, stderr %q", h.out.String(), h.errb.String())
+	if h.failsJSON(t, control.ExitRefused, "run", "--secret", "API_KEY", "--", "node", f.srv); h.errb.Len() != 0 {
+		t.Fatalf("stderr %q", h.errb.String())
 	}
 }
 

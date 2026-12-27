@@ -80,10 +80,7 @@ func TestTrustAppUsageErrors(t *testing.T) {
 		{"trust", "bin/kubectl"},
 	})
 	h.sentNothing(t, "usage errors")
-	h.failsWith(t, control.ExitUsage, []string{"--json", "trust", "--app"})
-	if objs := jsonLines(t, h.out.String()); len(objs) != 1 || objs[0]["kind"] != control.KindProblem {
-		t.Fatalf("--json usage error: %q", h.out)
-	}
+	h.failsJSON(t, control.ExitUsage, "trust", "--app")
 }
 
 func TestTrustAppExitCodes(t *testing.T) {
@@ -98,10 +95,7 @@ func TestTrustAppExitCodes(t *testing.T) {
 		}
 	})
 	h.failsWith(t, control.ExitRefused, []string{"trust", "--app", "denied"})
-	h.failsWith(t, control.ExitError, []string{"--json", "trust", "--app", "missing"})
-	if objs := jsonLines(t, h.out.String()); len(objs) != 1 || objs[0]["kind"] != control.KindProblem {
-		t.Fatalf("%q", h.out)
-	}
+	h.failsJSON(t, control.ExitError, "trust", "--app", "missing")
 }
 
 func TestHelpMentionsTrustApp(t *testing.T) {
@@ -171,10 +165,7 @@ func TestTrustAppAgainstDaemon(t *testing.T) {
 	f, _ := startDaemon(t, h)
 
 	// Not installed: exit 1, no prompt.
-	h.failsWith(t, control.ExitError, []string{"--json", "trust", "--app", appID})
-	if objs := jsonLines(t, h.out.String()); len(objs) != 1 || objs[0]["kind"] != control.KindProblem {
-		t.Fatalf("%q", h.out)
-	}
+	h.failsJSON(t, control.ExitError, "trust", "--app", appID)
 	// Ambiguous: two bundles with the id, signed by different teams.
 	f.InstallApp("/Applications/Two.app", "com.example.two", appCode)
 	f.InstallApp("/Users/u/Applications/Two.app", "com.example.two", platform.CodeIdentity{Signed: true, TeamID: "OTHERTEAM9", SigningID: "com.example.two"})

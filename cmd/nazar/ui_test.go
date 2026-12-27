@@ -45,9 +45,7 @@ func TestUIOpensNazarUIByBundleID(t *testing.T) {
 func TestUINotInstalled(t *testing.T) {
 	h, _ := uiHarness(t, "", errUINotInstalled)
 	h.failsWith(t, control.ExitError, []string{"ui"}, "brew install --cask atas/tap/nazar-ui")
-	h.failsWith(t, control.ExitError, []string{"--json", "ui"})
-	objs := jsonLines(t, h.out.String())
-	if len(objs) != 1 || objs[0]["kind"] != control.KindProblem || !strings.Contains(objs[0]["message"].(string), "not installed") {
+	if p := h.failsJSON(t, control.ExitError, "ui"); !strings.Contains(p.Message, "not installed") {
 		t.Fatalf("stdout %q", h.out)
 	}
 }
