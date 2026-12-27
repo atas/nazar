@@ -14,6 +14,7 @@ import (
 	"testing"
 
 	"github.com/atas/nazar/core/platform"
+	"github.com/atas/nazar/internal/testutil"
 )
 
 var _ platform.Vault = (*Vault)(nil)
@@ -182,9 +183,7 @@ func TestRefusesLooseFolder(t *testing.T) {
 		t.Fatal(err)
 	}
 	link := filepath.Join(base, "link")
-	if err := os.Symlink(real, link); err != nil {
-		t.Fatal(err)
-	}
+	testutil.Symlink(t, real, link)
 	if _, err := Open(link); err == nil {
 		t.Error("a symlinked folder was accepted")
 	}
@@ -212,9 +211,7 @@ func TestItemSymlinkNotFollowed(t *testing.T) {
 	if err := os.Remove(item); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Symlink(target, item); err != nil {
-		t.Fatal(err)
-	}
+	testutil.Symlink(t, target, item)
 	if got, err := v.Get("k"); err == nil {
 		t.Errorf("Get through a symlink: %q", got)
 	} else if errors.Is(err, platform.ErrNotFound) {

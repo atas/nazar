@@ -171,9 +171,7 @@ func TestMigrateLeavesLinks(t *testing.T) {
 		target := outside(t, home)
 		cfg := filepath.Join(old, "config.yaml")
 		os.Remove(cfg)
-		if err := os.Symlink(target, cfg); err != nil {
-			t.Fatal(err)
-		}
+		testutil.Symlink(t, target, cfg)
 		lines := Migrate(home)
 		wantLink(t, cfg)
 		wantFile(t, target, "target\n", 0o600)
@@ -186,9 +184,7 @@ func TestMigrateLeavesLinks(t *testing.T) {
 		old := oldInstall(t, home)
 		target := outside(t, home)
 		link := filepath.Join(old, "keys", "evil.pub")
-		if err := os.Symlink(target, link); err != nil {
-			t.Fatal(err)
-		}
+		testutil.Symlink(t, target, link)
 		lines := Migrate(home)
 		wantLink(t, link)
 		wantFile(t, target, "target\n", 0o600)
@@ -203,9 +199,7 @@ func TestMigrateLeavesLinks(t *testing.T) {
 		testutil.WriteFile(t, filepath.Join(OldConfigDir(home), "config.yaml"), "config\n", 0o600)
 		target := outside(t, home)
 		link := filepath.Join(OldConfigDir(home), "keys")
-		if err := os.Symlink(filepath.Dir(target), link); err != nil {
-			t.Fatal(err)
-		}
+		testutil.Symlink(t, filepath.Dir(target), link)
 		lines := Migrate(home)
 		wantLink(t, link)
 		wantFile(t, target, "target\n", 0o600)
@@ -221,9 +215,7 @@ func TestMigrateLeavesLinks(t *testing.T) {
 		if err := os.MkdirAll(filepath.Join(home, ".config"), 0o755); err != nil {
 			t.Fatal(err)
 		}
-		if err := os.Symlink(real, OldConfigDir(home)); err != nil {
-			t.Fatal(err)
-		}
+		testutil.Symlink(t, real, OldConfigDir(home))
 		lines := Migrate(home)
 		wantLink(t, OldConfigDir(home))
 		wantFile(t, filepath.Join(real, "config.yaml"), "config\n", 0o600)
@@ -271,9 +263,7 @@ func TestMigrateOldSockets(t *testing.T) {
 	// A link named control.sock, to a socket: not followed, not removed.
 	target := filepath.Join(home, "t.sock")
 	stale(target)
-	if err := os.Symlink(target, ctl); err != nil {
-		t.Fatal(err)
-	}
+	testutil.Symlink(t, target, ctl)
 	Migrate(home)
 	if fi, err := os.Lstat(ctl); err != nil || fi.Mode().Type() != fs.ModeSymlink {
 		t.Errorf("the link is gone (%v)", err)
