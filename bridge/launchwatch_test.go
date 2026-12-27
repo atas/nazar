@@ -69,18 +69,13 @@ func startLaunchWorld(t *testing.T, grace time.Duration) *launchWorld {
 
 func (w *launchWorld) exit(t *testing.T) int {
 	t.Helper()
-	select {
-	case code := <-w.exited:
-		w.mu.Lock()
-		defer w.mu.Unlock()
-		if w.ctlAtExit {
-			t.Error("the agent left before the core had stopped")
-		}
-		return code
-	case <-time.After(10 * time.Second):
-		t.Fatal("the agent did not leave")
-		return 0
+	code := testutil.Recv(t, w.exited, 10*time.Second, "the agent did not leave")
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.ctlAtExit {
+		t.Error("the agent left before the core had stopped")
 	}
+	return code
 }
 
 func (w *launchWorld) calls() []string {

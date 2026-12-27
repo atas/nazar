@@ -1190,11 +1190,7 @@ func TestEntryFileNotRegular(t *testing.T) {
 			t.Errorf("InstalledApp(%s) = %+v, %v; want %s", testID, b, err, app)
 		}
 	}()
-	select {
-	case <-done:
-	case <-time.After(10 * time.Second):
-		t.Fatal("the scan hangs on a FIFO or a device under a .desktop name")
-	}
+	testutil.Recv(t, done, 10*time.Second, "the scan hangs on a FIFO or a device under a .desktop name")
 }
 
 func TestAppsAgreeWithAppFor(t *testing.T) {

@@ -560,11 +560,7 @@ func exitModes(t *testing.T, fn func(t *testing.T, p *Procs)) {
 
 func waitFired(t *testing.T, fired chan struct{}, what string) {
 	t.Helper()
-	select {
-	case <-fired:
-	case <-time.After(5 * time.Second):
-		t.Fatalf("%s did not run within 5s", what)
-	}
+	testutil.Recv(t, fired, 5*time.Second, what+" did not run within 5s")
 }
 
 func TestExitOnce(t *testing.T) {
@@ -768,13 +764,8 @@ func hashWithin(t *testing.T, p *Procs, path string) ([]byte, error) {
 		h, err := p.CodeHash(path)
 		done <- result{h, err}
 	}()
-	select {
-	case r := <-done:
-		return r.h, r.err
-	case <-time.After(2 * time.Second):
-		t.Fatalf("CodeHash(%q) did not return within 2s", path)
-		return nil, nil
-	}
+	r := testutil.Recv(t, done, 2*time.Second, fmt.Sprintf("CodeHash(%q) did not return within 2s", path))
+	return r.h, r.err
 }
 
 func TestCodeHashRefusesSpecialFiles(t *testing.T) {
@@ -1424,11 +1415,7 @@ func blockedWriter(t *testing.T, fifo string) (stillBlocked func(what string)) {
 			t.Fatal(err)
 		}
 		defer unix.Close(fd)
-		select {
-		case <-opened:
-		case <-time.After(5 * time.Second):
-			t.Fatal("the writer did not wake once a reader opened the FIFO")
-		}
+		testutil.Recv(t, opened, 5*time.Second, "the writer did not wake once a reader opened the FIFO")
 	})
 	return func(what string) {
 		t.Helper()

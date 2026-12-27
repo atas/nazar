@@ -875,11 +875,7 @@ func eventNonBlocking(t *testing.T, newEnv NewEnv) {
 		done <- "ShowWarning"
 	}()
 	for i := 0; i < 2; i++ {
-		select {
-		case <-done:
-		case <-time.After(eventWait):
-			t.Fatal("OnScreenLock or ShowWarning did not return")
-		}
+		testutil.Recv(t, done, eventWait, "OnScreenLock or ShowWarning did not return")
 	}
 }
 
@@ -1005,11 +1001,7 @@ func digest(msg []byte) []byte {
 
 func waitFired(t *testing.T, fired <-chan struct{}, what string) {
 	t.Helper()
-	select {
-	case <-fired:
-	case <-time.After(eventWait):
-		t.Fatalf("%s did not run within %v", what, eventWait)
-	}
+	testutil.Recv(t, fired, eventWait, fmt.Sprintf("%s did not run within %v", what, eventWait))
 }
 
 // ---- exec (platform.Exec) --------------------------------------------------
@@ -1035,13 +1027,7 @@ func watchExec(t *testing.T, x platform.Exec, ref platform.ProcessRef) (*execRec
 
 func (r *execRec) next(t *testing.T, what string) platform.ProcessInfo {
 	t.Helper()
-	select {
-	case p := <-r.ch:
-		return p
-	case <-time.After(eventWait):
-		t.Fatalf("no exec event: %s", what)
-	}
-	return platform.ProcessInfo{}
+	return testutil.Recv(t, r.ch, eventWait, "no exec event: "+what)
 }
 
 func (r *execRec) none(t *testing.T, what string) {

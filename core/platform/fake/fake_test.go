@@ -37,11 +37,7 @@ func within(t *testing.T, what string, fn func()) {
 		defer close(done)
 		fn()
 	}()
-	select {
-	case <-done:
-	case <-time.After(2 * time.Second):
-		t.Fatalf("deadlock: %s never returned", what)
-	}
+	testutil.Recv(t, done, 2*time.Second, "deadlock: "+what+" never returned")
 }
 
 // walk returns the chain from ref up to (not including) launchd, peer first.
@@ -112,11 +108,7 @@ func TestExitFiresWatchersAndReparents(t *testing.T) {
 	}
 	done := make(chan struct{})
 	f.OnProcessExit(c.Shell, func() { close(done) })
-	select {
-	case <-done:
-	case <-time.After(time.Second):
-		t.Fatal("watcher on dead process never ran")
-	}
+	testutil.Recv(t, done, time.Second, "watcher on dead process never ran")
 }
 
 func TestGateScripting(t *testing.T) {
@@ -446,11 +438,7 @@ func TestRecycledPIDIsADifferentProcess(t *testing.T) {
 	}
 	done := make(chan struct{})
 	f.OnProcessExit(alive, func() { close(done) })
-	select {
-	case <-done:
-	case <-time.After(time.Second):
-		t.Fatal("watch on a dead ref waited for the recycled PID")
-	}
+	testutil.Recv(t, done, time.Second, "watch on a dead ref waited for the recycled PID")
 	if aliveFired != 1 {
 		t.Fatalf("alive watcher fired %d", aliveFired)
 	}
@@ -483,11 +471,7 @@ func TestWatchOnNeverLaunchedProcessRunsPromptly(t *testing.T) {
 	f := New(t0)
 	done := make(chan struct{})
 	f.OnProcessExit(platform.ProcessRef{PID: 31337, Generation: 1}, func() { close(done) })
-	select {
-	case <-done:
-	case <-time.After(time.Second):
-		t.Fatal("watch on an unknown process never ran")
-	}
+	testutil.Recv(t, done, time.Second, "watch on an unknown process never ran")
 }
 
 // OnProcessExit racing Exit: whichever wins, the watcher runs exactly once

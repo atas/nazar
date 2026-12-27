@@ -20,6 +20,7 @@ import (
 	"github.com/atas/nazar/core/platform/linux/polkit"
 	"github.com/atas/nazar/internal/linuxtest/dbustest"
 	"github.com/atas/nazar/internal/linuxtest/fakepolkitd"
+	"github.com/atas/nazar/internal/testutil"
 )
 
 const sessionPath = dbus.ObjectPath("/org/freedesktop/login1/session/c2")
@@ -266,24 +267,15 @@ func TestWedgedPolkitDoesNotHang(t *testing.T) {
 	done := make(chan error, 1)
 	start := time.Now()
 	go func() { done <- auth.Check(prompt(time.Second)) }()
-	select {
-	case err := <-done:
-		if !errors.Is(err, platform.ErrDenied) {
-			t.Fatalf("Check = %v, want ErrDenied", err)
-		}
-	case <-time.After(10 * time.Second):
-		t.Fatal("Check still blocked after 10 s, with a 1 s timeout and a 5 s grace")
+	if err := testutil.Recv(t, done, 10*time.Second, "Check still blocked after 10 s, with a 1 s timeout and a 5 s grace"); !errors.Is(err, platform.ErrDenied) {
+		t.Fatalf("Check = %v, want ErrDenied", err)
 	}
 	if took := time.Since(start); took < time.Second {
 		t.Fatalf("Check returned after %v, before its timeout", took)
 	}
-	select {
-	case got := <-cancelID:
-		if want := <-checkID; got != want {
-			t.Fatalf("cancelled %q, the check was %q", got, want)
-		}
-	case <-time.After(time.Second):
-		t.Fatal("the check was not cancelled")
+	got := testutil.Recv(t, cancelID, time.Second, "the check was not cancelled")
+	if want := <-checkID; got != want {
+		t.Fatalf("cancelled %q, the check was %q", got, want)
 	}
 }
 
@@ -393,12 +385,8 @@ func TestSessionSubjectWedgedLogind(t *testing.T) {
 	dbustest.OwnName(t, server, "org.freedesktop.login1")
 	done := make(chan error, 1)
 	go func() { done <- checkWith(client, polkit.SessionSubject("c2")) }()
-	select {
-	case err := <-done:
-		wantFailsClosed(t, err, "polkit: subject: session c2")
-	case <-time.After(5 * time.Second):
-		t.Fatal("Check still blocked after 5 s on a logind that does not answer")
-	}
+	err = testutil.Recv(t, done, 5*time.Second, "Check still blocked after 5 s on a logind that does not answer")
+	wantFailsClosed(t, err, "polkit: subject: session c2")
 }
 
 // A session whose user is not (uo) names nobody.

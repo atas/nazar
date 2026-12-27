@@ -67,13 +67,7 @@ func watch(t *testing.T, p *Procs, ref platform.ProcessRef) chan platform.Proces
 
 func nextExec(t *testing.T, ch chan platform.ProcessInfo) platform.ProcessInfo {
 	t.Helper()
-	select {
-	case info := <-ch:
-		return info
-	case <-time.After(10 * time.Second):
-		t.Fatal("no exec event")
-	}
-	return platform.ProcessInfo{}
+	return testutil.Recv(t, ch, 10*time.Second, "no exec event")
 }
 
 func noExec(t *testing.T, ch chan platform.ProcessInfo, what string) {

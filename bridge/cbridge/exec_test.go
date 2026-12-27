@@ -13,6 +13,7 @@ import (
 	"github.com/atas/nazar/bridge/cbridge/cfake"
 	"github.com/atas/nazar/core/platform"
 	"github.com/atas/nazar/core/platform/fake"
+	"github.com/atas/nazar/internal/testutil"
 )
 
 // platform.Exec through the C ABI. The three exec callbacks are optional
@@ -41,13 +42,7 @@ func TestExecIsOptional(t *testing.T) {
 
 func recvExec(t *testing.T, ch <-chan platform.ProcessInfo) platform.ProcessInfo {
 	t.Helper()
-	select {
-	case p := <-ch:
-		return p
-	case <-time.After(5 * time.Second):
-		t.Fatal("no exec event")
-	}
-	return platform.ProcessInfo{}
+	return testutil.Recv(t, ch, 5*time.Second, "no exec event")
 }
 
 func TestExecEventsThroughTheCABI(t *testing.T) {
@@ -121,11 +116,7 @@ func TestExecEventsDoNotBlockThePlatform(t *testing.T) {
 		h.F.Exec(ref, fake.Proc{Path: "/b", Cwd: "/"}, nil)
 		close(done)
 	}()
-	select {
-	case <-done:
-	case <-time.After(5 * time.Second):
-		t.Fatal("the platform's event handler waited for fn")
-	}
+	testutil.Recv(t, done, 5*time.Second, "the platform's event handler waited for fn")
 	close(release)
 	if a, b := <-order, <-order; a != "/a" || b != "/b" {
 		t.Fatalf("order %s, %s", a, b)

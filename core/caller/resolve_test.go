@@ -9,6 +9,7 @@ import (
 
 	"github.com/atas/nazar/core/platform"
 	"github.com/atas/nazar/core/platform/fake"
+	"github.com/atas/nazar/internal/testutil"
 )
 
 var t0 = time.Date(2026, 10, 4, 0, 0, 0, 0, time.UTC)
@@ -412,13 +413,8 @@ func TestSelfParentLoopTerminates(t *testing.T) {
 	f.SetProcess(info)
 	done := make(chan *Chain, 1)
 	go func() { done <- (&Resolver{P: f}).Resolve(p) }()
-	select {
-	case c := <-done:
-		if !c.Truncated || len(c.Procs) != 1 || !c.Unknown {
-			t.Fatalf("truncated=%v procs=%d unknown=%v", c.Truncated, len(c.Procs), c.Unknown)
-		}
-	case <-time.After(5 * time.Second):
-		t.Fatal("Resolve did not terminate on a self-parent loop")
+	if c := testutil.Recv(t, done, 5*time.Second, "Resolve did not terminate on a self-parent loop"); !c.Truncated || len(c.Procs) != 1 || !c.Unknown {
+		t.Fatalf("truncated=%v procs=%d unknown=%v", c.Truncated, len(c.Procs), c.Unknown)
 	}
 }
 

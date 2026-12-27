@@ -149,13 +149,7 @@ func (w *world) confirm(p platform.Prompt) chan confirmed {
 
 func wait(t *testing.T, ch chan confirmed) confirmed {
 	t.Helper()
-	select {
-	case c := <-ch:
-		return c
-	case <-time.After(10 * time.Second):
-		t.Fatal("Confirm did not return")
-	}
-	return confirmed{}
+	return testutil.Recv(t, ch, 10*time.Second, "Confirm did not return")
 }
 
 // wantError: an error and not true. A (false, nil) would be logged as the
@@ -480,13 +474,8 @@ func TestVerifyComesBeforeAnyRead(t *testing.T) {
 	t.Cleanup(func() { l.Close(); s.Close() })
 	conn := testutil.Dial(t, l.Addr().String())
 	conn.Write(sent)
-	select {
-	case n := <-unread:
-		if n != len(sent) {
-			t.Fatalf("%d bytes were unread when Verify ran, want all %d", n, len(sent))
-		}
-	case <-time.After(5 * time.Second):
-		t.Fatal("Verify was not called")
+	if n := testutil.Recv(t, unread, 5*time.Second, "Verify was not called"); n != len(sent) {
+		t.Fatalf("%d bytes were unread when Verify ran, want all %d", n, len(sent))
 	}
 }
 
@@ -715,13 +704,8 @@ func TestRunServesTheAgent(t *testing.T) {
 	}
 
 	cancel()
-	select {
-	case err := <-done:
-		if !errors.Is(err, context.Canceled) {
-			t.Errorf("Run = %v, want context.Canceled", err)
-		}
-	case <-time.After(5 * time.Second):
-		t.Fatal("Run did not return when its context ended")
+	if err := testutil.Recv(t, done, 5*time.Second, "Run did not return when its context ended"); !errors.Is(err, context.Canceled) {
+		t.Errorf("Run = %v, want context.Canceled", err)
 	}
 }
 
@@ -743,13 +727,8 @@ func TestRunWithoutHandlers(t *testing.T) {
 	}
 	// The agent's end closing ends Run.
 	w.s.Close()
-	select {
-	case err := <-done:
-		if err == nil {
-			t.Error("Run = nil after the agent closed the link")
-		}
-	case <-time.After(5 * time.Second):
-		t.Fatal("Run did not return when the agent closed the link")
+	if err := testutil.Recv(t, done, 5*time.Second, "Run did not return when the agent closed the link"); err == nil {
+		t.Error("Run = nil after the agent closed the link")
 	}
 }
 
@@ -777,13 +756,8 @@ func TestRunAgainstABrokenAgent(t *testing.T) {
 
 	_, agent, done = pair()
 	go agent.conn.Write([]byte(strings.Repeat("x", maxLine+1) + "\n"))
-	select {
-	case err := <-done:
-		if !errors.Is(err, errLineTooLong) {
-			t.Fatalf("Run = %v, want errLineTooLong", err)
-		}
-	case <-time.After(10 * time.Second):
-		t.Fatal("Run kept reading a line past the cap")
+	if err := testutil.Recv(t, done, 10*time.Second, "Run kept reading a line past the cap"); !errors.Is(err, errLineTooLong) {
+		t.Fatalf("Run = %v, want errLineTooLong", err)
 	}
 }
 

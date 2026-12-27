@@ -175,13 +175,8 @@ func TestLockedUnknownFailsClosed(t *testing.T) {
 		go func() { _, err := s.Locked(); errs <- err }()
 		start := time.Now()
 		for i := 0; i < 2; i++ {
-			select {
-			case err := <-errs:
-				if err == nil {
-					t.Fatal("a call against a logind that does not answer returned no error")
-				}
-			case <-time.After(bound):
-				t.Fatalf("a call against a logind that does not answer did not return within %v", bound)
+			if err := testutil.Recv(t, errs, bound, fmt.Sprintf("a call against a logind that does not answer did not return within %v", bound)); err == nil {
+				t.Fatal("a call against a logind that does not answer returned no error")
 			}
 		}
 		if d := time.Since(start); d < session.CallTimeout/2 {
@@ -674,11 +669,7 @@ func TestOnScreenLockLooksUpOnSessionChangesOnly(t *testing.T) {
 	resolved := make(chan string, 64)
 	s.SetResolveHook(func(id string) { resolved <- id })
 	expect := lockCounter(t, s)
-	select {
-	case <-resolved:
-	case <-time.After(eventWait):
-		t.Fatal("the display session was not looked up")
-	}
+	testutil.Recv(t, resolved, eventWait, "the display session was not looked up")
 
 	l.EmitUserInvalidated("IdleHint", "IdleSinceHint")
 	select {
@@ -688,11 +679,7 @@ func TestOnScreenLockLooksUpOnSessionChangesOnly(t *testing.T) {
 	}
 
 	l.EmitUserInvalidated("Sessions")
-	select {
-	case <-resolved:
-	case <-time.After(eventWait):
-		t.Fatal("a change of the user's sessions did not make the session look up its display session again")
-	}
+	testutil.Recv(t, resolved, eventWait, "a change of the user's sessions did not make the session look up its display session again")
 	l.SetLocked(true)
 	expect(1)
 }
@@ -766,11 +753,7 @@ func TestCloseFromCallback(t *testing.T) {
 	})
 	found(fakelogind.GraphicalSession)
 	l.EmitLock()
-	select {
-	case <-returned:
-	case <-time.After(eventWait):
-		t.Fatal("a callback that calls Close did not return")
-	}
+	testutil.Recv(t, returned, eventWait, "a callback that calls Close did not return")
 	if _, err := s.Locked(); err == nil {
 		t.Fatal("Locked after Close from a callback: nil error")
 	}
@@ -790,11 +773,7 @@ func TestCloseFromCallbackStopsTheRest(t *testing.T) {
 	s.OnScreenLock(func() { second <- struct{}{} })
 	found(fakelogind.GraphicalSession)
 	l.EmitLock()
-	select {
-	case <-first:
-	case <-time.After(eventWait):
-		t.Fatal("the first callback did not run")
-	}
+	testutil.Recv(t, first, eventWait, "the first callback did not run")
 	select {
 	case <-second:
 		t.Fatal("a callback ran after Close")

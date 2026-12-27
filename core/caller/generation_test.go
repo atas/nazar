@@ -18,6 +18,7 @@ import (
 
 	"github.com/atas/nazar/core/platform"
 	"github.com/atas/nazar/core/platform/fake"
+	"github.com/atas/nazar/internal/testutil"
 )
 
 // darwinLike wraps the fake with the lookups macOS can actually make.
@@ -290,14 +291,10 @@ func TestPIDOnlyParentLoopIsDetected(t *testing.T) {
 
 	done := make(chan *Chain, 1)
 	go func() { done <- (&Resolver{P: d}).Resolve(b) }()
-	select {
-	case c := <-done:
-		noDuplicates(t, c)
-		if !c.Truncated || !c.Unknown || len(c.Procs) != 2 {
-			t.Fatalf("loop: truncated=%v unknown=%v procs=%d (want b, a then stop)", c.Truncated, c.Unknown, len(c.Procs))
-		}
-	case <-time.After(5 * time.Second):
-		t.Fatal("Resolve did not terminate on a PID-only loop")
+	c := testutil.Recv(t, done, 5*time.Second, "Resolve did not terminate on a PID-only loop")
+	noDuplicates(t, c)
+	if !c.Truncated || !c.Unknown || len(c.Procs) != 2 {
+		t.Fatalf("loop: truncated=%v unknown=%v procs=%d (want b, a then stop)", c.Truncated, c.Unknown, len(c.Procs))
 	}
 }
 
