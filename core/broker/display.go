@@ -568,8 +568,9 @@ func HomebrewOptPath(p string) string {
 
 // blockedWhy is the block warning's reason line for anything but a k8s or
 // aws check (credentialWhy). An app whose running code
-// no longer verifies (it updated itself on disk and was not restarted)
-// matches no app: rule and gets no session; the fix is a restart, not a
+// does not verify matches no app: rule. One that updated itself and was not
+// restarted is normally still known by the kernel's record of it (macos,
+// KernelCode); if a macOS stops giving that, the fix is a restart, not a
 // new rule, so the warning says so.
 func blockedWhy(out policy.Outcome, c *caller.Chain) string {
 	switch {

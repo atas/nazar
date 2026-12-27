@@ -105,14 +105,7 @@ public final class ProcessResolver: @unchecked Sendable {
         let path = KernelProc.path(ref.pid)
         let args = procargs.flatMap { ProcArgs.parse($0)?.args } ?? []
         let cwd = KernelProc.cwd(ref.pid)
-        let code: CodeIdentity
-        if let tok = token(full), let c = CodeSigning.guest(auditToken: tok) {
-            code = CodeSigning.identity(of: c)
-        } else if let c = CodeSigning.guest(pid: ref.pid) {
-            code = CodeSigning.identity(of: c)
-        } else {
-            code = CodeIdentity()
-        }
+        let code = CodeSigning.identity(pid: ref.pid, auditToken: token(full))
         guard KernelProc.live(full) != nil else { throw PlatformError.noProcess }
         let record = ProcessRecord(pid: ref.pid, generation: k.generation, parentPid: k.ppid > 0 ? k.ppid : 0,
                                    parentGeneration: 0, uid: Int64(k.uid), startMicros: k.startMicros, path: path,

@@ -56,6 +56,22 @@ public enum CodeSigning {
         return code
     }
 
+    /// The identity of the running process pid; auditToken, when known, names
+    /// the exact instance. Security's answer whenever the program's file is
+    /// still the one that runs. When the file was replaced or removed (an app
+    /// that updated itself and was not restarted), the kernel's record of the
+    /// running code (KernelCode), or no identity. Any other failed check,
+    /// such as tampered code, stays unsigned.
+    public static func identity(pid: Int32, auditToken: audit_token_t? = nil) -> CodeIdentity {
+        guard let code = auditToken.flatMap({ guest(auditToken: $0) }) ?? guest(pid: pid) else {
+            return KernelCode.identity(pid: pid) ?? CodeIdentity()
+        }
+        if SecCodeCheckValidity(code, [], nil) == errSecCSStaticCodeChanged, let running = KernelCode.identity(pid: pid) {
+            return running
+        }
+        return identity(of: code)
+    }
+
     /// The identity of running code. Signed means the kernel and
     /// Security.framework accept the running code's signature AND the code
     /// directory of the file at the process's path equals the cdhash the
@@ -64,9 +80,8 @@ public enum CodeSigning {
     /// read from that file, so when the check fails, its cdhash describes
     /// whatever is on disk now, not the mapped text: a process that ran one
     /// binary at a pinned path and then renamed the trusted one back would
-    /// present the trusted cdhash. The kernel's own cdhash is not readable
-    /// through the public SDK (csops/CS_OPS_CDHASH is private), so a cdhash
-    /// the kernel did not vouch for is never reported: unsigned, tampered or
+    /// present the trusted cdhash. So a cdhash Security did not check
+    /// against the running code is never reported: unsigned, tampered or
     /// swapped running code has an empty cdhash, which `path:` pins and the
     /// approval-cache identity (core/match) treat as "matches nothing".
     public static func identity(of code: SecCode) -> CodeIdentity {
