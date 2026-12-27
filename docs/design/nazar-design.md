@@ -203,8 +203,9 @@ Input: a connected socket. Output: a **CallerChain**.
    session scope can act like `use`: narrower, never wider.
    Skipping can only move the root deeper, to a narrower session; the mistake that matters is a
    root shared by several tabs. The app's own signature is not consulted, so an app whose
-   running code no longer verifies (updated on disk, not restarted) still gets per-tab sessions
-   (it still matches no `app:` rule).
+   running code no longer verifies still gets per-tab sessions (it still matches no `app:` rule).
+   An app that updated itself on disk and was not restarted does verify, by the kernel's record
+   of the code that runs (THREAT-MODEL 4.10).
    - **A tool's run is its own session.** When a
      `scope: session` rule is satisfied by a `signed:` process **below** the session
      root that is not Apple's (Claude Code in a tab), the approval is remembered for that

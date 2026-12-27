@@ -460,6 +460,18 @@ program), and a binary at the trusted path with another signature is refused (pi
 the real kubectl, for check 0, `TestNazarK8sRealKubectl`). What
 follows from it:
 
+- **An app that updated itself while it runs is still that app (macOS).** Security.framework reads
+  a program's signing information from its file and compares the file with the running code, so a
+  replaced or removed file leaves it with no answer. For callers in a chain, and only then, nazar
+  uses what the kernel recorded when the program started: valid, not ad hoc, not debugged, signed
+  with a certificate Apple issued (the kernel's validation category is Developer ID or App Store),
+  and the team and identifier. No change on disk touches that record, so a program that starts and
+  then puts the genuine app's file in its place is still seen as itself and matches nothing. The
+  team ID alone is not enough: whoever signs a program writes that field. Code that fails for
+  another reason (tampered with) is not looked up, and the cdhash stays empty, so `nazar run`'s
+  pins don't match. The kernel is asked through `csops`, which is not in Apple's SDK: if it goes
+  away or answers in another shape, such an app matches no `signed:` or `app:` rule until it is
+  restarted, and nothing else changes (`KernelCodeTests`).
 - **Anyone who can sign as the team is nazar.** That is the publisher (Developer ID) or, for a
   developer's own builds, their Apple Development certificate. A malicious build signed by the
   publisher is trusted like the real one (section 6).
