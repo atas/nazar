@@ -12,10 +12,10 @@ import Testing
     let prompt = PromptSpec(title: "iTerm2 wants to use key \"github\"", lines: ["login to github.com"],
                             reason: "use key github for github.com", timeoutMillis: 5000)
 
-    /// A gate over ev, and the store its approvals go to.
-    func gate(_ ev: LoginEvaluator) -> (LoginGate, ApprovalStore) {
-        let store = ApprovalStore()
-        return (LoginGate(evaluator: ev, approvals: store), store)
+    /// A scripted evaluator, a gate over it, and the store its approvals go to.
+    func gate(defaultAnswer: Bool = false) -> (ScriptedLoginEvaluator, LoginGate, ApprovalStore) {
+        let ev = ScriptedLoginEvaluator(defaultAnswer: defaultAnswer), store = ApprovalStore()
+        return (ev, LoginGate(evaluator: ev, approvals: store), store)
     }
 
     /// Starts a first authenticate on another thread and returns once its
@@ -33,8 +33,7 @@ import Testing
     // MARK: approvals issued by the gate
 
     @Test func allowIssuesALiveRefWithItsOwnContext() throws {
-        let ev = ScriptedLoginEvaluator()
-        let (g, store) = gate(ev)
+        let (ev, g, store) = gate()
         ev.answers.push(true)
         ev.answers.push(true)
         let a = try g.authenticate(policy: 1, prompt: prompt)
@@ -50,8 +49,7 @@ import Testing
     }
 
     @Test func theRefHoldsExactlyTheContextTheEvaluatorAuthenticated() throws {
-        let ev = ScriptedLoginEvaluator(defaultAnswer: true)
-        let (g, store) = gate(ev)
+        let (ev, g, store) = gate(defaultAnswer: true)
         let r = try g.authenticate(policy: 1, prompt: prompt)
         #expect(ev.contexts.count == 1)
         #expect(store.context(r) === ev.contexts[0])
@@ -59,18 +57,8 @@ import Testing
         #expect(ev.contexts[0].invalidated == false)
     }
 
-    @Test func denyIssuesNothing() {
-        let ev = ScriptedLoginEvaluator()
-        let (g, store) = gate(ev)
-        ev.answers.push(false)
-        #expect(throws: PlatformError.denied) { try g.authenticate(policy: 1, prompt: prompt) }
-        #expect(store.liveCount == 0)
-        #expect(ev.reasons.count == 1)
-    }
-
     @Test func aDenialLeavesEarlierApprovalsAloneAndTheGateUsable() throws {
-        let ev = ScriptedLoginEvaluator()
-        let (g, store) = gate(ev)
+        let (ev, g, store) = gate()
         ev.answers.push(true)
         ev.answers.push(false)
         ev.answers.push(true)
@@ -83,8 +71,7 @@ import Testing
     }
 
     @Test func scriptedAnswersAreUsedInOrderThenTheDefault() throws {
-        let ev = ScriptedLoginEvaluator(defaultAnswer: false)
-        let (g, store) = gate(ev)
+        let (ev, g, store) = gate(defaultAnswer: false)
         ev.answers.push(false)
         ev.answers.push(true)
         #expect(throws: PlatformError.denied) { try g.authenticate(policy: 1, prompt: prompt) }
@@ -95,9 +82,8 @@ import Testing
     }
 
     @Test func evaluatorErrorsPassThroughIssueNothingAndFreeTheTurn() throws {
-        let ev = ScriptedLoginEvaluator(defaultAnswer: true)
+        let (ev, g, store) = gate(defaultAnswer: true)
         ev.error = .failed("boom")
-        let (g, store) = gate(ev)
         #expect(throws: PlatformError.failed("boom")) { try g.authenticate(policy: 1, prompt: prompt) }
         #expect(store.liveCount == 0)
         ev.error = nil
@@ -106,8 +92,7 @@ import Testing
     }
 
     @Test func exhaustedRefsFailClosedAndInvalidateTheFreshContext() {
-        let ev = ScriptedLoginEvaluator(defaultAnswer: true)
-        let (g, store) = gate(ev)
+        let (ev, g, store) = gate(defaultAnswer: true)
         store.setNextForTesting(UInt64.max)
         #expect(throws: PlatformError.failed("approval refs exhausted")) { try g.authenticate(policy: 1, prompt: prompt) }
         #expect(store.liveCount == 0)
@@ -118,8 +103,7 @@ import Testing
     // MARK: policy
 
     @Test func outOfRangePolicyIsRefusedWithoutAPrompt() {
-        let ev = ScriptedLoginEvaluator(defaultAnswer: true)
-        let (g, store) = gate(ev)
+        let (ev, g, store) = gate(defaultAnswer: true)
         for p: Int32 in [2, 3, -1, .max, .min] {
             #expect(throws: PlatformError.invalid("auth policy \(p)")) { try g.authenticate(policy: p, prompt: prompt) }
         }
@@ -130,8 +114,7 @@ import Testing
     @Test(arguments: [Int32(0), 1])
     func bothValidPoliciesAlwaysPrompt(_ policy: Int32) throws {
         // AuthNone is never a shortcut to an approval without the user.
-        let ev = ScriptedLoginEvaluator(defaultAnswer: false)
-        let g = gate(ev).0
+        let (ev, g, _) = gate(defaultAnswer: false)
         #expect(throws: PlatformError.denied) { try g.authenticate(policy: policy, prompt: prompt) }
         ev.answers.push(true)
         #expect(try g.authenticate(policy: policy, prompt: prompt) != 0)
@@ -141,9 +124,8 @@ import Testing
     // MARK: one prompt at a time, timeouts
 
     @Test func onePromptAtATimeAndRefsStayUnique() throws {
-        let ev = ScriptedLoginEvaluator(defaultAnswer: true)
+        let (ev, g, store) = gate(defaultAnswer: true)
         ev.delay = 0.02
-        let (g, store) = gate(ev)
         let issued = Box<[UInt64]>([])
         DispatchQueue.concurrentPerform(iterations: 8) { _ in
             if let r = try? g.authenticate(policy: 1, prompt: prompt) { issued.mutate { $0.append(r) } }
@@ -155,9 +137,8 @@ import Testing
     }
 
     @Test func concurrentDenialsAreSerialisedAndIssueNothing() {
-        let ev = ScriptedLoginEvaluator(defaultAnswer: false)
+        let (ev, g, store) = gate(defaultAnswer: false)
         ev.delay = 0.01
-        let (g, store) = gate(ev)
         let denied = Box(0)
         DispatchQueue.concurrentPerform(iterations: 6) { _ in
             do { _ = try g.authenticate(policy: 1, prompt: prompt) } catch PlatformError.denied {
@@ -170,13 +151,12 @@ import Testing
     }
 
     @Test func aCallerStillQueuedAtItsTimeoutIsDeniedWithoutAPrompt() throws {
-        let ev = ScriptedLoginEvaluator(defaultAnswer: true)
+        let (ev, g, store) = gate(defaultAnswer: true)
         // Windows scaled with the load (at most 5x: the first prompt's own
         // timeout is 5 s), so a stall doesn't let the first prompt finish
         // before the second caller queues.
         let f = min(loadFactor(), 5)
         ev.delay = 0.8 * f
-        let (g, store) = gate(ev)
         let first = holdFirstPrompt(g) { ev.reasons.count == 1 }
         let short = PromptSpec(title: "t", reason: "r", timeoutMillis: Int64(100 * f))
         let started = Date()
@@ -192,10 +172,9 @@ import Testing
     }
 
     @Test func aQueuedCallerGetsOnlyWhatIsLeftOfItsOwnTimeout() throws {
-        let ev = ScriptedLoginEvaluator(defaultAnswer: true)
+        let (ev, g, _) = gate(defaultAnswer: true)
         let f = min(loadFactor(), 5) // as above
         ev.delay = 0.6 * f
-        let g = gate(ev).0
         let first = holdFirstPrompt(g) { ev.reasons.count == 1 }
         let p = PromptSpec(title: "t", reason: "r", timeoutMillis: Int64(1500 * f))
         _ = try g.authenticate(policy: 1, prompt: p)
@@ -208,8 +187,7 @@ import Testing
     }
 
     @Test func theEvaluatorTimeoutFollowsThePromptAndIsBounded() throws {
-        let ev = ScriptedLoginEvaluator(defaultAnswer: true)
-        let g = gate(ev).0
+        let (ev, g, _) = gate(defaultAnswer: true)
         _ = try g.authenticate(policy: 1, prompt: PromptSpec(title: "t", reason: "r", timeoutMillis: 2000))
         _ = try g.authenticate(policy: 1, prompt: PromptSpec(title: "t", reason: "r", timeoutMillis: 0))
         _ = try g.authenticate(policy: 1, prompt: PromptSpec(title: "t", reason: "r", timeoutMillis: -5))
