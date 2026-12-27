@@ -8,8 +8,6 @@ import (
 	"io"
 	"net"
 	"time"
-
-	"github.com/atas/nazar/core/unixsock"
 )
 
 const (
@@ -17,19 +15,7 @@ const (
 	defaultMaxObject = 4 << 20
 )
 
-// PeerVerifier checks that the process listening on the control socket is
-// nazar-agent before the CLI sends anything. The CLI's own verifier adds a
-// code-signature check; SameUserVerifier is the baseline every build runs.
-type PeerVerifier interface {
-	VerifyPeer(c *net.UnixConn) error
-}
-
-// SameUserVerifier accepts a peer running as the current user.
-type SameUserVerifier struct{}
-
-func (SameUserVerifier) VerifyPeer(c *net.UnixConn) error { return unixsock.RequireSameUser(c) }
-
-// SelfError is a PeerVerifier's refusal that is about this CLI, not about
+// SelfError is a Client.Verifier's refusal that is about this CLI, not about
 // the peer: Do reports Err as it is, without saying the peer is not
 // nazar-agent.
 type SelfError struct{ Err error }
@@ -37,17 +23,15 @@ type SelfError struct{ Err error }
 func (e *SelfError) Error() string { return e.Err.Error() }
 func (e *SelfError) Unwrap() error { return e.Err }
 
-// VerifierFunc adapts a function to PeerVerifier.
-type VerifierFunc func(c *net.UnixConn) error
-
-func (f VerifierFunc) VerifyPeer(c *net.UnixConn) error { return f(c) }
-
 // Client talks to the control socket.
 type Client struct {
 	Socket string
-	// Verifier must accept the listening process before the request is
-	// sent; a Client without one refuses to talk at all.
-	Verifier PeerVerifier
+	// Verifier checks that the process listening on the socket is
+	// nazar-agent, and must accept it before the request is sent; a Client
+	// without one refuses to talk at all. The CLI's own adds a
+	// code-signature check; unixsock.RequireSameUser is the baseline every
+	// build runs.
+	Verifier func(c *net.UnixConn) error
 	// MaxObject bounds one reply line (default 4 MiB).
 	MaxObject int
 }
@@ -94,7 +78,7 @@ func (c *Client) connect(ctx context.Context) (*net.UnixConn, error) {
 		conn.Close()
 		return nil, NewProblem(CodeError, "control: %s is not a unix socket", c.Socket)
 	}
-	if err := c.Verifier.VerifyPeer(uc); err != nil {
+	if err := c.Verifier(uc); err != nil {
 		uc.Close()
 		var self *SelfError
 		if errors.As(err, &self) {

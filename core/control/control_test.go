@@ -137,7 +137,7 @@ func asyncWrite(t *testing.T, c net.Conn, b []byte) {
 	})
 }
 
-func client(path string) *Client { return &Client{Socket: path, Verifier: SameUserVerifier{}} }
+func client(path string) *Client { return &Client{Socket: path, Verifier: unixsock.RequireSameUser} }
 
 func ignore(string, json.RawMessage) error { return nil }
 
@@ -1010,10 +1010,10 @@ func TestVerifierRejectsPeer(t *testing.T) {
 		writeLines(c, mustJSON(t, Status{TypeMeta: Meta(KindStatus)}))
 	})
 	var verified atomic.Int32
-	c := &Client{Socket: fs.path, Verifier: VerifierFunc(func(uc *net.UnixConn) error {
+	c := &Client{Socket: fs.path, Verifier: func(uc *net.UnixConn) error {
 		verified.Add(1)
 		return errors.New("not signed by Nazar")
-	})}
+	}}
 	called := false
 	err := c.Do(context.Background(), NewRequest(CmdStatus, nil), func(string, json.RawMessage) error { called = true; return nil })
 	p := AsProblem(err)
@@ -1061,11 +1061,11 @@ func TestVerifierGetsTheConnectedSocket(t *testing.T) {
 		writeLines(c, mustJSON(t, RevokeResult{TypeMeta: Meta(KindRevokeResult), Revoked: 7}))
 	})
 	var uid int = -2
-	c := &Client{Socket: fs.path, Verifier: VerifierFunc(func(uc *net.UnixConn) error {
+	c := &Client{Socket: fs.path, Verifier: func(uc *net.UnixConn) error {
 		u, err := unixsock.PeerUID(uc)
 		uid = u
 		return err
-	})}
+	}}
 	var res RevokeResult
 	if err := c.Call(context.Background(), NewRequest(CmdRevoke, nil), KindRevokeResult, &res); err != nil {
 		t.Fatal(err)
@@ -1075,30 +1075,30 @@ func TestVerifierGetsTheConnectedSocket(t *testing.T) {
 	}
 }
 
-// SameUserVerifier is the CLI's only peer check until Milestone 3 adds the
+// RequireSameUser is the CLI's only peer check until Milestone 3 adds the
 // code-signature check. It must fail closed: a peer it cannot read is
 // rejected, never let through.
-func TestSameUserVerifierFailsClosed(t *testing.T) {
+func TestSameUserCheckFailsClosed(t *testing.T) {
 	fs := newFakeServer(t, nil)
 	conn, err := net.DialUnix("unix", nil, &net.UnixAddr{Name: fs.path, Net: "unix"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := (SameUserVerifier{}).VerifyPeer(conn); err != nil {
+	if err := unixsock.RequireSameUser(conn); err != nil {
 		t.Fatalf("a same-user peer was rejected: %v", err)
 	}
 	conn.Close()
-	if err := (SameUserVerifier{}).VerifyPeer(conn); err == nil {
-		t.Fatal("SameUserVerifier passed a conn whose peer cannot be read")
+	if err := unixsock.RequireSameUser(conn); err == nil {
+		t.Fatal("RequireSameUser passed a conn whose peer cannot be read")
 	}
 	// The Client acts on that: nothing is sent and the reply is not read.
 	fs2 := newFakeServer(t, func(c net.Conn, _ []byte) {
 		writeLines(c, mustJSON(t, RevokeResult{TypeMeta: Meta(KindRevokeResult), Revoked: 1}))
 	})
-	c := &Client{Socket: fs2.path, Verifier: VerifierFunc(func(uc *net.UnixConn) error {
+	c := &Client{Socket: fs2.path, Verifier: func(uc *net.UnixConn) error {
 		uc.Close()
-		return (SameUserVerifier{}).VerifyPeer(uc)
-	})}
+		return unixsock.RequireSameUser(uc)
+	}}
 	var res RevokeResult
 	err = c.Call(context.Background(), NewRequest(CmdRevoke, nil), KindRevokeResult, &res)
 	if p := AsProblem(err); err == nil || p.ExitCode() != ExitError || !strings.Contains(p.Message, "not nazar-agent") {
@@ -1288,9 +1288,9 @@ func TestNoGoroutineLeakOnCancelledFollow(t *testing.T) {
 func TestVerifierSelfErrorIsNotAboutThePeer(t *testing.T) {
 	var n atomic.Int32
 	ts := serve(t, &stubHandler{fn: func(context.Context, Request, Emitter) { n.Add(1) }})
-	c := &Client{Socket: ts.path, Verifier: VerifierFunc(func(*net.UnixConn) error {
+	c := &Client{Socket: ts.path, Verifier: func(*net.UnixConn) error {
 		return &SelfError{Err: errors.New("this CLI is out of date")}
-	})}
+	}}
 	err := c.Do(context.Background(), NewRequest(CmdStatus, nil), nil)
 	p := AsProblem(err)
 	if p == nil || p.Code != CodeError || p.Message != "this CLI is out of date" {
@@ -1300,7 +1300,7 @@ func TestVerifierSelfErrorIsNotAboutThePeer(t *testing.T) {
 		t.Fatal("a request was sent after the verifier refused")
 	}
 	// Any other refusal still names the peer.
-	c.Verifier = VerifierFunc(func(*net.UnixConn) error { return errors.New("bad peer") })
+	c.Verifier = func(*net.UnixConn) error { return errors.New("bad peer") }
 	if p := AsProblem(c.Do(context.Background(), NewRequest(CmdStatus, nil), nil)); p == nil || !strings.Contains(p.Message, "is not nazar-agent: bad peer") {
 		t.Fatalf("problem %+v", p)
 	}

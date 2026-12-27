@@ -21,6 +21,7 @@ import (
 	"github.com/atas/nazar/core/layout"
 	"github.com/atas/nazar/core/platform"
 	"github.com/atas/nazar/core/platform/fake"
+	"github.com/atas/nazar/core/unixsock"
 	"github.com/atas/nazar/internal/testutil"
 )
 
@@ -114,7 +115,7 @@ func startWith(t *testing.T, mod func(f *fake.Fake, o *Options)) *env {
 	if mod != nil {
 		mod(f, &o)
 	}
-	e := &env{home: home, f: f, vault: vault, sink: sink, o: o, c: &control.Client{Socket: layout.ControlSocket(home), Verifier: control.SameUserVerifier{}}}
+	e := &env{home: home, f: f, vault: vault, sink: sink, o: o, c: &control.Client{Socket: layout.ControlSocket(home), Verifier: unixsock.RequireSameUser}}
 	e.stop = func() {
 		if e.halt != nil {
 			e.halt()

@@ -112,7 +112,7 @@ func TestSecretToRecordedCLIOnly(t *testing.T) {
 
 	// This test process on the control socket: the agent itself refuses
 	// the value to a peer that does not hash to the recorded CLI.
-	c := &control.Client{Socket: w.sys.ControlSocket(), Verifier: control.VerifierFunc(func(*net.UnixConn) error { return nil })}
+	c := &control.Client{Socket: w.sys.ControlSocket(), Verifier: func(*net.UnixConn) error { return nil }}
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	var got []string

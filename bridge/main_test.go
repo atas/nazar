@@ -16,6 +16,7 @@ import (
 	"github.com/atas/nazar/core/control"
 	"github.com/atas/nazar/core/layout"
 	"github.com/atas/nazar/core/platform/fake"
+	"github.com/atas/nazar/core/unixsock"
 	"github.com/atas/nazar/internal/testutil"
 )
 
@@ -98,7 +99,7 @@ func TestNoWindowCrossesTheBridge(t *testing.T) {
 		}
 	}
 	_, ctl := startCore(t, testutil.ShortDir(t))
-	c := &control.Client{Socket: ctl, Verifier: control.SameUserVerifier{}}
+	c := &control.Client{Socket: ctl, Verifier: unixsock.RequireSameUser}
 	err = c.Call(context.Background(), control.NewRequest("ui.show", nil), control.KindUI, &struct{}{})
 	if p := control.AsProblem(err); p == nil || p.ExitCode() != control.ExitUsage {
 		t.Fatalf("ui.show: %+v", p)

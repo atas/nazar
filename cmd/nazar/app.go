@@ -7,6 +7,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"net"
 	"os"
 	"strconv"
 	"strings"
@@ -57,7 +58,7 @@ type app struct {
 	// readAuditFile reads an audit file from offset on, for `nazar log` on
 	// Linux, and says which file it read (nil = readAuditFrom).
 	readAuditFile func(path string, offset int64) ([]byte, os.FileInfo, error)
-	verifier      control.PeerVerifier // nil = a.defaultVerifier()
+	verifier      func(*net.UnixConn) error // nil = a.defaultVerifier()
 	// executable returns the CLI's own path with symlinks resolved, and
 	// plistProgram ProgramArguments[0] of a LaunchAgent plist; together
 	// they locate the nazar-agent.app to trust (appident.go).

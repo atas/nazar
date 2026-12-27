@@ -3,7 +3,7 @@
 // Package codesign checks the code signature of a socket peer: the
 // nazar CLI uses it as a necessary — but on its own NOT sufficient — gate
 // that the process listening on the control socket is nazar-agent before
-// sending anything (spec 6; core/control PeerVerifier). The peer is named
+// sending anything (spec 6; core/control Client.Verifier). The peer is named
 // by its audit token (LOCAL_PEERTOKEN), never by PID, so a recycled PID
 // can't stand in for it (spike S3).
 //

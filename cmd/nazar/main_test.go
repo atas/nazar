@@ -64,7 +64,7 @@ func newHarness(t *testing.T) *harness {
 			return errors.New("stub exec")
 		},
 		runLog:      func(context.Context, []string, func([]byte)) error { return nil },
-		verifier:    control.SameUserVerifier{},
+		verifier:    unixsock.RequireSameUser,
 		accountHome: func() string { return home },
 	}
 	h.app = fakeBundle(t, home)
@@ -774,7 +774,7 @@ func TestStatusStreamEndingInProblem(t *testing.T) {
 func TestVerifierRefusalSendsNothing(t *testing.T) {
 	h := newHarness(t)
 	h.serve(t, func(context.Context, control.Request, control.Emitter) {})
-	h.a.verifier = control.VerifierFunc(func(*net.UnixConn) error { return errors.New("wrong code signature") })
+	h.a.verifier = func(*net.UnixConn) error { return errors.New("wrong code signature") }
 	h.failsWith(t, control.ExitError, []string{"revoke", "--all"}, "not nazar-agent")
 	h.sentNothing(t, "an unverified peer")
 }
@@ -785,7 +785,7 @@ func TestVerifierRunsForEveryControlCommand(t *testing.T) {
 	h := newHarness(t)
 	h.serve(t, replyFor)
 	var calls int
-	h.a.verifier = control.VerifierFunc(func(*net.UnixConn) error { calls++; return errors.New("impostor") })
+	h.a.verifier = func(*net.UnixConn) error { calls++; return errors.New("impostor") }
 	for _, args := range [][]string{
 		{"ssh-key", "create", "work"}, {"ssh-key", "delete", "work"}, {"ssh-key", "list"}, {"ssh-key", "pubkey", "work"},
 		{"status"}, {"revoke", "--key", "work"}, {"config", "apply"}, {"config", "check"}, {"trust", "--app", "com.googlecode.iterm2"},

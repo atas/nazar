@@ -141,7 +141,7 @@ func TestSignGitFallsBackToDefaultNotConfigFile(t *testing.T) {
 		}},
 		{"control peer fails verification", func(t *testing.T, h *harness) {
 			h.serve(t, statusWith(filepath.Join(h.home, "impostor.sock")))
-			h.a.verifier = control.VerifierFunc(func(*net.UnixConn) error { return errors.New("not nazar-agent") })
+			h.a.verifier = func(*net.UnixConn) error { return errors.New("not nazar-agent") }
 		}},
 	}
 	for _, tc := range cases {

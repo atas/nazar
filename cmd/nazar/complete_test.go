@@ -288,7 +288,7 @@ func TestCompletionIsSilentAndQuickOnErrors(t *testing.T) {
 	refused := newHarness(t)
 	noSideEffects(t, refused)
 	refused.serve(t, completionReplies)
-	refused.a.verifier = control.VerifierFunc(func(*net.UnixConn) error { return errors.New("not nazar-agent") })
+	refused.a.verifier = func(*net.UnixConn) error { return errors.New("not nazar-agent") }
 	if got, _ := refused.complete(t, "get", ""); len(got) != 0 || len(refused.requests()) != 0 {
 		t.Errorf("refused peer: %q, %d requests", got, len(refused.requests()))
 	}

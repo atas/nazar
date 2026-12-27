@@ -17,6 +17,7 @@ import (
 	"golang.org/x/sys/unix"
 
 	"github.com/atas/nazar/core/control"
+	"github.com/atas/nazar/core/unixsock"
 )
 
 // On Linux, the reset nazar run makes before exec, read back from
@@ -124,7 +125,7 @@ func TestRunChild(t *testing.T) {
 			return sock
 		}
 		return ""
-	}, environ: os.Environ, exec: unix.Exec, verifier: control.SameUserVerifier{}, resetForExec: resetForExec}
+	}, environ: os.Environ, exec: unix.Exec, verifier: unixsock.RequireSameUser, resetForExec: resetForExec}
 	code := a.run([]string{"run", "--secret", "API_KEY", "--", "node", "x"})
 	t.Fatalf("exec returned: exit %d", code) // unreachable on success
 }
