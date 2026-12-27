@@ -167,6 +167,44 @@ func credentialServer(t *testing.T, reply func(control.Request) any) (h *harness
 	return h, &got, dials
 }
 
+// refusesUsage runs args on a credentialServer's harness and wants exit 2,
+// one stderr line (kubectl shows it), nothing on stdout and nothing sent.
+func refusesUsage(t *testing.T, name string, h *harness, reqs *[]control.Request, dials *atomic.Int32, args ...string) {
+	t.Helper()
+	if code := h.run(args...); code != control.ExitUsage {
+		t.Errorf("%s: exit %d, want %d", name, code, control.ExitUsage)
+	}
+	if h.out.Len() != 0 || len(*reqs) != 0 || dials.Load() != 0 {
+		t.Errorf("%s: nothing sent, nothing on stdout: %q, %d requests", name, h.out, len(*reqs))
+	}
+	if strings.Count(h.errb.String(), "\n") != 1 || !strings.HasPrefix(h.errb.String(), "nazar: ") {
+		t.Errorf("%s: exactly one stderr line: %q", name, h.errb)
+	}
+}
+
+// credentialRefusals checks the command lines `nazar <cmd> credential`
+// refuses, and its exit 5 when nazar-agent is not running. newH is a
+// credentialServer that would answer.
+func credentialRefusals(t *testing.T, cmd string, newH func() (*harness, *[]control.Request, *atomic.Int32)) {
+	t.Helper()
+	for name, args := range map[string][]string{
+		"invalid name":   {cmd, "credential", "a/b"},
+		"no name":        {cmd, "credential"},
+		"two names":      {cmd, "credential", "a", "b"},
+		"--json":         {"--json", cmd, "credential", "dev"},
+		"unknown option": {cmd, "credential", "--x", "dev"},
+	} {
+		h, reqs, dials := newH()
+		refusesUsage(t, name, h, reqs, dials, args...)
+	}
+	h, _, _ := newH()
+	dir := t.TempDir()
+	h.a.accountHome = func() string { return dir }
+	if code := h.run(cmd, "credential", "dev"); code != control.ExitUnavailable || h.out.Len() != 0 || strings.Count(h.errb.String(), "\n") != 1 {
+		t.Fatalf("not running: exit %d, out %q, err %q", code, h.out, h.errb)
+	}
+}
+
 // serve runs a stub nazar-agent control server.
 func (h *harness) serve(t *testing.T, fn handlerFunc) {
 	t.Helper()
@@ -937,7 +975,7 @@ func buildNazar(t *testing.T, dir string) string {
 	if testing.Short() {
 		t.Skip("builds the binary")
 	}
-	if err := testutil.BuildBinaries(testutil.RepoRoot(), dir, testutil.Binary{Name: "nazar", Pkg: "./cmd/nazar"}); err != nil {
+	if err := testutil.BuildBinaries(dir, testutil.Binary{Name: "nazar", Pkg: "./cmd/nazar"}); err != nil {
 		t.Fatal(err)
 	}
 	return filepath.Join(dir, "nazar")
@@ -965,34 +1003,18 @@ func TestSignGitBinaryReachesNazarAgent(t *testing.T) {
 	buf := filepath.Join(dir, "buf")
 	testutil.WriteFile(t, buf, "tree 0\n", 0o600)
 
-	for _, argv := range [][]string{
+	for i, argv := range [][]string{
 		{filepath.Join(dir, "nazar-sign-git")},
 		{bin, "sign-git"},
 	} {
-		sock := filepath.Join(dir, "a.sock")
-		os.Remove(sock)
-		l, err := net.Listen("unix", sock)
-		if err != nil {
-			t.Fatal(err)
-		}
-		connected := make(chan struct{}, 1)
-		go func() {
-			c, err := l.Accept()
-			if err != nil {
-				return
-			}
-			connected <- struct{}{}
-			c.Close()
-		}()
+		sock := filepath.Join(dir, fmt.Sprintf("a%d.sock", i))
+		conns := testutil.CountConns(t, sock, nil)
 		cmd := exec.Command(argv[0], append(argv[1:], "-Y", "sign", "-n", "git", "-f", key+".pub", buf)...)
 		cmd.Env = []string{"HOME=" + dir, "PATH=" + fake + ":/usr/bin:/bin", "NAZAR_AGENT_SOCK=" + sock,
 			"SSH_AUTH_SOCK=" + filepath.Join(dir, "wrong.sock"), "NAZAR_CONTROL_SOCKET=" + filepath.Join(dir, "c.sock")}
 		cmd.Stdin = nil
 		out, _ := testutil.RunCombined(t, cmd, 20*time.Second)
-		l.Close()
-		select {
-		case <-connected:
-		default:
+		if conns.Load() == 0 {
 			t.Errorf("%v: nothing connected to NAZAR_AGENT_SOCK\n%s", argv, out)
 		}
 		if strings.Contains(out, "usage: nazar") {
@@ -1302,13 +1324,7 @@ func TestYesIsAccepted(t *testing.T) {
 // are used only inside those functions (checked on the syntax tree, so no
 // other function of the same file can ask a question either).
 func TestNeverReadsStdin(t *testing.T) {
-	files, _ := filepath.Glob("*.go")
-	for _, f := range files {
-		if strings.HasSuffix(f, "_test.go") {
-			continue
-		}
-		b, _ := os.ReadFile(f)
-		src := string(b)
+	for f, src := range testutil.GoSources(t, "*.go") {
 		if f == "main.go" {
 			src = regexp.MustCompile(`stdin:\s+os\.Stdin,`).ReplaceAllString(src, "")
 		}

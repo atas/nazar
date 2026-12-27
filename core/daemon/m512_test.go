@@ -2,8 +2,6 @@ package daemon
 
 import (
 	"bytes"
-	"os"
-	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -15,6 +13,8 @@ import (
 	"github.com/atas/nazar/core/keys"
 	"github.com/atas/nazar/core/platform"
 	"github.com/atas/nazar/core/platform/fake"
+	"github.com/atas/nazar/internal/testkit"
+	"github.com/atas/nazar/internal/testutil"
 )
 
 // What the final security review of Milestone 5 found.
@@ -372,24 +372,9 @@ func TestUIShowIsGone(t *testing.T) {
 // to reach: no command constant, no reply type, no window hook in the
 // options, in the control API or the daemon.
 func TestNoWindowInTheCore(t *testing.T) {
-	var srcs []string
-	for _, g := range []string{"*.go", "../control/*.go"} {
-		m, err := filepath.Glob(g)
-		if err != nil || len(m) == 0 {
-			t.Fatal(g, m, err)
-		}
-		srcs = append(srcs, m...)
-	}
-	for _, f := range srcs {
-		if strings.HasSuffix(f, "_test.go") {
-			continue
-		}
-		b, err := os.ReadFile(f)
-		if err != nil {
-			t.Fatal(err)
-		}
+	for f, src := range testutil.GoSources(t, "*.go", "../control/*.go") {
 		for _, bad := range []string{`"ui.show"`, "CmdUIShow", "UIShown", "ShowWindow", "uiShow"} {
-			if strings.Contains(string(b), bad) {
+			if strings.Contains(src, bad) {
 				t.Errorf("%s still has %s", f, bad)
 			}
 		}
@@ -399,9 +384,7 @@ func TestNoWindowInTheCore(t *testing.T) {
 // applyHash is `nazar config apply --hash want`.
 func (e *env) applyHash(t *testing.T, want string) (control.ConfigDiff, *control.Problem) {
 	t.Helper()
-	var diff control.ConfigDiff
-	err := e.call(t, control.CmdConfigApply, map[string]string{"hash": want}, control.KindConfigDiff, &diff)
-	return diff, control.AsProblem(err)
+	return ask[control.ConfigDiff](t, e, control.CmdConfigApply, map[string]string{"hash": want}, control.KindConfigDiff)
 }
 
 // The CLI answers its own staged edit with a config.apply bound to the
@@ -416,19 +399,12 @@ func (e *env) applyHash(t *testing.T, want string) (control.ConfigDiff, *control
 // prompt and applies it; asked again, it says nothing is staged.
 func TestConfigApplyIsBoundToTheStagedHash(t *testing.T) {
 	e := startQuiet(t)
-	res, p := e.edit(t, map[string]string{"op": control.EditRuleSet, "key": "github", "index": "2", "gate": "dialog", "expire": ""})
-	if p != nil || res.Staged == nil {
-		t.Fatalf("edit: %+v %+v", res, p)
-	}
+	res, edited := e.stageEdit(t)
 	want := res.Staged.Hash
-	edited := e.readConfig(t)
 	if want != contentHash([]byte(edited)) {
 		t.Fatalf("the staged hash %s is not the edit's content hash", want)
 	}
-	attacker := strings.Replace(edited, "      scope: use\n      gate: login\n", "      scope: use\n      gate: dialog\n", 1)
-	if attacker == edited {
-		t.Fatal("the rewrite changed nothing")
-	}
+	attacker := loosenHydra(t, edited)
 	logins := e.logins()
 	warnings := len(e.f.Warnings())
 	e.writeConfig(t, attacker) // lands between the window's edit and its config apply
@@ -453,17 +429,8 @@ func TestConfigApplyIsBoundToTheStagedHash(t *testing.T) {
 	if pend, ok := e.d.stager.Pending(); !ok || string(pend.Config.Raw) != attacker {
 		t.Fatal("the rewrite must stay staged, as it is")
 	}
-	var refused []map[string]string
-	for _, l := range e.configAudit(t, audit.Blocked) {
-		if l["reason"] == "config apply: the staged change is not the one asked for" {
-			if l["chain"] == "" && l["session"] == "" {
-				t.Fatalf("the refusal must name its caller: %v", l)
-			}
-			refused = append(refused, l)
-		}
-	}
-	if len(refused) != 1 {
-		t.Fatalf("%d refusal lines; want 1", len(refused))
+	if n := len(testkit.RefusedApplies(t, e.sink, "config apply: the staged change is not the one asked for")); n != 1 {
+		t.Fatalf("%d refusal lines; want 1", n)
 	}
 	if n := len(e.contentBlocked(t)); n != 1 {
 		t.Fatalf("%d per-content blocked lines; want the rewrite's one", n)
@@ -516,17 +483,13 @@ func TestConfigApplyIsBoundToTheStagedHash(t *testing.T) {
 // prompt: the rewrite gets none.
 func TestConfigApplyHashWhileSuppressed(t *testing.T) {
 	e := startQuiet(t)
-	res, p := e.edit(t, map[string]string{"op": control.EditRuleSet, "key": "github", "index": "2", "gate": "dialog", "expire": ""})
-	if p != nil || res.Staged == nil {
-		t.Fatalf("edit: %+v %+v", res, p)
-	}
+	res, edited := e.stageEdit(t)
 	e.f.ScriptAuth(fake.Answer{Allow: false})
 	if _, p := e.applyHash(t, res.Staged.Hash); p == nil || p.Code != control.CodeRefused {
 		t.Fatalf("denied: %+v", p)
 	}
 	e.f.Advance(configApplyCooldown + time.Second)
-	edited := e.readConfig(t)
-	attacker := strings.Replace(edited, "      scope: use\n      gate: login\n", "      scope: use\n      gate: dialog\n", 1)
+	attacker := loosenHydra(t, edited)
 	logins := e.logins()
 	e.writeConfig(t, attacker)
 	if _, p := e.applyHash(t, res.Staged.Hash); p == nil || p.Code != control.CodeError {
@@ -831,19 +794,10 @@ func TestEditHoldSurvivesAnApplyThatShowedNothing(t *testing.T) {
 }
 
 // heldRefusals returns the audit lines of `config apply` refused during an
-// edit's hold, each of which must name its caller.
+// edit's hold.
 func heldRefusals(t *testing.T, e *env) []map[string]string {
 	t.Helper()
-	var out []map[string]string
-	for _, l := range e.configAudit(t, audit.Blocked) {
-		if l["reason"] == "config apply: a change made with nazar is waiting for approval; the staged change is not it" {
-			if l["chain"] == "" && l["session"] == "" {
-				t.Fatalf("the refusal must name its caller: %v", l)
-			}
-			out = append(out, l)
-		}
-	}
-	return out
+	return testkit.RefusedApplies(t, e.sink, "config apply: a change made with nazar is waiting for approval; the staged change is not it")
 }
 
 // No edit hold can start while a login prompt is claimed or on

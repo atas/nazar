@@ -13,6 +13,7 @@ import (
 	"github.com/atas/nazar/core/control"
 	"github.com/atas/nazar/core/platform"
 	"github.com/atas/nazar/core/platform/fake"
+	"github.com/atas/nazar/internal/testkit"
 	"github.com/atas/nazar/internal/testutil"
 )
 
@@ -102,20 +103,10 @@ func (e *env) contentBlocked(t *testing.T) []map[string]string {
 }
 
 // applyRefused returns the per-call blocked lines of `config apply`
-// refusals under the throttle, each of which must name the caller: the
-// audit log is how the user finds the process driving the prompts.
+// refusals under the throttle.
 func (e *env) applyRefused(t *testing.T) []map[string]string {
 	t.Helper()
-	var out []map[string]string
-	for _, l := range e.configAudit(t, audit.Blocked) {
-		if strings.HasPrefix(l["reason"], "config apply: not asked: ") {
-			if l["chain"] == "" && l["session"] == "" {
-				t.Fatalf("a refused config apply must be audited with its caller: %v", l)
-			}
-			out = append(out, l)
-		}
-	}
-	return out
+	return testkit.RefusedApplies(t, e.sink, "config apply: not asked: ")
 }
 
 // settle gives a wrongly started background prompt time to show.
@@ -133,9 +124,7 @@ func (e *env) wantLogins(t *testing.T, want int, why string) {
 
 func (e *env) apply(t *testing.T) (control.ConfigDiff, *control.Problem) {
 	t.Helper()
-	var diff control.ConfigDiff
-	err := e.call(t, control.CmdConfigApply, nil, control.KindConfigDiff, &diff)
-	return diff, control.AsProblem(err)
+	return ask[control.ConfigDiff](t, e, control.CmdConfigApply, nil, control.KindConfigDiff)
 }
 
 // mustApply is apply for a change that must be put in force.
@@ -263,16 +252,7 @@ func TestConfigPromptTimeoutOrErrorSuppressesToo(t *testing.T) {
 // for `config apply`; when it ends denied, later rewrites stay silent.
 func TestNoSecondConfigPromptWhileOneIsOpen(t *testing.T) {
 	e := startWith(t, withGate(10*time.Second))
-	hold := make(chan struct{})
-	released := false
-	release := func() {
-		if !released {
-			released = true
-			close(hold)
-		}
-	}
-	t.Cleanup(release)
-	e.f.ScriptAuth(fake.Answer{Wait: hold}) // denies once released
+	release := e.holdLogin(t, false) // denies once released
 
 	e.stage(t, rules, false)
 	waitFor(t, func() bool { return e.logins() == 1 })

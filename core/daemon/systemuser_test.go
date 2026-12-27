@@ -39,16 +39,12 @@ func startConfigOverControl(t *testing.T) *env {
 
 func (e *env) configRead(t *testing.T) (control.ConfigFile, *control.Problem) {
 	t.Helper()
-	var f control.ConfigFile
-	err := e.call(t, control.CmdConfigRead, nil, control.KindConfigFile, &f)
-	return f, control.AsProblem(err)
+	return ask[control.ConfigFile](t, e, control.CmdConfigRead, nil, control.KindConfigFile)
 }
 
 func (e *env) configWrite(t *testing.T, data, base string) (control.ConfigFile, *control.Problem) {
 	t.Helper()
-	var f control.ConfigFile
-	err := e.call(t, control.CmdConfigWrite, map[string]string{"data": b64(data), "base": base}, control.KindConfigFile, &f)
-	return f, control.AsProblem(err)
+	return ask[control.ConfigFile](t, e, control.CmdConfigWrite, map[string]string{"data": b64(data), "base": base}, control.KindConfigFile)
 }
 
 // tighter is rules with a stronger gate: a tightening against rules.
@@ -425,12 +421,7 @@ func TestRunDir(t *testing.T) {
 		}
 		// A run socket a stopped agent left, in RunDir and in ~/.nazar/run.
 		for _, d := range []string{dir, layout.RunDir(o.Home)} {
-			l, err := net.ListenUnix("unix", &net.UnixAddr{Name: filepath.Join(d, strings.Repeat("ab", 16)+".sock"), Net: "unix"})
-			if err != nil {
-				t.Fatal(err)
-			}
-			l.SetUnlinkOnClose(false)
-			l.Close()
+			testutil.StaleSocket(t, filepath.Join(d, strings.Repeat("ab", 16)+".sock"))
 		}
 		o.SharedSockets, o.UID, o.RunDir = true, os.Getuid(), dir
 	})

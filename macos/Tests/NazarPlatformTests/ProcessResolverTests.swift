@@ -417,8 +417,8 @@ final class FakeLocator: AppLocator {
     /// through the link is under the root; a sibling folder is not.
     @Test func symlinkedRootsAreResolved() throws {
         let fm = FileManager.default
-        let tmp = URL(fileURLWithPath: NSTemporaryDirectory())
-            .appendingPathComponent("nzia-\(getpid())-\(UInt32.random(in: 0...UInt32.max))")
+        let tmp = try tempDir("nzia")
+        defer { try? fm.removeItem(at: tmp) }
         let real = tmp.appendingPathComponent("real")
         let other = tmp.appendingPathComponent("other")
         let link = tmp.appendingPathComponent("apps")
@@ -427,7 +427,6 @@ final class FakeLocator: AppLocator {
         try fm.createDirectory(at: real.appendingPathComponent("E.app"), withIntermediateDirectories: true)
         try fm.createDirectory(at: other.appendingPathComponent("E.app"), withIntermediateDirectories: true)
         try fm.createSymbolicLink(at: link, withDestinationURL: real)
-        defer { try? fm.removeItem(at: tmp) }
         let resolvedReal = real.resolvingSymlinksInPath().path
         #expect(InstalledApps.resolvedRoot(link.path) == resolvedReal + "/")
         #expect(InstalledApps.resolvedRoot(link.path + "/") == resolvedReal + "/")

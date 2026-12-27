@@ -139,31 +139,38 @@ func TestListenRefusesLooseDir(t *testing.T) {
 	}
 }
 
-// Any group or other bit on an existing folder is refused, and Listen must not
-// "fix" a folder someone else prepared by chmod-ing it: it refuses, creates
-// nothing and leaves the mode alone.
-func TestListenRefusesAnyGroupOrOtherBit(t *testing.T) {
-	for _, mode := range []fs.FileMode{0o710, 0o701, 0o720, 0o702, 0o740, 0o704, 0o750, 0o770, 0o707, 0o777, 0o777 | fs.ModeSticky} {
+// refusesModes checks that listen refuses a folder of each of modes, with an
+// error that holds word, makes nothing in it and leaves its mode alone.
+func refusesModes(t *testing.T, listen func(string) (*net.UnixListener, error), word string, modes ...fs.FileMode) {
+	t.Helper()
+	for _, mode := range modes {
 		dir := testutil.ShortDir(t)
 		if err := os.Chmod(dir, mode); err != nil {
 			t.Fatal(err)
 		}
 		p := filepath.Join(dir, "a.sock")
-		l, err := Listen(p)
+		l, err := listen(p)
 		if err == nil {
 			l.Close()
-			t.Errorf("mode %v: Listen succeeded", mode)
+			t.Errorf("mode %v: listen succeeded", mode)
 			continue
 		}
-		if !strings.Contains(err.Error(), "mode") {
-			t.Errorf("mode %v: want mode error, got %v", mode, err)
+		if !strings.Contains(err.Error(), word) {
+			t.Errorf("mode %v: want an error with %q, got %v", mode, word, err)
 		}
 		mustNotExist(t, p)
 		fi, _ := os.Lstat(dir)
 		if fi.Mode().Perm() != mode.Perm() {
-			t.Errorf("mode %v: Listen changed the folder mode to %v", mode, fi.Mode().Perm())
+			t.Errorf("mode %v: listen changed the folder mode to %v", mode, fi.Mode().Perm())
 		}
 	}
+}
+
+// Any group or other bit on an existing folder is refused, and Listen must not
+// "fix" a folder someone else prepared by chmod-ing it: it refuses, creates
+// nothing and leaves the mode alone.
+func TestListenRefusesAnyGroupOrOtherBit(t *testing.T) {
+	refusesModes(t, Listen, "mode", 0o710, 0o701, 0o720, 0o702, 0o740, 0o704, 0o750, 0o770, 0o707, 0o777, 0o777|fs.ModeSticky)
 }
 
 func TestListenRefusesSymlinkDir(t *testing.T) {
@@ -407,12 +414,7 @@ func TestListenConcurrentStartsHaveOneWinner(t *testing.T) {
 		for r := 0; r < rounds; r++ {
 			p := filepath.Join(privateDir(t), "a.sock")
 			if stale {
-				old, err := net.ListenUnix("unix", &net.UnixAddr{Name: p, Net: "unix"})
-				if err != nil {
-					t.Fatal(err)
-				}
-				old.SetUnlinkOnClose(false)
-				old.Close()
+				testutil.StaleSocket(t, p)
 			}
 			var (
 				wg      sync.WaitGroup
@@ -791,27 +793,7 @@ func TestListenSharedAcceptsFolderOthersCanEnter(t *testing.T) {
 // A folder its group or others can write is refused: they could replace the
 // socket. Nothing is made and the mode is left alone.
 func TestListenSharedRefusesWritableFolder(t *testing.T) {
-	for _, mode := range []fs.FileMode{0o730, 0o703, 0o720, 0o702, 0o775, 0o757, 0o777, 0o777 | fs.ModeSticky} {
-		dir := testutil.ShortDir(t)
-		if err := os.Chmod(dir, mode); err != nil {
-			t.Fatal(err)
-		}
-		p := filepath.Join(dir, "a.sock")
-		l, err := ListenShared(p)
-		if err == nil {
-			l.Close()
-			t.Errorf("mode %v: ListenShared succeeded", mode)
-			continue
-		}
-		if !strings.Contains(err.Error(), "can write") {
-			t.Errorf("mode %v: want a mode error, got %v", mode, err)
-		}
-		mustNotExist(t, p)
-		fi, _ := os.Lstat(dir)
-		if fi.Mode().Perm() != mode.Perm() {
-			t.Errorf("mode %v: ListenShared changed the folder mode to %v", mode, fi.Mode().Perm())
-		}
-	}
+	refusesModes(t, ListenShared, "can write", 0o730, 0o703, 0o720, 0o702, 0o775, 0o757, 0o777, 0o777|fs.ModeSticky)
 }
 
 func TestListenSharedRefusesSymlinkDir(t *testing.T) {
@@ -880,13 +862,7 @@ func TestListenSharedStaleAndLive(t *testing.T) {
 	dir := testutil.ShortDir(t)
 	os.Chmod(dir, 0o711)
 	p := filepath.Join(dir, "a.sock")
-	// A stale socket: bound, then the listener's file is closed without unlink.
-	stale, err := net.ListenUnix("unix", &net.UnixAddr{Name: p, Net: "unix"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	stale.SetUnlinkOnClose(false)
-	stale.Close()
+	testutil.StaleSocket(t, p)
 	l, err := ListenShared(p)
 	if err != nil {
 		t.Fatalf("stale socket not replaced: %v", err)

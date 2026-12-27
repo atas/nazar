@@ -93,12 +93,18 @@ type K8sContext struct {
 	Policy *SSHKeyRules `json:"policy,omitempty"`
 	// Warnings are the config warnings about this context's own entry.
 	Warnings []string `json:"warnings"`
-	// State is one of the CAState values; Remedy says what fixes it.
+	CAStatus
+}
+
+// CAStatus is the CA of a k8s context or an aws entry as stored: the CA when
+// it reads, the state of the entry, and what fixes a state that is not ok.
+type CAStatus struct {
+	// State is one of the CAState values, or AWSStateNotConnected.
 	State string `json:"state"`
 	CA    *K8sCA `json:"ca"`
 	// CABroken: a CA record exists but can't be used; UnusableReason says
 	// why and Remedy what to run. Remedy is also set for the states
-	// no-entry and no-ca (State).
+	// no-entry, no-ca and not-connected (State).
 	CABroken       bool   `json:"caBroken"`
 	UnusableReason string `json:"unusableReason,omitempty"`
 	Remedy         string `json:"remedy,omitempty"`

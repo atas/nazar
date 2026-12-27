@@ -676,19 +676,16 @@ func TestHashCacheSeesRewrite(t *testing.T) {
 	// one); here the clock is moved instead of waited for, so the write is
 	// repeated until the file system's clock has moved on.
 	var is unix.Stat_t
-	for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(5 * time.Millisecond) {
+	if !testutil.Poll(5*time.Second, 5*time.Millisecond, func() bool {
 		if err := os.WriteFile(path, b, 0o644); err != nil {
 			t.Fatal(err)
 		}
 		if err := unix.Stat(path, &is); err != nil {
 			t.Fatal(err)
 		}
-		if is.Ctim != was.Ctim || is.Mtim != was.Mtim {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("the rewrite kept the file's timestamps for 5s")
-		}
+		return is.Ctim != was.Ctim || is.Mtim != was.Mtim
+	}) {
+		t.Fatalf("the rewrite kept the file's timestamps for 5s")
 	}
 	if is.Ino != was.Ino || is.Size != was.Size {
 		t.Fatalf("the rewrite changed the inode (%d to %d) or the size (%d to %d); the test needs an in-place rewrite", was.Ino, is.Ino, was.Size, is.Size)
@@ -1462,25 +1459,9 @@ func TestPeerOfPidfdFailureIsNotThePeers(t *testing.T) {
 	peerModes(t, func(t *testing.T, p *Procs) {
 		sock := selfSocket(t)
 		self := fullRef(t, os.Getpid())
-		var lim unix.Rlimit
-		if err := unix.Getrlimit(unix.RLIMIT_NOFILE, &lim); err != nil {
-			t.Fatal(err)
-		}
-		// The lowest free descriptor: a limit at it makes the next one fail.
-		probe, err := unix.Open("/dev/null", unix.O_RDONLY|unix.O_CLOEXEC, 0)
-		if err != nil {
-			t.Fatal(err)
-		}
-		unix.Close(probe)
-		full := lim
-		full.Cur = uint64(probe)
-		if err := unix.Setrlimit(unix.RLIMIT_NOFILE, &full); err != nil {
-			t.Fatal(err)
-		}
+		restore := testutil.LowerFDLimit(t, 0) // the next descriptor fails
 		ref, perr := p.PeerOf(sock)
-		if err := unix.Setrlimit(unix.RLIMIT_NOFILE, &lim); err != nil {
-			t.Fatal(err)
-		}
+		restore()
 		if perr == nil || errors.Is(perr, platform.ErrNoProcess) || !errors.Is(perr, unix.EMFILE) {
 			t.Errorf("PeerOf with a full file table = %v, %v; want an EMFILE error that is not ErrNoProcess", ref, perr)
 		}

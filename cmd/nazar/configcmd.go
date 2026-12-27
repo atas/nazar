@@ -17,29 +17,22 @@ import (
 )
 
 func (a *app) config(args []string) int {
-	if len(args) == 0 {
-		if a.linux {
-			return a.usageError("config needs a subcommand: check, apply, edit")
+	runs := map[string]func() int{"check": a.configCheck, "apply": a.configApply}
+	missing := "config needs a subcommand: check, apply"
+	if a.linux {
+		runs["edit"] = a.configEditor
+		missing += ", edit"
+	}
+	subs := map[string]func([]string) int{}
+	for name, run := range runs {
+		subs[name] = func(args []string) int {
+			if _, err := a.parse(a.flags("config "+name), args, 0); err != nil {
+				return a.fail(err)
+			}
+			return run()
 		}
-		return a.usageError("config needs a subcommand: check, apply")
 	}
-	sub, args := args[0], args[1:]
-	switch {
-	case sub == "check", sub == "apply":
-	case sub == "edit" && a.linux:
-	default:
-		return a.usageError("unknown config subcommand %q", sub)
-	}
-	if _, err := a.parse(a.flags("config "+sub), args, 0); err != nil {
-		return a.fail(err)
-	}
-	switch sub {
-	case "check":
-		return a.configCheck()
-	case "edit":
-		return a.configEditor()
-	}
-	return a.configApply()
+	return a.dispatch(args, missing, "unknown config subcommand %q", subs)
 }
 
 // configEditor is `nazar config edit`, on Linux only. There config.yaml is

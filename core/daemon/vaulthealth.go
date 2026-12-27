@@ -168,12 +168,7 @@ type vaultItem struct {
 // putting the new public key where the old one was.
 var keyItem = &itemKind{prefix: keys.VaultPrefix, noun: "key", title: "SSH key", valid: config.ValidKeyName, quote: strconv.QuoteToASCII,
 	logAs: "keys", list: func(d *Daemon) ([]vaultItem, error) {
-		list, err := d.keys.List()
-		items := make([]vaultItem, len(list))
-		for i, k := range list {
-			items[i] = vaultItem{k.Name, k.Broken, k.Unreadable, k.Problem}
-		}
-		return items, err
+		return vaultItems(d.keys.List, func(k keys.Info) vaultItem { return vaultItem{k.Name, k.Broken, k.Unreadable, k.Problem} })
 	},
 	checkRest: keyCheckRest,
 	steps: func(name string) string {
@@ -186,23 +181,22 @@ var keyItem = &itemKind{prefix: keys.VaultPrefix, noun: "key", title: "SSH key",
 // adding the secret again, from wherever its value is kept.
 var secretItem = &itemKind{prefix: secrets.VaultPrefix, noun: "secret", title: "secret", valid: config.ValidSecretName, quote: strconv.QuoteToASCII,
 	logAs: "secrets", list: func(d *Daemon) ([]vaultItem, error) {
-		list, err := d.secrets.List()
-		items := make([]vaultItem, len(list))
-		for i, s := range list {
-			items[i] = vaultItem{s.Name, s.Broken, s.Unreadable, s.Problem}
-		}
-		return items, err
+		return vaultItems(d.secrets.List, func(s secrets.Info) vaultItem { return vaultItem{s.Name, s.Broken, s.Unreadable, s.Problem} })
 	},
 	checkRest: secretCheckRest,
 	steps:     func(name string) string { return ", then nazar secret add " + name },
 	effect:    func(name string) string { return fmt.Sprintf("secret %s can't be delivered", name) },
 }
 
-// caItems is a CA store's listing as vault items.
-func caItems(list []certs.CAInfo, err error) ([]vaultItem, error) {
-	items := make([]vaultItem, len(list))
-	for i, c := range list {
-		items[i] = vaultItem{c.Name, c.Broken, c.Unreadable, c.Problem}
+// caItem is one CA of a CA store's listing.
+func caItem(c certs.CAInfo) vaultItem { return vaultItem{c.Name, c.Broken, c.Unreadable, c.Problem} }
+
+// vaultItems is a store's listing as vault items.
+func vaultItems[T any](list func() ([]T, error), item func(T) vaultItem) ([]vaultItem, error) {
+	l, err := list()
+	items := make([]vaultItem, len(l))
+	for i, v := range l {
+		items[i] = item(v)
 	}
 	return items, err
 }

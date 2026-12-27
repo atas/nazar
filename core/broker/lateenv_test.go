@@ -121,7 +121,7 @@ func TestDeniedAfterExecIsOneDeniedLine(t *testing.T) {
 // directory (secrets design 6.3.3, 8).
 func TestRunReceiverIsShownByItsRealpath(t *testing.T) {
 	e := runEnv(t)
-	tab := e.f.ITermTab(platform.ProcessRef{}, scriptProc("/opt/claude/bin/claude", "com.example.claude", "claude"), fake.NazarCLIProc())
+	tab := e.f.ITermTab(platform.ProcessRef{}, fake.AppleProc("/opt/claude/bin/claude", "com.example.claude", "claude"), fake.NazarCLIProc())
 	req := e.runReq(tab.Peer(), 1, func(platform.ApprovalRef) error { return nil })
 	req.Receiver = caller.Synthetic(platform.ProcessInfo{Path: npxReal, Args: []string{"git", "-y", "@brave/brave-search-mcp-server"}, Cwd: "/", Code: platform.CodeIdentity{CDHash: []byte{1}}})
 	e.b.Handle(req)

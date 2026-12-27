@@ -141,14 +141,8 @@ func TestRepinSeesAFolderChangedAndPutBack(t *testing.T) {
 // make writable. Moving a folder changes its own ctime only, so the pins
 // of the loader's folder and file alone still match a tree put back.
 func TestPinAboveSeesAFolderAboveMovedAsideAndBack(t *testing.T) {
-	base, err := os.MkdirTemp("/tmp", "nzp")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { os.Chmod(filepath.Join(base, "app"), 0o755); os.RemoveAll(base) })
-	if base, err = filepath.EvalSymlinks(base); err != nil {
-		t.Fatal(err)
-	}
+	base := testutil.RealShortDir(t)
+	t.Cleanup(func() { os.Chmod(filepath.Join(base, "app"), 0o755) })
 	dir := filepath.Join(base, "app", "Contents", "loaders", "node")
 	write(t, filepath.Join(dir, "env.cjs"), "loader", 0o644)
 	// app is the user's own but not writable: Contents can still be moved

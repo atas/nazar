@@ -56,7 +56,7 @@ func oldInstall(t *testing.T, home string) (old string) {
 }
 
 func TestMigrateNothingToDo(t *testing.T) {
-	home := fakeHome(t)
+	home := testutil.ShortDir(t)
 	if l := Migrate(home); l != nil {
 		t.Fatalf("empty home: %q", l)
 	}
@@ -73,7 +73,7 @@ func TestMigrateNothingToDo(t *testing.T) {
 }
 
 func TestMigrateMovesAll(t *testing.T) {
-	home := fakeHome(t)
+	home := testutil.ShortDir(t)
 	old := oldInstall(t, home)
 	before, err := os.Lstat(filepath.Join(old, "config.yaml"))
 	if err != nil {
@@ -108,7 +108,7 @@ func TestMigrateMovesAll(t *testing.T) {
 // Keys never existed (a config made by hand): the config still moves and
 // no keys folder is made.
 func TestMigrateKeysDirMissing(t *testing.T) {
-	home := fakeHome(t)
+	home := testutil.ShortDir(t)
 	testutil.WriteFile(t, filepath.Join(OldConfigDir(home), "config.yaml"), "config\n", 0o600)
 	Migrate(home)
 	wantFile(t, ConfigFile(home), "config\n", 0o600)
@@ -118,7 +118,7 @@ func TestMigrateKeysDirMissing(t *testing.T) {
 
 // A config in both places: both stay, it is said, and nothing else moves.
 func TestMigrateConfigInBothPlaces(t *testing.T) {
-	home := fakeHome(t)
+	home := testutil.ShortDir(t)
 	old := oldInstall(t, home)
 	testutil.WriteFile(t, ConfigFile(home), "new\n", 0o600)
 	lines := Migrate(home)
@@ -132,7 +132,7 @@ func TestMigrateConfigInBothPlaces(t *testing.T) {
 // A key already at the destination: neither copy changes, it is said, the
 // rest moves and the old folder stays because it is not empty.
 func TestMigrateNeverOverwritesAFile(t *testing.T) {
-	home := fakeHome(t)
+	home := testutil.ShortDir(t)
 	old := oldInstall(t, home)
 	testutil.WriteFile(t, filepath.Join(KeysDir(home), "github.pub"), "other\n", 0o644)
 	testutil.WriteFile(t, filepath.Join(ConfigDir(home), "config.yaml.bak"), "other\n", 0o600)
@@ -164,7 +164,7 @@ func TestMigrateLeavesLinks(t *testing.T) {
 	}
 
 	t.Run("config.yaml", func(t *testing.T) {
-		home := fakeHome(t)
+		home := testutil.ShortDir(t)
 		old := oldInstall(t, home)
 		target := outside(t, home)
 		cfg := filepath.Join(old, "config.yaml")
@@ -178,7 +178,7 @@ func TestMigrateLeavesLinks(t *testing.T) {
 	})
 
 	t.Run("a key", func(t *testing.T) {
-		home := fakeHome(t)
+		home := testutil.ShortDir(t)
 		old := oldInstall(t, home)
 		target := outside(t, home)
 		link := filepath.Join(old, "keys", "evil.pub")
@@ -193,7 +193,7 @@ func TestMigrateLeavesLinks(t *testing.T) {
 	})
 
 	t.Run("keys/", func(t *testing.T) {
-		home := fakeHome(t)
+		home := testutil.ShortDir(t)
 		testutil.WriteFile(t, filepath.Join(OldConfigDir(home), "config.yaml"), "config\n", 0o600)
 		target := outside(t, home)
 		link := filepath.Join(OldConfigDir(home), "keys")
@@ -207,7 +207,7 @@ func TestMigrateLeavesLinks(t *testing.T) {
 	})
 
 	t.Run("~/.config/nazar", func(t *testing.T) {
-		home := fakeHome(t)
+		home := testutil.ShortDir(t)
 		real := filepath.Join(home, "dotfiles", "nazar")
 		testutil.WriteFile(t, filepath.Join(real, "config.yaml"), "config\n", 0o600)
 		if err := os.MkdirAll(filepath.Join(home, ".config"), 0o755); err != nil {
@@ -225,22 +225,13 @@ func TestMigrateLeavesLinks(t *testing.T) {
 // The old sockets go only when they are sockets nobody listens on; a file
 // or a link of that name stays, and a link's target is not touched.
 func TestMigrateOldSockets(t *testing.T) {
-	home := fakeHome(t)
+	home := testutil.ShortDir(t)
 	if err := os.Mkdir(Root(home), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	agent, ctl := filepath.Join(Root(home), "agent.sock"), filepath.Join(Root(home), "control.sock")
-	stale := func(p string) {
-		t.Helper()
-		l, err := net.ListenUnix("unix", &net.UnixAddr{Name: p, Net: "unix"})
-		if err != nil {
-			t.Fatal(err)
-		}
-		l.SetUnlinkOnClose(false)
-		l.Close()
-	}
-	stale(agent)
-	stale(ctl)
+	testutil.StaleSocket(t, agent)
+	testutil.StaleSocket(t, ctl)
 	lines := Migrate(home)
 	wantGone(t, agent)
 	wantGone(t, ctl)
@@ -260,7 +251,7 @@ func TestMigrateOldSockets(t *testing.T) {
 
 	// A link named control.sock, to a socket: not followed, not removed.
 	target := filepath.Join(home, "t.sock")
-	stale(target)
+	testutil.StaleSocket(t, target)
 	testutil.Symlink(t, target, ctl)
 	Migrate(home)
 	if fi, err := os.Lstat(ctl); err != nil || fi.Mode().Type() != fs.ModeSymlink {

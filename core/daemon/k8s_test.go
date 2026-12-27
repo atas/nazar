@@ -114,9 +114,7 @@ func startK8sWith(t *testing.T, mod func(f *fake.Fake, o *Options)) *k8sEnv {
 
 func (e *k8sEnv) credential(t *testing.T, name, info string) (control.K8sCredential, *control.Problem) {
 	t.Helper()
-	var c control.K8sCredential
-	err := e.call(t, control.CmdK8sCredential, map[string]string{"name": name, "execInfo": info}, control.KindK8sCredential, &c)
-	return c, control.AsProblem(err)
+	return ask[control.K8sCredential](t, e.env, control.CmdK8sCredential, map[string]string{"name": name, "execInfo": info}, control.KindK8sCredential)
 }
 
 func (e *k8sEnv) ok(t *testing.T) string { return execInfo(t, e.server, e.ca) }
@@ -143,14 +141,7 @@ func TestK8sCredentialMintsForTheIdentity(t *testing.T) {
 	if c.Kind != control.KindK8sCredential || c.Name != "hydra" {
 		t.Fatalf("%+v", c)
 	}
-	b, _ := pem.Decode([]byte(c.ClientCertificateData))
-	if b == nil {
-		t.Fatal("no certificate")
-	}
-	cert, err := x509.ParseCertificate(b.Bytes)
-	if err != nil {
-		t.Fatal(err)
-	}
+	cert := testutil.ParseCert(t, []byte(c.ClientCertificateData))
 	if cert.Subject.CommonName != "admin" || !slices.Equal(cert.Subject.Organization, []string{"system:masters"}) || cert.CheckSignatureFrom(e.caCert(t)) != nil {
 		t.Fatalf("subject %v", cert.Subject)
 	}
@@ -407,11 +398,7 @@ func TestCredentialNeverLeavesThroughAnythingButTheReply(t *testing.T) {
 		}
 	}
 	kb, _ := pem.Decode([]byte(c.ClientKeyData))
-	cb, _ := pem.Decode([]byte(c.ClientCertificateData))
-	cert, err := x509.ParseCertificate(cb.Bytes)
-	if err != nil {
-		t.Fatal(err)
-	}
+	cert := testutil.ParseCert(t, []byte(c.ClientCertificateData))
 	spki := cert.RawSubjectPublicKeyInfo[len(cert.RawSubjectPublicKeyInfo)-64:]
 	for _, b := range [][]byte{kb.Bytes[7:39], spki, cert.Signature[len(cert.Signature)-32:]} {
 		needles = append(needles, string(b), base64.StdEncoding.EncodeToString(b)[:24], fmt.Sprintf("%x", b)[:24])

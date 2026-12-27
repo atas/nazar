@@ -31,7 +31,7 @@ import (
 func buildTestCLI(t *testing.T) string {
 	t.Helper()
 	dir := t.TempDir()
-	if err := testutil.BuildBinaries(testutil.RepoRoot(), dir, testutil.Binary{Name: "nazar", Pkg: "./cmd/nazar", Tags: "nazartest"}); err != nil {
+	if err := testutil.BuildBinaries(dir, testutil.Binary{Name: "nazar", Pkg: "./cmd/nazar", Tags: "nazartest"}); err != nil {
 		t.Fatal(err)
 	}
 	return filepath.Join(dir, "nazar")

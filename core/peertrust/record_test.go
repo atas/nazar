@@ -182,35 +182,29 @@ func TestReadRefusesAnotherOwnerOrWritable(t *testing.T) {
 			t.Fatalf("Read = %+v, %v; want a refusal naming the owner", r, err)
 		}
 	})
-	for _, mode := range []os.FileMode{0o664, 0o646, 0o666} {
-		t.Run("file "+mode.String(), func(t *testing.T) {
-			d := own(t)
-			if err := Write(d.Path, goodRecord()); err != nil {
-				t.Fatal(err)
-			}
-			if err := os.Chmod(File(d.Path), mode); err != nil {
-				t.Fatal(err)
-			}
-			r, err := Read(d)
-			if err == nil || errors.Is(err, ErrNotInstalled) || r != (Record{}) || !strings.Contains(err.Error(), "writable by others") {
-				t.Fatalf("Read = %+v, %v; want a refusal", r, err)
-			}
-		})
-	}
-	for _, mode := range []os.FileMode{0o775, 0o757, 0o1777} {
-		t.Run("folder "+mode.String(), func(t *testing.T) {
-			d := own(t)
-			if err := Write(d.Path, goodRecord()); err != nil {
-				t.Fatal(err)
-			}
-			if err := os.Chmod(d.Path, mode); err != nil {
-				t.Fatal(err)
-			}
-			r, err := Read(d)
-			if err == nil || errors.Is(err, ErrNotInstalled) || r != (Record{}) || !strings.Contains(err.Error(), "writable by others") {
-				t.Fatalf("Read = %+v, %v; want a refusal", r, err)
-			}
-		})
+	for _, tc := range []struct {
+		name  string
+		path  func(dir string) string
+		modes []os.FileMode
+	}{
+		{"file", File, []os.FileMode{0o664, 0o646, 0o666}},
+		{"folder", func(dir string) string { return dir }, []os.FileMode{0o775, 0o757, 0o1777}},
+	} {
+		for _, mode := range tc.modes {
+			t.Run(tc.name+" "+mode.String(), func(t *testing.T) {
+				d := own(t)
+				if err := Write(d.Path, goodRecord()); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Chmod(tc.path(d.Path), mode); err != nil {
+					t.Fatal(err)
+				}
+				r, err := Read(d)
+				if err == nil || errors.Is(err, ErrNotInstalled) || r != (Record{}) || !strings.Contains(err.Error(), "writable by others") {
+					t.Fatalf("Read = %+v, %v; want a refusal", r, err)
+				}
+			})
+		}
 	}
 	t.Run("not a regular file", func(t *testing.T) {
 		d := own(t)

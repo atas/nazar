@@ -321,9 +321,7 @@ func TestK8sCAWording(t *testing.T) {
 		if _, p := e.caCreate(t, "prod"); p == nil || p.Message != tc.unlocked {
 			t.Errorf("linux %v: other access %+v, want %q", tc.linux, p, tc.unlocked)
 		}
-		if err := e.call(t, control.CmdK8sForget, map[string]string{"name": "hydra", "kubeconfig": args["kubeconfig"]}, control.KindK8sContext, &control.K8sContext{}); err != nil {
-			t.Fatal(err)
-		}
+		mustAsk[control.K8sContext](t, e.env, control.CmdK8sForget, map[string]string{"name": "hydra", "kubeconfig": args["kubeconfig"]}, control.KindK8sContext)
 		if lines := lastLoginLines(e.env); len(lines) == 0 || lines[0] != tc.destroyed {
 			t.Errorf("linux %v: forget prompt %q, want %q", tc.linux, lines, tc.destroyed)
 		}
@@ -379,9 +377,7 @@ func TestAWSCAWording(t *testing.T) {
 		if _, p := e.create(t, map[string]string{"name": "prod"}); p == nil || p.Message != tc.unlocked {
 			t.Errorf("linux %v: other access %+v, want %q", tc.linux, p, tc.unlocked)
 		}
-		if err := e.call(t, control.CmdAWSForget, map[string]string{"name": "dev"}, control.KindAWSEntry, &control.AWSEntry{}); err != nil {
-			t.Fatal(err)
-		}
+		mustAsk[control.AWSEntry](t, e.env, control.CmdAWSForget, map[string]string{"name": "dev"}, control.KindAWSEntry)
 		if lines := lastLoginLines(e.env); len(lines) == 0 || lines[0] != tc.destroyed {
 			t.Errorf("linux %v: forget prompt %q, want %q", tc.linux, lines, tc.destroyed)
 		}

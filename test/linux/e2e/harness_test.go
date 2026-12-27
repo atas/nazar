@@ -178,7 +178,7 @@ func buildInstall(dir string) error {
 	if err := os.Mkdir(dir, 0o755); err != nil {
 		return err
 	}
-	if err := testutil.BuildBinaries(testutil.RepoRoot(), dir,
+	if err := testutil.BuildBinaries(dir,
 		testutil.Binary{Name: "nazar", Pkg: "./cmd/nazar", Tags: "nazartest"},
 		testutil.Binary{Name: "nazar-agent", Pkg: "./cmd/nazar-agent", Tags: "nazartest"},
 		testutil.Binary{Name: "fakedialog", Pkg: "./internal/linuxtest/fakedialog"},

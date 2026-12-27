@@ -51,7 +51,7 @@ type caKind struct {
 
 var k8sKind = &caKind{
 	item: itemKind{prefix: k8s.VaultPrefix, noun: "CA", valid: config.ValidK8sContextName, quote: strconv.QuoteToASCII,
-		logAs: "k8s", list: func(d *Daemon) ([]vaultItem, error) { return caItems(d.k8sCA.List()) }, ownReason: true,
+		logAs: "k8s", list: func(d *Daemon) ([]vaultItem, error) { return vaultItems(d.k8sCA.List, caItem) }, ownReason: true,
 		checkRest: k8sCACheckRest,
 		// ca create refuses a context set up already, so forget comes first; it
 		// also drops the context's rules, which the user adds again.
@@ -76,7 +76,7 @@ var k8sKind = &caKind{
 
 var awsKind = &caKind{
 	item: itemKind{prefix: aws.VaultPrefix, noun: "CA", valid: config.ValidAWSName, quote: display.Quote,
-		logAs: "aws", list: func(d *Daemon) ([]vaultItem, error) { return caItems(d.awsCA.List()) }, ownReason: true,
+		logAs: "aws", list: func(d *Daemon) ([]vaultItem, error) { return vaultItems(d.awsCA.List, caItem) }, ownReason: true,
 		checkRest: awsCACheckRest,
 		steps: func(name string) string {
 			return fmt.Sprintf(", then nazar aws forget %s, then nazar aws ca create %s, then give the trust anchor its certificate (nazar aws ca show %s)", name, name, name)
@@ -310,20 +310,10 @@ func (d *Daemon) showCA(k *caKind, name string, out control.Emitter) error {
 	return out.Emit(o)
 }
 
-// caStatus is an entry's CA as stored, for a listing: the CA when it
-// reads, the state of the entry, and what fixes a state that is not ok.
-type caStatus struct {
-	ca     *control.K8sCA
-	state  string
-	broken bool
-	reason string
-	remedy string
-}
-
 // caStatus describes the CA of entry name, configured or not. For ca
 // create's reply (setup) the CA carries the certificate, which the CLI
 // prints the steps on the other side with.
-func (d *Daemon) caStatus(k *caKind, name string, configured, setup bool) caStatus {
+func (d *Daemon) caStatus(k *caKind, name string, configured, setup bool) control.CAStatus {
 	again := fmt.Sprintf("nazar %s forget %s, then nazar %s ca create %s", k.cli, name, k.cli, name)
 	ca, err := k.store(d).Get(name)
 	switch {
@@ -333,15 +323,15 @@ func (d *Daemon) caStatus(k *caKind, name string, configured, setup bool) caStat
 			co.CertPEM = string(ca.CertPEM())
 		}
 		if configured {
-			return caStatus{ca: &co, state: control.CAStateOK}
+			return control.CAStatus{CA: &co, State: control.CAStateOK}
 		}
-		return caStatus{ca: &co, state: control.CAStateNoEntry, remedy: again}
+		return control.CAStatus{CA: &co, State: control.CAStateNoEntry, Remedy: again}
 	case errors.Is(err, k.errs.NotFound) && configured:
-		return caStatus{state: control.CAStateNoCA, remedy: again}
+		return control.CAStatus{State: control.CAStateNoCA, Remedy: again}
 	case errors.Is(err, k.errs.NotFound):
-		return caStatus{state: control.CAStateAbsent}
+		return control.CAStatus{State: control.CAStateAbsent}
 	}
-	return caStatus{state: control.CAStateCAUnusable, broken: true, reason: err.Error(), remedy: d.vault.fix(&k.item, name, errors.Is(err, k.errs.Broken))}
+	return control.CAStatus{State: control.CAStateCAUnusable, CABroken: true, UnusableReason: err.Error(), Remedy: d.vault.fix(&k.item, name, errors.Is(err, k.errs.Broken))}
 }
 
 // caNames lists every entry c configures and every CA record, sorted.

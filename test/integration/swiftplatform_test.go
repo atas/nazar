@@ -158,27 +158,37 @@ func gateConfig(key, scope, gate string) string {
 	return "apiVersion: nazar/v1\nkind: Config\nssh_agent:\n  keys:\n    " + key + ":\n      scope: " + scope + "\n      gate: " + gate + "\n"
 }
 
-// TestSwiftPlatformEndToEnd: a Secure Enclave key made through the CLI,
-// an ssh login and a signed git commit, all through Nazar's real stack.
-func TestSwiftPlatformEndToEnd(t *testing.T) {
+// swiftLogin is a Swift world with a Secure Enclave key that has a session
+// scope and gate, and one ssh login with it, approved by the scripted gate
+// and in the unified log. It returns the world, its log subsystem, the
+// public key file and the sshd.
+func swiftLogin(t *testing.T, key, gate string) (*world, string, string, *sshd) {
+	t.Helper()
 	smokeHost(t)
 	skipIfScreenLocked(t)
 	w, sub := newSwiftWorld(t)
 	// The entry first, then the key under it (create takes no gate;
 	// the test's own process chain is no terminal, so the entry create
-	// would write blocks every caller). The login gate is scripted to allow.
-	w.approveConfig(gateConfig("work", "session", "dialog"))
-	pub := w.createKey("work")
-	if listed, presence := keyListed(w, "work"); !listed || presence {
-		t.Fatalf("key work: listed %v, userPresence %v (want listed, no user presence)", listed, presence)
+	// would write blocks every caller).
+	w.approveConfig(gateConfig(key, "session", gate))
+	pub := w.createKey(key)
+	if listed, presence := keyListed(w, key); !listed || presence {
+		t.Fatalf("key %s: listed %v, userPresence %v (want listed, no user presence)", key, listed, presence)
 	}
+	s := w.startSSHD(pub)
+	w.wantLogin(s, pub)
+	waitForLog(t, sub, "decision=approved", "target=ssh:"+key, "gate="+gate)
+	return w, sub, pub, s
+}
+
+// TestSwiftPlatformEndToEnd: a Secure Enclave key made through the CLI,
+// an ssh login and a signed git commit, all through Nazar's real stack.
+func TestSwiftPlatformEndToEnd(t *testing.T) {
+	w, sub, pub, s := swiftLogin(t, "work", "dialog")
 	// A Secure Enclave key is P-256.
 	if b, err := os.ReadFile(pub); err != nil || !strings.HasPrefix(string(b), "ecdsa-sha2-nistp256 ") {
 		t.Fatalf("public key %s: %v %q", pub, err, b)
 	}
-	s := w.startSSHD(pub)
-	w.wantLogin(s, pub)
-	waitForLog(t, sub, "decision=approved", "target=ssh:work", "gate=dialog")
 
 	// git commit signing through nazar-sign-git with the same key.
 	g := w.gitRepo(pub)
@@ -206,17 +216,7 @@ func TestSwiftPlatformEndToEnd(t *testing.T) {
 // presence (spec 4.5: only login + scope: use does), so the
 // smoke host makes it on the chip, and the scripted login gate approves it.
 func TestSwiftPlatformLoginGateSessionKey(t *testing.T) {
-	smokeHost(t)
-	skipIfScreenLocked(t)
-	w, sub := newSwiftWorld(t)
-	w.approveConfig(gateConfig("sess", "session", "login"))
-	pub := w.createKey("sess")
-	if listed, presence := keyListed(w, "sess"); !listed || presence {
-		t.Fatalf("key sess: listed %v, userPresence %v (want listed, no user presence)", listed, presence)
-	}
-	s := w.startSSHD(pub)
-	w.wantLogin(s, pub)
-	waitForLog(t, sub, "decision=approved", "target=ssh:sess", "gate=login")
+	swiftLogin(t, "sess", "login")
 }
 
 // A user-presence key can't be made in an automated run: the smoke host

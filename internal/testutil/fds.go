@@ -10,13 +10,11 @@ import (
 	"time"
 )
 
-// ExhaustFDs leaves the test's process exactly one free fd number: it
-// lowers RLIMIT_NOFILE to just above the lowest free number, fills the table
-// with /dev/null and closes one. A client's socket() then takes that number
-// and the server's accept() fails with EMFILE. restore closes the filler
-// and puts the limit back; it runs once, and at the test's end if the test
-// did not call it.
-func ExhaustFDs(t testing.TB) (restore func()) {
+// LowerFDLimit lowers RLIMIT_NOFILE to spare above the lowest free fd
+// number: with 0 the next descriptor fails with EMFILE. restore puts the
+// limit back; it runs once, and at the test's end if the test did not call
+// it.
+func LowerFDLimit(t testing.TB, spare uint64) (restore func()) {
 	t.Helper()
 	var orig syscall.Rlimit
 	if err := syscall.Getrlimit(syscall.RLIMIT_NOFILE, &orig); err != nil {
@@ -28,22 +26,35 @@ func ExhaustFDs(t testing.TB) (restore func()) {
 	}
 	syscall.Close(probe)
 	low := orig
-	low.Cur = uint64(probe) + 8 // the lowest free fd number plus a few
+	low.Cur = uint64(probe) + spare
 	if err := syscall.Setrlimit(syscall.RLIMIT_NOFILE, &low); err != nil {
 		t.Fatal(err)
 	}
+	restore = sync.OnceFunc(func() {
+		if err := syscall.Setrlimit(syscall.RLIMIT_NOFILE, &orig); err != nil {
+			t.Errorf("restoring RLIMIT_NOFILE: %v", err)
+		}
+	})
+	t.Cleanup(restore)
+	return restore
+}
+
+// ExhaustFDs leaves the test's process exactly one free fd number: it
+// lowers RLIMIT_NOFILE to just above the lowest free number, fills the table
+// with /dev/null and closes one. A client's socket() then takes that number
+// and the server's accept() fails with EMFILE. restore closes the filler
+// and puts the limit back; it runs once, and at the test's end if the test
+// did not call it.
+func ExhaustFDs(t testing.TB) (restore func()) {
+	t.Helper()
+	restoreLimit := LowerFDLimit(t, 8)
 	var fill []int
-	var once sync.Once
-	restore = func() {
-		once.Do(func() {
-			for _, fd := range fill {
-				syscall.Close(fd)
-			}
-			if err := syscall.Setrlimit(syscall.RLIMIT_NOFILE, &orig); err != nil {
-				t.Errorf("restoring RLIMIT_NOFILE: %v", err)
-			}
-		})
-	}
+	restore = sync.OnceFunc(func() {
+		for _, fd := range fill {
+			syscall.Close(fd)
+		}
+		restoreLimit()
+	})
 	t.Cleanup(restore)
 	for {
 		fd, err := syscall.Open("/dev/null", syscall.O_RDONLY|syscall.O_CLOEXEC, 0)

@@ -32,7 +32,7 @@ import (
 func TestK8sCommandsAsTheDocsSay(t *testing.T) {
 	k := &k8sDocs{t: t, cli: nazartestCLI(t), w: newWorld(t, testd.Script{Auth: "allow"})}
 	k.kc = filepath.Join(k.w.home, "kubeconfig") // the world's KUBECONFIG
-	k.original, k.secrets = adminKubeconfig(t)
+	k.original, k.secret = adminKubeconfig(t)
 	testutil.WriteFile(t, k.kc, string(k.original), 0o600)
 	k.crt = filepath.Join(layout.KeysDir(k.w.home), "k8s-ca-hydra-nazar.crt")
 	// kubectl on the world's PATH, for the run at the end; set up needs
@@ -58,7 +58,7 @@ type k8sDocs struct {
 	w        *world
 	cli, kc  string
 	original []byte
-	secrets  []string
+	secret   string
 	crt      string
 }
 
@@ -71,10 +71,8 @@ func (k *k8sDocs) kubeconfig() string { b, _ := os.ReadFile(k.kc); return string
 
 func (k *k8sDocs) noSecret(what, out string) {
 	k.t.Helper()
-	for _, s := range k.secrets {
-		if strings.Contains(out, s) {
-			k.t.Errorf("%s shows the old client key", what)
-		}
+	if strings.Contains(out, k.secret) {
+		k.t.Errorf("%s shows the old client key", what)
 	}
 }
 
@@ -234,7 +232,7 @@ func says(t *testing.T, out, phrase string, docs ...string) {
 		t.Errorf("the output does not say %q:\n%s", phrase, out)
 	}
 	for _, d := range docs {
-		b, err := os.ReadFile(filepath.Join(repo, d))
+		b, err := os.ReadFile(filepath.Join(testutil.RepoRoot(), d))
 		if err != nil || !strings.Contains(string(b), phrase) {
 			t.Errorf("%s does not say %q, which nazar prints (%v)", d, phrase, err)
 		}
@@ -246,7 +244,7 @@ func says(t *testing.T, out, phrase string, docs ...string) {
 // key (throwaway, self-signed here; the cluster CA is the same
 // certificate, and nothing dials the server). It returns the file and the
 // key's base64, which no output may show.
-func adminKubeconfig(t *testing.T) ([]byte, []string) {
+func adminKubeconfig(t *testing.T) ([]byte, string) {
 	t.Helper()
 	admin, key := testutil.SelfSigned(t, &x509.Certificate{Subject: pkix.Name{CommonName: "admin", Organization: []string{"system:masters"}},
 		IsCA: true, BasicConstraintsValid: true,
@@ -261,5 +259,5 @@ func adminKubeconfig(t *testing.T) ([]byte, []string) {
 	body := "apiVersion: v1\nkind: Config\nclusters:\n- name: hydra\n  cluster:\n    server: https://127.0.0.1:1\n" +
 		"    certificate-authority-data: " + cert + "\nusers:\n- name: admin\n  user:\n    client-certificate-data: " + cert +
 		"\n    client-key-data: " + keyData + "\ncontexts:\n- name: hydra\n  context: {cluster: hydra, user: admin}\ncurrent-context: hydra\n"
-	return []byte(body), []string{keyData}
+	return []byte(body), keyData
 }

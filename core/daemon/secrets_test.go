@@ -28,7 +28,7 @@ import (
 const testValue = "nazar-m8-03-test-value-0d1f"
 
 func scriptProc(args ...string) fake.Proc {
-	return fake.Proc{Path: "/bin/bash", Args: append([]string{"bash"}, args...), Cwd: "/Users/u/projects/foo", Code: fake.AppleCode("com.apple.bash")}
+	return fake.AppleProc("/bin/bash", "com.apple.bash", append([]string{"bash"}, args...)...)
 }
 
 // genuineCLI stands in for the bridge's code-signature check of the peer
@@ -68,9 +68,7 @@ func b64(s string) string { return base64.StdEncoding.EncodeToString([]byte(s)) 
 
 func (e *env) addSecret(t *testing.T, name, value string) (control.Secret, *control.Problem) {
 	t.Helper()
-	var s control.Secret
-	err := e.call(t, control.CmdSecretAdd, map[string]string{"name": name, "valueBase64": b64(value)}, control.KindSecret, &s)
-	return s, control.AsProblem(err)
+	return ask[control.Secret](t, e, control.CmdSecretAdd, map[string]string{"name": name, "valueBase64": b64(value)}, control.KindSecret)
 }
 
 // mustAddSecret is addSecret for a secret that must be stored.
@@ -85,9 +83,7 @@ func (e *env) mustAddSecret(t *testing.T, name, value string) control.Secret {
 
 func (e *env) secretGet(t *testing.T, name string) (control.SecretValue, *control.Problem) {
 	t.Helper()
-	var v control.SecretValue
-	err := e.call(t, control.CmdSecretGet, map[string]string{"name": name}, control.KindSecretValue, &v)
-	return v, control.AsProblem(err)
+	return ask[control.SecretValue](t, e, control.CmdSecretGet, map[string]string{"name": name}, control.KindSecretValue)
 }
 
 func (e *env) approved(t *testing.T, body string) {
@@ -311,9 +307,7 @@ func TestSecretRm(t *testing.T) {
 	e.mustAddSecret(t, "GONE", testValue)
 	cfg := e.readConfig(t)
 	rm := func(name string) (control.Secret, *control.Problem) {
-		var s control.Secret
-		err := e.call(t, control.CmdSecretDelete, map[string]string{"name": name}, control.KindSecret, &s)
-		return s, control.AsProblem(err)
+		return ask[control.Secret](t, e, control.CmdSecretDelete, map[string]string{"name": name}, control.KindSecret)
 	}
 	before := e.logins()
 	s, p := rm("GONE")

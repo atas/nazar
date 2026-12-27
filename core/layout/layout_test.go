@@ -38,7 +38,7 @@ func TestUntilde(t *testing.T) {
 }
 
 func TestPrepare(t *testing.T) {
-	home := fakeHome(t)
+	home := testutil.ShortDir(t)
 	old := syscall.Umask(0)
 	defer syscall.Umask(old)
 	if err := Prepare(home); err != nil {
@@ -98,19 +98,12 @@ func TestSocketsFitSunPath(t *testing.T) {
 	}
 }
 
-// fakeHome is a temp home short enough for a socket.
-func fakeHome(t *testing.T) string {
-	t.Helper()
-	home := testutil.ShortDir(t)
-	return home
-}
-
 func TestAuditLog(t *testing.T) {
 	if got, want := AuditLog("/h"), "/h/.nazar/log/audit.log"; got != want {
 		t.Fatalf("%s, want %s", got, want)
 	}
 	// Prepare stays as it is on macOS: only the file sink makes this folder.
-	home := fakeHome(t)
+	home := testutil.ShortDir(t)
 	if err := Prepare(home); err != nil {
 		t.Fatal(err)
 	}

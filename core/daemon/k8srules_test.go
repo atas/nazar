@@ -78,10 +78,7 @@ func startK8sEdit(t *testing.T) *k8sEditEnv {
 
 func (e *env) k8sList(t *testing.T) map[string]control.K8sContext {
 	t.Helper()
-	var l control.K8sContextList
-	if err := e.call(t, control.CmdK8sList, nil, control.KindK8sContextList, &l); err != nil {
-		t.Fatal(err)
-	}
+	l := mustAsk[control.K8sContextList](t, e, control.CmdK8sList, nil, control.KindK8sContextList)
 	m := map[string]control.K8sContext{}
 	for _, c := range l.Items {
 		m[c.Name] = c
@@ -177,10 +174,7 @@ func TestK8sListCarriesNoCredential(t *testing.T) {
 		enc := base64.StdEncoding.EncodeToString(blk.Bytes)
 		material = append(material, enc[:64], enc[len(enc)-64:])
 	}
-	var l control.K8sContextList
-	if err := e.call(t, control.CmdK8sList, nil, control.KindK8sContextList, &l); err != nil {
-		t.Fatal(err)
-	}
+	l := mustAsk[control.K8sContextList](t, e.env, control.CmdK8sList, nil, control.KindK8sContextList)
 	st := e.status(t)
 	for name, v := range map[string]any{"k8s list": l, "status": st} {
 		b, err := json.Marshal(v)

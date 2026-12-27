@@ -210,30 +210,19 @@ func mapping(m *yaml.Node, key string) *yaml.Node {
 
 func has(m *yaml.Node, key string) bool { return yamlnode.Value(m, key) != nil }
 
-// keysAre reports whether mapping m has exactly the keys in want (each
-// once), with optional ones allowed.
+// keysAre reports whether mapping m has exactly the keys in want, with
+// optional ones allowed (parse refuses a repeated key).
 func keysAre(m *yaml.Node, want []string, optional ...string) bool {
 	if m == nil || m.Kind != yaml.MappingNode {
 		return false
 	}
-	seen := map[string]bool{}
-	allowed := map[string]bool{}
-	for _, k := range append(append([]string(nil), want...), optional...) {
-		allowed[k] = true
-	}
 	for i := 0; i+1 < len(m.Content); i += 2 {
 		k := m.Content[i]
-		if k.Kind != yaml.ScalarNode || !allowed[k.Value] || seen[k.Value] {
-			return false
-		}
-		seen[k.Value] = true
-	}
-	for _, k := range want {
-		if !seen[k] {
+		if k.Kind != yaml.ScalarNode || !slices.Contains(want, k.Value) && !slices.Contains(optional, k.Value) {
 			return false
 		}
 	}
-	return true
+	return !slices.ContainsFunc(want, func(k string) bool { return !has(m, k) })
 }
 
 // runsNazar reports whether an exec mapping runs `… k8s credential

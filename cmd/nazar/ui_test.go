@@ -2,12 +2,12 @@ package main
 
 import (
 	"errors"
-	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/atas/nazar/core/control"
+	"github.com/atas/nazar/internal/testutil"
 )
 
 // Milestone 6 (spec 6.1): `nazar ui` opens Nazar UI.app through Launch
@@ -65,21 +65,10 @@ func TestUIRefusals(t *testing.T) {
 }
 
 // The only program the CLI opens through Launch Services is Nazar UI.app,
-// by bundle id: /usr/bin/open appears in one source file, as `open -b`.
+// by bundle id: /usr/bin/open appears in one source file, as `open -b`,
+// in one runProgram call (as the label of its errors and as the program).
 func TestCLIOpensOnlyNazarUI(t *testing.T) {
-	files, err := filepath.Glob("*.go")
-	if err != nil || len(files) == 0 {
-		t.Fatal(files, err)
-	}
-	for _, f := range files {
-		if strings.HasSuffix(f, "_test.go") {
-			continue
-		}
-		b, err := os.ReadFile(f)
-		if err != nil {
-			t.Fatal(err)
-		}
-		src := string(b)
+	for f, src := range testutil.GoSources(t, "*.go") {
 		for _, bad := range []string{`exec.Command("open"`, "LSOpen", "NSWorkspace"} {
 			if strings.Contains(src, bad) {
 				t.Errorf("%s contains %q", f, bad)
@@ -87,7 +76,7 @@ func TestCLIOpensOnlyNazarUI(t *testing.T) {
 		}
 		n := strings.Count(src, `"/usr/bin/open"`)
 		switch {
-		case f == "ui_darwin.go" && (n != 1 || !strings.Contains(src, `exec.Command("/usr/bin/open", "-b", id)`)):
+		case f == "ui_darwin.go" && (n != 2 || !strings.Contains(src, `runProgram("/usr/bin/open", "/usr/bin/open", "-b", id)`)):
 			t.Errorf("ui_darwin.go must run /usr/bin/open exactly once, as open -b <bundle id>")
 		case f != "ui_darwin.go" && n != 0:
 			t.Errorf("%s runs /usr/bin/open", f)

@@ -92,14 +92,12 @@ func (r Records) CheckFree(name string) error {
 	} else if !errors.Is(err, platform.ErrNotFound) {
 		return fmt.Errorf("%s: read vault: %w", r.Tag, err)
 	}
-	names, err := r.Vault.List(r.Prefix)
+	names, err := r.Names()
 	if err != nil {
-		return fmt.Errorf("%s: list vault: %w", r.Tag, err)
+		return err
 	}
-	for _, n := range names {
-		if strings.EqualFold(strings.TrimPrefix(n, r.Prefix), name) {
-			return r.ErrExists
-		}
+	if slices.ContainsFunc(names, func(n string) bool { return strings.EqualFold(n, name) }) {
+		return r.ErrExists
 	}
 	return nil
 }

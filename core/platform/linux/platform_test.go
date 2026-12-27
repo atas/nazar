@@ -18,6 +18,7 @@ import (
 	"github.com/atas/nazar/core/platform"
 	"github.com/atas/nazar/core/platform/fake"
 	"github.com/atas/nazar/core/platform/linux/procfs"
+	"github.com/atas/nazar/internal/linuxtest/stdoutcase"
 )
 
 // stubTPM is a transport that must never be spoken to: New checks its
@@ -72,11 +73,7 @@ func TestTraits(t *testing.T) {
 // app: pin (only AppInfo and AppBundle carry the hash pin).
 func TestNoProcessIsSigned(t *testing.T) {
 	p := &Platform{Procs: procfs.New()}
-	st, err := procfs.ReadStat(os.Getpid())
-	if err != nil {
-		t.Fatal(err)
-	}
-	self := platform.ProcessRef{PID: os.Getpid(), Generation: procfs.Generation(st.StartTicks)}
+	self := stdoutcase.Ref(t, os.Getpid())
 	info, err := p.Process(self)
 	if err != nil {
 		t.Fatalf("Process(self): %v", err)

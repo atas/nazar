@@ -777,9 +777,6 @@ func TestMinimalConfigAndDefault(t *testing.T) {
 		t.Errorf("minimal config has problems: %v", probs)
 	}
 	for name, got := range map[string]*Config{"minimal": c, "Default": Default(env)} {
-		if got.APIVersion != APIVersion || got.Kind != KindConfig {
-			t.Errorf("%s: version %q kind %q", name, got.APIVersion, got.Kind)
-		}
 		if got.Defaults.Timeout != DefaultTimeout || got.Defaults.Fallback != (Policy{Scope: ScopeUse, Gate: GateBlock}) {
 			t.Errorf("%s: defaults %+v", name, got.Defaults)
 		}

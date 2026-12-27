@@ -22,15 +22,6 @@ import (
 // startTimeout bounds how long dbus-daemon may take to listen.
 const startTimeout = 10 * time.Second
 
-// ConfigFile is test/linux/dbus-private.conf in this source tree.
-func ConfigFile() (string, error) {
-	path := filepath.Join(testutil.RepoRoot(), "test", "linux", "dbus-private.conf")
-	if _, err := os.Stat(path); err != nil {
-		return "", err
-	}
-	return path, nil
-}
-
 // Start runs a private dbus-daemon with test/linux/dbus-private.conf,
 // listening on a socket in t.TempDir(), and returns its address. It is
 // stopped at cleanup.
@@ -51,8 +42,8 @@ func StartShared(t testing.TB) (address string) {
 
 func start(t testing.TB, dir string) (address string) {
 	t.Helper()
-	conf, err := ConfigFile()
-	if err != nil {
+	conf := filepath.Join(testutil.RepoRoot(), "test", "linux", "dbus-private.conf")
+	if _, err := os.Stat(conf); err != nil {
 		t.Fatalf("dbustest: the bus configuration test/linux/dbus-private.conf: %v", err)
 	}
 	r, w, err := os.Pipe()

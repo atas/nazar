@@ -34,8 +34,6 @@ import (
 
 var bin string // directory with nazar, nazar-testd and the nazar-sign-git link
 
-var repo string // the repository's root, where says reads the docs
-
 // started records every long-running process the tests start (nazar-testd,
 // sshd) and every temp home, so TestMain can prove
 // that nothing is left behind.
@@ -66,9 +64,7 @@ func TestMain(m *testing.M) {
 	if err != nil {
 		panic(err)
 	}
-	root := testutil.RepoRoot()
-	repo = root
-	if err := testutil.BuildBinaries(root, dir,
+	if err := testutil.BuildBinaries(dir,
 		testutil.Binary{Name: "nazar", Pkg: "./cmd/nazar", Tags: "nazartest"},
 		testutil.Binary{Name: "nazar-testd", Pkg: "./internal/cmd/nazar-testd"}); err != nil {
 		fmt.Println(err)

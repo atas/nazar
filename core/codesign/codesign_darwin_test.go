@@ -48,14 +48,11 @@ func dial(t *testing.T, sock string) *net.UnixConn {
 	t.Helper()
 	var c net.Conn
 	var err error
-	for end := time.Now().Add(10 * time.Second); ; {
-		if c, err = net.Dial("unix", sock); err == nil {
-			break
-		}
-		if time.Now().After(end) {
-			t.Fatalf("listener never came up: %v", err)
-		}
-		time.Sleep(20 * time.Millisecond)
+	if !testutil.Poll(10*time.Second, 20*time.Millisecond, func() bool {
+		c, err = net.Dial("unix", sock)
+		return err == nil
+	}) {
+		t.Fatalf("listener never came up: %v", err)
 	}
 	t.Cleanup(func() { c.Close() })
 	return c.(*net.UnixConn)

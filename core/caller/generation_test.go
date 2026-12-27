@@ -21,7 +21,7 @@ import (
 	"github.com/atas/nazar/internal/testutil"
 )
 
-// darwinLike wraps the fake with the lookups macOS can actually make.
+// darwinLike is byPID with the lookups macOS can actually make.
 //   - Process(ref) looks ref.PID up (KERN_PROC_PID). A ref with a non-zero
 //     generation must match the live occupant exactly, else ErrNoProcess;
 //     a PID-only ref answers the live occupant.
@@ -31,23 +31,18 @@ import (
 // The broken-platform knobs (redirect, noGen) model a buggy implementation
 // the Resolver must not trust.
 type darwinLike struct {
-	*fake.Fake
+	*byPID
 	mu       sync.Mutex
-	live     map[int]platform.ProcessRef // PID → current occupant
 	resp     map[platform.ProcessRef]int // responsible PID by full ref
 	redirect map[int]int                 // broken: a lookup of PID k answers PID v's record
 	noGen    map[int]bool                // broken: the record for this PID comes back without a generation
 }
 
 func newDarwinLike(f *fake.Fake, refs ...platform.ProcessRef) *darwinLike {
-	d := &darwinLike{
-		Fake: f, live: map[int]platform.ProcessRef{f.Launchd.PID: f.Launchd},
-		resp: map[platform.ProcessRef]int{}, redirect: map[int]int{}, noGen: map[int]bool{},
+	return &darwinLike{
+		byPID: newByPID(f, refs...),
+		resp:  map[platform.ProcessRef]int{}, redirect: map[int]int{}, noGen: map[int]bool{},
 	}
-	for _, r := range refs {
-		d.live[r.PID] = r
-	}
-	return d
 }
 
 // occupy makes ref the live occupant of its PID (the previous holder's PID

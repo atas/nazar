@@ -2,21 +2,18 @@
 
 package main
 
-// install --system's two read-only seams as main sets them, against the
-// test image. They run only there (container.Check): getent reads the
-// machine's user database and the probe connects to a socket, and the image
-// is the one machine whose accounts the test knows. Nothing is written,
-// and nothing here runs useradd, groupadd, gpasswd, udevadm or systemctl.
+// install --system's getent seam as main sets it, against the test image.
+// It runs only there (container.Check): getent reads the machine's user
+// database, and the image is the one machine whose accounts the test knows.
+// Nothing is written.
 
 import (
-	"net"
 	"os"
 	"path/filepath"
 	"strconv"
 	"testing"
 
 	"github.com/atas/nazar/internal/linuxtest/container"
-	"github.com/atas/nazar/internal/testutil"
 )
 
 func TestGetentReadsTheUserDatabase(t *testing.T) {
@@ -50,38 +47,5 @@ func TestGetentReadsTheUserDatabase(t *testing.T) {
 	}
 	if _, found, err := a.groupMembers(agentUser); !found || err != nil {
 		t.Fatalf("the nazar group: %v %v", found, err)
-	}
-}
-
-func TestSocketAnswers(t *testing.T) {
-	if err := container.Check(); err != nil {
-		t.Fatal(err)
-	}
-	dir := testutil.ShortDir(t)
-	// The socket is run/control.sock under the open folder, and the user's.
-	if err := os.Mkdir(filepath.Join(dir, "run"), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	old, err := openDir(dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer old.Close()
-	sock := filepath.Join(dir, "run", "control.sock")
-	if socketAnswers(old, os.Getuid()) {
-		t.Fatal("a socket that is not there answers")
-	}
-	l, err := net.Listen("unix", sock)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !socketAnswers(old, os.Getuid()) {
-		t.Fatal("a listening socket does not answer")
-	}
-	// The agent stopped and left its socket file behind: nothing answers.
-	l.(*net.UnixListener).SetUnlinkOnClose(false)
-	l.Close()
-	if socketAnswers(old, os.Getuid()) {
-		t.Fatal("a socket nobody listens on answers")
 	}
 }

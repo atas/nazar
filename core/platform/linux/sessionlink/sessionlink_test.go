@@ -51,9 +51,7 @@ type world struct {
 
 func newWorld(t *testing.T) *world {
 	t.Helper()
-	// Not t.TempDir: a socket path has to be short.
-	dir := testutil.ShortDir(t)
-	w := &world{t: t, path: filepath.Join(dir, "s")}
+	w := &world{t: t}
 	w.s = NewServer(func(*net.UnixConn) error {
 		w.seen.Add(1)
 		if w.refuse.Load() {
@@ -62,14 +60,23 @@ func newWorld(t *testing.T) *world {
 		return nil
 	})
 	w.s.grace, w.s.hostsWait = shortGrace, shortHosts
-	l, err := net.Listen("unix", w.path)
+	w.path = serve(t, w.s)
+	return w
+}
+
+// serve runs s on a socket of its own until the test ends.
+func serve(t *testing.T, s *Server) (path string) {
+	t.Helper()
+	// Not t.TempDir: a socket path has to be short.
+	path = filepath.Join(testutil.ShortDir(t), "s")
+	l, err := net.Listen("unix", path)
 	if err != nil {
 		t.Fatal(err)
 	}
 	done := make(chan struct{})
-	go func() { defer close(done); w.s.Serve(l) }()
-	t.Cleanup(func() { l.Close(); w.s.Close(); <-done })
-	return w
+	go func() { defer close(done); s.Serve(l) }()
+	t.Cleanup(func() { l.Close(); s.Close(); <-done })
+	return path
 }
 
 // raw is a helper end the test drives by hand.
@@ -155,6 +162,19 @@ func (w *world) confirmLong(h *raw) (request, chan confirmed) {
 	long.Timeout = time.Minute
 	ch := w.confirm(long)
 	return h.next(), ch
+}
+
+// answered runs one prompt that h answers with allow, fails unless Confirm
+// gives exactly that answer, and returns the prompt's id.
+func (w *world) answered(h *raw, allow bool) uint64 {
+	w.t.Helper()
+	ch := w.confirm(prompt)
+	m := h.next()
+	h.send(fmt.Sprintf(`{"id":%d,"allow":%v}`, m.ID, allow))
+	if c := wait(w.t, ch); c.ok != allow || c.err != nil {
+		w.t.Fatalf("Confirm = %v, %v; want the helper's %v", c.ok, c.err, allow)
+	}
+	return m.ID
 }
 
 func wait(t *testing.T, ch chan confirmed) confirmed {
@@ -259,12 +279,7 @@ func TestAnswerForAnotherID(t *testing.T) {
 		t.Fatalf("Confirm returned after %v, before the prompt's timeout", took)
 	}
 	// The link still works: the stray answers closed nothing.
-	ch = w.confirm(prompt)
-	m = h.next()
-	h.send(fmt.Sprintf(`{"id":%d,"allow":true}`, m.ID))
-	if c := wait(t, ch); !c.ok || c.err != nil {
-		t.Fatalf("Confirm after the stray answers = %v, %v; want true", c.ok, c.err)
-	}
+	w.answered(h, true)
 }
 
 // An Allow sent ahead for the id the next prompt will get is dropped too:
@@ -272,15 +287,10 @@ func TestAnswerForAnotherID(t *testing.T) {
 func TestAnswerSentAhead(t *testing.T) {
 	w := newWorld(t)
 	h := w.dial()
-	ch := w.confirm(prompt)
-	m := h.next()
-	h.send(fmt.Sprintf(`{"id":%d,"allow":false}`, m.ID))
-	if c := wait(t, ch); c.ok || c.err != nil {
-		t.Fatalf("Confirm = %v, %v; want the helper's deny", c.ok, c.err)
-	}
+	id := w.answered(h, false)
 	// Ids count up, so the next prompt's is known: the one after the
 	// known_hosts request below.
-	h.send(fmt.Sprintf(`{"id":%d,"allow":true}`, m.ID+2))
+	h.send(fmt.Sprintf(`{"id":%d,"allow":true}`, id+2))
 	// A request and its answer: the line above has been read by then.
 	hosts := make(chan bool, 1)
 	go func() { _, ok := w.s.KnownHosts(); hosts <- ok }()
@@ -289,9 +299,9 @@ func TestAnswerSentAhead(t *testing.T) {
 	if !<-hosts {
 		t.Fatal("KnownHosts was not answered")
 	}
-	ch = w.confirm(prompt)
-	if next := h.next(); next.ID != m.ID+2 {
-		t.Fatalf("the next prompt has id %d; the test sent its answer ahead to %d", next.ID, m.ID+2)
+	ch := w.confirm(prompt)
+	if next := h.next(); next.ID != id+2 {
+		t.Fatalf("the next prompt has id %d; the test sent its answer ahead to %d", next.ID, id+2)
 	}
 	wantError(t, wait(t, ch), "an answer sent ahead")
 }
@@ -410,12 +420,7 @@ func TestReplacedHelper(t *testing.T) {
 	}
 	wantError(t, wait(t, ch), "the old prompt's answer from the new helper")
 	// The new helper serves.
-	ch = w.confirm(prompt)
-	n = fresh.next()
-	fresh.send(fmt.Sprintf(`{"id":%d,"allow":true}`, n.ID))
-	if c := wait(t, ch); !c.ok || c.err != nil {
-		t.Fatalf("Confirm through the new helper = %v, %v; want true", c.ok, c.err)
-	}
+	w.answered(fresh, true)
 }
 
 // A connection Verify refuses is closed and never used: nothing it sent is
@@ -441,18 +446,12 @@ func TestUnverifiedConnection(t *testing.T) {
 	if !bad.closed() {
 		t.Fatal("the refused connection stayed open")
 	}
-	ch := w.confirm(prompt)
-	m := good.next()
-	good.send(fmt.Sprintf(`{"id":%d,"allow":false}`, m.ID))
-	if c := wait(t, ch); c.ok || c.err != nil {
-		t.Fatalf("Confirm = %v, %v; want the verified helper's deny", c.ok, c.err)
-	}
+	w.answered(good, false)
 }
 
 // Verify runs before a byte is read: what the peer sent first is still in
 // the socket when Verify looks.
 func TestVerifyComesBeforeAnyRead(t *testing.T) {
-	dir := testutil.ShortDir(t)
 	sent := []byte(`{"id":1,"allow":true}` + "\n")
 	unread := make(chan int, 1)
 	s := NewServer(func(c *net.UnixConn) error {
@@ -461,13 +460,7 @@ func TestVerifyComesBeforeAnyRead(t *testing.T) {
 		unread <- pendingBytes(t, c)
 		return errors.New("refused")
 	})
-	l, err := net.Listen("unix", filepath.Join(dir, "s"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	go s.Serve(l)
-	t.Cleanup(func() { l.Close(); s.Close() })
-	conn := testutil.Dial(t, l.Addr().String())
+	conn := testutil.Dial(t, serve(t, s))
 	conn.Write(sent)
 	if n := testutil.Recv(t, unread, 5*time.Second, "Verify was not called"); n != len(sent) {
 		t.Fatalf("%d bytes were unread when Verify ran, want all %d", n, len(sent))
@@ -476,15 +469,8 @@ func TestVerifyComesBeforeAnyRead(t *testing.T) {
 
 // A server with no Verify takes nobody.
 func TestNoVerifyRefusesEveryone(t *testing.T) {
-	dir := testutil.ShortDir(t)
 	s := NewServer(nil)
-	l, err := net.Listen("unix", filepath.Join(dir, "s"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	go s.Serve(l)
-	t.Cleanup(func() { l.Close(); s.Close() })
-	conn := testutil.Dial(t, l.Addr().String())
+	conn := testutil.Dial(t, serve(t, s))
 	h := &raw{t: t, conn: conn, r: bufio.NewReader(conn)}
 	if !h.closed() || s.Connected() {
 		t.Fatal("a server with no Verify took a helper")

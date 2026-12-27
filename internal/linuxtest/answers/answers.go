@@ -35,7 +35,7 @@ func BuildFakeDialog() (path string, remove func(), err error) {
 	if err != nil {
 		return "", nil, err
 	}
-	if err := testutil.BuildBinaries(testutil.RepoRoot(), dir, testutil.Binary{Name: "fakedialog", Pkg: "./internal/linuxtest/fakedialog"}); err != nil {
+	if err := testutil.BuildBinaries(dir, testutil.Binary{Name: "fakedialog", Pkg: "./internal/linuxtest/fakedialog"}); err != nil {
 		os.RemoveAll(dir)
 		return "", nil, err
 	}

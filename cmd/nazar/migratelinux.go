@@ -60,7 +60,6 @@ const tssRebootNote = "reboot now: programs that are running, and your systemd u
 // open folder, and whether the old install's record is in it.
 type migrationPlan struct {
 	src    *os.File
-	from   string
 	record bool
 }
 
@@ -91,12 +90,11 @@ func (a *app) planMigration(who account, sys layout.System) (*migrationPlan, err
 		src.Close()
 		return nil, nil
 	}
-	from := layout.Root(who.home)
 	if a.oldAgentAnswers(src, who.uid) {
 		src.Close()
 		return nil, control.NewProblem(control.CodeError, "install --system: the old agent still runs for %s; stop the old agent first: systemctl --user disable --now %s", who.name, oldAgentService)
 	}
-	return &migrationPlan{src: src, from: from, record: record}, nil
+	return &migrationPlan{src: src, record: record}, nil
 }
 
 // The names migration takes. A vault item is <hex>.item (the vault's own
@@ -108,16 +106,14 @@ var (
 
 // migrator copies files out of an old ~/.nazar as data.
 type migrator struct {
-	a       *app
-	uid     int // the owner every file taken must have
-	from    string
-	copied  int
-	seen    int
-	skipped []string
+	a    *app
+	uid  int // the owner every file taken must have
+	seen int
+	out  *LinuxMigration
 }
 
 func (m *migrator) skip(rel, why string) {
-	m.skipped = append(m.skipped, filepath.Join(m.from, rel)+": "+why)
+	m.out.Skipped = append(m.out.Skipped, filepath.Join(m.out.From, rel)+": "+why)
 }
 
 // read returns the bytes of the file name in dir, or ok=false after naming
@@ -205,7 +201,7 @@ func (m *migrator) folder(src *os.File, sub string, re *regexp.Regexp, dst *os.F
 		if err := m.a.putFile(dst, name, data, mode, o); err != nil {
 			return err
 		}
-		m.copied++
+		m.out.Copied++
 	}
 	return nil
 }
@@ -218,10 +214,9 @@ func (m *migrator) folder(src *os.File, sub string, re *regexp.Regexp, dst *os.F
 // remembered state: any program of the user could have written those. A
 // run that stops halfway leaves no vault, so the next run migrates again.
 func (a *app) migrateOld(p *migrationPlan, who, nazar account, state *os.File) (*LinuxMigration, error) {
-	out := &LinuxMigration{From: p.from, Skipped: []string{}, Notes: slices.Clone(migrationNotes)}
-	m := &migrator{a: a, uid: who.uid, from: p.from}
+	m := &migrator{a: a, uid: who.uid, out: &LinuxMigration{From: p.src.Name(), Skipped: []string{}, Notes: slices.Clone(migrationNotes)}}
 	shared, agents := owner{nazar.uid, who.gid}, owner{nazar.uid, nazar.gid}
-	if err := m.leaveTSS(p, who, out); err != nil {
+	if err := m.leaveTSS(p, who); err != nil {
 		return nil, err
 	}
 	if err := m.config(p.src, state, shared); err != nil {
@@ -233,14 +228,13 @@ func (a *app) migrateOld(p *migrationPlan, who, nazar account, state *os.File) (
 	if err := m.vault(p.src, state, agents); err != nil {
 		return nil, err
 	}
-	out.Copied, out.Skipped = m.copied, append(out.Skipped, m.skipped...)
-	return out, nil
+	return m.out, nil
 }
 
 // leaveTSS takes who out of the tss group, which the old install put them
 // in. Before anything is copied, so a failure here is tried again by the
 // next run.
-func (m *migrator) leaveTSS(p *migrationPlan, who account, out *LinuxMigration) error {
+func (m *migrator) leaveTSS(p *migrationPlan, who account) error {
 	if !p.record {
 		return nil
 	}
@@ -252,8 +246,8 @@ func (m *migrator) leaveTSS(p *migrationPlan, who account, out *LinuxMigration) 
 		if err := m.a.sysCommand("/usr/bin/gpasswd", "-d", who.name, "tss"); err != nil {
 			return fmt.Errorf("can't take %s out of the tss group, so nothing was migrated: %v", who.name, err)
 		}
-		out.TSSRemoved = true
-		out.Notes = slices.Insert(out.Notes, 0, tssRebootNote)
+		m.out.TSSRemoved = true
+		m.out.Notes = slices.Insert(m.out.Notes, 0, tssRebootNote)
 	}
 	return nil
 }
@@ -278,7 +272,7 @@ func (m *migrator) config(src, state *os.File, o owner) error {
 	if err := m.a.putFile(to, "config.yaml", data, 0o640, o); err != nil {
 		return err
 	}
-	m.copied++
+	m.out.Copied++
 	return nil
 }
 

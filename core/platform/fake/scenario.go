@@ -91,25 +91,38 @@ func (f *Fake) tabUnder(server platform.ProcessRef, extra ...Proc) Chain {
 	return c
 }
 
+// AppleProc is a program of macOS at path, which Apple signs as id; args
+// are its whole argv.
+func AppleProc(path, id string, args ...string) Proc {
+	return Proc{Path: path, Args: args, Cwd: "/Users/u/projects/foo", Code: AppleCode(id)}
+}
+
 // SSHProc is Apple's /usr/bin/ssh as a peer.
 func SSHProc(args ...string) Proc {
-	return Proc{Path: "/usr/bin/ssh", Args: append([]string{"ssh"}, args...), Cwd: "/Users/u/projects/foo", Code: AppleCode("com.apple.openssh")}
+	return AppleProc("/usr/bin/ssh", "com.apple.openssh", append([]string{"ssh"}, args...)...)
 }
 
 // GitFetchProc is the `git fetch origin` of Apple's Command Line Tools.
 func GitFetchProc() Proc {
-	return Proc{Path: "/Library/Developer/CommandLineTools/usr/bin/git", Args: []string{"git", "fetch", "origin"}, Cwd: "/Users/u/projects/foo", Code: AppleCode("com.apple.git")}
+	return AppleProc("/Library/Developer/CommandLineTools/usr/bin/git", "com.apple.git", "git", "fetch", "origin")
 }
 
 // GitTransportProc is the HTTPS transport that git fetch starts, the
 // receiver of a credential helper's answer.
 func GitTransportProc() Proc {
-	return Proc{Path: "/Library/Developer/CommandLineTools/usr/libexec/git-core/git-remote-http", Args: []string{"git-remote-https", "origin", "https://github.com/atas/nazar.git"}, Cwd: "/Users/u/projects/foo", Code: AppleCode("com.apple.git-remote-http")}
+	return AppleProc("/Library/Developer/CommandLineTools/usr/libexec/git-core/git-remote-http", "com.apple.git-remote-http", "git-remote-https", "origin", "https://github.com/atas/nazar.git")
 }
 
 // NazarCLIProc is the installed nazar CLI, signed as NazarCLICode.
 func NazarCLIProc(args ...string) Proc {
 	return Proc{Path: "/Users/u/Library/nazar/nazar-agent.app/Contents/MacOS/nazar", Args: append([]string{"nazar"}, args...), Code: NazarCLICode}
+}
+
+// GitHelperProc is the nazar CLI as git's credential helper.
+func GitHelperProc() Proc {
+	p := NazarCLIProc()
+	p.Args = []string{"git-credential-nazar", "get"}
+	return p
 }
 
 // AWSProc is the AWS CLI, signed as AWSCode.
@@ -129,7 +142,7 @@ func ClaudeProc() Proc {
 
 // GitProc is Apple's git, a step between a tool and ssh.
 func GitProc(args ...string) Proc {
-	return Proc{Path: "/usr/bin/git", Args: append([]string{"git"}, args...), Cwd: "/Users/u/projects/foo", Code: AppleCode("com.apple.git")}
+	return AppleProc("/usr/bin/git", "com.apple.git", append([]string{"git"}, args...)...)
 }
 
 // OrphanedITermTab is a tab nazar-agent never saw below its iTerm2: the tab
@@ -154,7 +167,7 @@ func (f *Fake) OrphanedITermTab(extra ...Proc) Chain {
 // iTermServer-3.7.4 (orphaned, never seen) > login > bash > claude > bash >
 // git > ssh. Procs[0] is claude; the peer is ssh.
 func (f *Fake) OrphanedClaudeTab() Chain {
-	bash := Proc{Path: "/bin/bash", Args: []string{"bash", "-c", "git fetch"}, Cwd: "/Users/u/projects/foo", Code: AppleCode("com.apple.bash")}
+	bash := AppleProc("/bin/bash", "com.apple.bash", "bash", "-c", "git fetch")
 	return f.OrphanedITermTab(ClaudeProc(), bash, GitProc("fetch"), SSHProc("git@github.com"))
 }
 

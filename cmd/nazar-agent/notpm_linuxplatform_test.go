@@ -41,7 +41,7 @@ func TestAgentWithoutTPMExplains(t *testing.T) {
 	}
 	dir := testutil.OpenDir(t) // the nazar user runs the binary from here
 	agent := filepath.Join(dir, "nazar-agent")
-	if err := testutil.BuildBinaries(testutil.RepoRoot(), dir, testutil.Binary{Name: "nazar-agent", Pkg: "./cmd/nazar-agent"}); err != nil {
+	if err := testutil.BuildBinaries(dir, testutil.Binary{Name: "nazar-agent", Pkg: "./cmd/nazar-agent"}); err != nil {
 		t.Fatalf("the release nazar-agent: %v", err)
 	}
 

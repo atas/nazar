@@ -70,28 +70,11 @@ func recording(run func(context.Context, string, ...string) ([]byte, error), ran
 // with ids, and counts the connections it got.
 func fakeAgent(t *testing.T, path string, ids []agentproto.Identity) *atomic.Int32 {
 	t.Helper()
-	l, err := net.Listen("unix", path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { l.Close() })
-	var conns atomic.Int32
-	go func() {
-		for {
-			c, err := l.Accept()
-			if err != nil {
-				return
-			}
-			conns.Add(1)
-			go func() {
-				defer c.Close()
-				if body, err := agentproto.ReadMessage(c); err == nil && body[0] == agentproto.MsgRequestIdentities {
-					_ = agentproto.WriteMessage(c, agentproto.MarshalIdentities(ids))
-				}
-			}()
+	return testutil.CountConns(t, path, func(c net.Conn) {
+		if body, err := agentproto.ReadMessage(c); err == nil && body[0] == agentproto.MsgRequestIdentities {
+			_ = agentproto.WriteMessage(c, agentproto.MarshalIdentities(ids))
 		}
-	}()
-	return &conns
+	})
 }
 
 func testIdentity(t *testing.T, comment string) agentproto.Identity {

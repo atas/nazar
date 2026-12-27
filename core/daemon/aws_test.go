@@ -103,9 +103,7 @@ func startAWSWith(t *testing.T, more func(f *fake.Fake)) *awsEnv {
 
 func (e *awsEnv) credential(t *testing.T, name string) (control.AWSCredential, *control.Problem) {
 	t.Helper()
-	var c control.AWSCredential
-	err := e.call(t, control.CmdAWSCredential, map[string]string{"name": name}, control.KindAWSCredential, &c)
-	return c, control.AsProblem(err)
+	return ask[control.AWSCredential](t, e.env, control.CmdAWSCredential, map[string]string{"name": name}, control.KindAWSCredential)
 }
 
 func TestAWSCredentialMintsASession(t *testing.T) {
@@ -447,9 +445,7 @@ func startAWSAdmin(t *testing.T) *awsAdmin {
 
 func (e *awsAdmin) create(t *testing.T, args map[string]string) (control.AWSEntry, *control.Problem) {
 	t.Helper()
-	var o control.AWSEntry
-	err := e.call(t, control.CmdAWSCACreate, args, control.KindAWSEntry, &o)
-	return o, control.AsProblem(err)
+	return ask[control.AWSEntry](t, e.env, control.CmdAWSCACreate, args, control.KindAWSEntry)
 }
 
 func TestAWSCACreate(t *testing.T) {
@@ -569,10 +565,7 @@ func TestAWSRulesAndForget(t *testing.T) {
 	}
 	// Forget: one login, everything gone.
 	e.f.Advance(2 * time.Minute)
-	var o control.AWSEntry
-	if err := e.call(t, control.CmdAWSForget, map[string]string{"name": "dev"}, control.KindAWSEntry, &o); err != nil {
-		t.Fatal(err)
-	}
+	o := mustAsk[control.AWSEntry](t, e.env, control.CmdAWSForget, map[string]string{"name": "dev"}, control.KindAWSEntry)
 	if o.State != control.CAStateAbsent || strings.Contains(e.readConfig(t), "dev-nazar") {
 		t.Fatalf("%+v\n%s", o, e.readConfig(t))
 	}

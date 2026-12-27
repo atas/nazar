@@ -192,12 +192,7 @@ var linuxHelpOf = map[string]func(c *cobra.Command){
 }
 
 // approval is what approving a staged change asks for.
-func (a *app) approval() string {
-	if a.linux {
-		return a.traits().LoginGate
-	}
-	return "Touch ID / Watch / password"
-}
+func (a *app) approval() string { return a.say("Touch ID / Watch / password") }
 
 // alwaysAskMark is how the human views mark a key that asks on every use
 // (SSHKey.UserPresence), naming who enforces it.

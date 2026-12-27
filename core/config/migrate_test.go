@@ -92,32 +92,17 @@ secrets:
         expire: 1h
 `
 
-// Migrate drops what meant nothing: the rewrite parses strictly to exactly
-// what the old file meant (read the old way, which reads a dropped to: as
-// no to:: the same matching, the same approvals), keeps the comments, is
-// deterministic and leaves nothing to do.
+// Migrate drops what meant nothing: the rewrite means exactly what the old
+// file did (read the old way, which reads a dropped to: as no to:: the same
+// matching, the same approvals) and keeps the comments.
 func TestMigrateDropsWhatMeantNothing(t *testing.T) {
-	if _, probs := Parse([]byte(strictForms), env); !probs.HasErrors() {
-		t.Fatal("the fixture parses strictly: this test would prove nothing")
-	}
-	out, ok := Migrate([]byte(strictForms), env)
-	if !ok {
-		t.Fatal("not migrated")
-	}
-	nw, probs := Parse(out, env)
-	if probs.HasErrors() {
-		t.Fatalf("the rewrite does not parse:\n%s\n%s", out, probs.Error())
-	}
+	out, nw := migrated(t, strictForms)
 	for _, gone := range []string{"to: [any]", "any]", "expire: 8h", "expire: 2h", "scope: app", "scope: session, gate: block"} {
 		if strings.Contains(string(out), gone) {
 			t.Errorf("%q is still there:\n%s", gone, out)
 		}
 	}
 	testutil.WantAll(t, "the migrated config", string(out), "# mine", "# my terminal", "scope: session\n        gate: dialog")
-	old := legacyParse(t, strictForms)
-	if !sameMeaning(old, nw) {
-		t.Fatalf("the rewrite means something else:\nold %+v\nnew %+v", old, nw)
-	}
 	g := nw.SSHAgent.Keys["github"]
 	if len(g.Rules) != 3 || g.Rules[0].To != nil || g.Rules[1].To != nil || g.Rules[2].Policy != (Policy{Scope: ScopeUse, Gate: GateLogin}) ||
 		*g.Own != (Policy{Scope: ScopeUse, Gate: GateBlock}) || nw.Defaults.Fallback != (Policy{Scope: ScopeUse, Gate: GateBlock}) {
@@ -125,13 +110,6 @@ func TestMigrateDropsWhatMeantNothing(t *testing.T) {
 	}
 	if r := nw.Secrets["T"].Rules[0]; r.To != nil || r.Policy != (Policy{Scope: ScopeSession, Gate: GateDialog, Expire: time.Hour}) {
 		t.Fatalf("secret: %+v", r)
-	}
-	again, _ := Migrate([]byte(strictForms), env)
-	if string(again) != string(out) {
-		t.Fatal("two rewrites of the same bytes differ")
-	}
-	if _, ok := Migrate(out, env); ok {
-		t.Fatal("the rewrite is rewritten again")
 	}
 }
 

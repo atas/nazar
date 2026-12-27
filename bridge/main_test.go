@@ -78,29 +78,16 @@ func TestNoWindowCrossesTheBridge(t *testing.T) {
 	}
 	// No other file of the archive keeps the hook either (a leftover
 	// window.go would still export NazarSetShowWindow).
-	srcs, err := filepath.Glob("*.go")
-	if err != nil || len(srcs) == 0 {
-		t.Fatal(srcs, err)
-	}
-	more, _ := filepath.Glob("cbridge/*.go")
-	srcs = append(srcs, more...)
-	for _, f := range srcs {
-		if strings.HasSuffix(f, "_test.go") {
-			continue
-		}
-		b, err := os.ReadFile(f)
-		if err != nil {
-			t.Fatal(err)
-		}
+	for f, src := range testutil.GoSources(t, "*.go", "cbridge/*.go") {
 		for _, bad := range []string{"ShowWindow", "showWindow", "NazarShowWindowFn"} {
-			if strings.Contains(string(b), bad) {
+			if strings.Contains(src, bad) {
 				t.Errorf("%s still has the window hook (%s)", f, bad)
 			}
 		}
 	}
 	_, ctl := startCore(t, testutil.ShortDir(t))
 	c := &control.Client{Socket: ctl, Verifier: unixsock.RequireSameUser}
-	err = c.Call(context.Background(), control.NewRequest("ui.show", nil), control.KindUI, &struct{}{})
+	err := c.Call(context.Background(), control.NewRequest("ui.show", nil), control.KindUI, &struct{}{})
 	if p := control.AsProblem(err); p == nil || p.ExitCode() != control.ExitUsage {
 		t.Fatalf("ui.show: %+v", p)
 	}

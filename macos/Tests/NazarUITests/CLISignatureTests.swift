@@ -483,9 +483,7 @@ func pinned(_ url: URL) throws -> CLIRequirement {
             let sleep = try signedCopy(of: "/bin/sleep", to: dir.appendingPathComponent("s/nazar"))
             let c = try SpawnedChild.spawn(sleep.path, args: ["30"], environment: env, suspended: false)
             defer { c.kill(); _ = c.waitExit() }
-            let end = Date().addingTimeInterval(20)
-            while !c.hasRun() && Date() < end { usleep(1000) }
-            #expect(c.hasRun(), "a running child never counted as started")
+            #expect(waitUntil(timeout: 20, interval: 0.001) { c.hasRun() }, "a running child never counted as started")
             #expect(Darwin.kill(c.pid, 0) == 0, "it exited: the test proves nothing")
         }
     }

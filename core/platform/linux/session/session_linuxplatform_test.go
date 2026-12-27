@@ -33,14 +33,26 @@ const eventWait = 5 * time.Second
 // quiet is how long a test waits to be sure an event does not arrive.
 const quiet = 300 * time.Millisecond
 
-// withLogind starts a private bus with fakelogind on it and a Session whose
-// logind connection is a second connection to that bus.
+// logindBus starts a private bus with fakelogind on it, as prepare (nil for
+// nothing) leaves it, and then a Session whose logind connection, conn, is a
+// second connection to that bus.
+func logindBus(t *testing.T, prepare func(*fakelogind.Logind)) (address string, l *fakelogind.Logind, conn *dbus.Conn, s *session.Session) {
+	t.Helper()
+	address = dbustest.Start(t)
+	l = fakelogind.Serve(t, dbustest.Connect(t, address), uid)
+	if prepare != nil {
+		prepare(l)
+	}
+	conn = dbustest.Connect(t, address)
+	s = session.New(conn, uid)
+	t.Cleanup(s.Close)
+	return address, l, conn, s
+}
+
+// withLogind is logindBus for a test that needs only the fake and the Session.
 func withLogind(t *testing.T) (*fakelogind.Logind, *session.Session) {
 	t.Helper()
-	address := dbustest.Start(t)
-	l := fakelogind.Serve(t, dbustest.Connect(t, address), uid)
-	s := session.New(dbustest.Connect(t, address), uid)
-	t.Cleanup(s.Close)
+	_, l, _, s := logindBus(t, nil)
 	return l, s
 }
 
@@ -273,18 +285,14 @@ func withLockWatch(t *testing.T) (*fakelogind.Logind, *session.Session, func(wan
 // (to put another logind on it) and the lookup wait.
 func lockWatchOn(t *testing.T) (address string, l *fakelogind.Logind, s *session.Session, found func(id string), expect func(want int)) {
 	t.Helper()
-	return lockWatchFrom(t, func(*fakelogind.Logind) {}, fakelogind.GraphicalSession)
+	return lockWatchFrom(t, nil, fakelogind.GraphicalSession)
 }
 
 // lockWatchFrom is lockWatchOn with logind as prepare leaves it before the
 // session starts, and first the display session it finds then ("" for none).
 func lockWatchFrom(t *testing.T, prepare func(*fakelogind.Logind), first string) (address string, l *fakelogind.Logind, s *session.Session, found func(id string), expect func(want int)) {
 	t.Helper()
-	address = dbustest.Start(t)
-	l = fakelogind.Serve(t, dbustest.Connect(t, address), uid)
-	prepare(l)
-	s = session.New(dbustest.Connect(t, address), uid)
-	t.Cleanup(s.Close)
+	address, l, _, s = logindBus(t, prepare)
 	found = resolveHook(t, s)
 	expect = lockCounter(t, s)
 	found(first)
@@ -417,11 +425,7 @@ func TestOnScreenLockIgnoresForgedSignals(t *testing.T) {
 		}},
 	} {
 		t.Run(forged.name, func(t *testing.T) {
-			address := dbustest.Start(t)
-			l := fakelogind.Serve(t, dbustest.Connect(t, address), uid)
-			conn := dbustest.Connect(t, address)
-			s := session.New(conn, uid)
-			t.Cleanup(s.Close)
+			address, l, conn, s := logindBus(t, nil)
 			found := resolveHook(t, s)
 			expect := lockCounter(t, s)
 			found(fakelogind.GraphicalSession)
@@ -680,11 +684,7 @@ func TestOnScreenLockLooksUpOnSessionChangesOnly(t *testing.T) {
 // or the bus went away): the callbacks run once, since no lock can be seen
 // from then on and unknown counts as locked, and Locked fails closed.
 func TestOnScreenLockConnectionLost(t *testing.T) {
-	address := dbustest.Start(t)
-	fakelogind.Serve(t, dbustest.Connect(t, address), uid)
-	conn := dbustest.Connect(t, address)
-	s := session.New(conn, uid)
-	t.Cleanup(s.Close)
+	_, _, conn, s := logindBus(t, nil)
 	found := resolveHook(t, s)
 	expect := lockCounter(t, s)
 	found(fakelogind.GraphicalSession)
@@ -701,11 +701,7 @@ func TestOnScreenLockConnectionLost(t *testing.T) {
 // on a closed connection, so nothing would ever close it. The loss is
 // still reported once, and Locked fails closed.
 func TestOnScreenLockConnectionClosedBeforeWatch(t *testing.T) {
-	address := dbustest.Start(t)
-	fakelogind.Serve(t, dbustest.Connect(t, address), uid)
-	conn := dbustest.Connect(t, address)
-	s := session.New(conn, uid)
-	t.Cleanup(s.Close)
+	_, _, conn, s := logindBus(t, nil)
 	conn.Close()
 
 	expect := lockCounter(t, s)
@@ -718,11 +714,7 @@ func TestOnScreenLockConnectionClosedBeforeWatch(t *testing.T) {
 // OnScreenLock returns at once, whatever logind does: the lookups run on
 // the event goroutine.
 func TestOnScreenLockReturnsAtOnce(t *testing.T) {
-	address := dbustest.Start(t)
-	l := fakelogind.Serve(t, dbustest.Connect(t, address), uid)
-	l.Stall()
-	s := session.New(dbustest.Connect(t, address), uid)
-	t.Cleanup(s.Close)
+	_, l, _, s := logindBus(t, (*fakelogind.Logind).Stall)
 	found := resolveHook(t, s)
 
 	var expect func(want int)

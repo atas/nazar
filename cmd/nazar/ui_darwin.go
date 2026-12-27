@@ -36,9 +36,6 @@ import "C"
 
 import (
 	"errors"
-	"fmt"
-	"os/exec"
-	"strings"
 	"unsafe"
 )
 
@@ -66,8 +63,5 @@ func openUIApp(id string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if out, err := exec.Command("/usr/bin/open", "-b", id).CombinedOutput(); err != nil {
-		return "", fmt.Errorf("/usr/bin/open -b %s: %v: %s", id, err, strings.TrimSpace(string(out)))
-	}
-	return path, nil
+	return path, runProgram("/usr/bin/open", "/usr/bin/open", "-b", id)
 }

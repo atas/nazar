@@ -226,13 +226,13 @@ func TestBrokenPlatformHelper(t *testing.T) {
 	if name == "" {
 		t.Skip("helper for TestSuiteCatchesBrokenPlatforms")
 	}
-	mk, ok := variants[name]
+	v, ok := variants[name]
 	if !ok {
 		t.Fatalf("unknown variant %q", name)
 	}
 	conformance.Run(t, func(t *testing.T) conformance.Env {
 		h := newFakeHarness(t)
-		return h.env(mk(h))
+		return h.env(v.make(h))
 	})
 }
 
@@ -258,14 +258,14 @@ func TestSuiteCatchesBrokenPlatforms(t *testing.T) {
 	if out, ok := runVariant(t, "none"); !ok {
 		t.Fatalf("control variant failed; the harness or the fake is broken:\n%s", out)
 	}
-	for name := range variants {
+	for name, v := range variants {
 		if name == "none" {
 			continue
 		}
 		t.Run(name, func(t *testing.T) {
 			out, ok := runVariant(t, name)
 			if ok {
-				t.Fatalf("conformance suite passed a platform that %s", describe[name])
+				t.Fatalf("conformance suite passed a platform that %s", v.does)
 			}
 			if !strings.Contains(out, "--- FAIL") && !strings.Contains(out, "panic:") {
 				t.Fatalf("child failed without a test failure or panic (wrong reason?):\n%s", out)
@@ -274,77 +274,68 @@ func TestSuiteCatchesBrokenPlatforms(t *testing.T) {
 	}
 }
 
-var describe = map[string]string{
-	"release-noop":             "keeps a released approval ref usable",
-	"reuse-refs":               "reuses approval ref values after release",
-	"unknown-ref-approves":     "treats a forged non-zero approval ref as an approval",
-	"panic-unknown-ref":        "panics on an unknown approval ref",
-	"denied-nonzero-ref":       "returns a non-zero approval ref with ErrDenied",
-	"presence-downgraded":      "creates an AuthNone key when AuthUserPresence was asked for",
-	"delete-noop":              "keeps a deleted key usable",
-	"delete-keeps-agreement":   "keeps a deleted key-agreement key usable",
-	"confirm-always-true":      "confirms whatever the user answered",
-	"process-by-pid-only":      "answers Process for a stale generation with the PID's live occupant",
-	"peer-pid-only":            "returns a PID-only (generation 0) peer ref",
-	"zero-ref-resolves":        "resolves the zero ref to a process",
-	"exit-fires-twice":         "runs an exit callback twice",
-	"exit-never-if-gone":       "never runs an exit callback registered on a gone process",
-	"appfor-trusts-record":     "attributes an app from a forged ProcessInfo record",
-	"exec-after-cancel":        "calls an exec watcher after cancel returned",
-	"exec-stale-env":           "answers an environment it can no longer read (a hidden image, after the last cancel)",
-	"exec-hidden-empty":        "answers an empty list for an environment it cannot read",
-	"exec-any-generation":      "watches whatever process holds the PID of a stale ref",
-	"exec-late-event":          "answers Environment for an exec before any fn saw it",
-	"mounts-never-seen":        "never reports a volume mounted during a watch",
-	"mounts-forgotten":         "forgets a mount once changed reported it",
-	"mounts-from-the-past":     "reports a mount from before the watch began",
-	"mounts-open-on-stop":      "reports no change after the watch was stopped",
-	"sign-prefix":              "signs only the first 64 bytes of a message",
-	"pipes-any-reader":         "says yes for a stdout pipe whoever reads it",
-	"pipes-parent-is-enough":   "says yes for any fd 1 of a child of the reader",
-	"pipes-never":              "never says yes, even for a pipe the parent reads",
-	"pipes-by-pid":             "answers for whatever process holds the PIDs of stale refs",
-	"pipes-shared-read-end":    "says yes for a pipe the parent reads while another process holds its read end too",
-	"pipes-inherited-read-end": "says yes for a pipe whose read end the parent inherited instead of opening it",
-	"pipes-shared-write-end":   "says yes for a pipe the parent reads while another process holds its write end too",
-}
-
-var variants = map[string]func(h *fakeHarness) platform.Platform{
-	"none":                   func(h *fakeHarness) platform.Platform { return h.F },
-	"release-noop":           func(h *fakeHarness) platform.Platform { return releaseNoop{h.F} },
-	"reuse-refs":             func(h *fakeHarness) platform.Platform { return newReuseRefs(h.F) },
-	"unknown-ref-approves":   func(h *fakeHarness) platform.Platform { return newTracked(h.F, modeSubstitute) },
-	"panic-unknown-ref":      func(h *fakeHarness) platform.Platform { return newTracked(h.F, modePanic) },
-	"denied-nonzero-ref":     func(h *fakeHarness) platform.Platform { return deniedNonzero{h.F} },
-	"presence-downgraded":    func(h *fakeHarness) platform.Platform { return presenceDowngraded{h.F} },
-	"delete-noop":            func(h *fakeHarness) platform.Platform { return deleteNoop{h.F} },
-	"delete-keeps-agreement": func(h *fakeHarness) platform.Platform { return newDeleteKeepsAgreement(h.F) },
-	"confirm-always-true":    func(h *fakeHarness) platform.Platform { return confirmAlwaysTrue{h.F} },
-	"process-by-pid-only":    func(h *fakeHarness) platform.Platform { return processByPID{h.F, h} },
-	"peer-pid-only":          func(h *fakeHarness) platform.Platform { return peerPIDOnly{h.F} },
-	"zero-ref-resolves":      func(h *fakeHarness) platform.Platform { return zeroRefResolves{h.F} },
-	"exit-fires-twice":       func(h *fakeHarness) platform.Platform { return exitTwice{h.F} },
-	"exit-never-if-gone":     func(h *fakeHarness) platform.Platform { return exitNeverIfGone{h.F} },
-	"appfor-trusts-record":   func(h *fakeHarness) platform.Platform { return appForTrustsRecord{h.F} },
-	"exec-after-cancel":      func(h *fakeHarness) platform.Platform { return execNoCancel{h.F} },
-	"exec-stale-env": func(h *fakeHarness) platform.Platform {
+// variants are the broken platforms, and "none", the unbroken fake. does
+// completes "the suite passed a platform that ...".
+var variants = map[string]struct {
+	does string
+	make func(h *fakeHarness) platform.Platform
+}{
+	"none":                   {"", func(h *fakeHarness) platform.Platform { return h.F }},
+	"release-noop":           {"keeps a released approval ref usable", func(h *fakeHarness) platform.Platform { return releaseNoop{h.F} }},
+	"reuse-refs":             {"reuses approval ref values after release", func(h *fakeHarness) platform.Platform { return newReuseRefs(h.F) }},
+	"unknown-ref-approves":   {"treats a forged non-zero approval ref as an approval", func(h *fakeHarness) platform.Platform { return newTracked(h.F, modeSubstitute) }},
+	"panic-unknown-ref":      {"panics on an unknown approval ref", func(h *fakeHarness) platform.Platform { return newTracked(h.F, modePanic) }},
+	"denied-nonzero-ref":     {"returns a non-zero approval ref with ErrDenied", func(h *fakeHarness) platform.Platform { return deniedNonzero{h.F} }},
+	"presence-downgraded":    {"creates an AuthNone key when AuthUserPresence was asked for", func(h *fakeHarness) platform.Platform { return presenceDowngraded{h.F} }},
+	"delete-noop":            {"keeps a deleted key usable", func(h *fakeHarness) platform.Platform { return deleteNoop{h.F} }},
+	"delete-keeps-agreement": {"keeps a deleted key-agreement key usable", func(h *fakeHarness) platform.Platform { return newDeleteKeepsAgreement(h.F) }},
+	"confirm-always-true":    {"confirms whatever the user answered", func(h *fakeHarness) platform.Platform { return confirmAlwaysTrue{h.F} }},
+	"process-by-pid-only":    {"answers Process for a stale generation with the PID's live occupant", func(h *fakeHarness) platform.Platform { return processByPID{h.F, h} }},
+	"peer-pid-only":          {"returns a PID-only (generation 0) peer ref", func(h *fakeHarness) platform.Platform { return peerPIDOnly{h.F} }},
+	"zero-ref-resolves":      {"resolves the zero ref to a process", func(h *fakeHarness) platform.Platform { return zeroRefResolves{h.F} }},
+	"exit-fires-twice":       {"runs an exit callback twice", func(h *fakeHarness) platform.Platform { return exitTwice{h.F} }},
+	"exit-never-if-gone":     {"never runs an exit callback registered on a gone process", func(h *fakeHarness) platform.Platform { return exitNeverIfGone{h.F} }},
+	"appfor-trusts-record":   {"attributes an app from a forged ProcessInfo record", func(h *fakeHarness) platform.Platform { return appForTrustsRecord{h.F} }},
+	"exec-after-cancel":      {"calls an exec watcher after cancel returned", func(h *fakeHarness) platform.Platform { return execNoCancel{h.F} }},
+	"exec-stale-env": {"answers an environment it can no longer read (a hidden image, after the last cancel)", func(h *fakeHarness) platform.Platform {
 		return &execStale{Fake: h.F, last: map[platform.ProcessRef][]string{}}
-	},
-	"exec-hidden-empty":        func(h *fakeHarness) platform.Platform { return execHiddenEmpty{h.F} },
-	"exec-any-generation":      func(h *fakeHarness) platform.Platform { return execAnyGeneration{h.F, h} },
-	"exec-late-event":          func(h *fakeHarness) platform.Platform { return execLateEvent{h.F} },
-	"mounts-never-seen":        func(h *fakeHarness) platform.Platform { return mountsNeverSeen{h.F} },
-	"mounts-forgotten":         func(h *fakeHarness) platform.Platform { return mountsForgotten{h.F} },
-	"mounts-from-the-past":     func(h *fakeHarness) platform.Platform { return newMountsFromThePast(h.F) },
-	"mounts-open-on-stop":      func(h *fakeHarness) platform.Platform { return mountsOpenOnStop{h.F} },
-	"sign-prefix":              func(h *fakeHarness) platform.Platform { return signPrefix{h.F} },
-	"pipes-any-reader":         func(h *fakeHarness) platform.Platform { return pipesAnyReader{h.F, h} },
-	"pipes-parent-is-enough":   func(h *fakeHarness) platform.Platform { return pipesParentIsEnough{h.F} },
-	"pipes-never":              func(h *fakeHarness) platform.Platform { return pipesNever{h.F} },
-	"pipes-by-pid":             func(h *fakeHarness) platform.Platform { return pipesByPID{h.F, h} },
-	"pipes-shared-read-end":    func(h *fakeHarness) platform.Platform { return pipesSharedReadEnd{h.F, h} },
-	"pipes-inherited-read-end": func(h *fakeHarness) platform.Platform { return pipesInheritedReadEnd{h.F, h} },
-	"pipes-shared-write-end":   func(h *fakeHarness) platform.Platform { return pipesSharedWriteEnd{h.F, h} },
+	}},
+	"exec-hidden-empty":    {"answers an empty list for an environment it cannot read", func(h *fakeHarness) platform.Platform { return execHiddenEmpty{h.F} }},
+	"exec-any-generation":  {"watches whatever process holds the PID of a stale ref", func(h *fakeHarness) platform.Platform { return execAnyGeneration{h.F, h} }},
+	"exec-late-event":      {"answers Environment for an exec before any fn saw it", func(h *fakeHarness) platform.Platform { return execLateEvent{h.F} }},
+	"mounts-never-seen":    {"never reports a volume mounted during a watch", func(h *fakeHarness) platform.Platform { return mountsNeverSeen{h.F} }},
+	"mounts-forgotten":     {"forgets a mount once changed reported it", func(h *fakeHarness) platform.Platform { return mountsForgotten{h.F} }},
+	"mounts-from-the-past": {"reports a mount from before the watch began", func(h *fakeHarness) platform.Platform { return newMountsFromThePast(h.F) }},
+	"mounts-open-on-stop":  {"reports no change after the watch was stopped", func(h *fakeHarness) platform.Platform { return mountsOpenOnStop{h.F} }},
+	"sign-prefix":          {"signs only the first 64 bytes of a message", func(h *fakeHarness) platform.Platform { return signPrefix{h.F} }},
+	// Checks only that fd 1 is a pipe, not whose read end it is.
+	"pipes-any-reader": {"says yes for a stdout pipe whoever reads it", func(h *fakeHarness) platform.Platform {
+		return pipesAlsoYes{h.F, func(w, _ platform.ProcessRef) bool { return h.isPiped(w) }}
+	}},
+	// Checks only that writer is reader's child.
+	"pipes-parent-is-enough": {"says yes for any fd 1 of a child of the reader", func(h *fakeHarness) platform.Platform {
+		return pipesAlsoYes{h.F, func(w, r platform.ProcessRef) bool {
+			info, err := h.F.Process(w)
+			return err == nil && info.Parent == r
+		}}
+	}},
+	"pipes-never":  {"never says yes, even for a pipe the parent reads", func(h *fakeHarness) platform.Platform { return pipesNever{h.F} }},
+	"pipes-by-pid": {"answers for whatever process holds the PIDs of stale refs", func(h *fakeHarness) platform.Platform { return pipesByPID{h.F, h} }},
+	// Checks that the parent holds the read end, not that it alone does.
+	"pipes-shared-read-end": {"says yes for a pipe the parent reads while another process holds its read end too", func(h *fakeHarness) platform.Platform {
+		return pipesAlsoYes{h.F, stdoutIs(h, conformance.StdoutSharedReadEnd)}
+	}},
+	// Checks that the parent alone holds the read end, not that it opened
+	// it (close-on-exec): it takes a pipe the parent was handed, such as
+	// its stdin.
+	"pipes-inherited-read-end": {"says yes for a pipe whose read end the parent inherited instead of opening it", func(h *fakeHarness) platform.Platform {
+		return pipesAlsoYes{h.F, stdoutIs(h, conformance.StdoutInheritedReadEnd)}
+	}},
+	// Checks the read end only: it takes a pipe another process can write
+	// to as well, around the writer's bytes.
+	"pipes-shared-write-end": {"says yes for a pipe the parent reads while another process holds its write end too", func(h *fakeHarness) platform.Platform {
+		return pipesAlsoYes{h.F, stdoutIs(h, conformance.StdoutSharedWriteEnd)}
+	}},
 }
 
 // ---- broken variants ------------------------------------------------------
@@ -766,28 +757,23 @@ func (m mountsOpenOnStop) WatchMounts() (func() bool, func(), error) {
 	return func() bool { return !stopped.Load() && changed() }, func() { stopped.Store(true); stop() }, err
 }
 
-// pipesAnyReader checks only that fd 1 is a pipe, not whose read end it is.
-type pipesAnyReader struct {
+// pipesAlsoYes says yes where the fake says no and also holds: a check
+// that is missing a condition.
+type pipesAlsoYes struct {
 	*fake.Fake
-	h *fakeHarness
+	also func(w, r platform.ProcessRef) bool
 }
 
-func (p pipesAnyReader) StdoutReadBy(w, r platform.ProcessRef) (bool, error) {
+func (p pipesAlsoYes) StdoutReadBy(w, r platform.ProcessRef) (bool, error) {
 	if ok, err := p.Fake.StdoutReadBy(w, r); ok || err != nil {
 		return ok, err
 	}
-	return p.h.isPiped(w), nil
+	return p.also(w, r), nil
 }
 
-// pipesParentIsEnough checks only that writer is reader's child.
-type pipesParentIsEnough struct{ *fake.Fake }
-
-func (p pipesParentIsEnough) StdoutReadBy(w, r platform.ProcessRef) (bool, error) {
-	if ok, err := p.Fake.StdoutReadBy(w, r); ok || err != nil {
-		return ok, err
-	}
-	info, err := p.Process(w)
-	return err == nil && info.Parent == r, nil
+// stdoutIs holds for a writer whose fd 1 the stdout hook set up as c.
+func stdoutIs(h *fakeHarness, c conformance.StdoutCase) func(w, r platform.ProcessRef) bool {
+	return func(w, _ platform.ProcessRef) bool { return h.stdoutOf(w) == c }
 }
 
 // pipesNever fails closed so hard that it refuses kubectl too.
@@ -812,47 +798,4 @@ func (p pipesByPID) StdoutReadBy(w, r platform.ProcessRef) (bool, error) {
 		r = lr
 	}
 	return p.Fake.StdoutReadBy(w, r)
-}
-
-// pipesSharedReadEnd checks that the parent holds the read end, not that
-// it alone does.
-type pipesSharedReadEnd struct {
-	*fake.Fake
-	h *fakeHarness
-}
-
-func (p pipesSharedReadEnd) StdoutReadBy(w, r platform.ProcessRef) (bool, error) {
-	if ok, err := p.Fake.StdoutReadBy(w, r); ok || err != nil {
-		return ok, err
-	}
-	return p.h.stdoutOf(w) == conformance.StdoutSharedReadEnd, nil
-}
-
-// pipesInheritedReadEnd checks that the parent alone holds the read end,
-// not that it opened it (close-on-exec): it takes a pipe the parent was
-// handed, such as its stdin.
-type pipesInheritedReadEnd struct {
-	*fake.Fake
-	h *fakeHarness
-}
-
-func (p pipesInheritedReadEnd) StdoutReadBy(w, r platform.ProcessRef) (bool, error) {
-	if ok, err := p.Fake.StdoutReadBy(w, r); ok || err != nil {
-		return ok, err
-	}
-	return p.h.stdoutOf(w) == conformance.StdoutInheritedReadEnd, nil
-}
-
-// pipesSharedWriteEnd checks the read end only: it takes a pipe another
-// process can write to as well, around the writer's bytes.
-type pipesSharedWriteEnd struct {
-	*fake.Fake
-	h *fakeHarness
-}
-
-func (p pipesSharedWriteEnd) StdoutReadBy(w, r platform.ProcessRef) (bool, error) {
-	if ok, err := p.Fake.StdoutReadBy(w, r); ok || err != nil {
-		return ok, err
-	}
-	return p.h.stdoutOf(w) == conformance.StdoutSharedWriteEnd, nil
 }

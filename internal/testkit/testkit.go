@@ -40,18 +40,33 @@ func AuditLines(t testing.TB, sink *audit.MemorySink) []map[string]string {
 	return out
 }
 
-// LastAudit parses the last audit line sink holds; none fails the test.
+// RefusedApplies returns the audit lines of config applies refused for
+// reason (one that ends in ": " is how the reason starts), each of which must
+// name its caller: the log is how the user finds the process driving the prompts.
+func RefusedApplies(t testing.TB, sink *audit.MemorySink, reason string) []map[string]string {
+	t.Helper()
+	var out []map[string]string
+	for _, l := range AuditLines(t, sink) {
+		if l["target"] != "config" || l["decision"] != string(audit.Blocked) ||
+			l["reason"] != reason && !(strings.HasSuffix(reason, ": ") && strings.HasPrefix(l["reason"], reason)) {
+			continue
+		}
+		if l["chain"] == "" && l["session"] == "" {
+			t.Fatalf("a refused config apply must be audited with its caller: %v", l)
+		}
+		out = append(out, l)
+	}
+	return out
+}
+
+// LastAudit is the last of sink's AuditLines; none fails the test.
 func LastAudit(t testing.TB, sink *audit.MemorySink) map[string]string {
 	t.Helper()
-	lines := sink.Lines()
+	lines := AuditLines(t, sink)
 	if len(lines) == 0 {
 		t.Fatal("no audit line")
 	}
-	f, err := audit.ParseLine(lines[len(lines)-1])
-	if err != nil {
-		t.Fatal(err)
-	}
-	return f
+	return lines[len(lines)-1]
 }
 
 // PinnedEvaluator is an evaluator over a fresh trust store, which it also
