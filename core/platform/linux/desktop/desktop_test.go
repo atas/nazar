@@ -71,6 +71,16 @@ func copySleep(t *testing.T, dir, name string) string {
 	return mustReal(t, path)
 }
 
+// binDir makes <dir>/bin and returns its path.
+func binDir(t *testing.T, dir string) string {
+	t.Helper()
+	bin := filepath.Join(dir, "bin")
+	if err := os.Mkdir(bin, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	return bin
+}
+
 // startRunning starts argv and waits until the process runs the file
 // want (a launcher such as env execs it after a moment). The process is
 // killed and reaped at cleanup.
@@ -99,6 +109,18 @@ func infoOf(t *testing.T, p *procfs.Procs, pid int) platform.ProcessInfo {
 // slice, so == does not apply).
 func zeroBundle(b platform.AppBundle) bool {
 	return b.BundleID == "" && b.Path == "" && !b.Code.Signed && b.Code.TeamID == "" && b.Code.CDHash == nil
+}
+
+// wantNotApp checks that id is no app: a zero bundle and an ErrNotFound
+// that says exactly want ("" for any text).
+func wantNotApp(t *testing.T, x *Index, id, want string) {
+	t.Helper()
+	b, err := x.InstalledApp(id)
+	if !errors.Is(err, platform.ErrNotFound) || !zeroBundle(b) {
+		t.Errorf("InstalledApp(%q) = %+v, %v; want zero, ErrNotFound", id, b, err)
+	} else if want != "" && err.Error() != want {
+		t.Errorf("InstalledApp(%q) error = %q, want %q", id, err.Error(), want)
+	}
 }
 
 // newIndex is an Index over dirs with a clock the test moves.
@@ -160,9 +182,7 @@ func TestUserEntryIsNoAppByDefault(t *testing.T) {
 	if got, ok := x.AppFor(chain); ok {
 		t.Errorf("AppFor under the default dirs = %+v; a user's entry is no app", got)
 	}
-	if b, err := x.InstalledApp(testID); !errors.Is(err, platform.ErrNotFound) || !zeroBundle(b) {
-		t.Errorf("InstalledApp under the default dirs = %+v, %v; want ErrNotFound", b, err)
-	}
+	wantNotApp(t, x, testID, "")
 	if apps := x.Apps(); slices.ContainsFunc(apps, func(a platform.AppInfo) bool { return a.BundleID == testID }) {
 		t.Errorf("Apps() under the default dirs lists the user's entry: %+v", apps)
 	}
@@ -308,10 +328,7 @@ func TestInstalledAppMissing(t *testing.T) {
 	writeEntry(t, dir, "dev.nazar.Gone", entryFor(gone))
 	x, _ := newIndex(t, p, dir)
 	for _, id := range []string{"dev.nazar.Unknown", "dev.nazar.Gone", ""} {
-		b, err := x.InstalledApp(id)
-		if !errors.Is(err, platform.ErrNotFound) || !zeroBundle(b) {
-			t.Errorf("InstalledApp(%q) = %+v, %v; want zero, ErrNotFound", id, b, err)
-		}
+		wantNotApp(t, x, id, "")
 	}
 }
 
@@ -319,10 +336,7 @@ func TestLauncherExecIsNotAnApp(t *testing.T) {
 	p := procfs.New()
 	dir := t.TempDir()
 	app := copySleep(t, dir, "launched")
-	bin := filepath.Join(dir, "bin")
-	if err := os.Mkdir(bin, 0o755); err != nil {
-		t.Fatal(err)
-	}
+	bin := binDir(t, dir)
 	// flatpak and dash stand in for the real launchers. `run` is a link to
 	// dash under a name that is no launcher, so that entry's launcher is
 	// told only by the file the name resolves to.
@@ -335,25 +349,16 @@ func TestLauncherExecIsNotAnApp(t *testing.T) {
 	writeEntry(t, dir, "dev.nazar.Shell", entryFor(run+" -c "+app))
 	x, _ := newIndex(t, p, dir)
 	x.bins = []string{bin}
-	for _, id := range []string{"dev.nazar.Env", "dev.nazar.Flatpak", "dev.nazar.Shell"} {
-		if b, err := x.InstalledApp(id); !errors.Is(err, platform.ErrNotFound) || !zeroBundle(b) {
-			t.Errorf("InstalledApp(%s) = %+v, %v; want zero, ErrNotFound", id, b, err)
-		}
-	}
 	// The error says why, so the user is not told the app is not installed.
-	_, err := x.InstalledApp("dev.nazar.Flatpak")
-	if want := `desktop: dev.nazar.Flatpak: its program "flatpak" is a shell, interpreter or launcher that starts some other program, so no process can match app:"dev.nazar.Flatpak"`; err == nil || err.Error() != want {
-		t.Errorf("InstalledApp(Flatpak) error = %v, want %q", err, want)
-	}
+	wantNotApp(t, x, "dev.nazar.Env", "")
+	wantNotApp(t, x, "dev.nazar.Flatpak", `desktop: dev.nazar.Flatpak: its program "flatpak" is a shell, interpreter or launcher that starts some other program, so no process can match app:"dev.nazar.Flatpak"`)
+	wantNotApp(t, x, "dev.nazar.Shell", "desktop: dev.nazar.Shell: its program "+strconv.Quote(dash)+` is a shell, interpreter or launcher that starts some other program, so no process can match app:"dev.nazar.Shell"`)
 	// The core shows the reason (a platform.NotFoundError) in place of
 	// "not installed".
+	_, err := x.InstalledApp("dev.nazar.Flatpak")
 	var nf *platform.NotFoundError
 	if !errors.As(err, &nf) || nf.Reason != `its program "flatpak" is a shell, interpreter or launcher that starts some other program, so no process can match app:"dev.nazar.Flatpak"` {
 		t.Errorf("InstalledApp(Flatpak) error is not a NotFoundError with the reason: %v", err)
-	}
-	_, err = x.InstalledApp("dev.nazar.Shell")
-	if want := "desktop: dev.nazar.Shell: its program " + strconv.Quote(dash) + ` is a shell, interpreter or launcher that starts some other program, so no process can match app:"dev.nazar.Shell"`; err == nil || err.Error() != want {
-		t.Errorf("InstalledApp(Shell) error = %v, want %q", err, want)
 	}
 	// The program env started runs the app's file, but no entry names it.
 	cmd := startRunning(t, app, "/usr/bin/env", "FOO=1", app, "600")
@@ -379,10 +384,7 @@ func TestLauncherExecIsNotAnApp(t *testing.T) {
 func TestInterpreterExecIsNotAnApp(t *testing.T) {
 	p := procfs.New()
 	dir := t.TempDir()
-	bin := filepath.Join(dir, "bin")
-	if err := os.Mkdir(bin, 0o755); err != nil {
-		t.Fatal(err)
-	}
+	bin := binDir(t, dir)
 	x, _ := newIndex(t, p, dir)
 	x.bins = []string{bin}
 	var running []*exec.Cmd
@@ -400,9 +402,7 @@ func TestInterpreterExecIsNotAnApp(t *testing.T) {
 	}
 	for i, name := range names {
 		id := "dev.nazar.Tool" + strconv.Itoa(i)
-		if b, err := x.InstalledApp(id); !errors.Is(err, platform.ErrNotFound) || !zeroBundle(b) {
-			t.Errorf("InstalledApp(%s, Exec=%s script) = %+v, %v; want zero, ErrNotFound", id, name, b, err)
-		}
+		wantNotApp(t, x, id, "")
 		if got, ok := x.AppFor([]platform.ProcessInfo{infoOf(t, p, running[i].Process.Pid)}); ok {
 			t.Errorf("AppFor(a process of %s) = %+v, true; want no app", name, got)
 		}
@@ -470,15 +470,9 @@ func TestScriptExecIsNotAnApp(t *testing.T) {
 	writeEntry(t, dir, "dev.nazar.Text", entryFor(text))
 	writeEntry(t, dir, "dev.nazar.Short", entryFor(short))
 	x, _ := newIndex(t, p, dir)
-	for _, id := range []string{"dev.nazar.Wrapper", "dev.nazar.Text", "dev.nazar.Short"} {
-		if b, err := x.InstalledApp(id); !errors.Is(err, platform.ErrNotFound) || !zeroBundle(b) {
-			t.Errorf("InstalledApp(%s) = %+v, %v; want zero, ErrNotFound", id, b, err)
-		}
-	}
-	_, err := x.InstalledApp("dev.nazar.Wrapper")
-	if want := "desktop: dev.nazar.Wrapper: its program " + strconv.Quote(wrapper) + ` is a script, not a native executable; the process that runs it is its interpreter, so no process can match app:"dev.nazar.Wrapper"`; err == nil || err.Error() != want {
-		t.Errorf("InstalledApp(Wrapper) error = %v, want %q", err, want)
-	}
+	wantNotApp(t, x, "dev.nazar.Wrapper", "desktop: dev.nazar.Wrapper: its program "+strconv.Quote(wrapper)+` is a script, not a native executable; the process that runs it is its interpreter, so no process can match app:"dev.nazar.Wrapper"`)
+	wantNotApp(t, x, "dev.nazar.Text", "")
+	wantNotApp(t, x, "dev.nazar.Short", "")
 	if b, err := x.InstalledApp("dev.nazar.TryWrapper"); err != nil || b.Path != gui {
 		t.Errorf("InstalledApp(TryWrapper, a script TryExec and a native Exec) = %+v, %v; want Exec's %s", b, err, gui)
 	}
@@ -499,10 +493,7 @@ func TestScriptExecIsNotAnApp(t *testing.T) {
 func TestNotAppReasons(t *testing.T) {
 	p := procfs.New()
 	dir := t.TempDir()
-	bin := filepath.Join(dir, "bin")
-	if err := os.Mkdir(bin, 0o755); err != nil {
-		t.Fatal(err)
-	}
+	bin := binDir(t, dir)
 	app := copySleep(t, dir, "shared")
 	vanish := copySleep(t, dir, "vanish")
 	unreadable := copySleep(t, dir, "unreadable")
@@ -535,14 +526,7 @@ func TestNotAppReasons(t *testing.T) {
 		want["dev.nazar.Unreadable"] = "desktop: dev.nazar.Unreadable: its program " + strconv.Quote(unreadable) + " cannot be read (permission denied), so it cannot be checked or pinned"
 	}
 	for id, want := range want {
-		b, err := x.InstalledApp(id)
-		if !errors.Is(err, platform.ErrNotFound) || !zeroBundle(b) {
-			t.Errorf("InstalledApp(%s) = %+v, %v; want zero, ErrNotFound", id, b, err)
-			continue
-		}
-		if err.Error() != want {
-			t.Errorf("InstalledApp(%s) error = %q, want %q", id, err.Error(), want)
-		}
+		wantNotApp(t, x, id, want)
 	}
 	if b, err := x.InstalledApp("dev.nazar.Alpha"); err != nil || b.Path != app {
 		t.Errorf("InstalledApp(Alpha) = %+v, %v", b, err)
@@ -556,13 +540,7 @@ func TestNotAppReasons(t *testing.T) {
 	if err := os.Remove(vanish); err != nil {
 		t.Fatal(err)
 	}
-	b, err := x.InstalledApp("dev.nazar.Vanish")
-	if !errors.Is(err, platform.ErrNotFound) || !zeroBundle(b) {
-		t.Fatalf("InstalledApp(Vanish, program removed) = %+v, %v; want zero, ErrNotFound", b, err)
-	}
-	if want := "desktop: dev.nazar.Vanish: its program " + strconv.Quote(vanish) + " is gone"; err.Error() != want {
-		t.Errorf("InstalledApp(Vanish, program removed) error = %q, want %q", err.Error(), want)
-	}
+	wantNotApp(t, x, "dev.nazar.Vanish", "desktop: dev.nazar.Vanish: its program "+strconv.Quote(vanish)+" is gone")
 }
 
 // TestKernelPathExecIsNotAnApp: /proc/self/exe resolves to whoever reads
@@ -572,7 +550,6 @@ func TestNotAppReasons(t *testing.T) {
 func TestKernelPathExecIsNotAnApp(t *testing.T) {
 	p := procfs.New()
 	dir := t.TempDir()
-	self := mustReal(t, "/proc/self/exe")
 	link := filepath.Join(dir, "me")
 	testutil.Symlink(t, "/proc/self/exe", link)
 	// However the path reaches /proc, it reaches it: climbing there with
@@ -588,9 +565,7 @@ func TestKernelPathExecIsNotAnApp(t *testing.T) {
 	writeEntry(t, dir, "dev.nazar.SelfFolder", entryFor(filepath.Join(folder, "exe")))
 	x, _ := newIndex(t, p, dir)
 	for _, id := range []string{"dev.nazar.Self", "dev.nazar.SelfLink", "dev.nazar.SelfDots", "dev.nazar.SelfClimb", "dev.nazar.SelfFolder"} {
-		if b, err := x.InstalledApp(id); !errors.Is(err, platform.ErrNotFound) || !zeroBundle(b) || b.Path == self {
-			t.Errorf("InstalledApp(%s) = %+v, %v; want zero, ErrNotFound", id, b, err)
-		}
+		wantNotApp(t, x, id, "")
 	}
 	me := infoOf(t, p, os.Getpid())
 	if got, ok := x.AppFor([]platform.ProcessInfo{me}); ok {
@@ -640,15 +615,11 @@ func TestLinkDotsFollowTheKernel(t *testing.T) {
 	// Written shares the file with Linked, which is first; its error names
 	// the real path, which only the kernel's reading of its Exec reaches.
 	wantWritten := `desktop: dev.nazar.Written: another entry, "dev.nazar.Linked", is the app for the same program ` + strconv.Quote(runs)
-	if _, err := x.InstalledApp("dev.nazar.Written"); err == nil || err.Error() != wantWritten {
-		t.Errorf("InstalledApp(Written) error = %v, want %s", err, wantWritten)
-	}
+	wantNotApp(t, x, "dev.nazar.Written", wantWritten)
 	// A regular file has no parent to go back to through it: the kernel
 	// says ENOTDIR, so the entry runs nothing.
 	wantThrough := "desktop: dev.nazar.ThroughFile: its program " + strconv.Quote(throughFile) + " is not a file"
-	if _, err := x.InstalledApp("dev.nazar.ThroughFile"); err == nil || err.Error() != wantThrough {
-		t.Errorf("InstalledApp(ThroughFile) error = %v, want %s", err, wantThrough)
-	}
+	wantNotApp(t, x, "dev.nazar.ThroughFile", wantThrough)
 	running := startRunning(t, runs, filepath.Join(dir, "tmp/bin/app"), "600")
 	if got, ok := x.AppFor([]platform.ProcessInfo{infoOf(t, p, running.Process.Pid)}); !ok || got.BundleID != "dev.nazar.Linked" {
 		t.Errorf("AppFor(what Exec runs) = %+v, %v; want dev.nazar.Linked", got, ok)
@@ -720,13 +691,7 @@ func TestSharedExecAcrossFolders(t *testing.T) {
 	if got, ok := x.AppFor([]platform.ProcessInfo{infoOf(t, p, running.Process.Pid)}); !ok || got.BundleID != "aaa-browser" {
 		t.Errorf("AppFor = %+v, %v; want aaa-browser", got, ok)
 	}
-	b, err := x.InstalledApp("browser")
-	if !errors.Is(err, platform.ErrNotFound) || !zeroBundle(b) {
-		t.Fatalf("InstalledApp(browser) = %+v, %v; want ErrNotFound", b, err)
-	}
-	if want := `desktop: browser: another entry, "aaa-browser", is the app for the same program ` + strconv.Quote(app); err.Error() != want {
-		t.Errorf("error = %q, want %q", err.Error(), want)
-	}
+	wantNotApp(t, x, "browser", `desktop: browser: another entry, "aaa-browser", is the app for the same program `+strconv.Quote(app))
 	if b, err := x.InstalledApp("aaa-browser"); err != nil || b.Path != app {
 		t.Errorf("InstalledApp(aaa-browser) = %+v, %v", b, err)
 	}
@@ -783,10 +748,7 @@ func TestFixedTables(t *testing.T) {
 func TestServerExeKeepsExecChecks(t *testing.T) {
 	p := procfs.New()
 	dir := t.TempDir()
-	bin := filepath.Join(dir, "bin")
-	if err := os.Mkdir(bin, 0o755); err != nil {
-		t.Fatal(err)
-	}
+	bin := binDir(t, dir)
 	copySleep(t, bin, "flatpak")
 	server := copySleep(t, dir, "terminal-server")
 	client := copySleep(t, dir, "terminal")
@@ -816,12 +778,7 @@ func TestServerExeKeepsExecChecks(t *testing.T) {
 		"dev.nazar.GoneTerm":     "desktop: dev.nazar.GoneTerm: its program " + strconv.Quote(missing) + " is not a file",
 		"dev.nazar.ScriptServer": "desktop: dev.nazar.ScriptServer: its program " + strconv.Quote(scriptServer) + ` is a script, not a native executable; the process that runs it is its interpreter, so no process can match app:"dev.nazar.ScriptServer"`,
 	} {
-		b, err := x.InstalledApp(id)
-		if !errors.Is(err, platform.ErrNotFound) || !zeroBundle(b) {
-			t.Errorf("InstalledApp(%s) = %+v, %v; want zero, ErrNotFound", id, b, err)
-		} else if err.Error() != want {
-			t.Errorf("InstalledApp(%s) error = %q, want %q", id, err.Error(), want)
-		}
+		wantNotApp(t, x, id, want)
 	}
 	running := startRunning(t, server, server, "600")
 	if got, ok := x.AppFor([]platform.ProcessInfo{infoOf(t, p, running.Process.Pid)}); ok {
@@ -859,9 +816,7 @@ func TestServerExeWithScriptExec(t *testing.T) {
 		t.Errorf("AppFor(the server) = %+v, %v; want dev.nazar.Term with InstalledApp's pin", got, ok)
 	}
 	want := "desktop: dev.nazar.OtherScript: its program " + strconv.Quote(script) + ` is a script, not a native executable; the process that runs it is its interpreter, so no process can match app:"dev.nazar.OtherScript"`
-	if _, err := x.InstalledApp("dev.nazar.OtherScript"); err == nil || err.Error() != want {
-		t.Errorf("InstalledApp(OtherScript) error = %v, want %s", err, want)
-	}
+	wantNotApp(t, x, "dev.nazar.OtherScript", want)
 }
 
 // TestExportedEntrySaysWhy: a Flatpak or Snap app has its entry only in
@@ -873,10 +828,7 @@ func TestServerExeWithScriptExec(t *testing.T) {
 func TestExportedEntrySaysWhy(t *testing.T) {
 	p := procfs.New()
 	user, exports := t.TempDir(), t.TempDir()
-	bin := filepath.Join(exports, "bin")
-	if err := os.Mkdir(bin, 0o755); err != nil {
-		t.Fatal(err)
-	}
+	bin := binDir(t, exports)
 	copySleep(t, bin, "flatpak")
 	native := copySleep(t, exports, "native")
 	mine := copySleep(t, user, "mine")
@@ -888,14 +840,7 @@ func TestExportedEntrySaysWhy(t *testing.T) {
 	x.bins = []string{bin}
 	x.exports = []string{exports}
 	for _, id := range []string{"org.x.Flat", "org.x.Native"} {
-		b, err := x.InstalledApp(id)
-		if !errors.Is(err, platform.ErrNotFound) || !zeroBundle(b) {
-			t.Errorf("InstalledApp(%s) = %+v, %v; want zero, ErrNotFound", id, b, err)
-			continue
-		}
-		if want := "desktop: " + id + ": its entry is a Flatpak or Snap export, and the app runs inside flatpak or snap, so no process can match app:" + strconv.Quote(id); err.Error() != want {
-			t.Errorf("InstalledApp(%s) error = %q, want %q", id, err.Error(), want)
-		}
+		wantNotApp(t, x, id, "desktop: "+id+": its entry is a Flatpak or Snap export, and the app runs inside flatpak or snap, so no process can match app:"+strconv.Quote(id))
 	}
 	if b, err := x.InstalledApp("org.x.Mine"); err != nil || b.Path != mine {
 		t.Errorf("InstalledApp(Mine, the user's own entry) = %+v, %v; want %s", b, err, mine)
@@ -1051,9 +996,7 @@ func TestHiddenAndNoDisplayIgnored(t *testing.T) {
 	writeEntry(t, dir, "dev.nazar.NoType", "[Desktop Entry]\nName=X\nExec="+app+"\n")
 	x, _ := newIndex(t, p, dir)
 	for _, id := range []string{"dev.nazar.Hidden", "dev.nazar.NoDisplay", "dev.nazar.Link", "dev.nazar.NoGroup", "dev.nazar.NoType"} {
-		if b, err := x.InstalledApp(id); !errors.Is(err, platform.ErrNotFound) {
-			t.Errorf("InstalledApp(%s) = %+v, %v; want ErrNotFound", id, b, err)
-		}
+		wantNotApp(t, x, id, "")
 	}
 	running := startRunning(t, app, app, "600")
 	if got, ok := x.AppFor([]platform.ProcessInfo{infoOf(t, p, running.Process.Pid)}); ok {
@@ -1086,9 +1029,7 @@ func TestUserFolderWins(t *testing.T) {
 	user2 := t.TempDir()
 	writeEntry(t, user2, testID, entryFor(systemApp)+"Hidden=true\n")
 	x2, _ := newIndex(t, p, user2, system)
-	if b, err := x2.InstalledApp(testID); !errors.Is(err, platform.ErrNotFound) {
-		t.Errorf("InstalledApp(hidden by the user) = %+v, %v; want ErrNotFound", b, err)
-	}
+	wantNotApp(t, x2, testID, "")
 	if got, ok := x2.AppFor([]platform.ProcessInfo{infoOf(t, p, s.Process.Pid)}); ok {
 		t.Errorf("AppFor(hidden by the user) = %+v, true", got)
 	}
@@ -1112,19 +1053,14 @@ func TestSharedExecFirstID(t *testing.T) {
 	}
 	// The other ids never match as app:, so there is nothing to pin for them.
 	for _, id := range []string{"dev.nazar.Zeta", "dev.nazar.Mid"} {
-		if b, err := x.InstalledApp(id); !errors.Is(err, platform.ErrNotFound) {
-			t.Errorf("InstalledApp(%s) = %+v, %v; want ErrNotFound (shadowed by dev.nazar.Alpha)", id, b, err)
-		}
+		wantNotApp(t, x, id, "")
 	}
 }
 
 func TestBareExecName(t *testing.T) {
 	p := procfs.New()
 	dir := t.TempDir()
-	bin := filepath.Join(dir, "bin")
-	if err := os.Mkdir(bin, 0o755); err != nil {
-		t.Fatal(err)
-	}
+	bin := binDir(t, dir)
 	app := copySleep(t, bin, "nazar-test-bare")
 	t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
 	if found, err := exec.LookPath("nazar-test-bare"); err != nil || mustReal(t, found) != app {
@@ -1135,9 +1071,7 @@ func TestBareExecName(t *testing.T) {
 
 	// Found only through $PATH: not resolved.
 	x, _ := newIndex(t, p, dir)
-	if b, err := x.InstalledApp(testID); !errors.Is(err, platform.ErrNotFound) {
-		t.Errorf("InstalledApp(bare name on PATH only) = %+v, %v; want ErrNotFound", b, err)
-	}
+	wantNotApp(t, x, testID, "")
 	if got, ok := x.AppFor([]platform.ProcessInfo{infoOf(t, p, running.Process.Pid)}); ok {
 		t.Errorf("AppFor(bare name on PATH only) = %+v, true", got)
 	}
@@ -1160,13 +1094,7 @@ func TestBareExecName(t *testing.T) {
 	x3, _ := newIndex(t, p, dir)
 	x3.bins = []string{bin}
 	writeEntry(t, dir, "dev.nazar.Relative", entryFor("bin/nazar-test-bare"))
-	b, err := x3.InstalledApp("dev.nazar.Relative")
-	if !errors.Is(err, platform.ErrNotFound) {
-		t.Errorf("InstalledApp(relative Exec) = %+v, %v; want ErrNotFound", b, err)
-	}
-	if want := `desktop: dev.nazar.Relative: its program "bin/nazar-test-bare" is a relative path`; err == nil || err.Error() != want {
-		t.Errorf("error = %v, want %q", err, want)
-	}
+	wantNotApp(t, x3, "dev.nazar.Relative", `desktop: dev.nazar.Relative: its program "bin/nazar-test-bare" is a relative path`)
 	// The program is testID's (the bare name in a fixed folder), not the
 	// relative entry's, which would rank first for it were it an app.
 	if got, ok := x3.AppFor([]platform.ProcessInfo{infoOf(t, p, running.Process.Pid)}); !ok || got.BundleID != testID {
@@ -1186,13 +1114,7 @@ func TestTerminalEntryIsNotAnApp(t *testing.T) {
 	writeEntry(t, dir, "dev.nazar.Vim", entryFor(tool)+"Terminal=true\n")
 	writeEntry(t, dir, "dev.nazar.Term", entryFor(server))
 	x, _ := newIndex(t, p, dir)
-	b, err := x.InstalledApp("dev.nazar.Vim")
-	if !errors.Is(err, platform.ErrNotFound) || !zeroBundle(b) {
-		t.Fatalf("InstalledApp(Terminal=true) = %+v, %v; want zero, ErrNotFound", b, err)
-	}
-	if want := "desktop: dev.nazar.Vim: its entry runs in a terminal (Terminal=true), so it is a command-line program, not a desktop app"; err.Error() != want {
-		t.Errorf("error = %q, want %q", err.Error(), want)
-	}
+	wantNotApp(t, x, "dev.nazar.Vim", "desktop: dev.nazar.Vim: its entry runs in a terminal (Terminal=true), so it is a command-line program, not a desktop app")
 	srv := startRunning(t, server, server, "600")
 	tl := startRunning(t, tool, tool, "600")
 	srvInfo, tlInfo := infoOf(t, p, srv.Process.Pid), infoOf(t, p, tl.Process.Pid)
@@ -1250,10 +1172,7 @@ func TestRescanRetargetedExecutable(t *testing.T) {
 func TestRescanProgramAppears(t *testing.T) {
 	p := procfs.New()
 	dir := t.TempDir()
-	bin := filepath.Join(dir, "bin")
-	if err := os.Mkdir(bin, 0o755); err != nil {
-		t.Fatal(err)
-	}
+	bin := binDir(t, dir)
 	late := filepath.Join(dir, "late")
 	writeEntry(t, dir, "dev.nazar.Late", entryFor(late))
 	writeEntry(t, dir, "dev.nazar.Bare", entryFor("nazar-late-bare"))
@@ -1261,9 +1180,7 @@ func TestRescanProgramAppears(t *testing.T) {
 	x.bins = []string{bin}
 	settle(t, x, now)
 	for _, id := range []string{"dev.nazar.Late", "dev.nazar.Bare"} {
-		if b, err := x.InstalledApp(id); !errors.Is(err, platform.ErrNotFound) {
-			t.Fatalf("InstalledApp(%s) before the file exists = %+v, %v; want ErrNotFound", id, b, err)
-		}
+		wantNotApp(t, x, id, "")
 	}
 	// The bare name's file lands in the fixed folder: only that folder changed.
 	bare := copySleep(t, bin, "nazar-late-bare")
@@ -1271,9 +1188,7 @@ func TestRescanProgramAppears(t *testing.T) {
 	if b, err := x.InstalledApp("dev.nazar.Bare"); err != nil || b.Path != bare {
 		t.Errorf("InstalledApp(Bare) once the file exists = %+v, %v; want %s", b, err, bare)
 	}
-	if b, err := x.InstalledApp("dev.nazar.Late"); !errors.Is(err, platform.ErrNotFound) {
-		t.Errorf("InstalledApp(Late) while its file is still missing = %+v, %v; want ErrNotFound", b, err)
-	}
+	wantNotApp(t, x, "dev.nazar.Late", "")
 	// Then the file an entry names by path appears: nothing else changed.
 	settle(t, x, now)
 	lateReal := copySleep(t, dir, "late")
@@ -1367,9 +1282,7 @@ func TestEntryFileNotRegular(t *testing.T) {
 	go func() {
 		defer close(done)
 		for _, id := range []string{"dev.nazar.Fifo", "dev.nazar.Null"} {
-			if b, err := x.InstalledApp(id); !errors.Is(err, platform.ErrNotFound) {
-				t.Errorf("InstalledApp(%s) = %+v, %v; want ErrNotFound", id, b, err)
-			}
+			wantNotApp(t, x, id, "")
 		}
 		if b, err := x.InstalledApp(testID); err != nil || b.Path != app {
 			t.Errorf("InstalledApp(%s) = %+v, %v; want %s", testID, b, err, app)
@@ -1426,9 +1339,7 @@ func TestRescanOnFolderChange(t *testing.T) {
 	}
 	// A new entry is not seen at once (at most one scan per 2 s)...
 	writeEntry(t, dir, "dev.nazar.Second", entryFor(copySleep(t, dir, "second")))
-	if b, err := x.InstalledApp("dev.nazar.Second"); !errors.Is(err, platform.ErrNotFound) {
-		t.Errorf("InstalledApp(just added) = %+v, %v; want ErrNotFound until the next scan", b, err)
-	}
+	wantNotApp(t, x, "dev.nazar.Second", "")
 	// ...and is seen once the folder is looked at again.
 	*now = now.Add(rescanEvery)
 	if b, err := x.InstalledApp("dev.nazar.Second"); err != nil || b.BundleID != "dev.nazar.Second" {
@@ -1439,9 +1350,7 @@ func TestRescanOnFolderChange(t *testing.T) {
 		t.Fatal(err)
 	}
 	*now = now.Add(rescanEvery)
-	if b, err := x.InstalledApp("dev.nazar.First"); !errors.Is(err, platform.ErrNotFound) {
-		t.Errorf("InstalledApp(removed) = %+v, %v; want ErrNotFound", b, err)
-	}
+	wantNotApp(t, x, "dev.nazar.First", "")
 }
 
 // settle moves the clock past the index's unsettled window and scans, so
@@ -1526,9 +1435,7 @@ func TestRescanInPlaceEdit(t *testing.T) {
 	}
 	f.Close()
 	*now = now.Add(rescanEvery)
-	if got, err := x.InstalledApp("dev.nazar.Edited"); !errors.Is(err, platform.ErrNotFound) {
-		t.Errorf("InstalledApp after Hidden=true was appended = %+v, %v; want ErrNotFound", got, err)
-	}
+	wantNotApp(t, x, "dev.nazar.Edited", "")
 	if got, ok := x.AppFor([]platform.ProcessInfo{infoOf(t, p, running.Process.Pid)}); ok {
 		t.Errorf("AppFor(hidden in place) = %+v, true", got)
 	}
@@ -1557,9 +1464,7 @@ func TestRescanSubfolder(t *testing.T) {
 		t.Fatal(err)
 	}
 	*now = now.Add(rescanEvery)
-	if got, err := x.InstalledApp("kde4-one"); !errors.Is(err, platform.ErrNotFound) {
-		t.Errorf("InstalledApp(removed from a subfolder) = %+v, %v; want ErrNotFound", got, err)
-	}
+	wantNotApp(t, x, "kde4-one", "")
 }
 
 // tryEntry is a desktop entry with both TryExec and Exec.
@@ -1578,10 +1483,7 @@ func tryEntry(tryExec, exec string) string {
 func TestTryExecOnlySaysInstalled(t *testing.T) {
 	p := procfs.New()
 	dir := t.TempDir()
-	bin := filepath.Join(dir, "bin")
-	if err := os.Mkdir(bin, 0o755); err != nil {
-		t.Fatal(err)
-	}
+	bin := binDir(t, dir)
 	prog := copySleep(t, dir, "prog")
 	wrapper := copySleep(t, dir, "wrapper")
 	second := copySleep(t, dir, "second")
@@ -1608,12 +1510,7 @@ func TestTryExecOnlySaysInstalled(t *testing.T) {
 		"dev.nazar.BareGone": `desktop: dev.nazar.BareGone: its TryExec "nazar-no-such-program" names no installed file, so the desktop does not show the entry`,
 		"dev.nazar.NoExec":   "desktop: dev.nazar.NoExec: its entry names no program",
 	} {
-		b, err := x.InstalledApp(id)
-		if !errors.Is(err, platform.ErrNotFound) || !zeroBundle(b) {
-			t.Errorf("InstalledApp(%s) = %+v, %v; want zero, ErrNotFound", id, b, err)
-		} else if err.Error() != want {
-			t.Errorf("InstalledApp(%s) error = %q, want %q", id, err.Error(), want)
-		}
+		wantNotApp(t, x, id, want)
 	}
 	// A process of Exec's file is the app; a process of TryExec's file,
 	// which the entry does not run, is not, and neither is a process of
@@ -1642,10 +1539,7 @@ func TestTryExecOnlySaysInstalled(t *testing.T) {
 func TestTryExecKeepsTheLauncherCheck(t *testing.T) {
 	p := procfs.New()
 	dir := t.TempDir()
-	bin := filepath.Join(dir, "bin")
-	if err := os.Mkdir(bin, 0o755); err != nil {
-		t.Fatal(err)
-	}
+	bin := binDir(t, dir)
 	git := copySleep(t, dir, "git")
 	dash := copySleep(t, bin, "dash")
 	run := filepath.Join(bin, "run")
@@ -1657,14 +1551,7 @@ func TestTryExecKeepsTheLauncherCheck(t *testing.T) {
 	x, _ := newIndex(t, p, dir)
 	x.bins = []string{bin}
 	for id, prog := range map[string]string{"dev.nazar.ShellTry": "sh", "dev.nazar.LinkTry": dash, "dev.nazar.PyTry": py} {
-		b, err := x.InstalledApp(id)
-		if !errors.Is(err, platform.ErrNotFound) || !zeroBundle(b) {
-			t.Errorf("InstalledApp(%s) = %+v, %v; want zero, ErrNotFound", id, b, err)
-			continue
-		}
-		if want := "desktop: " + id + ": its program " + strconv.Quote(prog) + " is a shell, interpreter or launcher that starts some other program, so no process can match app:" + strconv.Quote(id); err.Error() != want {
-			t.Errorf("InstalledApp(%s) error = %q, want %q", id, err.Error(), want)
-		}
+		wantNotApp(t, x, id, "desktop: "+id+": its program "+strconv.Quote(prog)+" is a shell, interpreter or launcher that starts some other program, so no process can match app:"+strconv.Quote(id))
 	}
 	running := startRunning(t, git, git, "600")
 	if got, ok := x.AppFor([]platform.ProcessInfo{infoOf(t, p, running.Process.Pid)}); ok {
@@ -1871,9 +1758,7 @@ func TestEntryOthersCanWriteIsNoApp(t *testing.T) {
 	// Another user's: the same files held to a uid that owns none of them.
 	other, _ := newIndex(t, p, localShare, system)
 	other.owner++
-	if b, err := other.InstalledApp(testID); !errors.Is(err, platform.ErrNotFound) {
-		t.Errorf("InstalledApp with every entry another user's = %+v, %v; want not found", b, err)
-	}
+	wantNotApp(t, other, testID, "")
 	if got, ok := other.AppFor([]platform.ProcessInfo{info}); ok {
 		t.Errorf("AppFor with every entry another user's = %+v, want no app", got)
 	}
