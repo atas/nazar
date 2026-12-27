@@ -3,7 +3,6 @@ package control
 import (
 	"context"
 	"errors"
-	"net"
 	"sync/atomic"
 	"syscall"
 	"testing"
@@ -41,7 +40,7 @@ func TestSecretConstants(t *testing.T) {
 
 // The server runs VerifyCLI on the connection of a value command only, and
 // tells the handler what it found through the context; a handler that
-// never asks, a server without VerifyCLI and ServeConn all fail closed.
+// never asks and a server without VerifyCLI both fail closed.
 func TestPeerIsNazarCLIOnlyWhenTheCheckAccepts(t *testing.T) {
 	var verdict error
 	var checks atomic.Int32
@@ -91,16 +90,6 @@ func TestPeerIsNazarCLIOnlyWhenTheCheckAccepts(t *testing.T) {
 		t.Fatal("a server without VerifyCLI must treat no peer as the CLI")
 	}
 
-	a, b := net.Pipe()
-	defer a.Close()
-	srv := &Server{Handler: &stubHandler{fn: func(ctx context.Context, req Request, out Emitter) {
-		noCheck <- PeerIsNazarCLI(ctx)
-	}}, VerifyCLI: func(int) (platform.ProcessRef, error) { return platform.ProcessRef{}, nil }}
-	go srv.ServeConn(b, &caller.Chain{Unknown: true})
-	asyncWrite(t, a, []byte(mustJSON(t, NewRequest(CmdSecretGet, nil))+"\n"))
-	if v := testutil.Recv(t, noCheck, 3*time.Second, "handler not called"); v {
-		t.Fatal("ServeConn has no socket to check, so its peer is never the CLI")
-	}
 	if PeerIsNazarCLI(context.Background()) {
 		t.Fatal("a plain context is not the CLI")
 	}

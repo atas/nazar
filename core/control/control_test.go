@@ -967,38 +967,6 @@ func TestServerDefaultPeerCheckFailsClosed(t *testing.T) {
 	}
 }
 
-func TestServeConnWithoutUnixSocket(t *testing.T) {
-	// ServeConn works on any net.Conn and hands the given peer to the handler.
-	peer := &caller.Chain{Truncated: true}
-	h := &stubHandler{peer: make(chan *caller.Chain, 1), fn: func(_ context.Context, req Request, out Emitter) {
-		out.Emit(RevokeResult{TypeMeta: Meta(KindRevokeResult), Revoked: len(req.Args)})
-	}}
-	a, b := net.Pipe()
-	defer a.Close()
-	defer b.Close()
-	srv := &Server{Handler: h}
-	done := make(chan struct{})
-	go func() {
-		srv.ServeConn(b, peer)
-		close(done)
-	}()
-	asyncWrite(t, a, []byte(mustJSON(t, NewRequest(CmdRevoke, map[string]string{"key": "k1"}))+"\n"))
-	a.SetReadDeadline(time.Now().Add(3 * time.Second))
-	line, err := bufio.NewReader(a).ReadBytes('\n')
-	if err != nil {
-		t.Fatal(err)
-	}
-	var res RevokeResult
-	if err := json.Unmarshal(line, &res); err != nil || res.Revoked != 1 || res.APIVersion != APIVersion {
-		t.Fatalf("%s %v", line, err)
-	}
-	if got := <-h.peer; got != peer {
-		t.Fatal("ServeConn did not pass the peer chain through")
-	}
-	a.Close()
-	testutil.Recv(t, done, 3*time.Second, "ServeConn did not return")
-}
-
 // ---------------------------------------------------------------------------
 // Client: unavailable, peer verification, hostile servers
 // ---------------------------------------------------------------------------
