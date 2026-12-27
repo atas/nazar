@@ -105,6 +105,31 @@ func (e *env) editPlain(t *testing.T, args map[string]string) (control.ConfigEdi
 	return r, control.AsProblem(err)
 }
 
+// editRefusal is an edit that must be refused with code and a message that
+// holds msg.
+type editRefusal struct {
+	name string
+	args map[string]string
+	code int
+	msg  string
+}
+
+// wantRefusals sends each edit, which must be refused and leave config.yaml
+// as it was.
+func (e *env) wantRefusals(t *testing.T, cases []editRefusal) {
+	t.Helper()
+	before := e.readConfig(t)
+	for _, c := range cases {
+		_, p := e.edit(t, c.args)
+		if p.ExitCode() != c.code || !strings.Contains(p.Message, c.msg) {
+			t.Errorf("%s: %+v, want exit %d with %q", c.name, p, c.code, c.msg)
+		}
+		if e.readConfig(t) != before {
+			t.Fatalf("%s changed config.yaml", c.name)
+		}
+	}
+}
+
 func refs(rs ...string) string {
 	b, _ := json.Marshal(rs)
 	return string(b)
@@ -401,32 +426,19 @@ func TestNoOpEditOnACleanFileIsApplied(t *testing.T) {
 // Every refusal leaves config.yaml as it was.
 func TestEditRefusals(t *testing.T) {
 	e := startEdit(t)
-	before := e.readConfig(t)
-	cases := []struct {
-		name string
-		args map[string]string
-		code int
-	}{
-		{"stale hash", map[string]string{"op": control.EditRuleRemove, "key": "github", "index": "1", "ifHash": "0000"}, control.ExitError},
-		{"unknown app name", map[string]string{"op": control.EditRuleAdd, "key": "github", "apps": refs("nosuch"), "gate": "login"}, control.ExitError},
-		{"none with an Apple-signed matcher", map[string]string{"op": control.EditRuleAdd, "key": "github", "apps": refs("signed:apple"), "gate": "none"}, control.ExitError},
-		{"no such rule", map[string]string{"op": control.EditRuleRemove, "key": "github", "index": "9"}, control.ExitError},
-		{"bad index", map[string]string{"op": control.EditRuleRemove, "key": "github", "index": "x"}, control.ExitUsage},
-		{"bad gate", map[string]string{"op": control.EditRuleAdd, "key": "github", "apps": refs("iterm"), "gate": "yes"}, control.ExitUsage},
-		{"bad matcher", map[string]string{"op": control.EditRuleAdd, "key": "github", "apps": refs("x: y"), "gate": "login"}, control.ExitUsage},
-		{"apps not a list", map[string]string{"op": control.EditRuleAdd, "key": "github", "apps": "iterm", "gate": "login"}, control.ExitUsage},
-		{"bad key", map[string]string{"op": control.EditRuleRemove, "key": "../x", "index": "1"}, control.ExitUsage},
-		{"unknown op", map[string]string{"op": "rule.move", "key": "github"}, control.ExitUsage},
-		{"bad expire", map[string]string{"op": control.EditKeySet, "key": "hydra", "expire": "soon"}, control.ExitUsage},
-	}
-	for _, c := range cases {
-		if _, p := e.edit(t, c.args); p.ExitCode() != c.code {
-			t.Errorf("%s: %+v, want exit %d", c.name, p, c.code)
-		}
-		if e.readConfig(t) != before {
-			t.Fatalf("%s changed config.yaml", c.name)
-		}
-	}
+	e.wantRefusals(t, []editRefusal{
+		{"stale hash", map[string]string{"op": control.EditRuleRemove, "key": "github", "index": "1", "ifHash": "0000"}, control.ExitError, ""},
+		{"unknown app name", map[string]string{"op": control.EditRuleAdd, "key": "github", "apps": refs("nosuch"), "gate": "login"}, control.ExitError, ""},
+		{"none with an Apple-signed matcher", map[string]string{"op": control.EditRuleAdd, "key": "github", "apps": refs("signed:apple"), "gate": "none"}, control.ExitError, ""},
+		{"no such rule", map[string]string{"op": control.EditRuleRemove, "key": "github", "index": "9"}, control.ExitError, ""},
+		{"bad index", map[string]string{"op": control.EditRuleRemove, "key": "github", "index": "x"}, control.ExitUsage, ""},
+		{"bad gate", map[string]string{"op": control.EditRuleAdd, "key": "github", "apps": refs("iterm"), "gate": "yes"}, control.ExitUsage, ""},
+		{"bad matcher", map[string]string{"op": control.EditRuleAdd, "key": "github", "apps": refs("x: y"), "gate": "login"}, control.ExitUsage, ""},
+		{"apps not a list", map[string]string{"op": control.EditRuleAdd, "key": "github", "apps": "iterm", "gate": "login"}, control.ExitUsage, ""},
+		{"bad key", map[string]string{"op": control.EditRuleRemove, "key": "../x", "index": "1"}, control.ExitUsage, ""},
+		{"unknown op", map[string]string{"op": "rule.move", "key": "github"}, control.ExitUsage, ""},
+		{"bad expire", map[string]string{"op": control.EditKeySet, "key": "hydra", "expire": "soon"}, control.ExitUsage, ""},
+	})
 	_, p := e.edit(t, map[string]string{"op": control.EditRuleAdd, "key": "github", "apps": refs("signed:apple"), "gate": "none"})
 	if len(p.Details) == 0 || !strings.Contains(strings.Join(p.Details, "\n"), "gate: none") {
 		t.Fatalf("the parse errors must be in the details: %+v", p)
@@ -561,37 +573,24 @@ ssh_agent:
 // Each leaves config.yaml as it was.
 func TestEditRefusalsEdges(t *testing.T) {
 	e := startEdit(t)
-	before := e.readConfig(t)
-	cases := []struct {
-		name string
-		args map[string]string
-		code int
-	}{
-		{"empty ifHash", map[string]string{"op": control.EditRuleRemove, "key": "github", "index": "1", "ifHash": ""}, control.ExitError},
-		{"matcher with a newline", map[string]string{"op": control.EditRuleAdd, "key": "github", "apps": refs("app:com.x\n  gate: none"), "gate": "login"}, control.ExitUsage},
-		{"bad to matcher", map[string]string{"op": control.EditRuleAdd, "key": "github", "apps": refs("iterm"), "to": refs("x: y"), "gate": "login"}, control.ExitUsage},
-		{"empty apps", map[string]string{"op": control.EditRuleAdd, "key": "github", "apps": "", "gate": "login"}, control.ExitUsage},
-		{"apps an empty list", map[string]string{"op": control.EditRuleAdd, "key": "github", "apps": "[]", "gate": "login"}, control.ExitUsage},
-		{"rule.add without gate", map[string]string{"op": control.EditRuleAdd, "key": "github", "apps": refs("iterm")}, control.ExitUsage},
-		{"rule.add without apps", map[string]string{"op": control.EditRuleAdd, "key": "github", "gate": "login"}, control.ExitUsage},
-		{"at zero", map[string]string{"op": control.EditRuleAdd, "key": "github", "apps": refs("iterm"), "gate": "login", "at": "0"}, control.ExitUsage},
-		{"at past the end", map[string]string{"op": control.EditRuleAdd, "key": "github", "apps": refs("iterm"), "gate": "login", "at": "9"}, control.ExitError},
-		{"negative index", map[string]string{"op": control.EditRuleRemove, "key": "github", "index": "-1"}, control.ExitUsage},
-		{"missing index", map[string]string{"op": control.EditRuleRemove, "key": "github"}, control.ExitUsage},
-		{"rule.set apps an empty list", map[string]string{"op": control.EditRuleSet, "key": "github", "index": "1", "apps": "[]"}, control.ExitUsage},
-		{"key.set with apps", map[string]string{"op": control.EditKeySet, "key": "hydra", "apps": refs("iterm"), "gate": "login"}, control.ExitUsage},
-		{"bad scope", map[string]string{"op": control.EditKeySet, "key": "hydra", "scope": "forever"}, control.ExitUsage},
-		{"no such key", map[string]string{"op": control.EditRuleRemove, "key": "nosuch", "index": "1"}, control.ExitError},
-		{"no op", map[string]string{"key": "github"}, control.ExitUsage},
-	}
-	for _, c := range cases {
-		if _, p := e.edit(t, c.args); p.ExitCode() != c.code {
-			t.Errorf("%s: %+v, want exit %d", c.name, p, c.code)
-		}
-		if e.readConfig(t) != before {
-			t.Fatalf("%s changed config.yaml", c.name)
-		}
-	}
+	e.wantRefusals(t, []editRefusal{
+		{"empty ifHash", map[string]string{"op": control.EditRuleRemove, "key": "github", "index": "1", "ifHash": ""}, control.ExitError, ""},
+		{"matcher with a newline", map[string]string{"op": control.EditRuleAdd, "key": "github", "apps": refs("app:com.x\n  gate: none"), "gate": "login"}, control.ExitUsage, ""},
+		{"bad to matcher", map[string]string{"op": control.EditRuleAdd, "key": "github", "apps": refs("iterm"), "to": refs("x: y"), "gate": "login"}, control.ExitUsage, ""},
+		{"empty apps", map[string]string{"op": control.EditRuleAdd, "key": "github", "apps": "", "gate": "login"}, control.ExitUsage, ""},
+		{"apps an empty list", map[string]string{"op": control.EditRuleAdd, "key": "github", "apps": "[]", "gate": "login"}, control.ExitUsage, ""},
+		{"rule.add without gate", map[string]string{"op": control.EditRuleAdd, "key": "github", "apps": refs("iterm")}, control.ExitUsage, ""},
+		{"rule.add without apps", map[string]string{"op": control.EditRuleAdd, "key": "github", "gate": "login"}, control.ExitUsage, ""},
+		{"at zero", map[string]string{"op": control.EditRuleAdd, "key": "github", "apps": refs("iterm"), "gate": "login", "at": "0"}, control.ExitUsage, ""},
+		{"at past the end", map[string]string{"op": control.EditRuleAdd, "key": "github", "apps": refs("iterm"), "gate": "login", "at": "9"}, control.ExitError, ""},
+		{"negative index", map[string]string{"op": control.EditRuleRemove, "key": "github", "index": "-1"}, control.ExitUsage, ""},
+		{"missing index", map[string]string{"op": control.EditRuleRemove, "key": "github"}, control.ExitUsage, ""},
+		{"rule.set apps an empty list", map[string]string{"op": control.EditRuleSet, "key": "github", "index": "1", "apps": "[]"}, control.ExitUsage, ""},
+		{"key.set with apps", map[string]string{"op": control.EditKeySet, "key": "hydra", "apps": refs("iterm"), "gate": "login"}, control.ExitUsage, ""},
+		{"bad scope", map[string]string{"op": control.EditKeySet, "key": "hydra", "scope": "forever"}, control.ExitUsage, ""},
+		{"no such key", map[string]string{"op": control.EditRuleRemove, "key": "nosuch", "index": "1"}, control.ExitError, ""},
+		{"no op", map[string]string{"key": "github"}, control.ExitUsage, ""},
+	})
 	if len(e.d.stager.Active().SSHAgent.Keys["github"].Rules) != 2 {
 		t.Fatal("a refused edit changed the rules in force")
 	}

@@ -140,13 +140,7 @@ func TestSecretRuleEditIsStagedLikeAKey(t *testing.T) {
 
 func TestSecretRuleEditRefusals(t *testing.T) {
 	e := startSecretEdit(t)
-	before := e.readConfig(t)
-	cases := []struct {
-		name string
-		args map[string]string
-		code int
-		msg  string
-	}{
+	e.wantRefusals(t, []editRefusal{
 		{"key and secret", map[string]string{"op": control.EditRuleRemove, "key": "GH_TOKEN", "secret": "GH_TOKEN", "index": "1"}, control.ExitUsage, "not both"},
 		{"neither", map[string]string{"op": control.EditRuleRemove, "index": "1"}, control.ExitUsage, "not both or neither"},
 		{"bad name", map[string]string{"op": control.EditRuleRemove, "secret": "../x", "index": "1"}, control.ExitUsage, "invalid secret name"},
@@ -154,16 +148,7 @@ func TestSecretRuleEditRefusals(t *testing.T) {
 		{"none for any caller", map[string]string{"op": control.EditRuleAdd, "secret": "GH_TOKEN", "apps": refs("any"), "gate": "none"}, control.ExitError, "would be invalid"},
 		{"no such rule", map[string]string{"op": control.EditRuleRemove, "secret": "GH_TOKEN", "index": "9"}, control.ExitError, "secrets.GH_TOKEN"},
 		{"stale hash", map[string]string{"op": control.EditRuleRemove, "secret": "GH_TOKEN", "index": "1", "ifHash": "0000"}, control.ExitError, "nazar secret list"},
-	}
-	for _, c := range cases {
-		_, p := e.edit(t, c.args)
-		if p.ExitCode() != c.code || !strings.Contains(p.Message, c.msg) {
-			t.Errorf("%s: %+v, want exit %d with %q", c.name, p, c.code, c.msg)
-		}
-		if e.readConfig(t) != before {
-			t.Fatalf("%s changed config.yaml", c.name)
-		}
-	}
+	})
 	_, p := e.edit(t, map[string]string{"op": control.EditRuleAdd, "secret": "GH_TOKEN", "apps": refs("any"), "gate": "none"})
 	if !strings.Contains(strings.Join(p.Details, "\n"), "without asking") {
 		t.Fatalf("the parse error must be in the details: %+v", p)

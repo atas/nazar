@@ -261,7 +261,6 @@ func TestK8sRuleEditIsStagedLikeAKey(t *testing.T) {
 
 func TestK8sRuleEditRefusals(t *testing.T) {
 	e := startK8sEdit(t)
-	before := e.readConfig(t)
 	add := func(kv ...string) map[string]string {
 		m := map[string]string{"op": control.EditRuleAdd, "context": "hydra", "apps": refs("signed:TOOLTEAM01:dev.example.tool"), "gate": "login"}
 		for i := 0; i+1 < len(kv); i += 2 {
@@ -269,12 +268,7 @@ func TestK8sRuleEditRefusals(t *testing.T) {
 		}
 		return m
 	}
-	cases := []struct {
-		name string
-		args map[string]string
-		code int
-		msg  string
-	}{
+	cases := []editRefusal{
 		{"key and context", add("key", "hydra"), control.ExitUsage, "not both"},
 		{"secret and context", add("secret", "hydra"), control.ExitUsage, "not both"},
 		{"bad name", add("context", "a/b"), control.ExitUsage, "invalid context name"},
@@ -292,15 +286,7 @@ func TestK8sRuleEditRefusals(t *testing.T) {
 		{"no such rule", map[string]string{"op": control.EditRuleRemove, "context": "hydra", "index": "9"}, control.ExitError, "k8s.contexts.hydra"},
 		{"stale hash", add("ifHash", "0000"), control.ExitError, "nazar k8s list"},
 	}
-	for _, c := range cases {
-		_, p := e.edit(t, c.args)
-		if p.ExitCode() != c.code || !strings.Contains(p.Message, c.msg) {
-			t.Errorf("%s: %+v, want exit %d with %q", c.name, p, c.code, c.msg)
-		}
-		if e.readConfig(t) != before {
-			t.Fatalf("%s changed config.yaml", c.name)
-		}
-	}
+	e.wantRefusals(t, cases)
 	_, p := e.edit(t, add("apps", refs("kubectl")))
 	if !strings.Contains(strings.Join(p.Details, "\n"), "names kubectl") {
 		t.Fatalf("the parse error must be in the details: %+v", p)
