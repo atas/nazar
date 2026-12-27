@@ -31,8 +31,8 @@ import Testing
         #expect(Presentation.rule(p.rules[1]) == "kubectl · use · login")
         #expect(Presentation.others(p) == "Everyone else: session · dialog (the key's own gate)")
         #expect(Presentation.keyState(l.items[1]) == "can't be used")
-        let r = RuleInfo(index: 1, apps: [MatcherInfo(name: nil, kind: "app", team: nil, id: "x", path: nil, command: nil, ref: "app:x")],
-                         to: [MatcherInfo(name: nil, kind: "signed", team: "apple", id: nil, path: nil, command: nil, ref: "signed:apple")],
+        let r = RuleInfo(index: 1, apps: [Self.m(nil, "app", id: "x", ref: "app:x")],
+                         to: [Self.m(nil, "signed", team: "apple", ref: "signed:apple")],
                          policy: PolicyInfo(scope: "app", gate: "none", expire: nil))
         #expect(Presentation.rule(r) == "app:x → signed:apple · none")
     }
@@ -50,12 +50,10 @@ import Testing
     /// Several apps and receivers, in order; a matcher with no reference
     /// shows its kind (any, unknown).
     @Test func ruleWithSeveralMatchers() {
-        func m(_ kind: String, _ ref: String) -> MatcherInfo {
-            MatcherInfo(name: nil, kind: kind, team: nil, id: nil, path: nil, command: nil, ref: ref)
-        }
-        #expect(Presentation.matcher(m("any", "")) == "any")
-        #expect(Presentation.matcher(m("app", "iterm")) == "iterm")
-        let r = RuleInfo(index: 3, apps: [m("app", "claude"), m("app", "iterm")], to: [m("signed", "signed:apple"), m("unknown", "")],
+        #expect(Presentation.matcher(Self.m(nil, "any", ref: "")) == "any")
+        #expect(Presentation.matcher(Self.m(nil, "app", ref: "iterm")) == "iterm")
+        let r = RuleInfo(index: 3, apps: [Self.m(nil, "app", ref: "claude"), Self.m(nil, "app", ref: "iterm")],
+                         to: [Self.m(nil, "signed", ref: "signed:apple"), Self.m(nil, "unknown", ref: "")],
                          policy: PolicyInfo(scope: "session", gate: "dialog", expire: "7d"))
         #expect(Presentation.rule(r) == "claude, iterm → signed:apple, unknown · session · dialog · expires after 7d")
     }
