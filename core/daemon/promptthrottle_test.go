@@ -135,7 +135,7 @@ func (e *env) stillStaged() bool { _, ok := e.d.stager.Pending(); return ok }
 func TestReleaseEndsTheClaim(t *testing.T) {
 	v := fake.NewVault()
 	now := time.Now()
-	c := &loginPrompts{vault: v, logf: t.Logf}
+	c := &loginPrompts{vault: v, logf: t.Logf, timeout: func() time.Duration { return time.Minute }}
 	cl, err := c.claim(func() time.Time { return now }, false)
 	if err != nil {
 		t.Fatalf("first claim: %v", err)
