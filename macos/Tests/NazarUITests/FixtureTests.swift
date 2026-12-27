@@ -25,6 +25,7 @@ import Testing
         #expect(gh.usable && gh.fingerprint == "SHA256:FINGERPRINT" && gh.warnings.isEmpty)
         let p = try #require(gh.policy)
         #expect(p.fallbackSource == "key-gate" && p.own?.gate == "dialog" && p.rules.map(\.index) == [1, 2] && p.configHash == "HASH")
+        #expect(p.name == "github" && p.configured && !p.staged && p.rules[0].policy == PolicyInfo(scope: "session", gate: "dialog", expire: nil))
         #expect(p.rules[0].apps.first?.ref == "iterm" && p.rules[1].apps.first?.kind == "signed")
         #expect(!old.usable && old.broken && (old.unusableReason ?? "").contains("old") && (old.remedy ?? "").contains("nazar ssh-key create old"))
     }
