@@ -124,9 +124,6 @@ func TestSecretToRecordedCLIOnly(t *testing.T) {
 	if !errors.As(err, &p) || !strings.Contains(p.Error(), "not the nazar CLI") || len(got) != 0 {
 		t.Fatalf("secret.get from this process: err %v, replies %v; want a refusal naming the CLI check and no value", err, got)
 	}
-	if strings.Contains(strings.Join(got, "\n"), value) {
-		t.Fatal("the value reached a process that is not the CLI")
-	}
 	w.wantLog([]string{"--decision", "blocked"}, "target=secret:API", "not the nazar CLI")
 	w.wantDialogs(1)
 }
