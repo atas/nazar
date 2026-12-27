@@ -254,14 +254,7 @@ func credentialHarness(t *testing.T) (h *harness, sock, forged string) {
 		t.Fatal(err)
 	}
 	startControlChildAt(t, sock)
-	return h, sock, tmpHome(t)
-}
-
-// tmpHome is a short folder of its own, not the harness's.
-func tmpHome(t *testing.T) string {
-	t.Helper()
-	dir := testutil.ShortDir(t)
-	return dir
+	return h, sock, testutil.ShortDir(t)
 }
 
 // The environment of k8s credential and aws credential is attacker-writable,
@@ -307,7 +300,7 @@ func TestLinuxCredentialUsesAccountRecord(t *testing.T) {
 	self := testExe(t)
 	recordBinaries(t, h, self, self)
 	recordBinariesIn(t, layout.Root(forged), otherBinary(t, h), otherBinary(t, h), otherUID())
-	empty := tmpHome(t)
+	empty := testutil.ShortDir(t)
 	sent := 0
 	for _, home := range []string{forged, empty, ""} {
 		h.env["HOME"] = home
