@@ -226,26 +226,29 @@ func TestLinuxHelpHasTheHiddenPrompt(t *testing.T) {
 func TestLinuxCLIMessages(t *testing.T) {
 	h := linuxHarness(t)
 	tr := h.a.traits()
-	if got := h.a.lockedLine(true); got != "works while the screen is locked too (enforced by nazar from the key's record)" {
-		t.Errorf("lockedLine(true) %q", got)
-	}
-	if got := h.a.lockedLine(false); got != "only when unlocked: nazar refuses it while the screen is locked (enforced by nazar from the key's record)" {
-		t.Errorf("lockedLine(false) %q", got)
-	}
-	if got := h.a.caLockedLine(true); got != "The CA signs while the screen is locked too (enforced by nazar from the key's record)." {
-		t.Errorf("caLockedLine(true) %q", got)
-	}
-	if got := h.a.caLockedLine(false); got != "The CA signs only while the screen is unlocked (enforced by nazar from the key's record)." {
-		t.Errorf("caLockedLine(false) %q", got)
-	}
-	// On Linux the choice is a byte of the key's record, which any program
-	// running as the user can rewrite (THREAT-MODEL 7.3, 7.11): the macOS
-	// promise is never made.
-	for _, got := range []string{h.a.lockedLine(true), h.a.lockedLine(false), h.a.caLockedLine(true), h.a.caLockedLine(false)} {
-		if strings.Contains(got, "fixed for its life") || strings.Contains(got, "chip") {
-			t.Errorf("Linux claims a chip's protection: %q", got)
+	for linux, want := range map[bool][4]string{
+		// On Linux the choice is a byte of the key's record, which any program
+		// running as the user can rewrite (THREAT-MODEL 7.3, 7.11): the macOS
+		// promise is never made.
+		true: {
+			"works while the screen is locked too (enforced by nazar from the key's record)",
+			"only when unlocked: nazar refuses it while the screen is locked (enforced by nazar from the key's record)",
+			"The CA signs while the screen is locked too (enforced by nazar from the key's record).",
+			"The CA signs only while the screen is unlocked (enforced by nazar from the key's record).",
+		},
+		false: { // macOS stays as it was
+			"works while the Mac is locked too, once you have logged in since it started (fixed for its life)",
+			"only when unlocked: the chip refuses it while the Mac is locked (fixed for its life)",
+			"The CA signs while the Mac is locked too, once you have logged in since it started (fixed for its life).",
+			"The CA signs only while the Mac is unlocked (fixed for its life).",
+		},
+	} {
+		h.a.linux = linux
+		if got := [4]string{h.a.lockedLine(true), h.a.lockedLine(false), h.a.caLockedLine(true), h.a.caLockedLine(false)}; got != want {
+			t.Errorf("linux %v: lockedLine and caLockedLine, true and false:\n%q\nwant\n%q", linux, got, want)
 		}
 	}
+	h.a.linux = true
 	if got := h.a.alwaysAskMark(); got != "asks every time (nazar)" {
 		t.Errorf("alwaysAskMark %q", got)
 	}
@@ -257,18 +260,6 @@ func TestLinuxCLIMessages(t *testing.T) {
 	}
 	// macOS stays as it was.
 	h.a.linux = false
-	if got := h.a.lockedLine(true); got != "works while the Mac is locked too, once you have logged in since it started (fixed for its life)" {
-		t.Errorf("macOS lockedLine(true) %q", got)
-	}
-	if got := h.a.lockedLine(false); got != "only when unlocked: the chip refuses it while the Mac is locked (fixed for its life)" {
-		t.Errorf("macOS lockedLine(false) %q", got)
-	}
-	if got := h.a.caLockedLine(true); got != "The CA signs while the Mac is locked too, once you have logged in since it started (fixed for its life)." {
-		t.Errorf("macOS caLockedLine(true) %q", got)
-	}
-	if got := h.a.caLockedLine(false); got != "The CA signs only while the Mac is unlocked (fixed for its life)." {
-		t.Errorf("macOS caLockedLine(false) %q", got)
-	}
 	if got := h.a.alwaysAskMark(); got != "asks every time (chip)" {
 		t.Errorf("macOS alwaysAskMark %q", got)
 	}
