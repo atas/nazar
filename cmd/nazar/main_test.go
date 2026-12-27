@@ -147,12 +147,15 @@ func serveControl(t *testing.T, sock string, handler handlerFunc) (dials *atomic
 	return dials
 }
 
-// credentialServer runs a stub nazar-agent at <dir>/.nazar/run/control.sock
-// that answers every request with reply's value (a credential, or a
-// Problem), and returns the requests it got and its connection count.
-func credentialServer(t *testing.T, reply func(control.Request) any) (dir string, reqs *[]control.Request, dials *atomic.Int32) {
+// credentialServer is a harness whose account home, <dir>, has a stub
+// nazar-agent at <dir>/.nazar/run/control.sock that answers every request
+// with reply's value (a credential, or a Problem). It also returns the
+// requests the stub got and its connection count.
+func credentialServer(t *testing.T, reply func(control.Request) any) (h *harness, reqs *[]control.Request, dials *atomic.Int32) {
 	t.Helper()
-	dir = testutil.ShortDir(t)
+	h = newHarness(t)
+	dir := testutil.ShortDir(t)
+	h.a.accountHome = func() string { return dir }
 	if err := os.MkdirAll(layout.Root(dir), 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -161,7 +164,7 @@ func credentialServer(t *testing.T, reply func(control.Request) any) (dir string
 		got = append(got, req)
 		_ = out.Emit(reply(req))
 	})
-	return dir, &got, dials
+	return h, &got, dials
 }
 
 // serve runs a stub nazar-agent control server.

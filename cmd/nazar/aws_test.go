@@ -32,10 +32,7 @@ const awsWant = `{"Version":1,"AccessKeyId":"ASIAFAKEAWSTESTKEY01","SecretAccess
 
 func awsHarness(t *testing.T, reply any) (*harness, *[]control.Request, *atomic.Int32) {
 	t.Helper()
-	h := newHarness(t)
-	dir, reqs, dials := credentialServer(t, func(control.Request) any { return reply })
-	h.a.accountHome = func() string { return dir }
-	return h, reqs, dials
+	return credentialServer(t, func(control.Request) any { return reply })
 }
 
 // oneWrite counts the writes to stdout.
