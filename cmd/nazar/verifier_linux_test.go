@@ -16,16 +16,9 @@ import (
 )
 
 // startControlChild runs the test binary as a stub control server on the
-// harness's control socket (controlchild_test.go) and waits until it
-// listens. Its image is this test binary: never the one a record made for
-// another file names.
-func startControlChild(t *testing.T, h *harness) {
-	t.Helper()
-	startControlChildAt(t, h.env["NAZAR_CONTROL_SOCKET"])
-}
-
-// startControlChildAt is startControlChild on the socket sock.
-func startControlChildAt(t *testing.T, sock string) {
+// socket sock (controlchild_test.go) and waits until it listens. Its image
+// is this test binary: never the one a record made for another file names.
+func startControlChild(t *testing.T, sock string) {
 	t.Helper()
 	self := testExe(t)
 	cmd := exec.Command(self)
@@ -34,10 +27,29 @@ func startControlChildAt(t *testing.T, sock string) {
 	testutil.WaitLine(t, stdout, "ok")
 }
 
+// childHarness is a Linux CLI with no verifier set (what main() does) and
+// a stub control server in a child on its control socket.
+func childHarness(t *testing.T) *harness {
+	t.Helper()
+	h := linuxHarness(t)
+	h.a.verifier = nil
+	startControlChild(t, h.env["NAZAR_CONTROL_SOCKET"])
+	return h
+}
+
 // childRequests is what the stub server in the child was sent.
 func childRequests(t *testing.T, h *harness) string {
 	t.Helper()
 	return childRequestsAt(t, h.env["NAZAR_CONTROL_SOCKET"])
+}
+
+// childSentNothing fails the test when the stub server in the child was
+// sent anything.
+func childSentNothing(t *testing.T, h *harness) {
+	t.Helper()
+	if got := childRequests(t, h); got != "" {
+		t.Fatalf("requests reached a peer the CLI must refuse: %q", got)
+	}
 }
 
 // childRequestsAt is childRequests for the child on the socket sock.
@@ -96,9 +108,7 @@ func otherUID() int { return os.Getuid() + 7 }
 // the user can listen on a socket) is refused with the message that names
 // the fix, every control command exits 1, and nothing is sent to it.
 func TestLinuxCLIRefusesUnrecordedAgent(t *testing.T) {
-	h := linuxHarness(t)
-	h.a.verifier = nil
-	startControlChild(t, h)
+	h := childHarness(t)
 	self := testExe(t)
 	// This CLI is the recorded one; only the listener's user is wrong.
 	recordBinariesIn(t, h.a.recordDir().Path, self, self, otherUID())
@@ -107,41 +117,31 @@ func TestLinuxCLIRefusesUnrecordedAgent(t *testing.T) {
 	} {
 		h.failsWith(t, control.ExitError, args, peertrust.ErrAgentMismatch.Error(), "not nazar-agent")
 	}
-	if got := childRequests(t, h); got != "" {
-		t.Fatalf("requests reached an unverified peer: %q", got)
-	}
+	childSentNothing(t, h)
 	// --json: the same refusal as one Problem on stdout.
 	if p := h.failsJSON(t, control.ExitError, "status"); !strings.Contains(p.Message, peertrust.ErrAgentMismatch.Error()) {
 		t.Fatalf("--json problem message %q", p.Message)
 	}
-	if got := childRequests(t, h); got != "" {
-		t.Fatalf("requests reached an unverified peer: %q", got)
-	}
+	childSentNothing(t, h)
 }
 
 // A listener that runs as the CLI's own user is never the agent, though
 // the record names that uid: the agent is another user's process. This is
 // the CLI's real uid, so the stub server is its own user.
 func TestLinuxCLIRefusesAgentOfOwnUser(t *testing.T) {
-	h := linuxHarness(t)
-	h.a.verifier = nil
+	h := childHarness(t)
 	h.a.uid = os.Getuid
-	startControlChild(t, h)
 	self := testExe(t)
 	recordBinaries(t, h, self, self)
 	h.failsWith(t, control.ExitError, []string{"status"}, peertrust.ErrAgentMismatch.Error())
-	if got := childRequests(t, h); got != "" {
-		t.Fatalf("requests reached a listener of the CLI's own user: %q", got)
-	}
+	childSentNothing(t, h)
 }
 
 // A record the user could have written is no record: one owned by another
 // uid than the required owner, or writable by others, is refused and
 // nothing is sent, though it names the listener.
 func TestLinuxCLIRefusesRecordItCouldWrite(t *testing.T) {
-	h := linuxHarness(t)
-	h.a.verifier = nil
-	startControlChild(t, h)
+	h := childHarness(t)
 	self := testExe(t)
 	recordBinaries(t, h, self, self)
 	h.mustRun(t, "status")
@@ -162,22 +162,16 @@ func TestLinuxCLIRefusesRecordItCouldWrite(t *testing.T) {
 // With no record at all (nazar install never ran), the CLI refuses with
 // ErrNotInstalled's words and sends nothing.
 func TestLinuxCLIRefusesWithoutRecord(t *testing.T) {
-	h := linuxHarness(t)
-	h.a.verifier = nil
-	startControlChild(t, h)
+	h := childHarness(t)
 	h.failsWith(t, control.ExitError, []string{"status"}, peertrust.ErrNotInstalled.Error())
-	if got := childRequests(t, h); got != "" {
-		t.Fatalf("requests reached an unverified peer: %q", got)
-	}
+	childSentNothing(t, h)
 }
 
 // A record that names the server's user is accepted and the request goes
 // through. The record is read on every run: one that no longer names the
 // server's user refuses the next run.
 func TestLinuxCLIAcceptsRecordedAgent(t *testing.T) {
-	h := linuxHarness(t)
-	h.a.verifier = nil
-	startControlChild(t, h)
+	h := childHarness(t)
 	self := testExe(t)
 	recordBinaries(t, h, self, self) // the test binary is this CLI, the child the nazar user's
 	h.mustRun(t, "status")
@@ -210,9 +204,7 @@ func TestLinuxTestPeerOverride(t *testing.T) {
 // exits 1 (not the 3 of a user's decision) and sends nothing. A re-run
 // `nazar install` applies at once.
 func TestLinuxUpgradedCLINamesInstall(t *testing.T) {
-	h := linuxHarness(t)
-	h.a.verifier = nil
-	startControlChild(t, h)
+	h := childHarness(t)
 	self := testExe(t)
 	recordBinaries(t, h, otherBinary(t, h), self)
 	for _, args := range [][]string{{"status"}, {"ssh-key", "list"}, {"get", "API"}} {
@@ -224,9 +216,7 @@ func TestLinuxUpgradedCLINamesInstall(t *testing.T) {
 			t.Errorf("%v: stderr %q, want the self mismatch and nothing about the agent", args, got)
 		}
 	}
-	if got := childRequests(t, h); got != "" {
-		t.Fatalf("requests were sent: %q", got)
-	}
+	childSentNothing(t, h)
 	recordBinaries(t, h, self, self)
 	h.mustRun(t, "status")
 }
@@ -253,7 +243,7 @@ func credentialHarness(t *testing.T) (h *harness, sock, forged string) {
 	if err := os.MkdirAll(filepath.Dir(sock), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	startControlChildAt(t, sock)
+	startControlChild(t, sock)
 	return h, sock, testutil.ShortDir(t)
 }
 
