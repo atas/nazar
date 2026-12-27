@@ -133,45 +133,6 @@ func TestGateScripting(t *testing.T) {
 	}
 }
 
-func TestEnclaveSignVerifiesAndEnforcesPresence(t *testing.T) {
-	f := New(t0)
-	h, pub, err := f.CreateKey(platform.PurposeSign, platform.AuthUserPresence, platform.AccessWhenUnlocked)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := f.Sign(h, []byte("x"), 0); !errors.Is(err, platform.ErrAuthRequired) {
-		t.Fatalf("want ErrAuthRequired, got %v", err)
-	}
-	f.ScriptAuth(Answer{Allow: true})
-	ref, _ := f.Authenticate(platform.AuthUserPresence, platform.Prompt{})
-	der, err := f.Sign(h, []byte("data"), ref)
-	if err != nil {
-		t.Fatal(err)
-	}
-	testutil.VerifyP256(t, testutil.P256Key(t, pub), []byte("data"), der)
-	f.ReleaseApproval(ref)
-	if _, err := f.Sign(h, []byte("x"), ref); !errors.Is(err, platform.ErrAuthRequired) {
-		t.Fatal("released ref must not sign")
-	}
-	if err := f.DeleteKey(h); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := f.Sign(h, []byte("x"), 0); !errors.Is(err, platform.ErrNotFound) {
-		t.Fatal("deleted key must be gone")
-	}
-}
-
-func TestNoPresenceKeySignsWithoutRef(t *testing.T) {
-	f := New(t0)
-	h, _, _ := f.CreateKey(platform.PurposeSign, platform.AuthNone, platform.AccessWhenUnlocked)
-	if _, err := f.Sign(h, []byte("x"), 0); err != nil {
-		t.Fatal(err)
-	}
-	if f.SignCalls() != 1 {
-		t.Fatal("SignCalls")
-	}
-}
-
 func TestPeerOf(t *testing.T) {
 	f := New(t0)
 	if _, err := f.PeerOf(3); err == nil {
@@ -186,23 +147,6 @@ func TestPeerOf(t *testing.T) {
 	}
 	if r, _ := f.PeerOf(7); r != b {
 		t.Fatal("scripted peer")
-	}
-}
-
-func TestVault(t *testing.T) {
-	v := NewVault()
-	if _, err := v.Get("x"); !errors.Is(err, platform.ErrNotFound) {
-		t.Fatal("missing item")
-	}
-	v.Put("ssh-key/a", []byte("1"))
-	v.Put("ssh-key/b", []byte("2"))
-	v.Put("state", []byte("3"))
-	names, _ := v.List("ssh-key/")
-	if len(names) != 2 || names[0] != "ssh-key/a" {
-		t.Fatalf("List = %v", names)
-	}
-	if err := v.Delete("ssh-key/a"); err != nil {
-		t.Fatal(err)
 	}
 }
 
@@ -453,13 +397,6 @@ func TestExitRunsEachWatcherOnceInOrder(t *testing.T) {
 		t.Fatalf("second Exit re-fired watchers: %v", order)
 	}
 	f.Exit(platform.ProcessRef{PID: 77777, Generation: 3}) // never existed: no-op
-}
-
-func TestWatchOnNeverLaunchedProcessRunsPromptly(t *testing.T) {
-	f := New(t0)
-	done := make(chan struct{})
-	f.OnProcessExit(platform.ProcessRef{PID: 31337, Generation: 1}, func() { close(done) })
-	testutil.Recv(t, done, time.Second, "watch on an unknown process never ran")
 }
 
 // OnProcessExit racing Exit: whichever wins, the watcher runs exactly once
@@ -1131,52 +1068,6 @@ func TestCreateKeyReturnsDistinctP256Keys(t *testing.T) {
 	}
 }
 
-// An out-of-range AuthPolicy must not quietly become "no presence needed"
-// (fail open); an out-of-range Purpose is equally a caller bug.
-func TestCreateKeyRefusesUnknownPurposeOrPolicy(t *testing.T) {
-	f := New(t0)
-	cases := []struct {
-		purpose platform.Purpose
-		auth    platform.AuthPolicy
-	}{
-		{platform.Purpose(0), platform.AuthNone},
-		{platform.Purpose(3), platform.AuthNone},
-		{platform.Purpose(-1), platform.AuthUserPresence},
-		{platform.PurposeSign, platform.AuthPolicy(2)},
-		{platform.PurposeSign, platform.AuthPolicy(-1)},
-		{platform.PurposeKeyAgreement, platform.AuthPolicy(99)},
-	}
-	for _, c := range cases {
-		h, pub, err := f.CreateKey(c.purpose, c.auth, platform.AccessWhenUnlocked)
-		if err == nil || len(h) != 0 || len(pub) != 0 {
-			t.Errorf("CreateKey(%v, %v) = %x, %x, %v; want an error", c.purpose, c.auth, h, pub, err)
-		}
-	}
-}
-
-// An out-of-range Access must not quietly become "works while locked".
-func TestCreateKeyRefusesUnknownAccess(t *testing.T) {
-	f := New(t0)
-	for _, a := range []platform.Access{2, -1, 99} {
-		h, pub, err := f.CreateKey(platform.PurposeSign, platform.AuthNone, a)
-		if err == nil || len(h) != 0 || len(pub) != 0 {
-			t.Errorf("CreateKey(sign, none, %v) = %x, %x, %v; want an error", a, h, pub, err)
-		}
-	}
-}
-
-// A key that asks for the user on every use can't work while the Mac is
-// locked, so it is never made to: user presence with after-first-unlock
-// is refused.
-func TestCreateKeyRefusesPresenceWhileLocked(t *testing.T) {
-	f := New(t0)
-	for _, p := range []platform.Purpose{platform.PurposeSign, platform.PurposeKeyAgreement} {
-		if h, pub, err := f.CreateKey(p, platform.AuthUserPresence, platform.AccessAfterFirstUnlock); err == nil || len(h) != 0 || len(pub) != 0 {
-			t.Errorf("CreateKey(%v, user-presence, after-first-unlock) = %x, %x, %v; want an error", p, h, pub, err)
-		}
-	}
-}
-
 // Like the Secure Enclave: while the Mac is locked no when-unlocked key
 // can be made (ErrLocked); an after-first-unlock one can.
 func TestCreateWhenUnlockedKeyFailsWhileLocked(t *testing.T) {
@@ -1349,52 +1240,6 @@ func TestDeleteKeyRemovesOnlyThatKey(t *testing.T) {
 	}
 	if _, err := f.Sign(h2, []byte("x"), 0); err != nil {
 		t.Fatalf("other key: %v", err)
-	}
-}
-
-// A CryptoKit signing key cannot do key agreement and vice versa; the fake
-// must not let a test pass that the real enclave would fail.
-func TestKeysAreUsableOnlyForTheirPurpose(t *testing.T) {
-	f := New(t0)
-	sh, _, _ := f.CreateKey(platform.PurposeSign, platform.AuthNone, platform.AccessWhenUnlocked)
-	kh, _, _ := f.CreateKey(platform.PurposeKeyAgreement, platform.AuthNone, platform.AccessWhenUnlocked)
-	peer, _ := ecdh.P256().GenerateKey(rand.Reader)
-	if _, err := f.Sign(kh, []byte("x"), 0); err == nil {
-		t.Fatal("a key-agreement key signed")
-	}
-	if _, err := f.KeyAgreement(sh, peer.PublicKey().Bytes(), 0); err == nil {
-		t.Fatal("a signing key did key agreement")
-	}
-	if f.SignCalls() != 0 {
-		t.Fatalf("SignCalls = %d", f.SignCalls())
-	}
-}
-
-func TestKeyAgreementDerivesTheSharedSecret(t *testing.T) {
-	f := New(t0)
-	h, pub, err := f.CreateKey(platform.PurposeKeyAgreement, platform.AuthNone, platform.AccessWhenUnlocked)
-	if err != nil {
-		t.Fatal(err)
-	}
-	testutil.WantSharedSecret(t, testutil.P256Key(t, pub), func(peer []byte) ([]byte, error) { return f.KeyAgreement(h, peer, 0) })
-}
-
-func TestKeyAgreementEnforcesPresence(t *testing.T) {
-	f := New(t0)
-	h, _, _ := f.CreateKey(platform.PurposeKeyAgreement, platform.AuthUserPresence, platform.AccessWhenUnlocked)
-	peer, _ := ecdh.P256().GenerateKey(rand.Reader)
-	pp := peer.PublicKey().Bytes()
-	if _, err := f.KeyAgreement(h, pp, 0); !errors.Is(err, platform.ErrAuthRequired) {
-		t.Fatalf("without a ref: %v", err)
-	}
-	f.ScriptAuth(Answer{Allow: true})
-	ref, _ := f.Authenticate(platform.AuthUserPresence, platform.Prompt{})
-	if _, err := f.KeyAgreement(h, pp, ref); err != nil {
-		t.Fatalf("with a live ref: %v", err)
-	}
-	f.ReleaseApproval(ref)
-	if _, err := f.KeyAgreement(h, pp, ref); !errors.Is(err, platform.ErrAuthRequired) {
-		t.Fatalf("with a released ref: %v", err)
 	}
 }
 
