@@ -733,8 +733,33 @@ func TestReadStat(t *testing.T) {
 	if got, err := parseStat(data); err != nil || got.PPID != 7 || got.State != 'R' || got.StartTicks != 123456 {
 		t.Errorf("parseStat(odd comm) = %+v, %v", got, err)
 	}
-	if _, err := parseStat([]byte("42 (x) R 7\n")); err == nil {
-		t.Error("parseStat(short line) succeeded")
+	for _, bad := range []string{"42 (x) R 7\n", "garbage\n"} {
+		if _, err := parseStat([]byte(bad)); err == nil {
+			t.Errorf("parseStat(%q) succeeded", bad)
+		}
+	}
+}
+
+// The flags field, whose PF_KTHREAD bit tells a kernel thread, comes after
+// the comm in parentheses, which may hold spaces and parentheses itself.
+func TestStatFlags(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		stat  string
+		flags uint64
+	}{
+		{"kthreadd", "2 (kthreadd) S 0 0 0 0 -1 2129984 0 0 0 0 0 0 0 0 20 0 1 0 2 0 0 18446744073709551615 0 0 0 0 0 0 0 2147483647 0 0 0 0 17 0 0 0 0 0 0 0 0 0 0 0 0 0 0", 2129984},
+		{"kworker", "1234 (kworker/u8:3) I 2 0 0 0 -1 69238880 0 0 0 0 0 0 0 0 20 0 1 0 5000 0 0 18446744073709551615 0 0 0 0 0 0 0 2147483647 0 0 0 0 17 1 0 0 0 0 0 0 0 0 0 0 0 0 0", 69238880},
+		{"sleep", "4321 (sleep) S 4300 4321 4300 0 -1 1077936128 0 0 0 0 0 0 0 0 20 0 1 0 6000 0 0 18446744073709551615 0 0 0 0 0 0 0 0 0 0 0 0 17 0 0 0 0 0 0 0 0 0 0 0 0 0 0", 1077936128},
+		{"a comm with the fields in it", "4322 (x) S 0 0 0 0 -1 2129984 1) S 0 0 0 0 -1 1077936128 0 0 0 0 0 0 0 0 20 0 1 0 6000 0 0 18446744073709551615 0 0 0 0 0 0 0 0 0 0 0 0 17 0 0 0 0 0 0 0 0 0 0 0 0 0 0", 1077936128},
+	} {
+		st, err := parseStat([]byte(tc.stat + "\n"))
+		if err != nil || st.Flags != tc.flags {
+			t.Errorf("%s: parseStat = %+v, %v; want flags %d", tc.name, st, err, tc.flags)
+		}
+	}
+	if st, err := ReadStat(os.Getpid()); err != nil || st.Flags&0x00200000 != 0 {
+		t.Errorf("ReadStat(self) = %+v, %v; want no PF_KTHREAD", st, err)
 	}
 }
 

@@ -294,20 +294,21 @@ func TestUnreadableZombieSkipped(t *testing.T) {
 }
 
 // A kernel thread holds no user fds, so a new one that cannot be read is
-// skipped. A container lists none, so the stat record is a kernel thread's.
+// skipped. A container lists none, so the stat record has the flags of one
+// (kthreadd's).
 func TestUnreadableKernelThreadSkipped(t *testing.T) {
 	w, r := stdoutcase.Start(t, conformance.StdoutPiped)
 	other := testutil.StartKilled(t, exec.Command("/bin/sleep", "600"))
 	pid := other.Process.Pid
 	denyFDs(t, pid)
-	real := readStatFile
-	readStatFile = func(p int) ([]byte, error) {
+	readStat = func(p int) (procfs.Stat, error) {
+		st, err := procfs.ReadStat(p)
 		if p == pid {
-			return []byte(strconv.Itoa(p) + " (kworker/u8:3) I 2 0 0 0 -1 69238880 0 0 0 0 0 0 0 0 20 0 1 0 5000 0 0\n"), nil
+			st.Flags = 2129984
 		}
-		return real(p)
+		return st, err
 	}
-	t.Cleanup(func() { readStatFile = real })
+	t.Cleanup(func() { readStat = procfs.ReadStat })
 	if ok, err := New().StdoutReadBy(w, r); !ok || err != nil {
 		t.Fatalf("StdoutReadBy with an unreadable kernel thread = %v, %v; want true", ok, err)
 	}
@@ -404,41 +405,4 @@ func TestReferenceInAThreadTableCounts(t *testing.T) {
 	if !asked.Load() {
 		t.Fatal("the check never read a thread's table")
 	}
-}
-
-// A kernel thread has no user fds, so one that started after the reader
-// is skipped like an older process; it is told by PF_KTHREAD in the flags
-// field of /proc/<pid>/stat, after the comm in parentheses, which may hold
-// spaces and parentheses itself.
-func TestKernelThreadStat(t *testing.T) {
-	for _, tc := range []struct {
-		name string
-		stat string
-		want bool
-	}{
-		{"kthreadd", "2 (kthreadd) S 0 0 0 0 -1 2129984 0 0 0 0 0 0 0 0 20 0 1 0 2 0 0 18446744073709551615 0 0 0 0 0 0 0 2147483647 0 0 0 0 17 0 0 0 0 0 0 0 0 0 0 0 0 0 0", true},
-		{"kworker", "1234 (kworker/u8:3) I 2 0 0 0 -1 69238880 0 0 0 0 0 0 0 0 20 0 1 0 5000 0 0 18446744073709551615 0 0 0 0 0 0 0 2147483647 0 0 0 0 17 1 0 0 0 0 0 0 0 0 0 0 0 0 0", true},
-		{"sleep", "4321 (sleep) S 4300 4321 4300 0 -1 1077936128 0 0 0 0 0 0 0 0 20 0 1 0 6000 0 0 18446744073709551615 0 0 0 0 0 0 0 0 0 0 0 0 17 0 0 0 0 0 0 0 0 0 0 0 0 0 0", false},
-		{"a comm with the fields in it", "4322 (x) S 0 0 0 0 -1 2129984 1) S 0 0 0 0 -1 1077936128 0 0 0 0 0 0 0 0 20 0 1 0 6000 0 0 18446744073709551615 0 0 0 0 0 0 0 0 0 0 0 0 17 0 0 0 0 0 0 0 0 0 0 0 0 0 0", false},
-	} {
-		got, err := kernelThreadStat([]byte(tc.stat + "\n"))
-		if err != nil || got != tc.want {
-			t.Errorf("%s: kernelThreadStat = %v, %v; want %v", tc.name, got, err, tc.want)
-		}
-	}
-	if _, err := kernelThreadStat([]byte("garbage\n")); err == nil {
-		t.Error("kernelThreadStat of garbage: no error")
-	}
-	if got, err := kernelThreadStat(readSelfStat(t)); err != nil || got {
-		t.Errorf("kernelThreadStat of this process = %v, %v; want false", got, err)
-	}
-}
-
-func readSelfStat(t *testing.T) []byte {
-	t.Helper()
-	b, err := os.ReadFile("/proc/self/stat")
-	if err != nil {
-		t.Fatal(err)
-	}
-	return b
 }
