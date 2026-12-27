@@ -63,9 +63,7 @@ func TestHelpAtEveryLevel(t *testing.T) {
 			}
 		}
 	}
-	if r := h.requests(); len(r) != 0 {
-		t.Fatalf("help sent %+v", r)
-	}
+	h.sentNothing(t, "help")
 }
 
 // The root's help is the usage text, as it always was.
@@ -331,9 +329,7 @@ func TestTreeMirrorsTheParsers(t *testing.T) {
 			}
 		}
 	}
-	if r := h.requests(); len(r) != 0 {
-		t.Fatalf("usage errors reached nazar-agent: %+v", r)
-	}
+	h.sentNothing(t, "usage errors")
 }
 
 // `nazar completion` prints bash, zsh and fish scripts and nothing else.

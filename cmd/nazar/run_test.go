@@ -222,9 +222,7 @@ func TestRunWithoutTheResetRefuses(t *testing.T) {
 	if code := h.run("run", "--secret", "API_KEY", "--", "node", f.srv); code != control.ExitError || h.execed != nil {
 		t.Fatalf("exit %d, exec %q", code, h.execed)
 	}
-	if len(h.requests()) != 0 {
-		t.Fatal("a CLI that can't exec must not ask the agent (a prompt for nothing)")
-	}
+	h.sentNothing(t, "a CLI that can't exec must not ask the agent (a prompt for nothing)")
 }
 
 // Cases a review found.
@@ -236,9 +234,7 @@ func TestRunUsageReview(t *testing.T) {
 	if code := h.run("run", "--secret", "bad name", "--", "node", "x"); code != control.ExitUsage || !strings.Contains(h.errb.String(), "run: invalid secret name") {
 		t.Fatalf("exit %d, stderr %q", code, h.errb.String())
 	}
-	if len(h.requests()) != 0 {
-		t.Fatal("sent")
-	}
+	h.sentNothing(t, "a usage error")
 }
 
 // An environment too large to send is refused before anything is sent,
@@ -270,9 +266,7 @@ func TestRunCallerEnvironment(t *testing.T) {
 	if code := h2.run("run", "--secret", "API_KEY", "--", "node", f2.srv); code != control.ExitError || !strings.Contains(h2.errb.String(), "environment") {
 		t.Fatalf("exit %d, stderr %q", code, h2.errb.String())
 	}
-	if len(h2.requests()) != 0 {
-		t.Fatal("a request that can't fit was sent")
-	}
+	h2.sentNothing(t, "a request that can't fit")
 }
 
 // --json: a refusal is one Problem object on stdout, nothing on stderr.

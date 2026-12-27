@@ -68,9 +68,7 @@ func untouched(t *testing.T, h *harness) {
 			t.Fatalf("%s changed: %q, %v", p, b, err)
 		}
 	}
-	if r := h.requests(); len(r) != 0 {
-		t.Fatalf("install talked to the agent: %+v", r)
-	}
+	h.sentNothing(t, "install")
 }
 
 func TestInstallMigratesTheOldNazarApp(t *testing.T) {

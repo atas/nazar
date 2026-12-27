@@ -37,9 +37,7 @@ func TestUIOpensNazarUIByBundleID(t *testing.T) {
 	if strings.Join(*opened, ",") != "dev.nazar.ui,dev.nazar.ui" {
 		t.Fatalf("opened %q", *opened)
 	}
-	if r := h.requests(); len(r) != 0 {
-		t.Fatalf("nazar ui talked to the agent: %+v", r)
-	}
+	h.sentNothing(t, "nazar ui")
 }
 
 // Not installed: exit 1 with how to install it (the app is optional), as

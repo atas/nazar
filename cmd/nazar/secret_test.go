@@ -112,9 +112,7 @@ func TestSecretAddAtATerminalWithNoHiddenPrompt(t *testing.T) {
 	if code := h.run("secret", "add", "GH_TOKEN"); code != control.ExitUsage {
 		t.Fatalf("exit %d: %s", code, h.errb.String())
 	}
-	if reqs := h.requests(); len(reqs) != 0 {
-		t.Fatalf("sent %v", reqs)
-	}
+	h.sentNothing(t, "secret add with no hidden prompt")
 	got := h.errb.String()
 	if !strings.Contains(got, `printf '%s' "$NAME" | nazar secret add NAME`) {
 		t.Fatalf("stderr does not name the piped form: %q", got)
@@ -154,9 +152,7 @@ func TestSecretAddRefusals(t *testing.T) {
 			t.Errorf("%q: the value was echoed", c.args)
 		}
 	}
-	if n := len(h.requests()); n != 0 {
-		t.Fatalf("%d requests sent", n)
-	}
+	h.sentNothing(t, "a refused value")
 	// 32 KiB exactly is accepted.
 	h.pipeIn(strings.Repeat("v", 32<<10))
 	h.mustRun(t, "secret", "add", "BIG")
@@ -223,9 +219,7 @@ func TestSecretAddRefusedUnderTheTestPeerHook(t *testing.T) {
 	if code := h.run("secret", "add", "X"); code != control.ExitUsage || !strings.Contains(h.errb.String(), "NAZAR_TEST_PEER") {
 		t.Fatalf("exit %d %q", code, h.errb.String())
 	}
-	if n := len(h.requests()); n != 0 {
-		t.Fatalf("%d requests", n)
-	}
+	h.sentNothing(t, "secret add under the test peer hook")
 }
 
 // secret rule add|set|remove send config.edit with secret (never

@@ -110,9 +110,7 @@ func TestSignGitEnvOverrideWins(t *testing.T) {
 	if got := signGitOnce(t, h); got != "/tmp/override.sock" {
 		t.Fatalf("SSH_AUTH_SOCK=%q, want the override", got)
 	}
-	if n := len(h.requests()); n != 0 {
-		t.Fatalf("%d control requests sent although NAZAR_AGENT_SOCK is set", n)
-	}
+	h.sentNothing(t, "NAZAR_AGENT_SOCK is set")
 }
 
 // Without an answer from the app, the default socket is used: never a

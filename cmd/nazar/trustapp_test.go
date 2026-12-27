@@ -89,9 +89,7 @@ func TestTrustAppUsageErrors(t *testing.T) {
 			t.Errorf("%v: exit %d, want 2 (stderr %q)", args, code, h.errb)
 		}
 	}
-	if r := h.requests(); len(r) != 0 {
-		t.Fatalf("usage errors reached Nazar.app: %+v", r)
-	}
+	h.sentNothing(t, "usage errors")
 	if code := h.run("--json", "trust", "--app"); code != control.ExitUsage {
 		t.Fatal(code)
 	}

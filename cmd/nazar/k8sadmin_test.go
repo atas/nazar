@@ -285,9 +285,7 @@ func TestK8sCACreateArgumentsWithoutATerminal(t *testing.T) {
 		}
 		w.noCredential(t, name, w.errb.String()+w.out.String())
 	}
-	if len(w.requests()) != 0 {
-		t.Fatal("a refusal sends nothing")
-	}
+	w.sentNothing(t, "a refusal")
 	if b, _ := os.ReadFile(w.kc); string(b) != w.body || len(dirFiles(t, filepath.Dir(w.kc))) != 1 {
 		t.Fatal("a refusal changes nothing, leaves no file")
 	}
@@ -302,9 +300,7 @@ func TestK8sCACreateRefusals(t *testing.T) {
 		if got := w.run(args...); got != code || !strings.Contains(w.errb.String(), says) {
 			t.Fatalf("exit %d, want %d with %q\n%s", got, code, says, w.errb)
 		}
-		if len(w.requests()) != 0 {
-			t.Fatal("nothing sent")
-		}
+		w.sentNothing(t, "a refusal")
 		if b, _ := os.ReadFile(w.kc); string(b) != w.body {
 			t.Fatal("the kubeconfig is as it was")
 		}

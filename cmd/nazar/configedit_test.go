@@ -143,9 +143,7 @@ func TestLinuxConfigEditNeedsATerminal(t *testing.T) {
 	if code := f.h.run("config", "edit"); code != control.ExitError || !strings.Contains(f.h.errb.String(), "terminal") {
 		t.Fatalf("exit %d, stderr %q", code, f.h.errb)
 	}
-	if len(f.h.requests()) != 0 {
-		t.Fatalf("requests %v", f.commands())
-	}
+	f.h.sentNothing(t, "config edit without a terminal")
 }
 
 // An editor that fails writes nothing, and the copy is removed.
@@ -240,9 +238,7 @@ func TestConfigEditIsLinuxOnly(t *testing.T) {
 	if code != control.ExitUsage || !strings.Contains(m.errb.String(), `unknown config subcommand "edit"`) {
 		t.Fatalf("macOS config edit: exit %d, stderr %q", code, m.errb)
 	}
-	if len(m.requests()) != 0 {
-		t.Fatalf("macOS config edit sent %v", m.requests())
-	}
+	m.sentNothing(t, "macOS config edit")
 	m.run("help")
 	if strings.Contains(m.out.String(), "config edit") {
 		t.Fatal("the macOS usage names config edit")

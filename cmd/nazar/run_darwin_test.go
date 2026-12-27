@@ -169,7 +169,5 @@ func TestRunWithoutCgoRefuses(t *testing.T) {
 	if !errors.As(err, &ee) || ee.ExitCode() != control.ExitError || !strings.Contains(string(out), "run: not available in this build yet") {
 		t.Fatalf("err %v, output %q", err, out)
 	}
-	if n := len(h.requests()); n != 0 {
-		t.Fatalf("%d requests: a CLI that can't exec must not ask the agent", n)
-	}
+	h.sentNothing(t, "a CLI that can't exec must not ask the agent")
 }

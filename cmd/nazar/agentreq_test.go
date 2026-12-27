@@ -80,9 +80,7 @@ func TestAgentRequirementRefuses(t *testing.T) {
 			if code := h.run("status"); code == 0 {
 				t.Fatalf("status passed: %q", h.out)
 			}
-			if r := h.requests(); len(r) != 0 {
-				t.Fatalf("requests reached an unverified peer: %+v", r)
-			}
+			h.sentNothing(t, "an unverified peer")
 		})
 	}
 }
@@ -101,7 +99,5 @@ func TestTeamCLIRefusesAnAdHocPeer(t *testing.T) {
 	if !strings.Contains(h.errb.String(), "is not") {
 		t.Fatalf("stderr %q", h.errb)
 	}
-	if r := h.requests(); len(r) != 0 {
-		t.Fatalf("requests reached the peer: %+v", r)
-	}
+	h.sentNothing(t, "an unverified peer")
 }

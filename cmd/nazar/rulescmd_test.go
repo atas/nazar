@@ -269,9 +269,7 @@ func TestRuleCommandUsageErrors(t *testing.T) {
 			t.Errorf("%v: exit %d, want 2 (%s)", args, code, h.errb)
 		}
 	}
-	if r := h.requests(); len(r) != 0 {
-		t.Fatalf("usage errors reached Nazar.app: %+v", r)
-	}
+	h.sentNothing(t, "usage errors")
 }
 
 func TestRulesAndAppsHumanOutput(t *testing.T) {
@@ -502,9 +500,7 @@ func TestRuleCommandAttackInputsSendNothing(t *testing.T) {
 		}
 		wantPrintable(t, fmt.Sprintf("%q", args), h)
 	}
-	if r := h.requests(); len(r) != 0 {
-		t.Fatalf("refused input reached Nazar.app: %+v", r)
-	}
+	h.sentNothing(t, "refused input")
 	// --json: the usage error is one Problem object on stdout.
 	if code := h.run("--json", "ssh-key", "rule", "add", "github", "--apps", "claude"); code != control.ExitUsage {
 		t.Fatalf("exit %d", code)

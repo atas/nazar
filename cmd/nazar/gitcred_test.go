@@ -73,9 +73,7 @@ func TestGitCredentialStoreEraseAndOthers(t *testing.T) {
 			t.Errorf("%s: exit %d, stdout %q", action, code, h.out.String())
 		}
 	}
-	if n := len(h.requests()); n != 0 {
-		t.Fatalf("%d requests", n)
-	}
+	h.sentNothing(t, "store, erase and other actions")
 	for _, args := range [][]string{{}, {"get", "extra"}} {
 		h.a.stdin = strings.NewReader("")
 		h.out.Reset()
@@ -104,9 +102,7 @@ func TestGitCredentialRefusals(t *testing.T) {
 			t.Errorf("%q: exit %d, stdout %q", in, code, h.out.String())
 		}
 	}
-	if n := len(h.requests()); n != 0 {
-		t.Fatalf("%d requests for input nazar never asks about", n)
-	}
+	h.sentNothing(t, "input nazar never asks about")
 	h2 := newHarness(t)
 	h2.helperServer(t, true)
 	if code := h2.credential("get", "protocol=https\nhost=github.com\n"); code != control.ExitRefused || h2.out.Len() != 0 {

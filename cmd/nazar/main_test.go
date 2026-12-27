@@ -185,6 +185,15 @@ func (h *harness) requests() []control.Request {
 	return append([]control.Request(nil), h.reqs...)
 }
 
+// sentNothing fails the test, naming what must not send, if any request
+// reached the stub server.
+func (h *harness) sentNothing(t *testing.T, what string) {
+	t.Helper()
+	if r := h.requests(); len(r) != 0 {
+		t.Fatalf("%s: requests reached the agent: %+v", what, r)
+	}
+}
+
 func (h *harness) run(args ...string) int {
 	h.out.Reset()
 	h.errb.Reset()
@@ -362,9 +371,7 @@ func TestUsageErrorsSendNothing(t *testing.T) {
 			t.Errorf("%v: exit %d, want 2 (stderr %q)", args, code, h.errb.String())
 		}
 	}
-	if r := h.requests(); len(r) != 0 {
-		t.Fatalf("usage errors reached Nazar.app: %+v", r)
-	}
+	h.sentNothing(t, "usage errors")
 	// create takes no --gate; the error says so and points at its help.
 	h.run("ssh-key", "create", "work", "--gate", "dialog")
 	if !strings.Contains(h.errb.String(), "nazar help ssh-key create:") || strings.Contains(h.errb.String(), "--gate") && !strings.Contains(h.errb.String(), "not defined") {
@@ -784,9 +791,7 @@ func TestVerifierRefusalSendsNothing(t *testing.T) {
 	if code := h.run("revoke", "--all"); code != control.ExitError || !strings.Contains(h.errb.String(), "not nazar-agent") {
 		t.Fatalf("exit %d %q", code, h.errb)
 	}
-	if len(h.requests()) != 0 {
-		t.Fatal("a request reached an unverified peer")
-	}
+	h.sentNothing(t, "an unverified peer")
 }
 
 // Every control command checks the peer, including the loosening ones and
@@ -808,9 +813,7 @@ func TestVerifierRunsForEveryControlCommand(t *testing.T) {
 			t.Errorf("%v: verifier called %d times", args, calls-before)
 		}
 	}
-	if r := h.requests(); len(r) != 0 {
-		t.Fatalf("requests reached an unverified peer: %+v", r)
-	}
+	h.sentNothing(t, "an unverified peer")
 }
 
 // With no verifier set (what main() does), the CLI checks that the peer is
@@ -826,9 +829,7 @@ func TestDefaultVerifier(t *testing.T) {
 	if code := h.run("status"); code == 0 {
 		t.Fatalf("a control socket peer that is not Nazar.app was accepted: %q", h.out)
 	}
-	if r := h.requests(); len(r) != 0 {
-		t.Fatalf("requests reached an unverified peer: %+v", r)
-	}
+	h.sentNothing(t, "an unverified peer")
 	h.env["NAZAR_TEST_PEER"] = "same-user"
 	h.errb.Reset()
 	h.mustRun(t, "status")
@@ -855,9 +856,7 @@ func TestDefaultVerifierRefusesEveryCommand(t *testing.T) {
 			t.Errorf("%v: exit %d %q, want %d and a not-Nazar.app error", args, code, h.errb, control.ExitError)
 		}
 	}
-	if r := h.requests(); len(r) != 0 {
-		t.Fatalf("requests reached an unverified peer: %+v", r)
-	}
+	h.sentNothing(t, "an unverified peer")
 }
 
 // Only the exact value same-user drops the code check: near misses keep it.
@@ -874,9 +873,7 @@ func TestTestPeerOverrideIsExact(t *testing.T) {
 			t.Errorf("NAZAR_TEST_PEER=%q printed the override warning: %q", v, h.errb)
 		}
 	}
-	if r := h.requests(); len(r) != 0 {
-		t.Fatalf("requests reached an unverified peer: %+v", r)
-	}
+	h.sentNothing(t, "an unverified peer")
 }
 
 // With the override, --json output stays clean JSON on stdout and carries
@@ -914,9 +911,7 @@ func TestDefaultVerifierWithoutAnAgentRefuses(t *testing.T) {
 	if !strings.Contains(h.errb.String(), "has no agent to trust") {
 		t.Fatalf("stderr %q", h.errb)
 	}
-	if r := h.requests(); len(r) != 0 {
-		t.Fatalf("requests reached an unverified peer: %+v", r)
-	}
+	h.sentNothing(t, "an unverified peer")
 }
 
 // checkAgentPeer refuses this test binary against a requirement it does
