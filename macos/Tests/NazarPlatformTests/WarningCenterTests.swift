@@ -36,6 +36,15 @@ private let stuckUIQueue: DispatchQueue = {
 
     // MARK: core behaviour
 
+    @Test func emptySuggestionDisablesCopy() throws {
+        let (c, _, pb, _) = center()
+        c.showNow(WarningSpec(id: "n", title: "t"))
+        let p = try #require(c.open.first?.panel)
+        #expect(!p.copyButton.isEnabled)
+        p.copyPressed()
+        #expect(pb.copied.isEmpty)
+    }
+
     @Test func showReturnsAtOnce() {
         _ = NSApplication.shared
         let c = WarningCenter(configPath: "/x", presenter: RecordingPresenter(), pasteboard: FakePasteboard(),
