@@ -93,14 +93,32 @@ func TestDisplaySubjectNoSession(t *testing.T) {
 	})
 }
 
+// newPlatform is New(o) for this user, with a swtpm and an empty vault.
+func newPlatform(t *testing.T, o Options) *Platform {
+	t.Helper()
+	var err error
+	if o.TPM, err = linuxudstpm.Open(swtpm.Start(t)); err != nil {
+		t.Fatalf("open swtpm: %v", err)
+	}
+	if o.Vault, err = vault.Open(filepath.Join(t.TempDir(), "vault")); err != nil {
+		t.Fatalf("vault: %v", err)
+	}
+	o.UID = os.Getuid()
+	p, err := New(o)
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	t.Cleanup(func() { p.Close() })
+	return p
+}
+
 // defaultSubjectPlatform is a Platform from New with no Subject, its polkit
 // and logind on one private bus with fakelogind, and the stand-in for
 // polkitd that approves. The channel gets the subject of each check.
 func defaultSubjectPlatform(t *testing.T) (*Platform, *fakelogind.Logind, <-chan polkit.Subject) {
 	t.Helper()
 	connect := subjectBus(t)
-	uid := os.Getuid()
-	l := fakelogind.Serve(t, connect(), uid)
+	l := fakelogind.Serve(t, connect(), os.Getuid())
 
 	asked := make(chan polkit.Subject, 8)
 	fakepolkitd.Serve(t, connect(), map[string]any{
@@ -110,26 +128,7 @@ func defaultSubjectPlatform(t *testing.T) (*Platform, *fakelogind.Logind, <-chan
 		},
 	})
 
-	tr, err := linuxudstpm.Open(swtpm.Start(t))
-	if err != nil {
-		t.Fatalf("open swtpm: %v", err)
-	}
-	v, err := vault.Open(filepath.Join(t.TempDir(), "vault"))
-	if err != nil {
-		t.Fatalf("vault: %v", err)
-	}
-	p, err := New(Options{
-		TPM:    tr,
-		Vault:  v,
-		Polkit: connect(),
-		Logind: connect(),
-		UID:    uid,
-	})
-	if err != nil {
-		t.Fatalf("New: %v", err)
-	}
-	t.Cleanup(func() { p.Close() })
-	return p, l, asked
+	return newPlatform(t, Options{Polkit: connect(), Logind: connect()}), l, asked
 }
 
 var subjectPrompt = platform.Prompt{Title: "nazar", Lines: []string{"a test"}, Timeout: 10 * time.Second}
@@ -184,23 +183,10 @@ func TestDefaultSubjectNoGraphicalSessionFailsClosed(t *testing.T) {
 // session must not notify on whatever bus it has.
 func TestScreenReplacesTheNotificationServer(t *testing.T) {
 	connect := subjectBus(t)
-	uid := os.Getuid()
-	fakelogind.Serve(t, connect(), uid)
+	fakelogind.Serve(t, connect(), os.Getuid())
 	srv := fakenotify.Serve(t, connect())
-	tr, err := linuxudstpm.Open(swtpm.Start(t))
-	if err != nil {
-		t.Fatalf("open swtpm: %v", err)
-	}
-	v, err := vault.Open(filepath.Join(t.TempDir(), "vault"))
-	if err != nil {
-		t.Fatalf("vault: %v", err)
-	}
 	screen := &fakeScreen{}
-	p, err := New(Options{TPM: tr, Vault: v, Logind: connect(), Screen: screen, UID: uid})
-	if err != nil {
-		t.Fatalf("New: %v", err)
-	}
-	t.Cleanup(func() { p.Close() })
+	p := newPlatform(t, Options{Logind: connect(), Screen: screen})
 	p.ShowWarning(platform.Warning{ID: "w", Title: "blocked"})
 	if len(screen.warnings) != 1 {
 		t.Fatalf("the Screen was shown %d warnings, want 1", len(screen.warnings))
