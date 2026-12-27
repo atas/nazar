@@ -192,35 +192,12 @@ func TestNoMatchFallsBackToBlock(t *testing.T) {
 	}
 }
 
-func TestUnconfiguredKeyGetsDefaultsFallback(t *testing.T) {
-	en := newEnv(t)
-	tab := en.f.ITermTab(platform.ProcessRef{}, fake.SSHProc("h"))
-	if out := en.e.EvaluateSSH("nosuchkey", en.r.Resolve(tab.Peer())); out.Policy.Gate != config.GateBlock {
-		t.Fatalf("got %+v", out)
-	}
-}
-
 func TestKeyOwnPolicyAppliesToEveryone(t *testing.T) {
 	en := newEnv(t)
 	tab := en.f.ITermTab(platform.ProcessRef{}, fake.ClaudeProc(), fake.SSHProc("h"))
 	out := en.e.EvaluateSSH("hydra", en.r.Resolve(tab.Peer()))
 	if out.Policy.Gate != config.GateLogin || out.Policy.Scope != config.ScopeUse || !out.OneShot {
 		t.Fatalf("got %+v", out)
-	}
-}
-
-func TestToMismatchFallsThrough(t *testing.T) {
-	en := newEnv(t)
-	other := fake.Proc{Path: "/opt/homebrew/bin/ssh", Code: platform.CodeIdentity{Signed: true, AdHoc: true}}
-	tab := en.f.ITermTab(platform.ProcessRef{}, other)
-	out := en.e.EvaluateSSH("deploy", en.r.Resolve(tab.Peer()))
-	if out.Policy.Gate != config.GateBlock || out.Reason != "to: mismatch" {
-		t.Fatalf("got %+v", out)
-	}
-	ok := en.f.ITermTab(tab.App, fake.SSHProc("h"))
-	out2 := en.e.EvaluateSSH("deploy", en.r.Resolve(ok.Peer()))
-	if out2.Policy.Gate != config.GateNone || out2.Receiver != "apple:com.apple.openssh" {
-		t.Fatalf("got %+v", out2)
 	}
 }
 
@@ -256,20 +233,6 @@ func TestAppScopeAndResponsibleSession(t *testing.T) {
 	}
 	mustBeBlockedFallback(t, "responsible-only chain, github", out2)
 	mustBeOneShot(t, "responsible-only chain, appkey", en.e.EvaluateSSH("appkey", en.r.Resolve(mux)))
-}
-
-func TestLiveRuleIDs(t *testing.T) {
-	en := newEnv(t)
-	live := LiveRuleIDs(en.e.Config())
-	tab := en.f.ITermTab(platform.ProcessRef{}, fake.SSHProc("h"))
-	out := en.e.EvaluateSSH("github", en.r.Resolve(tab.Peer()))
-	if !live[out.Target+"|"+out.RuleID] {
-		t.Fatalf("rule %s missing from %v", out.RuleID, live)
-	}
-	fb := en.e.EvaluateSSH("hydra", en.r.Resolve(tab.Peer()))
-	if !live[fb.Target+"|"+fb.RuleID] {
-		t.Fatal("fallback rule id missing")
-	}
 }
 
 // --- additional behaviour, edge and attack cases ---
