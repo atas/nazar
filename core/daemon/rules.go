@@ -141,8 +141,7 @@ func (d *Daemon) appsList(out control.Emitter) error {
 	}
 	entry := func(name string, m config.Matcher, used []string) control.AppEntry {
 		e := control.AppEntry{Name: name, Matcher: matcherInfo(m), UsedBy: append([]string{}, used...)}
-		switch m.Kind {
-		case config.MatchApp:
+		if m.Kind == config.MatchApp {
 			if team, ok := d.trust.PinnedTeam(m.ID); ok {
 				e.PinnedTeam = team
 			}
@@ -152,15 +151,14 @@ func (d *Daemon) appsList(out control.Emitter) error {
 		}
 		return e
 	}
-	used := usedBy(c)
-	for _, n := range slices.Sorted(maps.Keys(c.Apps)) {
-		res.Items = append(res.Items, entry(n, c.Apps[n], used[n]))
-	}
-	// Then the matchers written inline in rules, once each, in key and rule
-	// order (a config without top-level apps: is the common case).
-	inline, order := map[string][]string{}, []config.Matcher{}
+	// The rules that use each apps: name, and each matcher written inline.
+	used, inline, order := map[string][]string{}, map[string][]string{}, []config.Matcher{}
 	for _, u := range ruleUses(c) {
-		if u.m.Name != "" || (u.m.Kind != config.MatchApp && u.m.Kind != config.MatchSigned && u.m.Kind != config.MatchPath) {
+		if u.m.Name != "" {
+			used[u.m.Name] = append(used[u.m.Name], u.where)
+			continue
+		}
+		if u.m.Kind != config.MatchApp && u.m.Kind != config.MatchSigned && u.m.Kind != config.MatchPath {
 			continue
 		}
 		k := u.m.Canonical()
@@ -169,22 +167,15 @@ func (d *Daemon) appsList(out control.Emitter) error {
 		}
 		inline[k] = append(inline[k], u.where)
 	}
+	for _, n := range slices.Sorted(maps.Keys(c.Apps)) {
+		res.Items = append(res.Items, entry(n, c.Apps[n], used[n]))
+	}
+	// Then the matchers written inline in rules, once each, in key and rule
+	// order (a config without top-level apps: is the common case).
 	for _, m := range order {
 		res.Items = append(res.Items, entry("", m, inline[m.Canonical()]))
 	}
 	return out.Emit(res)
-}
-
-// usedBy maps each apps: name to the rules that use it ("github rule 1",
-// "secret NOTES rule 2 (to)"), in the order of ruleUses.
-func usedBy(c *config.Config) map[string][]string {
-	out := map[string][]string{}
-	for _, u := range ruleUses(c) {
-		if u.m.Name != "" {
-			out[u.m.Name] = append(out[u.m.Name], u.where)
-		}
-	}
-	return out
 }
 
 // ruleUse is one matcher of one rule, and how the Apps list names that rule.
