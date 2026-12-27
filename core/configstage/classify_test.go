@@ -611,6 +611,14 @@ func open(t *testing.T) (*Stager, *fake.Vault, *[]*config.Config) {
 
 func yes(Pending) (bool, error) { return true, nil }
 
+// mustApprove approves the staged config.
+func mustApprove(t *testing.T, s *Stager) {
+	t.Helper()
+	if ok, err := s.Approve("", yes); !ok || err != nil {
+		t.Fatalf("approve: %v %v", ok, err)
+	}
+}
+
 func TestFirstRunStagesRulesAndKeepsDefault(t *testing.T) {
 	s, _, applied := open(t)
 	if len(*applied) != 1 || len(s.Active().SSHAgent.Keys) != 0 {

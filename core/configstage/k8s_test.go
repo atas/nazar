@@ -107,9 +107,7 @@ func TestClassifyK8s(t *testing.T) {
 func TestReaddedK8sContextIsStaged(t *testing.T) {
 	s, _, _ := open(t)
 	s.Observe(src(k8sApps + base + k8sBase))
-	if ok, err := s.Approve("", yes); !ok || err != nil {
-		t.Fatal(ok, err)
-	}
+	mustApprove(t, s)
 	if r := s.Observe(src(k8sApps + base)); !r.Applied {
 		t.Fatalf("removing the context applies at once: %+v", r)
 	}
@@ -175,9 +173,7 @@ func TestTighteningBesideK8sAppliesAtOnce(t *testing.T) {
 	}
 	s, _, _ := open(t)
 	s.Observe(src(k8sApps + base + k8sBase))
-	if ok, err := s.Approve("", yes); !ok || err != nil {
-		t.Fatal(ok, err)
-	}
+	mustApprove(t, s)
 	if r := s.Observe(src(k8sApps + tightBase + k8sBase)); !r.Applied || r.Staged {
 		t.Fatalf("must apply at once: %+v", r)
 	}
@@ -200,9 +196,7 @@ func TestPlantedK8sContextIsStagedNotApproved(t *testing.T) {
 `
 	s, v, _ := open(t)
 	s.Observe(src(k8sApps + base + k8sBase))
-	if ok, err := s.Approve("", yes); !ok || err != nil {
-		t.Fatal(ok, err)
-	}
+	mustApprove(t, s)
 	h := s.Active().Hash
 	before, _ := v.Get(ApprovedVaultItem)
 	for name, body := range map[string]string{
@@ -255,9 +249,7 @@ func TestK8sRuleAppMatchersArePinned(t *testing.T) {
 	if p, ok := pinFor(r.Diff, itermID); !ok || p.Team != itermTm {
 		t.Fatalf("the k8s rule's app: matcher must be pinned: %+v", r.Diff.Pins)
 	}
-	if ok, err := pe.s.Approve("", yes); !ok || err != nil {
-		t.Fatal(ok, err)
-	}
+	mustApprove(t, pe.s)
 	if team, ok := pe.pin(itermID); !ok || team != itermTm {
 		t.Fatalf("approval must record the pin: %q %v", team, ok)
 	}

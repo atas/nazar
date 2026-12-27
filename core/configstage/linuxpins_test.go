@@ -84,9 +84,7 @@ func TestLinuxStagedPinWording(t *testing.T) {
 	if !ok || f.Why != wantWhy {
 		t.Errorf("finding %+v, want %q", f, wantWhy)
 	}
-	if ok, err := s.Approve("", yes); !ok || err != nil {
-		t.Fatal(ok, err)
-	}
+	mustApprove(t, s)
 	if got, _ := st.PinnedTeam(termID); got != termHash {
 		t.Fatalf("pinned %q", got)
 	}
@@ -151,9 +149,7 @@ func TestMacAppProblemMismatchWording(t *testing.T) {
 	pe := openPinning(t)
 	pe.f.InstallApp(itermApp, itermID, fake.ITermCode)
 	pe.s.Observe(src(base))
-	if ok, err := pe.s.Approve("", yes); !ok || err != nil {
-		t.Fatal(ok, err)
-	}
+	mustApprove(t, pe.s)
 	pe.f.UninstallApp(itermApp)
 	pe.f.InstallApp(itermApp, itermID, newTeamCode)
 	p, _ := problemFor(AppProblems(pe.s.Active(), pe.store, pe.f), itermID)

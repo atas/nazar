@@ -86,9 +86,7 @@ func TestApprovedBeforePathMatchersNeedsApprovalAgain(t *testing.T) {
 	if s.Active().HasPathMatchers() {
 		t.Fatal("nothing may apply before the approval")
 	}
-	if ok, err := s.Approve("", yes); !ok || err != nil {
-		t.Fatalf("approve: %v %v", ok, err)
-	}
+	mustApprove(t, s)
 	if !s.Active().HasPathMatchers() {
 		t.Fatal("approved: the path: rule is in force")
 	}
