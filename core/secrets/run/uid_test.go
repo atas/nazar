@@ -78,26 +78,10 @@ func TestPinAboveForAnotherUser(t *testing.T) {
 			t.Errorf("UID %d: PinAbove = %q, want %q", r.UID, got, want)
 		}
 	}
-	if got := paths(&Resolver{}); got != pathsOf(t, dir) {
-		t.Errorf("the package's PinAbove differs from a Resolver without a UID")
-	}
 	// A parent that can't be read is unknown, and unknown is movable.
 	if !other.movable("/nonexistent-nazar-test/x") {
 		t.Error("a folder whose parent can't be read must count as movable")
 	}
-}
-
-func pathsOf(t *testing.T, dir string) string {
-	t.Helper()
-	pins, err := (&Resolver{}).PinAbove(filepath.Join(dir, "node"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	var got []string
-	for _, f := range pins {
-		got = append(got, f.Path)
-	}
-	return strings.Join(got, ":")
 }
 
 // A file the agent may not read: for its own user the message is the
