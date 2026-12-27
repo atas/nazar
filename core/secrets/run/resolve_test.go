@@ -27,12 +27,7 @@ const elf = "\x7fELF fake interpreter"
 
 func write(t *testing.T, path, content string, mode os.FileMode) string {
 	t.Helper()
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(path, []byte(content), mode); err != nil {
-		t.Fatal(err)
-	}
+	testutil.WriteFile(t, path, content, mode)
 	return path
 }
 
@@ -41,9 +36,7 @@ func link(t *testing.T, target, path string) {
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Symlink(target, path); err != nil {
-		t.Fatal(err)
-	}
+	testutil.Symlink(t, target, path)
 }
 
 func newTree(t *testing.T) tree {
