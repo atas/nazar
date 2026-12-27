@@ -30,13 +30,7 @@ func entryFor(exe string) string {
 // writeEntry writes <dataDir>/applications/<id>.desktop.
 func writeEntry(t *testing.T, dataDir, id, body string) {
 	t.Helper()
-	dir := filepath.Join(dataDir, "applications")
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(dir, id+".desktop"), []byte(body), 0o644); err != nil {
-		t.Fatal(err)
-	}
+	testutil.WriteFile(t, filepath.Join(dataDir, "applications", id+".desktop"), body, 0o644)
 }
 
 // TestMain lets a copy of this test binary stand for an installed program:
@@ -74,10 +68,7 @@ func copySleep(t *testing.T, dir, name string) string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if path, err = filepath.EvalSymlinks(path); err != nil {
-		t.Fatal(err)
-	}
-	return path
+	return mustReal(t, path)
 }
 
 // startRunning starts argv and waits until the process runs the file
@@ -294,13 +285,7 @@ func TestInstalledAppChangedFile(t *testing.T) {
 	}
 	// A package upgrade puts a new file in the executable's place (the
 	// running program keeps the old one, which is busy for writing).
-	data, err := os.ReadFile(app)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(app+".new", append(data, "\n# changed"...), 0o755); err != nil {
-		t.Fatal(err)
-	}
+	testutil.CopyFile(t, app, app+".new", []byte("\n# changed")...)
 	if err := os.Rename(app+".new", app); err != nil {
 		t.Fatal(err)
 	}
@@ -344,9 +329,7 @@ func TestLauncherExecIsNotAnApp(t *testing.T) {
 	copySleep(t, bin, "flatpak")
 	dash := copySleep(t, bin, "dash")
 	run := filepath.Join(bin, "run")
-	if err := os.Symlink(dash, run); err != nil {
-		t.Fatal(err)
-	}
+	testutil.Symlink(t, dash, run)
 	writeEntry(t, dir, "dev.nazar.Env", entryFor("/usr/bin/env FOO=1 "+app))
 	writeEntry(t, dir, "dev.nazar.Flatpak", entryFor("flatpak run org.x.Y"))
 	writeEntry(t, dir, "dev.nazar.Shell", entryFor(run+" -c "+app))
@@ -476,17 +459,11 @@ func TestScriptExecIsNotAnApp(t *testing.T) {
 	p := procfs.New()
 	dir := t.TempDir()
 	wrapper := filepath.Join(dir, "wrapper")
-	if err := os.WriteFile(wrapper, []byte("#!/bin/sh\nsleep 600\n"), 0o755); err != nil {
-		t.Fatal(err)
-	}
+	testutil.WriteFile(t, wrapper, "#!/bin/sh\nsleep 600\n", 0o755)
 	text := filepath.Join(dir, "notes")
-	if err := os.WriteFile(text, []byte("not a program\n"), 0o755); err != nil {
-		t.Fatal(err)
-	}
+	testutil.WriteFile(t, text, "not a program\n", 0o755)
 	short := filepath.Join(dir, "short")
-	if err := os.WriteFile(short, []byte("#!"), 0o755); err != nil {
-		t.Fatal(err)
-	}
+	testutil.WriteFile(t, short, "#!", 0o755)
 	gui := copySleep(t, dir, "gui")
 	writeEntry(t, dir, "dev.nazar.Wrapper", entryFor(wrapper))
 	writeEntry(t, dir, "dev.nazar.TryWrapper", tryEntry(wrapper, gui))
@@ -597,19 +574,13 @@ func TestKernelPathExecIsNotAnApp(t *testing.T) {
 	dir := t.TempDir()
 	self := mustReal(t, "/proc/self/exe")
 	link := filepath.Join(dir, "me")
-	if err := os.Symlink("/proc/self/exe", link); err != nil {
-		t.Fatal(err)
-	}
+	testutil.Symlink(t, "/proc/self/exe", link)
 	// However the path reaches /proc, it reaches it: climbing there with
 	// `..`, as written or in a link, and through a link to a folder there.
 	climb := filepath.Join(dir, "climb")
-	if err := os.Symlink(strings.Repeat("../", strings.Count(dir, "/"))+"proc/self/exe", climb); err != nil {
-		t.Fatal(err)
-	}
+	testutil.Symlink(t, strings.Repeat("../", strings.Count(dir, "/"))+"proc/self/exe", climb)
 	folder := filepath.Join(dir, "folder")
-	if err := os.Symlink("/proc/self", folder); err != nil {
-		t.Fatal(err)
-	}
+	testutil.Symlink(t, "/proc/self", folder)
 	writeEntry(t, dir, "dev.nazar.Self", entryFor("/proc/self/exe"))
 	writeEntry(t, dir, "dev.nazar.SelfLink", entryFor(link))
 	writeEntry(t, dir, "dev.nazar.SelfDots", entryFor("/usr/../proc/self/exe"))
@@ -642,9 +613,7 @@ func TestLinkDotsFollowTheKernel(t *testing.T) {
 	}
 	link := func(target, path string) {
 		t.Helper()
-		if err := os.Symlink(target, filepath.Join(dir, path)); err != nil {
-			t.Fatal(err)
-		}
+		testutil.Symlink(t, target, filepath.Join(dir, path))
 	}
 	link(filepath.Join(dir, "real", "bin"), "tmp/bin")
 	link("../lib/app", "real/bin/app")
@@ -708,13 +677,7 @@ func TestUpgradedRunningAppIsUnknown(t *testing.T) {
 	if got, ok := x.AppFor([]platform.ProcessInfo{info, outerInfo}); !ok || got.BundleID != testID {
 		t.Fatalf("AppFor(app, outer) before the upgrade = %+v, %v; want %s", got, ok, testID)
 	}
-	data, err := os.ReadFile(app)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(app+".new", append(data, "\n# upgraded"...), 0o755); err != nil {
-		t.Fatal(err)
-	}
+	testutil.CopyFile(t, app, app+".new", []byte("\n# upgraded")...)
 	if err := os.Rename(app+".new", app); err != nil {
 		t.Fatal(err)
 	}
@@ -829,13 +792,9 @@ func TestServerExeKeepsExecChecks(t *testing.T) {
 	client := copySleep(t, dir, "terminal")
 	missing := filepath.Join(dir, "missing")
 	shell := filepath.Join(dir, "terminal-shell")
-	if err := os.Symlink("/bin/sh", shell); err != nil {
-		t.Fatal(err)
-	}
+	testutil.Symlink(t, "/bin/sh", shell)
 	scriptServer := filepath.Join(dir, "script-server")
-	if err := os.WriteFile(scriptServer, []byte("#!/bin/sh\n"), 0o755); err != nil {
-		t.Fatal(err)
-	}
+	testutil.Script(t, scriptServer)
 	writeEntry(t, dir, "dev.nazar.FlatTerm", entryFor("flatpak run org.gnome.Terminal"))
 	writeEntry(t, dir, "dev.nazar.ShellTerm", entryFor(shell))
 	writeEntry(t, dir, "dev.nazar.NoExecTerm", "[Desktop Entry]\nType=Application\nName=T\n")
@@ -882,14 +841,9 @@ func TestServerExeWithScriptExec(t *testing.T) {
 	p := procfs.New()
 	dir := t.TempDir()
 	bin := filepath.Join(dir, "bin")
-	if err := os.Mkdir(bin, 0o755); err != nil {
-		t.Fatal(err)
-	}
 	server := copySleep(t, dir, "terminal-server")
 	script := filepath.Join(bin, "terminal")
-	if err := os.WriteFile(script, []byte("#!/usr/bin/python3\n"), 0o755); err != nil {
-		t.Fatal(err)
-	}
+	testutil.WriteFile(t, script, "#!/usr/bin/python3\n", 0o755)
 	writeEntry(t, dir, "dev.nazar.Term", entryFor("terminal"))
 	writeEntry(t, dir, "dev.nazar.OtherScript", entryFor(script))
 	x, _ := newIndex(t, p, dir)
@@ -1265,18 +1219,14 @@ func TestRescanRetargetedExecutable(t *testing.T) {
 	v1 := copySleep(t, dir, "app-1")
 	v2 := copySleep(t, dir, "app-2")
 	link := filepath.Join(dir, "app")
-	if err := os.Symlink(v1, link); err != nil {
-		t.Fatal(err)
-	}
+	testutil.Symlink(t, v1, link)
 	writeEntry(t, dir, testID, entryFor(link))
 	x, now := newIndex(t, p, dir)
 	settle(t, x, now)
 	if b, err := x.InstalledApp(testID); err != nil || b.Path != v1 {
 		t.Fatalf("InstalledApp before the upgrade = %+v, %v; want %s", b, err, v1)
 	}
-	if err := os.Symlink(v2, link+".new"); err != nil {
-		t.Fatal(err)
-	}
+	testutil.Symlink(t, v2, link+".new")
 	if err := os.Rename(link+".new", link); err != nil {
 		t.Fatal(err)
 	}
@@ -1382,9 +1332,7 @@ func TestSymlinkedApplicationsFolder(t *testing.T) {
 	systemApp := copySleep(t, system, "systemapp")
 	writeEntry(t, store, testID, entryFor(userApp))
 	writeEntry(t, system, testID, entryFor(systemApp))
-	if err := os.Symlink(filepath.Join(store, "applications"), filepath.Join(user, "applications")); err != nil {
-		t.Fatal(err)
-	}
+	testutil.Symlink(t, filepath.Join(store, "applications"), filepath.Join(user, "applications"))
 	x, now := newIndex(t, p, user, system)
 	if b, err := x.InstalledApp(testID); err != nil || b.Path != userApp {
 		t.Fatalf("InstalledApp through the linked folder = %+v, %v; want %s", b, err, userApp)
@@ -1415,9 +1363,7 @@ func TestEntryFileNotRegular(t *testing.T) {
 	if err := syscall.Mkfifo(filepath.Join(apps, "dev.nazar.Fifo.desktop"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Symlink("/dev/null", filepath.Join(apps, "dev.nazar.Null.desktop")); err != nil {
-		t.Fatal(err)
-	}
+	testutil.Symlink(t, "/dev/null", filepath.Join(apps, "dev.nazar.Null.desktop"))
 	x, _ := newIndex(t, p, dir)
 	done := make(chan struct{})
 	go func() {
@@ -1564,9 +1510,7 @@ func TestRescanInPlaceEdit(t *testing.T) {
 	if got, err := x.InstalledApp("dev.nazar.Edited"); err != nil || got.Path != a {
 		t.Fatalf("InstalledApp = %+v, %v; want %s", got, err, a)
 	}
-	if err := os.WriteFile(path, []byte(entryFor(b)), 0o644); err != nil {
-		t.Fatal(err)
-	}
+	testutil.WriteFile(t, path, entryFor(b), 0o644)
 	*now = now.Add(rescanEvery)
 	if got, err := x.InstalledApp("dev.nazar.Edited"); err != nil || got.Path != b {
 		t.Errorf("InstalledApp after an in-place edit = %+v, %v; want %s", got, err, b)
@@ -1600,20 +1544,13 @@ func TestRescanSubfolder(t *testing.T) {
 	dir := t.TempDir()
 	app := copySleep(t, dir, "sub")
 	sub := filepath.Join(dir, "applications", "kde4")
-	if err := os.MkdirAll(sub, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(sub, "one.desktop"), []byte(entryFor(app)), 0o644); err != nil {
-		t.Fatal(err)
-	}
+	testutil.WriteFile(t, filepath.Join(sub, "one.desktop"), entryFor(app), 0o644)
 	x, now := newIndex(t, p, dir)
 	settle(t, x, now)
 	if _, err := x.InstalledApp("kde4-one"); err != nil {
 		t.Fatalf("InstalledApp(kde4-one) = %v", err)
 	}
-	if err := os.WriteFile(filepath.Join(sub, "two.desktop"), []byte(entryFor(copySleep(t, dir, "two"))), 0o644); err != nil {
-		t.Fatal(err)
-	}
+	testutil.WriteFile(t, filepath.Join(sub, "two.desktop"), entryFor(copySleep(t, dir, "two")), 0o644)
 	*now = now.Add(rescanEvery)
 	if got, err := x.InstalledApp("kde4-two"); err != nil || got.BundleID != "kde4-two" {
 		t.Errorf("InstalledApp(added in a subfolder) = %+v, %v", got, err)
@@ -1714,9 +1651,7 @@ func TestTryExecKeepsTheLauncherCheck(t *testing.T) {
 	git := copySleep(t, dir, "git")
 	dash := copySleep(t, bin, "dash")
 	run := filepath.Join(bin, "run")
-	if err := os.Symlink(dash, run); err != nil {
-		t.Fatal(err)
-	}
+	testutil.Symlink(t, dash, run)
 	py := copySleep(t, bin, "python3")
 	writeEntry(t, dir, "dev.nazar.ShellTry", tryEntry(git, "sh -c real-gui"))
 	writeEntry(t, dir, "dev.nazar.LinkTry", tryEntry(git, run+" -c real-gui"))
@@ -1754,9 +1689,7 @@ func TestInvalidIDIgnored(t *testing.T) {
 	writeEntry(t, dir, "dev.nazar.Good", entryFor(app))
 	bad := []string{"dev.nazar.New\nline", "dev.nazar.Esc\x1b[0m", "dev nazar.Space", "dev.nazar.Tab\t", "dev.nazar.Bad\xff"}
 	for _, id := range bad {
-		if err := os.WriteFile(filepath.Join(apps, id+".desktop"), []byte(entryFor(app)), 0o644); err != nil {
-			t.Fatal(err)
-		}
+		testutil.WriteFile(t, filepath.Join(apps, id+".desktop"), entryFor(app), 0o644)
 	}
 	x, _ := newIndex(t, p, dir)
 	for _, id := range bad {
@@ -1952,9 +1885,7 @@ func TestEntryOthersCanWriteIsNoApp(t *testing.T) {
 	if err := os.Rename(filepath.Join(localShare, "applications"), filepath.Join(store, "applications")); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Symlink(filepath.Join(store, "applications"), filepath.Join(localShare, "applications")); err != nil {
-		t.Fatal(err)
-	}
+	testutil.Symlink(t, filepath.Join(store, "applications"), filepath.Join(localShare, "applications"))
 	trusted("through a link")
 	chmod(localShare, 0o775)
 	untrusted("link in a folder writable by group", false)
