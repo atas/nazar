@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -28,6 +29,38 @@ func ShortDir(t testing.TB) string {
 	}
 	t.Cleanup(func() { os.RemoveAll(dir) })
 	return dir
+}
+
+// CountConns listens on a unix socket at path until the test ends, making
+// the folder above it (0700), and counts the connections it gets. serve, if
+// not nil, answers each one, which is then closed.
+func CountConns(t testing.TB, path string, serve func(net.Conn)) *atomic.Int32 {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	l, err := net.Listen("unix", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { l.Close() })
+	var n atomic.Int32
+	go func() {
+		for {
+			c, err := l.Accept()
+			if err != nil {
+				return
+			}
+			n.Add(1)
+			go func() {
+				defer c.Close()
+				if serve != nil {
+					serve(c)
+				}
+			}()
+		}
+	}()
+	return &n
 }
 
 // RealDir is t.TempDir with its symlinks resolved: on macOS it is under

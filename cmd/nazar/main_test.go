@@ -965,34 +965,18 @@ func TestSignGitBinaryReachesNazarAgent(t *testing.T) {
 	buf := filepath.Join(dir, "buf")
 	testutil.WriteFile(t, buf, "tree 0\n", 0o600)
 
-	for _, argv := range [][]string{
+	for i, argv := range [][]string{
 		{filepath.Join(dir, "nazar-sign-git")},
 		{bin, "sign-git"},
 	} {
-		sock := filepath.Join(dir, "a.sock")
-		os.Remove(sock)
-		l, err := net.Listen("unix", sock)
-		if err != nil {
-			t.Fatal(err)
-		}
-		connected := make(chan struct{}, 1)
-		go func() {
-			c, err := l.Accept()
-			if err != nil {
-				return
-			}
-			connected <- struct{}{}
-			c.Close()
-		}()
+		sock := filepath.Join(dir, fmt.Sprintf("a%d.sock", i))
+		conns := testutil.CountConns(t, sock, nil)
 		cmd := exec.Command(argv[0], append(argv[1:], "-Y", "sign", "-n", "git", "-f", key+".pub", buf)...)
 		cmd.Env = []string{"HOME=" + dir, "PATH=" + fake + ":/usr/bin:/bin", "NAZAR_AGENT_SOCK=" + sock,
 			"SSH_AUTH_SOCK=" + filepath.Join(dir, "wrong.sock"), "NAZAR_CONTROL_SOCKET=" + filepath.Join(dir, "c.sock")}
 		cmd.Stdin = nil
 		out, _ := testutil.RunCombined(t, cmd, 20*time.Second)
-		l.Close()
-		select {
-		case <-connected:
-		default:
+		if conns.Load() == 0 {
 			t.Errorf("%v: nothing connected to NAZAR_AGENT_SOCK\n%s", argv, out)
 		}
 		if strings.Contains(out, "usage: nazar") {

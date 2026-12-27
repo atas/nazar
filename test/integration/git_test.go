@@ -3,10 +3,8 @@
 package integration
 
 import (
-	"net"
 	"os/exec"
 	"path/filepath"
-	"sync/atomic"
 	"testing"
 
 	"github.com/atas/nazar/internal/testd"
@@ -97,22 +95,7 @@ func TestGitTagSigningUsesDefaultSocket(t *testing.T) {
 func TestSignGitIgnoresInheritedAgent(t *testing.T) {
 	g := newGitWorld(t)
 	decoy := filepath.Join(g.home, "decoy.sock")
-	l, err := net.Listen("unix", decoy)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer l.Close()
-	var hits atomic.Int32
-	go func() {
-		for {
-			c, err := l.Accept()
-			if err != nil {
-				return
-			}
-			hits.Add(1)
-			c.Close() // refuse everything
-		}
-	}()
+	hits := testutil.CountConns(t, decoy, nil)
 	if out, code := g.git([]string{"SSH_AUTH_SOCK=" + decoy}, "commit", "-q", "-S", "--allow-empty", "-m", "signed despite a decoy agent"); code != 0 {
 		t.Fatalf("signed commit with a decoy SSH_AUTH_SOCK failed: %d\n%s", code, out)
 	}

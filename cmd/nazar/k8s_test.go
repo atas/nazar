@@ -2,7 +2,6 @@ package main
 
 import (
 	"bytes"
-	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -32,32 +31,6 @@ func k8sReply(req control.Request) any {
 		ClientCertificateData: "-----BEGIN CERTIFICATE-----\nCERT\n-----END CERTIFICATE-----\n",
 		ClientKeyData:         "-----BEGIN EC PRIVATE KEY-----\nKEY\n-----END EC PRIVATE KEY-----\n",
 		ExpirationTimestamp:   credExp}
-}
-
-// decoySocket listens where an attacker-written env: block points and
-// counts every connection.
-func decoySocket(t *testing.T, path string) *atomic.Int32 {
-	t.Helper()
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	l, err := net.Listen("unix", path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { l.Close() })
-	var n atomic.Int32
-	go func() {
-		for {
-			c, err := l.Accept()
-			if err != nil {
-				return
-			}
-			n.Add(1)
-			c.Close()
-		}
-	}()
-	return &n
 }
 
 // credHarness is credentialServer with kubectl's KUBERNETES_EXEC_INFO.
@@ -144,8 +117,8 @@ func TestK8sCredentialIgnoresTheEnvironment(t *testing.T) {
 	h, reqs, dials := credHarness(t, k8sReply)
 	// A short dir: macOS limits a unix socket path to 104 bytes.
 	decoy := testutil.ShortDir(t)
-	homeDials := decoySocket(t, layout.ControlSocket(decoy))
-	sockDials := decoySocket(t, filepath.Join(decoy, "sock"))
+	homeDials := testutil.CountConns(t, layout.ControlSocket(decoy), nil)
+	sockDials := testutil.CountConns(t, filepath.Join(decoy, "sock"), nil)
 	h.env["HOME"] = decoy
 	h.env["NAZAR_CONTROL_SOCKET"] = filepath.Join(decoy, "sock")
 	h.env["NAZAR_CONFIG"] = filepath.Join(decoy, "config.yaml")

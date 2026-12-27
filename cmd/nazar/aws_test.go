@@ -114,8 +114,8 @@ func TestAWSCredentialCLI(t *testing.T) {
 func TestAWSCredentialIgnoresTheEnvironment(t *testing.T) {
 	h, reqs, dials := awsHarness(t, awsCred("dev"))
 	decoy := testutil.ShortDir(t)
-	homeDials := decoySocket(t, layout.ControlSocket(decoy))
-	sockDials := decoySocket(t, filepath.Join(decoy, "sock"))
+	homeDials := testutil.CountConns(t, layout.ControlSocket(decoy), nil)
+	sockDials := testutil.CountConns(t, filepath.Join(decoy, "sock"), nil)
 	h.env["HOME"] = decoy
 	h.env["NAZAR_CONTROL_SOCKET"] = filepath.Join(decoy, "sock")
 	h.env["NAZAR_TEST_CONTROL_SOCKET"] = filepath.Join(decoy, "sock")
