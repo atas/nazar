@@ -885,55 +885,68 @@ func wantClosedUnread(t *testing.T, path string) {
 	time.Sleep(50 * time.Millisecond)
 }
 
-// TestServerDropsPeerTheCheckRejects pins the UID gate: a peer the check
-// rejects is closed before a byte is read, so no request is parsed, Resolve
-// and the handler never run and nothing is sent back.
+// TestServerDropsPeerTheCheckRejects pins the UID gate (CheckPeer, the
+// daemon's own: the Linux agent serves a uid that is not its own): a peer
+// the check rejects is closed before a byte is read, so no request is
+// parsed, Resolve and the handler never run and nothing is sent back. Peers
+// the check accepts are still served, so the gate is the check and not
+// something else on the path.
 func TestServerDropsPeerTheCheckRejects(t *testing.T) {
-	var checked, resolved atomic.Int32
-	h := &stubHandler{fn: func(_ context.Context, _ Request, out Emitter) {
-		out.Emit(RevokeResult{TypeMeta: Meta(KindRevokeResult), Revoked: 1})
-	}}
-	ts := serveWith(t, h, func(s *Server) {
-		s.CheckPeer = func(c *net.UnixConn) error {
-			checked.Add(1)
-			return errors.New("unixsock: peer uid 0 is not 501")
-		}
-		resolve := s.Resolve
-		s.Resolve = func(fd int) *caller.Chain {
-			resolved.Add(1)
-			return resolve(fd)
-		}
-	})
-	wantClosedUnread(t, ts.path)
-	if n := checked.Load(); n != 1 {
-		t.Fatalf("peer check ran %d times, want 1", n)
-	}
-	if n := resolved.Load(); n != 0 {
-		t.Fatalf("Resolve ran %d times for a refused peer", n)
-	}
-	if n := h.calls.Load(); n != 0 {
-		t.Fatalf("handler ran %d times for a refused peer", n)
-	}
-	// Peers the check accepts are still served, so the gate is the check
-	// and not something else on the path.
-	ts2 := serveWith(t, h, func(s *Server) {
-		s.CheckPeer = func(c *net.UnixConn) error {
-			uid, err := unixsock.PeerUID(c)
-			if err != nil {
-				return err
+	for _, tc := range []struct {
+		name           string
+		refuse, accept func(*net.UnixConn) error
+	}{
+		{"a fixed error",
+			func(*net.UnixConn) error { return errors.New("unixsock: peer uid 0 is not 501") },
+			func(c *net.UnixConn) error {
+				uid, err := unixsock.PeerUID(c)
+				if err != nil {
+					return err
+				}
+				if uid != os.Getuid() {
+					return fmt.Errorf("check got a connection whose peer is uid %d", uid)
+				}
+				return nil
+			}},
+		{"RequireUID",
+			func(c *net.UnixConn) error { return unixsock.RequireUID(c, os.Getuid()+1) },
+			func(c *net.UnixConn) error { return unixsock.RequireUID(c, os.Getuid()) }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var checked, resolved atomic.Int32
+			h := &stubHandler{fn: func(_ context.Context, _ Request, out Emitter) {
+				out.Emit(RevokeResult{TypeMeta: Meta(KindRevokeResult), Revoked: 1})
+			}}
+			ts := serveWith(t, h, func(s *Server) {
+				s.CheckPeer = func(c *net.UnixConn) error {
+					checked.Add(1)
+					return tc.refuse(c)
+				}
+				resolve := s.Resolve
+				s.Resolve = func(fd int) *caller.Chain {
+					resolved.Add(1)
+					return resolve(fd)
+				}
+			})
+			wantClosedUnread(t, ts.path)
+			if n := checked.Load(); n != 1 {
+				t.Fatalf("peer check ran %d times, want 1", n)
 			}
-			if uid != os.Getuid() {
-				return fmt.Errorf("check got a connection whose peer is uid %d", uid)
+			if n := resolved.Load(); n != 0 {
+				t.Fatalf("Resolve ran %d times for a refused peer", n)
 			}
-			return nil
-		}
-	})
-	var res RevokeResult
-	if err := client(ts2.path).Call(context.Background(), NewRequest(CmdRevoke, nil), KindRevokeResult, &res); err != nil {
-		t.Fatal(err)
-	}
-	if res.Revoked != 1 {
-		t.Fatalf("%+v", res)
+			if n := h.calls.Load(); n != 0 {
+				t.Fatalf("handler ran %d times for a refused peer", n)
+			}
+			ts2 := serveWith(t, h, func(s *Server) { s.CheckPeer = tc.accept })
+			var res RevokeResult
+			if err := client(ts2.path).Call(context.Background(), NewRequest(CmdRevoke, nil), KindRevokeResult, &res); err != nil {
+				t.Fatal(err)
+			}
+			if res.Revoked != 1 {
+				t.Fatalf("%+v", res)
+			}
+		})
 	}
 }
 
@@ -1322,41 +1335,5 @@ func TestVerifierSelfErrorIsNotAboutThePeer(t *testing.T) {
 	c.Verifier = VerifierFunc(func(*net.UnixConn) error { return errors.New("bad peer") })
 	if p := AsProblem(c.Do(context.Background(), NewRequest(CmdStatus, nil), nil)); p == nil || !strings.Contains(p.Message, "is not nazar-agent: bad peer") {
 		t.Fatalf("problem %+v", p)
-	}
-}
-
-// CheckPeer is the daemon's own gate (the Linux agent serves a uid that is
-// not its own): a server that serves another uid closes a connection from
-// this test's uid before a byte is read, and serves this uid when asked to.
-func TestServerCheckPeerOption(t *testing.T) {
-	var resolved atomic.Int32
-	h := &stubHandler{fn: func(_ context.Context, _ Request, out Emitter) {
-		out.Emit(RevokeResult{TypeMeta: Meta(KindRevokeResult), Revoked: 1})
-	}}
-	ts := serveWith(t, h, func(s *Server) {
-		s.CheckPeer = func(c *net.UnixConn) error { return unixsock.RequireUID(c, os.Getuid()+1) }
-		resolve := s.Resolve
-		s.Resolve = func(fd int) *caller.Chain {
-			resolved.Add(1)
-			return resolve(fd)
-		}
-	})
-	wantClosedUnread(t, ts.path)
-	if n := resolved.Load(); n != 0 {
-		t.Fatalf("Resolve ran %d times for a refused peer", n)
-	}
-	if n := h.calls.Load(); n != 0 {
-		t.Fatalf("handler ran %d times for a refused peer", n)
-	}
-
-	ts2 := serveWith(t, h, func(s *Server) {
-		s.CheckPeer = func(c *net.UnixConn) error { return unixsock.RequireUID(c, os.Getuid()) }
-	})
-	var res RevokeResult
-	if err := client(ts2.path).Call(context.Background(), NewRequest(CmdRevoke, nil), KindRevokeResult, &res); err != nil {
-		t.Fatal(err)
-	}
-	if res.Revoked != 1 {
-		t.Fatalf("%+v", res)
 	}
 }
