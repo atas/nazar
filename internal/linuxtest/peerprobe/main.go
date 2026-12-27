@@ -15,7 +15,6 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
-	"io"
 	"net"
 	"os"
 	"time"
@@ -50,12 +49,10 @@ func main() {
 		switch {
 		case err == nil:
 			continue
-		case errors.Is(err, io.EOF), errors.Is(err, net.ErrClosed):
-			fmt.Println("closed", n)
 		case errors.As(err, &ne) && ne.Timeout():
 			fmt.Println("open", n)
 		default:
-			// A reset is how a close with unread data shows.
+			// EOF, or a reset, which is how a close with unread data shows.
 			fmt.Println("closed", n)
 		}
 		return
