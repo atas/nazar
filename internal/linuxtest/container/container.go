@@ -9,6 +9,8 @@ package container
 import (
 	"fmt"
 	"os"
+	"os/exec"
+	"strings"
 	"syscall"
 	"testing"
 )
@@ -72,4 +74,18 @@ func NotHere(t testing.TB, reason string) {
 		t.Fatalf("%s; in the test image this test must run: the container must allow unprivileged user and mount namespaces (docker run --security-opt seccomp=unconfined, and --security-opt apparmor=unconfined where AppArmor confines containers)", reason)
 	}
 	t.Skip(reason)
+}
+
+// UserNamespaces returns the unshare program when an unprivileged user and
+// mount namespace can be made here; elsewhere the test ends as NotHere says.
+func UserNamespaces(t testing.TB) string {
+	t.Helper()
+	unshare, err := exec.LookPath("unshare")
+	if err != nil {
+		NotHere(t, "no unshare")
+	}
+	if out, err := exec.Command(unshare, "-rm", "true").CombinedOutput(); err != nil {
+		NotHere(t, fmt.Sprintf("unshare -rm is not permitted here: %v: %s", err, strings.TrimSpace(string(out))))
+	}
+	return unshare
 }

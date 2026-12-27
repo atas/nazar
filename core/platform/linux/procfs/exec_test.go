@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/atas/nazar/core/platform"
+	"github.com/atas/nazar/internal/linuxtest/container"
 	"github.com/atas/nazar/internal/testutil"
 )
 
@@ -188,7 +189,7 @@ func TestExecWatchExitIsNotAnExec(t *testing.T) {
 // A process in another mount namespace runs files this agent can't name:
 // its exec is reported as an exec of nothing, which matches no plan.
 func TestExecInAnotherMountNamespaceIsAnExecOfNothing(t *testing.T) {
-	unshare := userNamespaces(t)
+	unshare := container.UserNamespaces(t)
 	sleep := testutil.SleepPath()
 	cmd, in, out := testutil.StartChild(t, exec.Command(unshare, "-rm", "sh", "-c", "echo ok; read x; exec "+sleep+" 600"))
 	testutil.WaitLine(t, out, "ok")

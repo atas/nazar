@@ -1157,31 +1157,15 @@ func TestExecBetweenReadlinkAndHash(t *testing.T) {
 	}
 }
 
-// userNamespaces returns the unshare program when an unprivileged user
-// and mount namespace can be made here. Elsewhere the test is skipped (a
-// developer's machine that forbids them), except in the Linux test image,
-// where it fails: that image is where these tests must run, and a
-// container's default seccomp profile forbids unshare unless the run
-// allows it (notHere says how). TestExecBetweenReadlinkAndHash and
-// TestUserManagerIsTheFileNotTheName cover the name-against-image check
-// without a namespace, through seams.
-func userNamespaces(t *testing.T) string {
-	t.Helper()
-	unshare, err := exec.LookPath("unshare")
-	if err != nil {
-		container.NotHere(t, "no unshare")
-	}
-	if out, err := exec.Command(unshare, "-rm", "true").CombinedOutput(); err != nil {
-		container.NotHere(t, fmt.Sprintf("unshare -rm is not permitted here: %v: %s", err, strings.TrimSpace(string(out))))
-	}
-	return unshare
-}
+// The two tests below need a mount namespace; TestExecBetweenReadlinkAndHash
+// and TestUserManagerIsTheFileNotTheName cover the name-against-image check
+// without one, through seams.
 
 // TestBindMountedPathIsNotReported: a process in its own mount namespace
 // runs tail under the name of sleep; the name means another file here,
 // so no Path is reported for it (a path: rule for sleep must not match).
 func TestBindMountedPathIsNotReported(t *testing.T) {
-	unshare := userNamespaces(t)
+	unshare := container.UserNamespaces(t)
 	tail, err := exec.LookPath("tail")
 	if err != nil {
 		container.NotHere(t, "no tail")
@@ -1216,7 +1200,7 @@ func TestBindMountedPathIsNotReported(t *testing.T) {
 // the manager's executable, the name matches but the file does not, so
 // its child's Parent is the real one, not the chain's top {PID: 1}.
 func TestBindMountedManagerIsNotTheTop(t *testing.T) {
-	unshare := userNamespaces(t)
+	unshare := container.UserNamespaces(t)
 	tail, err := exec.LookPath("tail")
 	if err != nil {
 		container.NotHere(t, "no tail")

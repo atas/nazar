@@ -5,7 +5,6 @@ package mounts
 import (
 	"fmt"
 	"os/exec"
-	"strings"
 	"testing"
 
 	"github.com/atas/nazar/internal/linuxtest/container"
@@ -17,13 +16,7 @@ import (
 // process can mount only in a namespace of its own, so the watches are on
 // that namespace's mountinfo (the file New names, of another process).
 func TestWatchSeesAMountAndAnUnmount(t *testing.T) {
-	unshare, err := exec.LookPath("unshare")
-	if err != nil {
-		container.NotHere(t, "no unshare")
-	}
-	if out, err := exec.Command(unshare, "-rm", "true").CombinedOutput(); err != nil {
-		container.NotHere(t, fmt.Sprintf("unshare -rm is not permitted here: %v: %s", err, strings.TrimSpace(string(out))))
-	}
+	unshare := container.UserNamespaces(t)
 	dir := t.TempDir()
 	// One step per line on stdin: mount, unmount, mount and unmount at once.
 	script := `echo ok
