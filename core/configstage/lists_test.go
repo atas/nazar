@@ -42,13 +42,7 @@ func TestApprovedLegacyConfigStaysApproved(t *testing.T) {
 		t.Fatal("the fixture parses strictly: this test would prove nothing")
 	}
 	want := migrated(t, legacyApproved)
-	v := fake.NewVault()
-	v.Put(ApprovedVaultItem, legacyApproved)
-	v.Put(PathsApprovedVaultItem, []byte(config.ContentHash(legacyApproved)))
-	s, err := Open(env, v, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
+	s, v := openWith(t, legacyApproved, config.ContentHash(legacyApproved))
 	if !bytes.Equal(s.Active().Raw, want) || !s.Active().HasPathMatchers() || len(s.Active().SSHAgent.Keys["github"].Rules) != 2 {
 		t.Fatalf("active after Open:\n%s", s.Active().Raw)
 	}
@@ -78,15 +72,7 @@ func TestApprovedLegacyConfigStaysApproved(t *testing.T) {
 func TestLegacyMigrationKeepsPathMatchersHeld(t *testing.T) {
 	for name, mark := range map[string][]byte{"no record": nil, "another config": []byte(config.ContentHash([]byte("other")))} {
 		t.Run(name, func(t *testing.T) {
-			v := fake.NewVault()
-			v.Put(ApprovedVaultItem, legacyApproved)
-			if mark != nil {
-				v.Put(PathsApprovedVaultItem, mark)
-			}
-			s, err := Open(env, v, nil)
-			if err != nil {
-				t.Fatal(err)
-			}
+			s, v := openWith(t, legacyApproved, string(mark))
 			if s.Active().HasPathMatchers() {
 				t.Fatal("path: matchers never approved are in force")
 			}
@@ -108,13 +94,7 @@ func TestLegacyMigrationKeepsPathMatchersHeld(t *testing.T) {
 // written first) finishes the rewrite next time, still approved.
 func TestLegacyMigrationInterrupted(t *testing.T) {
 	want := migrated(t, legacyApproved)
-	v := fake.NewVault()
-	v.Put(ApprovedVaultItem, legacyApproved)
-	v.Put(PathsApprovedVaultItem, []byte(config.ContentHash(want)))
-	s, err := Open(env, v, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
+	s, v := openWith(t, legacyApproved, config.ContentHash(want))
 	if !s.Active().HasPathMatchers() || !bytes.Equal(s.Active().Raw, want) {
 		t.Fatalf("active:\n%s", s.Active().Raw)
 	}

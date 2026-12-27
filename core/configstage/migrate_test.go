@@ -9,11 +9,15 @@ import (
 	"github.com/atas/nazar/core/platform/fake"
 )
 
-// openWith opens a stager on a vault whose approved item is item.
-func openWith(t *testing.T, item []byte) (*Stager, *fake.Vault) {
+// openWith opens a stager on a vault whose approved item is item, with mark
+// (when given, and not empty) as the record of its approved path: matchers.
+func openWith(t *testing.T, item []byte, mark ...string) (*Stager, *fake.Vault) {
 	t.Helper()
 	v := fake.NewVault()
 	v.Put(ApprovedVaultItem, item)
+	if len(mark) > 0 && mark[0] != "" {
+		v.Put(PathsApprovedVaultItem, []byte(mark[0]))
+	}
 	s, err := Open(env, v, nil)
 	if err != nil {
 		t.Fatal(err)

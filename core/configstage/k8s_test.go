@@ -135,14 +135,7 @@ func TestReaddedK8sContextIsStaged(t *testing.T) {
 func TestK8sLeftoverClientsLineTurnsTheContextOff(t *testing.T) {
 	withClients := strings.Replace(k8sBase, "      gate: block\n", "      clients: [kubectl, helm, k9s]\n      gate: block\n", 1)
 	// The approved config of an older version, with the line.
-	v := fake.NewVault()
-	if err := v.Put(ApprovedVaultItem, src(k8sApps+base+withClients)); err != nil {
-		t.Fatal(err)
-	}
-	s, err := Open(env, v, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
+	s, _ := openWith(t, src(k8sApps+base+withClients))
 	approved := s.Active()
 	if approved.K8s["hydra"] == nil || !approved.K8s["hydra"].LeftoverClients || len(approved.SSHAgent.Keys) == 0 {
 		t.Fatalf("the approved config stays in force, its context off: %+v", approved.K8s["hydra"])
