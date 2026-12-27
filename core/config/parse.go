@@ -105,7 +105,8 @@ func (p *parser) parse(data []byte) *Config {
 	// apiVersion and kind are checked before anything else: nazar never
 	// guesses at a schema it doesn't know, so nothing else in the file is
 	// reported until they are right.
-	c.APIVersion, c.Kind = p.versionAndKind(root)
+	p.header(root, "apiVersion", APIVersion, "missing; this nazar understands apiVersion: %s", "unknown apiVersion %q; this nazar understands %s")
+	p.header(root, "kind", KindConfig, "missing; expected kind: %s", "unknown kind %q; expected %s")
 	if p.probs.HasErrors() {
 		return nil
 	}
@@ -161,46 +162,25 @@ func (p *parser) document(data []byte) *yaml.Node {
 	return root
 }
 
-// versionAndKind reads the top-level apiVersion and kind. Each must appear
-// exactly once as a plain string with the expected value; a repeat is an
-// error rather than letting either copy win.
-func (p *parser) versionAndKind(root *yaml.Node) (api, kind string) {
-	var apiNode, kindNode *yaml.Node
+// header checks the top-level field key: it must appear exactly once, as a
+// plain string that says want. A repeat is an error rather than letting
+// either copy win. missing formats want; unknown the value found and want.
+func (p *parser) header(root *yaml.Node, key, want, missing, unknown string) {
+	var n *yaml.Node
 	for i := 0; i+1 < len(root.Content); i += 2 {
-		k, v := root.Content[i], root.Content[i+1]
-		if k.Kind != yaml.ScalarNode {
-			continue
-		}
-		switch k.Value {
-		case "apiVersion":
-			if apiNode != nil {
-				p.errorf(k, "apiVersion", "apiVersion is defined more than once")
-			} else {
-				apiNode = v
-			}
-		case "kind":
-			if kindNode != nil {
-				p.errorf(k, "kind", "kind is defined more than once")
-			} else {
-				kindNode = v
-			}
+		switch k := root.Content[i]; {
+		case k.Kind != yaml.ScalarNode || k.Value != key:
+		case n != nil:
+			p.errorf(k, key, "%s is defined more than once", key)
+		default:
+			n = root.Content[i+1]
 		}
 	}
-	api = p.str(apiNode, "apiVersion")
-	kind = p.str(kindNode, "kind")
-	switch {
-	case apiNode == nil:
-		p.errorf(root, "apiVersion", "missing; this nazar understands apiVersion: %s", APIVersion)
-	case api != APIVersion:
-		p.errorf(apiNode, "apiVersion", "unknown apiVersion %q; this nazar understands %s", api, APIVersion)
+	if n == nil {
+		p.errorf(root, key, missing, want)
+	} else if got := p.str(n, key); got != want {
+		p.errorf(n, key, unknown, got, want)
 	}
-	switch {
-	case kindNode == nil:
-		p.errorf(root, "kind", "missing; expected kind: %s", KindConfig)
-	case kind != KindConfig:
-		p.errorf(kindNode, "kind", "unknown kind %q; expected %s", kind, KindConfig)
-	}
-	return api, kind
 }
 
 // checkTree walks the whole document once and refuses what would make the

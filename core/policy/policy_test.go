@@ -813,10 +813,8 @@ func TestUnknownChainNeverRememberedEvenWithSession(t *testing.T) {
 func TestSilentAndBlockNeverRememberedEvenWithScope(t *testing.T) {
 	anyM := []config.Matcher{{Kind: config.MatchAny, Name: "any"}}
 	cfg := &config.Config{
-		APIVersion: config.APIVersion,
-		Kind:       config.KindConfig,
-		Defaults:   config.Defaults{Timeout: config.DefaultTimeout, Fallback: config.Policy{Scope: config.ScopeSession, Gate: config.GateBlock, Expire: time.Hour}},
-		Apps:       map[string]config.Matcher{},
+		Defaults: config.Defaults{Timeout: config.DefaultTimeout, Fallback: config.Policy{Scope: config.ScopeSession, Gate: config.GateBlock, Expire: time.Hour}},
+		Apps:     map[string]config.Matcher{},
 		SSHAgent: config.SSHAgent{Keys: map[string]*config.Key{
 			"none-session": {Name: "none-session", Rules: []config.Rule{{Index: 1, Apps: anyM, Policy: config.Policy{Scope: config.ScopeSession, Gate: config.GateNone, Expire: time.Hour}}}},
 			"none-app":     {Name: "none-app", Rules: []config.Rule{{Index: 1, Apps: anyM, Policy: config.Policy{Scope: config.ScopeApp, Gate: config.GateNone}}}},

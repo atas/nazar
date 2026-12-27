@@ -222,15 +222,13 @@ type Audit struct {
 
 // Config is a parsed, validated config file.
 type Config struct {
-	APIVersion string
-	Kind       string
-	Defaults   Defaults
-	Audit      Audit
-	Apps       map[string]Matcher
-	SSHAgent   SSHAgent
-	Secrets    map[string]*Secret
-	K8s        map[string]*K8sContext
-	AWS        map[string]*AWSEntry
+	Defaults Defaults
+	Audit    Audit
+	Apps     map[string]Matcher
+	SSHAgent SSHAgent
+	Secrets  map[string]*Secret
+	K8s      map[string]*K8sContext
+	AWS      map[string]*AWSEntry
 	// Unimplemented lists top-level sections that were parsed but are not
 	// built yet (none since M12 built k8s; configstage keeps its guard
 	// for a section a later version adds before building it).
