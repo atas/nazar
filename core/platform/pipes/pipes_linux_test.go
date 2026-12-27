@@ -14,6 +14,7 @@ package pipes
 import (
 	"errors"
 	"io/fs"
+	"math"
 	"os"
 	"os/exec"
 	"runtime"
@@ -74,31 +75,15 @@ func denied(pid int) error {
 	return &fs.PathError{Op: "open", Path: "/proc/" + strconv.Itoa(pid) + "/fd", Err: unix.EACCES}
 }
 
-// denyFDs makes readFDs answer EACCES for pid, in every thread, and reports
-// whether it was asked.
-func denyFDs(t *testing.T, pid int) *atomic.Bool {
-	t.Helper()
-	real := readFDs
-	var asked atomic.Bool
-	readFDs = func(p, tid int) ([]fdLink, error) {
-		if p == pid {
-			asked.Store(true)
-			return nil, denied(p)
-		}
-		return real(p, tid)
-	}
-	t.Cleanup(func() { readFDs = real })
-	return &asked
-}
-
-// denyFDsOnce makes readFDs answer EACCES the first time it is asked for
-// pid, and the real answer after that, and counts the times it was asked.
-func denyFDsOnce(t *testing.T, pid int) *atomic.Int32 {
+// denyFDs makes readFDs answer EACCES for pid, in any thread, until it was
+// asked that many times, and the real answer after that. It counts the times
+// it was asked.
+func denyFDs(t *testing.T, pid int, times int32) *atomic.Int32 {
 	t.Helper()
 	real := readFDs
 	var asked atomic.Int32
 	readFDs = func(p, tid int) ([]fdLink, error) {
-		if p == pid && asked.Add(1) == 1 {
+		if p == pid && asked.Add(1) <= times {
 			return nil, denied(p)
 		}
 		return real(p, tid)
@@ -167,11 +152,11 @@ func TestUnreadableOlderSkipped(t *testing.T) {
 	if startTicks(t, 1) >= startTicks(t, r.PID) {
 		t.Fatal("PID 1 did not start before this process")
 	}
-	asked := denyFDs(t, 1)
+	asked := denyFDs(t, 1, math.MaxInt32)
 	if ok, err := New().StdoutReadBy(w, r); !ok || err != nil {
 		t.Fatalf("StdoutReadBy with PID 1 unreadable = %v, %v; want true", ok, err)
 	}
-	if !asked.Load() {
+	if asked.Load() == 0 {
 		t.Fatal("the check never looked at PID 1's fds")
 	}
 }
@@ -187,11 +172,11 @@ func TestUnreadableOlderThanWriterSkipped(t *testing.T) {
 	if o := startTicks(t, other.Process.Pid); o < startTicks(t, r.PID) || o >= startTicks(t, w.PID) {
 		t.Fatal("the child did not start after the reader and before the writer")
 	}
-	asked := denyFDs(t, other.Process.Pid)
+	asked := denyFDs(t, other.Process.Pid, math.MaxInt32)
 	if ok, err := New().StdoutReadBy(w, r); !ok || err != nil {
 		t.Fatalf("StdoutReadBy with an unreadable process older than the writer = %v, %v; want true", ok, err)
 	}
-	if !asked.Load() {
+	if asked.Load() == 0 {
 		t.Fatal("the check never looked at the child's fds")
 	}
 }
@@ -201,23 +186,16 @@ func TestUnreadableOlderThanWriterSkipped(t *testing.T) {
 // not ErrNoProcess (the writer is alive) and not a plain no.
 func TestUnreadableNewerIsAnError(t *testing.T) {
 	w, r := stdoutcase.Start(t, conformance.StdoutPiped)
-	other := exec.Command("/bin/sleep", "600")
-	if err := other.Start(); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() {
-		other.Process.Kill()
-		other.Wait()
-	})
+	other := testutil.StartKilled(t, exec.Command("/bin/sleep", "600"))
 	if startTicks(t, other.Process.Pid) < startTicks(t, r.PID) {
 		t.Fatal("the child started before this process")
 	}
-	asked := denyFDs(t, other.Process.Pid)
+	asked := denyFDs(t, other.Process.Pid, math.MaxInt32)
 	ok, err := New().StdoutReadBy(w, r)
 	if ok || err == nil || errors.Is(err, platform.ErrNoProcess) || !strings.Contains(err.Error(), strconv.Itoa(other.Process.Pid)) {
 		t.Fatalf("StdoutReadBy with a newer process unreadable = %v, %v; want false and an error naming %d", ok, err, other.Process.Pid)
 	}
-	if !asked.Load() {
+	if asked.Load() == 0 {
 		t.Fatal("the check never looked at the child's fds")
 	}
 }
@@ -229,7 +207,7 @@ func TestUnreadableNewerIsAnError(t *testing.T) {
 func TestUnreadableForAMomentIsReadAgain(t *testing.T) {
 	w, r := stdoutcase.Start(t, conformance.StdoutPiped)
 	other := testutil.StartKilled(t, exec.Command("/bin/sleep", "600"))
-	asked := denyFDsOnce(t, other.Process.Pid)
+	asked := denyFDs(t, other.Process.Pid, 1)
 	if ok, err := New().StdoutReadBy(w, r); !ok || err != nil {
 		t.Fatalf("StdoutReadBy with a process unreadable for a moment = %v, %v; want true", ok, err)
 	}
@@ -245,7 +223,7 @@ func TestUnreadableForAMomentThenHoldsThePipe(t *testing.T) {
 	holder := exec.Command("/bin/sleep", "600")
 	holder.Stdin = pipe
 	testutil.StartKilled(t, holder)
-	denyFDsOnce(t, holder.Process.Pid)
+	denyFDs(t, holder.Process.Pid, 1)
 	if ok, err := New().StdoutReadBy(w, r); ok || err != nil {
 		t.Fatalf("StdoutReadBy with a co-reader unreadable for a moment = %v, %v; want false and no error", ok, err)
 	}
@@ -256,7 +234,7 @@ func TestUnreadableForAMomentThenHoldsThePipe(t *testing.T) {
 func TestUnreadableThenExits(t *testing.T) {
 	w, r := stdoutcase.Start(t, conformance.StdoutPiped)
 	other := testutil.StartKilled(t, exec.Command("/bin/sleep", "600"))
-	denyFDs(t, other.Process.Pid)
+	denyFDs(t, other.Process.Pid, math.MaxInt32)
 	timer := time.AfterFunc(100*time.Millisecond, func() { other.Process.Kill() })
 	defer timer.Stop()
 	if ok, err := New().StdoutReadBy(w, r); !ok || err != nil {
@@ -268,7 +246,7 @@ func TestUnreadableThenExits(t *testing.T) {
 func TestUnreadableWaitIsBounded(t *testing.T) {
 	w, r := stdoutcase.Start(t, conformance.StdoutPiped)
 	other := testutil.StartKilled(t, exec.Command("/bin/sleep", "600"))
-	denyFDs(t, other.Process.Pid)
+	denyFDs(t, other.Process.Pid, math.MaxInt32)
 	start := time.Now()
 	if ok, err := New().StdoutReadBy(w, r); ok || err == nil {
 		t.Fatalf("StdoutReadBy with a process that stays unreadable = %v, %v; want an error", ok, err)
@@ -284,11 +262,11 @@ func TestUnreadableZombieSkipped(t *testing.T) {
 	w, r := stdoutcase.Start(t, conformance.StdoutPiped)
 	zombie := testutil.StartKilled(t, exec.Command("/bin/true")) // not reaped until the end
 	waitState(t, zombie.Process.Pid, 'Z')
-	asked := denyFDs(t, zombie.Process.Pid)
+	asked := denyFDs(t, zombie.Process.Pid, math.MaxInt32)
 	if ok, err := New().StdoutReadBy(w, r); !ok || err != nil {
 		t.Fatalf("StdoutReadBy with an unreadable zombie = %v, %v; want true", ok, err)
 	}
-	if !asked.Load() {
+	if asked.Load() == 0 {
 		t.Fatal("the check never looked at the zombie's fds")
 	}
 }
@@ -300,7 +278,7 @@ func TestUnreadableKernelThreadSkipped(t *testing.T) {
 	w, r := stdoutcase.Start(t, conformance.StdoutPiped)
 	other := testutil.StartKilled(t, exec.Command("/bin/sleep", "600"))
 	pid := other.Process.Pid
-	denyFDs(t, pid)
+	denyFDs(t, pid, math.MaxInt32)
 	readStat = func(p int) (procfs.Stat, error) {
 		st, err := procfs.ReadStat(p)
 		if p == pid {
@@ -366,7 +344,7 @@ func TestHiddenCoReaderZombieLeaderUnreadable(t *testing.T) {
 func TestZombieLeaderWithUnreadableThreadsIsAnError(t *testing.T) {
 	pipe, w, r := pipeWithWriter(t)
 	pid := startHiddenHolder(t, pipe)
-	denyFDs(t, pid)
+	denyFDs(t, pid, math.MaxInt32)
 	ok, err := New().StdoutReadBy(w, r)
 	if ok || err == nil || errors.Is(err, platform.ErrNoProcess) || !strings.Contains(err.Error(), strconv.Itoa(pid)) {
 		t.Fatalf("StdoutReadBy with unreadable threads behind a zombie main thread = %v, %v; want false and an error naming %d", ok, err, pid)
