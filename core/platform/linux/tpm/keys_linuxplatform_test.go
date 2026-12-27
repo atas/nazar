@@ -460,7 +460,7 @@ func TestNotExportable(t *testing.T) {
 			// Duplication is refused by the TPM: fixedParent keys have no
 			// new parent to go to.
 			dup, err := tpm2.Duplicate{
-				ObjectHandle:    tpm2.AuthHandle{Handle: obj.Handle, Name: obj.Name, Auth: tpm2.PasswordAuth(nil)},
+				ObjectHandle:    authorized(obj),
 				NewParentHandle: e.keys.srk,
 				Symmetric:       tpm2.TPMTSymDef{Algorithm: tpm2.TPMAlgNull},
 			}.Execute(tr)
