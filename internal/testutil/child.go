@@ -29,15 +29,7 @@ func StartChild(t testing.TB, cmd *exec.Cmd) (*exec.Cmd, io.WriteCloser, *bufio.
 	if cmd.Stderr == nil {
 		cmd.Stderr = os.Stderr
 	}
-	if err := cmd.Start(); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() {
-		stdin.Close()
-		cmd.Process.Kill()
-		cmd.Wait()
-	})
-	return cmd, stdin, bufio.NewReader(stdout)
+	return StartKilled(t, cmd), stdin, bufio.NewReader(stdout)
 }
 
 // StartKilled starts cmd and has it killed and reaped when the test ends.
