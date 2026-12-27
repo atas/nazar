@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/atas/nazar/core/platform"
+	"github.com/atas/nazar/core/unixsock"
 	"github.com/atas/nazar/internal/linuxtest/container"
 	"github.com/atas/nazar/internal/testutil"
 	"golang.org/x/sys/unix"
@@ -488,41 +489,37 @@ func connectedChild(t *testing.T) (*exec.Cmd, *net.UnixConn) {
 }
 
 // peerOfConn is p.PeerOf of conn's descriptor.
-func peerOfConn(t *testing.T, p *Procs, conn *net.UnixConn) (platform.ProcessRef, error) {
+func peerOfConn(p *Procs, conn *net.UnixConn) (ref platform.ProcessRef, err error) {
+	err = unixsock.WithFD(conn, func(fd int) (err error) { ref, err = p.PeerOf(fd); return err })
+	return ref, err
+}
+
+// selfSocket is a socket whose peer is this process: a socketpair's ends
+// both carry the creator's credentials (the kernel records them at
+// socketpair time).
+func selfSocket(t *testing.T) int {
 	t.Helper()
-	raw, err := conn.SyscallConn()
+	fds, err := unix.Socketpair(unix.AF_UNIX, unix.SOCK_STREAM|unix.SOCK_CLOEXEC, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
-	var ref platform.ProcessRef
-	var perr error
-	if err := raw.Control(func(fd uintptr) { ref, perr = p.PeerOf(int(fd)) }); err != nil {
-		t.Fatal(err)
-	}
-	return ref, perr
+	t.Cleanup(func() { unix.Close(fds[0]); unix.Close(fds[1]) })
+	return fds[0]
 }
 
 func TestPeerOf(t *testing.T) { peerModes(t, testPeerOf) }
 
 func testPeerOf(t *testing.T, p *Procs) {
-	// A socketpair's ends both carry the creator's credentials (the kernel
-	// records them at socketpair time), so the peer of each end is this
-	// process.
-	fds, err := unix.Socketpair(unix.AF_UNIX, unix.SOCK_STREAM|unix.SOCK_CLOEXEC, 0)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer unix.Close(fds[0])
-	defer unix.Close(fds[1])
+	sock := selfSocket(t)
 	self := fullRef(t, os.Getpid())
-	if ref, err := p.PeerOf(fds[0]); err != nil || ref != self {
+	if ref, err := p.PeerOf(sock); err != nil || ref != self {
 		t.Errorf("PeerOf(socketpair end) = %v, %v; want %v", ref, err, self)
 	}
 
 	// A child that connects to a listening socket is the peer of the
 	// accepted connection.
 	cmd, conn := connectedChild(t)
-	ref, perr := peerOfConn(t, p, conn)
+	ref, perr := peerOfConn(p, conn)
 	if perr != nil {
 		t.Fatalf("PeerOf(accepted): %v", perr)
 	}
@@ -553,7 +550,7 @@ func testPeerOfExitedPeer(t *testing.T, p *Procs) {
 	cmd, conn := connectedChild(t)
 	cmd.Process.Kill()
 	cmd.Wait()
-	ref, perr := peerOfConn(t, p, conn)
+	ref, perr := peerOfConn(p, conn)
 	if !errors.Is(perr, platform.ErrNoProcess) {
 		t.Errorf("PeerOf(exited peer) = %v, %v; want ErrNoProcess", ref, perr)
 	}
@@ -813,9 +810,7 @@ func TestCodeHashRefusesSpecialFiles(t *testing.T) {
 	}
 	// A link to such a file is refused the same way.
 	link := filepath.Join(dir, "link")
-	if err := os.Symlink("/dev/zero", link); err != nil {
-		t.Fatal(err)
-	}
+	testutil.Symlink(t, "/dev/zero", link)
 	if h, err := hashWithin(t, p, link); err == nil || errors.Is(err, platform.ErrNotFound) || h != nil {
 		t.Errorf("CodeHash(link to /dev/zero) = %x, %v; want an error other than ErrNotFound", h, err)
 	}
@@ -1052,13 +1047,8 @@ func TestExitWaitsOnPidfd(t *testing.T) {
 // by SO_PEERCRED alone, and the tests of that path hold on both.
 func peerPidfdHere(t *testing.T) bool {
 	t.Helper()
-	fds, err := unix.Socketpair(unix.AF_UNIX, unix.SOCK_STREAM|unix.SOCK_CLOEXEC, 0)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer unix.Close(fds[0])
-	defer unix.Close(fds[1])
-	pidfd, err := unix.GetsockoptInt(fds[0], unix.SOL_SOCKET, unix.SO_PEERPIDFD)
+	sock := selfSocket(t)
+	pidfd, err := unix.GetsockoptInt(sock, unix.SOL_SOCKET, unix.SO_PEERPIDFD)
 	switch {
 	case err == nil:
 		unix.Close(pidfd)
@@ -1085,13 +1075,8 @@ func TestPeerOfUsesPidfd(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			p := New()
 			p.noPeerPidfd = tc.noPeerPidfd
-			fds, err := unix.Socketpair(unix.AF_UNIX, unix.SOCK_STREAM|unix.SOCK_CLOEXEC, 0)
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer unix.Close(fds[0])
-			defer unix.Close(fds[1])
-			if ref, err := p.PeerOf(fds[0]); err != nil || ref != fullRef(t, os.Getpid()) {
+			sock := selfSocket(t)
+			if ref, err := p.PeerOf(sock); err != nil || ref != fullRef(t, os.Getpid()) {
 				t.Fatalf("PeerOf = %v, %v", ref, err)
 			}
 			if got := p.peerPidfds.Load(); got != tc.want {
@@ -1134,7 +1119,7 @@ func TestRecheckSeesExit(t *testing.T) {
 		cmd, conn := connectedChild(t)
 		child := fullRef(t, cmd.Process.Pid)
 		p.between = func() { cmd.Process.Kill(); cmd.Wait() }
-		ref, perr := peerOfConn(t, p, conn)
+		ref, perr := peerOfConn(p, conn)
 		if p.noPeerPidfd || !peerPidfdHere(t) {
 			// Before Linux 6.5 (or with the seam) there is nothing to
 			// recheck against: the stat that was read is the answer (the
@@ -1511,12 +1496,7 @@ func TestCodeHashRefusesHugeFile(t *testing.T) {
 // before Linux 6.5), the open of the peer's /proc/<pid>/stat.
 func TestPeerOfPidfdFailureIsNotThePeers(t *testing.T) {
 	peerModes(t, func(t *testing.T, p *Procs) {
-		fds, err := unix.Socketpair(unix.AF_UNIX, unix.SOCK_STREAM|unix.SOCK_CLOEXEC, 0)
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer unix.Close(fds[0])
-		defer unix.Close(fds[1])
+		sock := selfSocket(t)
 		self := fullRef(t, os.Getpid())
 		var lim unix.Rlimit
 		if err := unix.Getrlimit(unix.RLIMIT_NOFILE, &lim); err != nil {
@@ -1533,14 +1513,14 @@ func TestPeerOfPidfdFailureIsNotThePeers(t *testing.T) {
 		if err := unix.Setrlimit(unix.RLIMIT_NOFILE, &full); err != nil {
 			t.Fatal(err)
 		}
-		ref, perr := p.PeerOf(fds[0])
+		ref, perr := p.PeerOf(sock)
 		if err := unix.Setrlimit(unix.RLIMIT_NOFILE, &lim); err != nil {
 			t.Fatal(err)
 		}
 		if perr == nil || errors.Is(perr, platform.ErrNoProcess) || !errors.Is(perr, unix.EMFILE) {
 			t.Errorf("PeerOf with a full file table = %v, %v; want an EMFILE error that is not ErrNoProcess", ref, perr)
 		}
-		if ref, err := p.PeerOf(fds[0]); err != nil || ref != self {
+		if ref, err := p.PeerOf(sock); err != nil || ref != self {
 			t.Errorf("PeerOf with the file table free again = %v, %v; want %v", ref, err, self)
 		}
 	})
@@ -1562,9 +1542,7 @@ func TestCodeHashReadsTheFileItChecked(t *testing.T) {
 	fifo := filepath.Join(dir, "fifo")
 	stillBlocked := blockedWriter(t, fifo)
 	link := filepath.Join(dir, "link")
-	if err := os.Symlink(file, link); err != nil {
-		t.Fatal(err)
-	}
+	testutil.Symlink(t, file, link)
 	p := New()
 	p.beforeRead = func() {
 		if err := os.Remove(link); err != nil {
@@ -1597,28 +1575,23 @@ func TestCodeHashReadsTheFileItChecked(t *testing.T) {
 // this test's last check).
 func TestPeerOfRefusesHolderStartedAfterEntry(t *testing.T) {
 	peerModes(t, func(t *testing.T, p *Procs) {
-		fds, err := unix.Socketpair(unix.AF_UNIX, unix.SOCK_STREAM|unix.SOCK_CLOEXEC, 0)
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer unix.Close(fds[0])
-		defer unix.Close(fds[1])
+		sock := selfSocket(t)
 		self := fullRef(t, os.Getpid())
 		start := mustStat(t, os.Getpid()).StartTicks
 		p.ticksNow = func() (uint64, bool) { return start - 1, true }
-		if ref, err := p.PeerOf(fds[0]); !errors.Is(err, platform.ErrNoProcess) {
+		if ref, err := p.PeerOf(sock); !errors.Is(err, platform.ErrNoProcess) {
 			t.Errorf("PeerOf with the holder started a tick after the call began = %v, %v; want ErrNoProcess", ref, err)
 		}
 		p.ticksNow = func() (uint64, bool) { return start, true }
-		if ref, err := p.PeerOf(fds[0]); err != nil || ref != self {
+		if ref, err := p.PeerOf(sock); err != nil || ref != self {
 			t.Errorf("PeerOf with the holder started in the call's tick = %v, %v; want %v", ref, err, self)
 		}
 		p.ticksNow = func() (uint64, bool) { return 0, false }
-		if ref, err := p.PeerOf(fds[0]); err != nil || ref != self {
+		if ref, err := p.PeerOf(sock); err != nil || ref != self {
 			t.Errorf("PeerOf with no clock = %v, %v; want %v", ref, err, self)
 		}
 		p.ticksNow = nil
-		if ref, err := p.PeerOf(fds[0]); err != nil || ref != self {
+		if ref, err := p.PeerOf(sock); err != nil || ref != self {
 			t.Errorf("PeerOf with the live clock = %v, %v; want %v", ref, err, self)
 		}
 		now, ok := bootTicks()
