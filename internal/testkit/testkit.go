@@ -59,18 +59,14 @@ func RefusedApplies(t testing.TB, sink *audit.MemorySink, reason string) []map[s
 	return out
 }
 
-// LastAudit parses the last audit line sink holds; none fails the test.
+// LastAudit is the last of sink's AuditLines; none fails the test.
 func LastAudit(t testing.TB, sink *audit.MemorySink) map[string]string {
 	t.Helper()
-	lines := sink.Lines()
+	lines := AuditLines(t, sink)
 	if len(lines) == 0 {
 		t.Fatal("no audit line")
 	}
-	f, err := audit.ParseLine(lines[len(lines)-1])
-	if err != nil {
-		t.Fatal(err)
-	}
-	return f
+	return lines[len(lines)-1]
 }
 
 // PinnedEvaluator is an evaluator over a fresh trust store, which it also
