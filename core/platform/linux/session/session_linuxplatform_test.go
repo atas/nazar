@@ -282,14 +282,28 @@ func withLockWatch(t *testing.T) (*fakelogind.Logind, *session.Session, func(wan
 // (to put another logind on it) and the lookup wait.
 func lockWatchOn(t *testing.T) (address string, l *fakelogind.Logind, s *session.Session, found func(id string), expect func(want int)) {
 	t.Helper()
+	return lockWatchFrom(t, func(*fakelogind.Logind) {}, fakelogind.GraphicalSession)
+}
+
+// lockWatchFrom is lockWatchOn with logind as prepare leaves it before the
+// session starts, and first the display session it finds then ("" for none).
+func lockWatchFrom(t *testing.T, prepare func(*fakelogind.Logind), first string) (address string, l *fakelogind.Logind, s *session.Session, found func(id string), expect func(want int)) {
+	t.Helper()
 	address = dbustest.Start(t)
 	l = fakelogind.Serve(t, dbustest.Connect(t, address), uid)
+	prepare(l)
 	s = session.New(dbustest.Connect(t, address), uid)
 	t.Cleanup(s.Close)
 	found = resolveHook(t, s)
 	expect = lockCounter(t, s)
-	found(fakelogind.GraphicalSession)
+	found(first)
 	return address, l, s, found, expect
+}
+
+// noDesktop leaves the user with a tty login only.
+func noDesktop(l *fakelogind.Logind) {
+	l.SetNoDisplay()
+	l.SetNoGraphicalSession()
 }
 
 func TestOnScreenLockSignal(t *testing.T) {
@@ -473,15 +487,7 @@ func TestOnScreenLockLogindArrivesLate(t *testing.T) {
 // elects as the Display later is watched from then on, not from the next
 // periodic retry.
 func TestOnScreenLockDisplayElectedLater(t *testing.T) {
-	address := dbustest.Start(t)
-	l := fakelogind.Serve(t, dbustest.Connect(t, address), uid)
-	l.SetNoDisplay()
-	l.SetNoGraphicalSession()
-	s := session.New(dbustest.Connect(t, address), uid)
-	t.Cleanup(s.Close)
-	found := resolveHook(t, s)
-	expect := lockCounter(t, s)
-	found("")
+	_, l, _, found, expect := lockWatchFrom(t, noDesktop, "")
 
 	l.SetActive(fakelogind.GraphicalSession, true)
 	l.SetDisplay(fakelogind.GraphicalSession)
@@ -496,13 +502,7 @@ func TestOnScreenLockDisplayElectedLater(t *testing.T) {
 // The user logs out of the desktop and in again while the agent runs: the
 // new session is the one whose locks count.
 func TestOnScreenLockFollowsDisplay(t *testing.T) {
-	address := dbustest.Start(t)
-	l := fakelogind.Serve(t, dbustest.Connect(t, address), uid)
-	s := session.New(dbustest.Connect(t, address), uid)
-	t.Cleanup(s.Close)
-	found := resolveHook(t, s)
-	expect := lockCounter(t, s)
-	found(fakelogind.GraphicalSession)
+	_, l, _, found, expect := lockWatchOn(t)
 
 	l.SetDisplay(fakelogind.X11Session)
 	found(fakelogind.X11Session)
@@ -577,15 +577,7 @@ func TestOnScreenLockLookupFails(t *testing.T) {
 // with only a tty login logs in at the desktop: the new graphical session
 // is found at once, not at the next periodic retry.
 func TestOnScreenLockSessionSignals(t *testing.T) {
-	address := dbustest.Start(t)
-	l := fakelogind.Serve(t, dbustest.Connect(t, address), uid)
-	l.SetNoDisplay()
-	l.SetNoGraphicalSession()
-	s := session.New(dbustest.Connect(t, address), uid)
-	t.Cleanup(s.Close)
-	found := resolveHook(t, s)
-	expect := lockCounter(t, s)
-	found("")
+	_, l, _, found, expect := lockWatchFrom(t, noDesktop, "")
 
 	l.SetActive(fakelogind.GraphicalSession, true)
 	l.EmitSessionNew(fakelogind.GraphicalSession)
