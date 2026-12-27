@@ -295,14 +295,6 @@ func matcherList(refs []string) (*yaml.Node, error) {
 // refuses it).
 var errToAny = errors.New("config: any in to: is the same as no to:; leave to: out")
 
-// toList is matcherList for to:, without any.
-func toList(refs []string) (*yaml.Node, error) {
-	if slices.Contains(refs, "any") {
-		return nil, errToAny
-	}
-	return matcherList(refs)
-}
-
 // AddRule inserts r into e's rules at position at (1-based; 0 appends),
 // creating the entry (a secret's with gate: block, as secret add writes it;
 // never a k8s context's or an aws entry's, which ca create writes) and its
@@ -336,24 +328,13 @@ func ruleNode(r RuleSpec) (*yaml.Node, error) {
 	if r.Gate == "" {
 		return nil, errors.New("config: a rule needs a gate")
 	}
-	rule := &yaml.Node{Kind: yaml.MappingNode}
-	apps, err := matcherList(r.Apps)
-	if err != nil {
-		return nil, err
-	}
-	setField(rule, "apps", apps)
-	if len(r.To) > 0 {
-		to, err := toList(r.To)
-		if err != nil {
-			return nil, err
-		}
-		setField(rule, "to", to)
-	}
 	p := PolicyPatch{Gate: &r.Gate, Expire: &r.Expire}
 	if r.Scope != "" {
 		p.Scope = &r.Scope
 	}
-	return rule, patchPolicy(rule, p)
+	rule := &yaml.Node{Kind: yaml.MappingNode}
+	// Apps is never nil here: a rule without any is refused, not left as it is.
+	return rule, patchRule(rule, RulePatch{Apps: append([]string{}, r.Apps...), To: &r.To, PolicyPatch: p})
 }
 
 // SetRule changes the fields p sets on rule index (1-based) of e.
@@ -369,26 +350,33 @@ func SetRule(src []byte, e Entry, index int, p RulePatch) ([]byte, error) {
 		if err != nil {
 			return err
 		}
-		if p.Apps != nil {
-			apps, err := matcherList(p.Apps)
-			if err != nil {
-				return err
-			}
-			setField(rule, "apps", apps)
-		}
-		if p.To != nil {
-			if len(*p.To) == 0 {
-				deleteField(rule, "to")
-			} else {
-				to, err := toList(*p.To)
-				if err != nil {
-					return err
-				}
-				setField(rule, "to", to)
-			}
-		}
-		return patchPolicy(rule, p.PolicyPatch)
+		return patchRule(rule, p)
 	})
+}
+
+// patchRule changes the fields p sets on the mapping rule.
+func patchRule(rule *yaml.Node, p RulePatch) error {
+	if p.Apps != nil {
+		apps, err := matcherList(p.Apps)
+		if err != nil {
+			return err
+		}
+		setField(rule, "apps", apps)
+	}
+	switch {
+	case p.To == nil:
+	case len(*p.To) == 0:
+		deleteField(rule, "to")
+	case slices.Contains(*p.To, "any"):
+		return errToAny
+	default:
+		to, err := matcherList(*p.To)
+		if err != nil {
+			return err
+		}
+		setField(rule, "to", to)
+	}
+	return patchPolicy(rule, p.PolicyPatch)
 }
 
 // RemoveRule removes rule index (1-based) of e. A rules list left empty
