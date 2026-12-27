@@ -63,16 +63,12 @@ import Testing
         }
     }
 
-    /// A CLI that can't be started gets nothing, and the input is wiped.
-    @Test func inputOfARunThatCannotStartIsWiped() async {
+    /// A CLI that can't be started is a failure, not a crash; it gets
+    /// nothing, and the input is wiped.
+    @Test func aMissingCLIIsAFailureAndTheInputIsWiped() async {
         let input = CLIInput("v")
         let r = await ProcessCLIRunner(cli: URL(fileURLWithPath: "/nonexistent/nazar")).run(["x"], input: input)
-        #expect(r.exitCode == ProcessCLIRunner.cannotRun && input.isWiped)
-    }
-
-    @Test func aMissingCLIIsAFailureNotACrash() async {
-        let r = await ProcessCLIRunner(cli: URL(fileURLWithPath: "/nonexistent/nazar")).run(["--json", "status"])
-        #expect(r.exitCode == 127 && r.stderr.contains("cannot run"))
+        #expect(r.exitCode == 127 && r.stderr.contains("cannot run") && input.isWiped)
     }
 
     @Test func streamDeliversLinesThenTheExitCode() async throws {
