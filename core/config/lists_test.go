@@ -133,13 +133,24 @@ func ruleShapes(t *testing.T, data []byte) (lists, singles int) {
 }
 
 // Migrate rewrites every single form as a list of one, keeps the
-// comments, and the result parses (strictly) to exactly what the old file
-// meant read the old way.
+// comments, and the result means exactly what the old file did.
 func TestMigrateKeepsTheMeaning(t *testing.T) {
-	if _, probs := Parse([]byte(legacyConfig), env); !probs.HasErrors() {
+	out, _ := migrated(t, legacyConfig)
+	if _, singles := ruleShapes(t, out); singles != 0 {
+		t.Fatalf("%d single forms left:\n%s", singles, out)
+	}
+	testutil.WantAll(t, "the edited config", string(out), "# my config", "# Claude Code")
+}
+
+// migrated is Migrate's rewrite of src, raw and parsed. src must not parse
+// strictly; the rewrite must, to exactly what src means read the old way,
+// and it must be deterministic and leave nothing to do.
+func migrated(t *testing.T, src string) (out []byte, nw *Config) {
+	t.Helper()
+	if _, probs := Parse([]byte(src), env); !probs.HasErrors() {
 		t.Fatal("the legacy config parses strictly: this test would prove nothing")
 	}
-	out, ok := Migrate([]byte(legacyConfig), env)
+	out, ok := Migrate([]byte(src), env)
 	if !ok {
 		t.Fatal("not migrated")
 	}
@@ -147,18 +158,15 @@ func TestMigrateKeepsTheMeaning(t *testing.T) {
 	if probs.HasErrors() {
 		t.Fatalf("the rewrite does not parse:\n%s\n%s", out, probs.Error())
 	}
-	if _, singles := ruleShapes(t, out); singles != 0 {
-		t.Fatalf("%d single forms left:\n%s", singles, out)
-	}
-	old := legacyParse(t, legacyConfig)
+	// Compared here, not with sameMeaning, which Migrate itself relies on.
+	old := legacyParse(t, src)
 	old.Raw, old.Hash, nw.Raw, nw.Hash = nil, "", nil, ""
 	if !reflect.DeepEqual(old, nw) {
 		t.Fatalf("the rewrite means something else:\nold %+v\nnew %+v", old, nw)
 	}
-	testutil.WantAll(t, "the edited config", string(out), "# my config", "# Claude Code")
 	// Deterministic: the same bytes always give the same rewrite (the
 	// approved config and a file equal to it end up equal).
-	again, _ := Migrate([]byte(legacyConfig), env)
+	again, _ := Migrate([]byte(src), env)
 	if string(again) != string(out) {
 		t.Fatal("two rewrites of the same bytes differ")
 	}
@@ -166,6 +174,7 @@ func TestMigrateKeepsTheMeaning(t *testing.T) {
 	if _, ok := Migrate(out, env); ok {
 		t.Fatal("the rewrite is rewritten again")
 	}
+	return out, nw
 }
 
 func legacyParse(t *testing.T, src string) *Config {
