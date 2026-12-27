@@ -10,17 +10,15 @@ import Foundation
 @MainActor
 public final class K8sModel: ObservableObject, RuleEditing, TargetLogging {
     public typealias Holder = K8sContext
-    public let client: CLIClient
     public let changes: ChangeRunner
     public let activityLog: TargetActivity
     public static let targetPrefix = "k8s:"
     @Published public private(set) var contexts: [K8sContext] = []
     @Published public private(set) var error: String?
 
-    public init(client: CLIClient, changes: ChangeRunner) {
-        self.client = client
+    public init(changes: ChangeRunner) {
         self.changes = changes
-        activityLog = TargetActivity(client: client)
+        activityLog = TargetActivity(client: changes.client)
     }
 
     public func refresh() async {

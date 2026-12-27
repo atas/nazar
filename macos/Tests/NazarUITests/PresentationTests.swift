@@ -437,14 +437,14 @@ import Testing
             && editing.components(separatedBy: "receivers: h.ruleOwner.receivers)").count == 3)
         let ctx = try #require(try Fixture.first("k8s-list", kind: Kind.k8sContextList, as: K8sContextList.self).items.first)
         let rule = try #require(ctx.policy?.rules.first)
-        let (_, m) = world { K8sModel(client: $0, changes: $1) }
+        let (_, m) = world(K8sModel.init)
         #expect(!m.addEdit(to: ctx).receivers && !m.changeEdit(of: ctx, rule).receivers)
         let secret = try #require(try Fixture.first("secret-list", kind: Kind.secretList, as: SecretList.self).items.first)
-        let (_, s) = world { SecretsModel(client: $0, changes: $1) }
+        let (_, s) = world(SecretsModel.init)
         #expect(s.addEdit(to: secret).receivers)
         let key = try #require(try Fixture.first("ssh-key-list", kind: Kind.sshKeyList, as: SSHKeyList.self).items.first)
         let keyRule = try #require(key.policy?.rules.first)
-        let (_, k) = world { KeysModel(client: $0, changes: $1) }
+        let (_, k) = world(KeysModel.init)
         #expect(k.addEdit(to: key).receivers && k.changeEdit(of: key, keyRule).receivers)
         #expect(rules.contains("if !isKeyGate && edit.receivers {") && rules.contains("to: edit.receivers ? Presentation.refs(toField) : []"))
     }

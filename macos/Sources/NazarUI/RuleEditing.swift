@@ -23,6 +23,8 @@ public protocol RuleEditing: AnyObject {
 }
 
 extension RuleEditing {
+    public var client: CLIClient { changes.client }
+
     /// The hash of the config the holder's rules were read from: an edit is
     /// refused if config.yaml changed since (`--if-hash`).
     func hash(_ h: Holder) -> String { h.policy?.configHash ?? "" }

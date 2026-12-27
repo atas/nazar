@@ -223,7 +223,7 @@ import Testing
         let (r, c, ch) = world()
         r.on(["log", "--since"], try Fixture.result("log", exit: 0))
         r.exitOnStop = true // the streams run until stopped, as the real ones do
-        var approvals: ApprovalsModel? = ApprovalsModel(client: c, changes: ch)
+        var approvals: ApprovalsModel? = ApprovalsModel(changes: ch)
         var activity: ActivityModel? = ActivityModel(client: c)
         weak var approvalsGone = approvals, activityGone = activity
         approvals?.start()
