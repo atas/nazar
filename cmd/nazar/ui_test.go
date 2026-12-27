@@ -44,9 +44,7 @@ func TestUIOpensNazarUIByBundleID(t *testing.T) {
 // a Problem object under --json.
 func TestUINotInstalled(t *testing.T) {
 	h, _ := uiHarness(t, "", errUINotInstalled)
-	if code := h.run("ui"); code != control.ExitError || !strings.Contains(h.errb.String(), "brew install --cask atas/tap/nazar-ui") {
-		t.Fatalf("exit %d %q", code, h.errb)
-	}
+	h.failsWith(t, control.ExitError, []string{"ui"}, "brew install --cask atas/tap/nazar-ui")
 	if code := h.run("--json", "ui"); code != control.ExitError {
 		t.Fatalf("--json: exit %d", code)
 	}
@@ -60,9 +58,7 @@ func TestUINotInstalled(t *testing.T) {
 // extra arguments are a usage error and open nothing.
 func TestUIRefusals(t *testing.T) {
 	h, opened := uiHarness(t, "", errors.New("LSOpen failed\x1b[2J"))
-	if code := h.run("ui"); code != control.ExitError || !strings.Contains(h.errb.String(), "LSOpen failed") {
-		t.Fatalf("exit %d %q", code, h.errb)
-	}
+	h.failsWith(t, control.ExitError, []string{"ui"}, "LSOpen failed")
 	if strings.Contains(h.errb.String(), "\x1b") {
 		t.Fatalf("unescaped error text: %q", h.errb)
 	}

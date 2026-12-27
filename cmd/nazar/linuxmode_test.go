@@ -56,9 +56,7 @@ func TestLinuxRunExecsThePlan(t *testing.T) {
 	h := linuxHarness(t)
 	f := newRunFixture(t, h)
 	h.serveRun(t, func() control.RunPlan { return f.plan }, nil)
-	if code := h.run("run", "--secret", "API_KEY", "--", "node", f.srv); code != control.ExitError || !strings.Contains(h.errb.String(), "stub exec") {
-		t.Fatalf("exit %d, stderr %q", code, h.errb.String())
-	}
+	h.failsWith(t, control.ExitError, []string{"run", "--secret", "API_KEY", "--", "node", f.srv}, "stub exec")
 	if r := h.requests(); len(r) != 1 || r[0].Command != control.CmdSecretRun || r[0].Args["name"] != "API_KEY" {
 		t.Fatalf("requests %+v", r)
 	}

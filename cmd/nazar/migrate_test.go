@@ -224,9 +224,7 @@ func TestInstallMigrationRefusals(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(agents, "dev.nazar.plist", "x"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if code := h.run("install"); code != 1 || !strings.Contains(h.errb.String(), "is not a LaunchAgent plist") {
-		t.Fatalf("legacy plist is a folder: exit %d %q", code, h.errb)
-	}
+	h.failsWith(t, 1, []string{"install"}, "is not a LaunchAgent plist")
 	if code := h.run("uninstall"); code != 1 {
 		t.Fatalf("uninstall with a legacy folder: exit %d", code)
 	}
@@ -339,12 +337,7 @@ func TestInstallStopsWhenTheOldAgentWillNotGo(t *testing.T) {
 		}
 		return nil // the old agent is always still there
 	}
-	if code := h.run("install"); code != 1 {
-		t.Fatalf("exit %d %s", code, h.out)
-	}
-	if !strings.Contains(h.errb.String(), "did not stop") || !strings.Contains(h.errb.String(), "launchctl bootout gui/501/dev.nazar") {
-		t.Fatalf("stderr %q should say the old agent did not stop and how to stop it", h.errb)
-	}
+	h.failsWith(t, 1, []string{"install"}, "did not stop", "launchctl bootout gui/501/dev.nazar")
 	for _, c := range calls {
 		if strings.HasPrefix(c, "bootstrap") || strings.HasSuffix(c, "/dev.nazar.agent") {
 			t.Fatalf("launchctl %q: nothing of the new agent may run before the old one is gone", calls)

@@ -105,13 +105,7 @@ func TestLinuxCLIRefusesUnrecordedAgent(t *testing.T) {
 	for _, args := range [][]string{
 		{"status"}, {"ssh-key", "list"}, {"ssh-key", "create", "work"}, {"revoke", "--all"}, {"config", "apply"}, {"trust", "--app", "code"},
 	} {
-		code := h.run(args...)
-		if code != control.ExitError {
-			t.Errorf("%v: exit %d, want %d; stderr %q", args, code, control.ExitError, h.errb)
-		}
-		if !strings.Contains(h.errb.String(), peertrust.ErrAgentMismatch.Error()) || !strings.Contains(h.errb.String(), "not nazar-agent") {
-			t.Errorf("%v: stderr %q, want the mismatch message", args, h.errb)
-		}
+		h.failsWith(t, control.ExitError, args, peertrust.ErrAgentMismatch.Error(), "not nazar-agent")
 	}
 	if got := childRequests(t, h); got != "" {
 		t.Fatalf("requests reached an unverified peer: %q", got)
@@ -142,9 +136,7 @@ func TestLinuxCLIRefusesAgentOfOwnUser(t *testing.T) {
 	startControlChild(t, h)
 	self := testExe(t)
 	recordBinaries(t, h, self, self)
-	if code := h.run("status"); code != control.ExitError || !strings.Contains(h.errb.String(), peertrust.ErrAgentMismatch.Error()) {
-		t.Fatalf("exit %d, stderr %q", code, h.errb)
-	}
+	h.failsWith(t, control.ExitError, []string{"status"}, peertrust.ErrAgentMismatch.Error())
 	if got := childRequests(t, h); got != "" {
 		t.Fatalf("requests reached a listener of the CLI's own user: %q", got)
 	}
@@ -163,16 +155,12 @@ func TestLinuxCLIRefusesRecordItCouldWrite(t *testing.T) {
 	sent := childRequests(t, h)
 	dir := h.a.recordDir()
 	h.a.trustDir = peertrust.Dir{Path: dir.Path, Owner: os.Getuid() + 1}
-	if code := h.run("status"); code != control.ExitError || !strings.Contains(h.errb.String(), "owned by uid") {
-		t.Fatalf("a record of another owner: exit %d, stderr %q", code, h.errb)
-	}
+	h.failsWith(t, control.ExitError, []string{"status"}, "owned by uid")
 	h.a.trustDir = dir
 	if err := os.Chmod(peertrust.File(dir.Path), 0o666); err != nil {
 		t.Fatal(err)
 	}
-	if code := h.run("status"); code != control.ExitError || !strings.Contains(h.errb.String(), "writable by others") {
-		t.Fatalf("a record others can write: exit %d, stderr %q", code, h.errb)
-	}
+	h.failsWith(t, control.ExitError, []string{"status"}, "writable by others")
 	if got := childRequests(t, h); got != sent {
 		t.Fatalf("requests were sent on a record that can't be trusted: %q", got)
 	}
@@ -184,9 +172,7 @@ func TestLinuxCLIRefusesWithoutRecord(t *testing.T) {
 	h := linuxHarness(t)
 	h.a.verifier = nil
 	startControlChild(t, h)
-	if code := h.run("status"); code != control.ExitError || !strings.Contains(h.errb.String(), peertrust.ErrNotInstalled.Error()) {
-		t.Fatalf("exit %d, stderr %q", code, h.errb)
-	}
+	h.failsWith(t, control.ExitError, []string{"status"}, peertrust.ErrNotInstalled.Error())
 	if got := childRequests(t, h); got != "" {
 		t.Fatalf("requests reached an unverified peer: %q", got)
 	}
@@ -206,9 +192,7 @@ func TestLinuxCLIAcceptsRecordedAgent(t *testing.T) {
 		t.Fatalf("child saw %q", got)
 	}
 	recordBinariesIn(t, h.a.recordDir().Path, self, self, otherUID())
-	if code := h.run("status"); code != control.ExitError || !strings.Contains(h.errb.String(), peertrust.ErrAgentMismatch.Error()) {
-		t.Fatalf("after the record changed: exit %d %q", code, h.errb)
-	}
+	h.failsWith(t, control.ExitError, []string{"status"}, peertrust.ErrAgentMismatch.Error())
 }
 
 // NAZAR_TEST_PEER=same-user drops the agent check on Linux as it drops the
@@ -299,9 +283,7 @@ func TestLinuxCredentialIgnoresForgedHomeRecord(t *testing.T) {
 	recordBinariesIn(t, layout.Root(forged), self, self, os.Getuid())
 	h.env["HOME"] = forged
 	for _, c := range credentialCommands {
-		if code := h.run(c.args...); code != control.ExitError || !strings.Contains(h.errb.String(), peertrust.ErrAgentMismatch.Error()) {
-			t.Errorf("%v: exit %d, stderr %q", c.args, code, h.errb)
-		}
+		h.failsWith(t, control.ExitError, c.args, peertrust.ErrAgentMismatch.Error())
 	}
 	if got := childRequestsAt(t, sock); got != "" {
 		t.Fatalf("a request reached a listener only the forged record names: %q", got)
@@ -317,9 +299,7 @@ func TestLinuxCredentialSelfCheckIgnoresForgedHomeRecord(t *testing.T) {
 	recordBinariesIn(t, layout.Root(forged), self, self, os.Getuid())
 	h.env["HOME"] = forged
 	for _, c := range credentialCommands {
-		if code := h.run(c.args...); code != control.ExitError || !strings.Contains(h.errb.String(), peertrust.ErrSelfMismatch.Error()) {
-			t.Errorf("%v: exit %d, stderr %q", c.args, code, h.errb)
-		}
+		h.failsWith(t, control.ExitError, c.args, peertrust.ErrSelfMismatch.Error())
 	}
 	if got := childRequestsAt(t, sock); got != "" {
 		t.Fatalf("requests were sent: %q", got)

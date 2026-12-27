@@ -67,10 +67,7 @@ func TestK8sRuleCommands(t *testing.T) {
 		{"k8s", "rule", "add", "hydra", "--apps", "iterm", "--gate", "login", "--no-expire"},
 	}, noTo...))
 	for _, bad := range noTo {
-		h.errb.Reset()
-		if code := h.run(bad...); code != control.ExitUsage || !strings.Contains(h.errb.String(), "k8s rules take no --to") {
-			t.Errorf("%q: exit %d %s", bad, code, h.errb)
-		}
+		h.failsWith(t, control.ExitUsage, bad, "k8s rules take no --to")
 	}
 	if h.run("k8s", "rule", "set", "hydra", "1"); !strings.HasPrefix(h.errb.String(), "nazar: k8s rule set: give at least one of --apps, --scope") {
 		t.Fatalf("k8s rule set's usage must not offer --to: %q", h.errb.String())

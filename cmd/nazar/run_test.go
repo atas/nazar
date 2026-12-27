@@ -91,10 +91,7 @@ func TestRunSendsTheCommandAndExecsThePlan(t *testing.T) {
 	h := newHarness(t)
 	f := newRunFixture(t, h)
 	h.serveRun(t, func() control.RunPlan { return f.plan }, nil)
-	code := h.run("run", "--secret", "API_KEY", "--", "npx", "-y", "@brave/brave-search-mcp-server", "--json", "--yes", "--")
-	if code != control.ExitError || !strings.Contains(h.errb.String(), "stub exec") {
-		t.Fatalf("exit %d, stderr %q", code, h.errb.String())
-	}
+	h.failsWith(t, control.ExitError, []string{"run", "--secret", "API_KEY", "--", "npx", "-y", "@brave/brave-search-mcp-server", "--json", "--yes", "--"}, "stub exec")
 	reqs := h.requests()
 	if len(reqs) != 1 || reqs[0].Command != control.CmdSecretRun {
 		t.Fatalf("requests %+v", reqs)
@@ -231,9 +228,7 @@ func TestRunUsageReview(t *testing.T) {
 	h := newHarness(t)
 	newRunFixture(t, h)
 	h.serveRun(t, func() control.RunPlan { t.Error("no request expected"); return control.RunPlan{} }, nil)
-	if code := h.run("run", "--secret", "bad name", "--", "node", "x"); code != control.ExitUsage || !strings.Contains(h.errb.String(), "run: invalid secret name") {
-		t.Fatalf("exit %d, stderr %q", code, h.errb.String())
-	}
+	h.failsWith(t, control.ExitUsage, []string{"run", "--secret", "bad name", "--", "node", "x"}, "run: invalid secret name")
 	h.sentNothing(t, "a usage error")
 }
 
@@ -263,9 +258,7 @@ func TestRunCallerEnvironment(t *testing.T) {
 	f2 := newRunFixture(t, h2)
 	h2.serveRun(t, func() control.RunPlan { return f2.plan }, nil)
 	h2.a.environ = func() []string { return []string{"BIG=" + strings.Repeat("x", 200*1024)} }
-	if code := h2.run("run", "--secret", "API_KEY", "--", "node", f2.srv); code != control.ExitError || !strings.Contains(h2.errb.String(), "environment") {
-		t.Fatalf("exit %d, stderr %q", code, h2.errb.String())
-	}
+	h2.failsWith(t, control.ExitError, []string{"run", "--secret", "API_KEY", "--", "node", f2.srv}, "environment")
 	h2.sentNothing(t, "a request that can't fit")
 }
 

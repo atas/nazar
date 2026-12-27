@@ -187,9 +187,7 @@ func TestLinuxLogUnreadable(t *testing.T) {
 	h.a.readAuditFile = func(string, int64) ([]byte, os.FileInfo, error) {
 		return nil, nil, errors.New("permission denied")
 	}
-	if code := h.run("log"); code != control.ExitError || !strings.Contains(h.errb.String(), "reading the audit log: permission denied") {
-		t.Fatalf("exit %d, stderr %q", code, h.errb)
-	}
+	h.failsWith(t, control.ExitError, []string{"log"}, "reading the audit log: permission denied")
 	// A FIFO left there never hangs the command.
 	h = linuxHarness(t)
 	p := h.a.system().AuditLog()
@@ -213,9 +211,7 @@ func TestLinuxLogUnreadable(t *testing.T) {
 
 func TestLinuxLogSummaryCantFollow(t *testing.T) {
 	h := linuxHarness(t)
-	if code := h.run("log", "summary", "--follow"); code != control.ExitUsage || !strings.Contains(h.errb.String(), "log summary can't --follow") {
-		t.Fatalf("exit %d, stderr %q", code, h.errb)
-	}
+	h.failsWith(t, control.ExitUsage, []string{"log", "summary", "--follow"}, "log summary can't --follow")
 }
 
 // following runs `nazar log --follow` until the test ends it. Each read of

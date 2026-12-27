@@ -412,13 +412,8 @@ func TestHelpVariantsAndVersion(t *testing.T) {
 
 func TestUnavailableIsExit5(t *testing.T) {
 	h := newHarness(t)
-	if code := h.run("status"); code != control.ExitUnavailable || !strings.Contains(h.errb.String(), "isn't running") {
-		t.Fatalf("exit %d stderr %q", code, h.errb)
-	}
 	// spec 9: `nazar status` explains and suggests `nazar install`.
-	if !strings.Contains(h.errb.String(), "nazar install") {
-		t.Fatalf("no install hint: %q", h.errb)
-	}
+	h.failsWith(t, control.ExitUnavailable, []string{"status"}, "isn't running", "nazar install")
 	if code := h.run("--json", "status"); code != control.ExitUnavailable {
 		t.Fatal(code)
 	}
@@ -582,9 +577,7 @@ func TestRefusedAndStagedExitCodes(t *testing.T) {
 	if code := h.run("config", "apply"); code != control.ExitStaged {
 		t.Fatalf("exit %d", code)
 	}
-	if code := h.run("ssh-key", "delete", "work"); code != control.ExitRefused || !strings.Contains(h.errb.String(), "timed out") {
-		t.Fatalf("delete: exit %d stderr %q", code, h.errb)
-	}
+	h.failsWith(t, control.ExitRefused, []string{"ssh-key", "delete", "work"}, "timed out")
 	if code := h.run("--json", "trust", "--app", "com.nope"); code != control.ExitError {
 		t.Fatalf("trust: exit %d", code)
 	}
@@ -782,9 +775,7 @@ func TestVerifierRefusalSendsNothing(t *testing.T) {
 	h := newHarness(t)
 	h.serve(t, func(context.Context, control.Request, control.Emitter) {})
 	h.a.verifier = control.VerifierFunc(func(*net.UnixConn) error { return errors.New("wrong code signature") })
-	if code := h.run("revoke", "--all"); code != control.ExitError || !strings.Contains(h.errb.String(), "not nazar-agent") {
-		t.Fatalf("exit %d %q", code, h.errb)
-	}
+	h.failsWith(t, control.ExitError, []string{"revoke", "--all"}, "not nazar-agent")
 	h.sentNothing(t, "an unverified peer")
 }
 
@@ -846,9 +837,7 @@ func TestDefaultVerifierRefusesEveryCommand(t *testing.T) {
 		{"status"}, {"ssh-key", "create", "work"}, {"ssh-key", "delete", "work"}, {"ssh-key", "list"},
 		{"revoke", "--all"}, {"config", "apply"}, {"trust", "--app", "com.googlecode.iterm2"},
 	} {
-		if code := h.run(args...); code != control.ExitError || !strings.Contains(h.errb.String(), "not nazar-agent") {
-			t.Errorf("%v: exit %d %q, want %d and a not-Nazar.app error", args, code, h.errb, control.ExitError)
-		}
+		h.failsWith(t, control.ExitError, args, "not nazar-agent")
 	}
 	h.sentNothing(t, "an unverified peer")
 }
@@ -1383,9 +1372,7 @@ func TestLogSummaryHumanAndErrors(t *testing.T) {
 		}
 	}
 	h.a.runLog = func(context.Context, []string, func([]byte)) error { return errors.New("log: Must be admin") }
-	if code := h.run("log"); code != control.ExitError || !strings.Contains(h.errb.String(), "Must be admin") {
-		t.Fatalf("runLog failure: exit %d %q", code, h.errb)
-	}
+	h.failsWith(t, control.ExitError, []string{"log"}, "Must be admin")
 }
 
 // --yes is accepted for scripts (spec 6) and changes nothing.

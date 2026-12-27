@@ -140,9 +140,7 @@ func TestLinuxConfigEditNeedsATerminal(t *testing.T) {
 	f := newEditFixture(t, editConfig)
 	f.h.a.stdinTerminal = func() bool { return false }
 	f.editor(t, func(old string) string { t.Error("the editor ran"); return old })
-	if code := f.h.run("config", "edit"); code != control.ExitError || !strings.Contains(f.h.errb.String(), "terminal") {
-		t.Fatalf("exit %d, stderr %q", code, f.h.errb)
-	}
+	f.h.failsWith(t, control.ExitError, []string{"config", "edit"}, "terminal")
 	f.h.sentNothing(t, "config edit without a terminal")
 }
 
@@ -154,9 +152,7 @@ func TestLinuxConfigEditEditorFails(t *testing.T) {
 		testutil.WriteFile(t, path, "half an edit", 0o600)
 		return errors.New("exit status 1")
 	}
-	if code := f.h.run("config", "edit"); code != control.ExitError || !strings.Contains(f.h.errb.String(), "exit status 1") {
-		t.Fatalf("exit %d, stderr %q", code, f.h.errb)
-	}
+	f.h.failsWith(t, control.ExitError, []string{"config", "edit"}, "exit status 1")
 	if len(f.written) != 0 {
 		t.Fatalf("written after a failed editor: %q", f.written)
 	}
@@ -234,10 +230,7 @@ func TestConfigEditIsLinuxOnly(t *testing.T) {
 	m.a.stdinTerminal = func() bool { return true }
 	m.a.editor = func(string) error { t.Error("the editor ran on macOS"); return nil }
 	m.serve(t, replyFor)
-	code := m.run("config", "edit")
-	if code != control.ExitUsage || !strings.Contains(m.errb.String(), `unknown config subcommand "edit"`) {
-		t.Fatalf("macOS config edit: exit %d, stderr %q", code, m.errb)
-	}
+	m.failsWith(t, control.ExitUsage, []string{"config", "edit"}, `unknown config subcommand "edit"`)
 	m.sentNothing(t, "macOS config edit")
 	m.run("help")
 	if strings.Contains(m.out.String(), "config edit") {
@@ -246,7 +239,5 @@ func TestConfigEditIsLinuxOnly(t *testing.T) {
 	if got, _ := m.complete(t, "config", ""); slices.Contains(got, "edit") {
 		t.Fatalf("macOS completion of config: %v", got)
 	}
-	if code := m.run("config"); code != control.ExitUsage || !strings.Contains(m.errb.String(), "config needs a subcommand: check, apply\n") {
-		t.Fatalf("macOS config: exit %d, stderr %q", code, m.errb)
-	}
+	m.failsWith(t, control.ExitUsage, []string{"config"}, "config needs a subcommand: check, apply\n")
 }

@@ -51,9 +51,7 @@ func TestTrustAppMapsToControlRequest(t *testing.T) {
 	}
 	// There is no path form (a path: rule needs no trust, spec 4.2): a
 	// usage error decided locally; nothing is sent.
-	if code := h.run("trust", "/opt/homebrew/bin/kubectl"); code != control.ExitUsage || !strings.Contains(h.errb.String(), "a path: rule needs no trust") {
-		t.Fatalf("trust <path>: exit %d %q", code, h.errb)
-	}
+	h.failsWith(t, control.ExitUsage, []string{"trust", "/opt/homebrew/bin/kubectl"}, "a path: rule needs no trust")
 	if n := len(h.requests()); n != 3 {
 		t.Fatalf("trust <path> reached Nazar.app: %d requests", n)
 	}

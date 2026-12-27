@@ -279,12 +279,9 @@ func TestRulesAndAppsHumanOutput(t *testing.T) {
 	if strings.Contains(h.out.String(), "nazar trust") || strings.Contains(h.out.String(), "gone") {
 		t.Errorf("a path: entry has nothing to fix:\n%s", h.out)
 	}
-	if code := h.run("ssh-key", "rule", "add", "github", "--apps", "claude", "--gate", "dialog"); code != control.ExitUsage {
-		t.Fatal(code)
-	}
-	if !strings.Contains(h.errb.String(), "nazar ssh-key rule add github --apps claude --gate dialog --allow-loosen-access") {
-		t.Fatalf("a refused loosening must say how to make it:\n%s", h.errb)
-	}
+	// A refused loosening says how to make it.
+	h.failsWith(t, control.ExitUsage, []string{"ssh-key", "rule", "add", "github", "--apps", "claude", "--gate", "dialog"},
+		"nazar ssh-key rule add github --apps claude --gate dialog --allow-loosen-access")
 }
 
 // Reply fields are config-derived: the human views escape them.
@@ -575,9 +572,7 @@ func TestEditHumanOutputAndRefusal(t *testing.T) {
 	}
 
 	setReply(control.NewProblem(control.CodeError, "config.yaml changed since it was read (--if-hash)"))
-	if code := h.run("ssh-key", "rule", "remove", "github", "1", "--if-hash", "old"); code != control.ExitError || !strings.Contains(h.errb.String(), "changed since") {
-		t.Fatalf("refused: exit %d %q", code, h.errb)
-	}
+	h.failsWith(t, control.ExitError, []string{"ssh-key", "rule", "remove", "github", "1", "--if-hash", "old"}, "changed since")
 }
 
 // End to end: while config.yaml holds a staged change (here: an edit whose
@@ -602,13 +597,7 @@ func TestEditRefusedWhileStagedEndToEnd(t *testing.T) {
 		{"ssh-key", "rule", "add", "github", "--apps", "app:com.googlecode.iterm2", "--gate", "none"},
 		{"ssh-key", "rule", "add", "github", "--apps", "app:com.googlecode.iterm2", "--gate", "none", "--allow-loosen-access"},
 	} {
-		code := h.run(args...)
-		if code != control.ExitError {
-			t.Fatalf("%v on a staged file: exit %d, want 1 (%s %s)", args, code, h.out, h.errb)
-		}
-		if !strings.Contains(h.errb.String(), "not approved yet") || !strings.Contains(h.errb.String(), "nazar config apply") {
-			t.Fatalf("%v: stderr %q", args, h.errb)
-		}
+		h.failsWith(t, control.ExitError, args, "not approved yet", "nazar config apply")
 		if strings.Contains(h.out.String(), "loosens") {
 			t.Fatalf("%v: a refused edit must not say it loosens access: %q", args, h.out)
 		}

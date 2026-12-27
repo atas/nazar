@@ -193,9 +193,7 @@ func TestAWSCACreateCLI(t *testing.T) {
 		"aws sts get-caller-identity --profile dev",
 	)
 	// --only-when-unlocked, answered with a CA that works while locked: refused.
-	if code := h.run("aws", "ca", "create", "dev", "--only-when-unlocked"); code != control.ExitError || !strings.Contains(h.errb.String(), "nazar aws forget dev") {
-		t.Fatalf("exit %d: %s", code, h.errb)
-	}
+	h.failsWith(t, control.ExitError, []string{"aws", "ca", "create", "dev", "--only-when-unlocked"}, "nazar aws forget dev")
 	if r := h.requests(); r[len(r)-1].Args["onlyWhenUnlocked"] != "true" {
 		t.Fatalf("%+v", r[len(r)-1])
 	}

@@ -92,10 +92,8 @@ func TestOnlyWhenUnlockedRefusesAReplyWithoutIt(t *testing.T) {
 	w.serve(t, func(_ context.Context, req control.Request, out control.Emitter) {
 		_ = out.Emit(setUpReply(t, req.Args["name"]))
 	})
-	if code := w.run("k8s", "ca", "create", "hydra-nazar", "https://hydra.example:16443", "--only-when-unlocked"); code != control.ExitError ||
-		!strings.Contains(w.errb.String(), "nazar k8s forget hydra-nazar") {
-		t.Fatalf("k8s ca create: %d %s %s", code, w.out, w.errb)
-	}
+	w.failsWith(t, control.ExitError, []string{"k8s", "ca", "create", "hydra-nazar", "https://hydra.example:16443", "--only-when-unlocked"},
+		"nazar k8s forget hydra-nazar")
 }
 
 // The lists mark what works only while the Mac is unlocked: keys made with

@@ -101,9 +101,7 @@ func TestInstallNeverClobbersTheUsersFiles(t *testing.T) {
 func TestInstallRefusesAnOpenDotNazar(t *testing.T) {
 	h := newHarness(t)
 	os.Mkdir(layout.Root(h.home), 0o755)
-	if code := h.run("install"); code != 1 || !strings.Contains(h.errb.String(), "chmod 700") {
-		t.Fatalf("exit %d %q", code, h.errb)
-	}
+	h.failsWith(t, 1, []string{"install"}, "chmod 700")
 }
 
 func TestUninstallRemovesOnlyWhatInstallMade(t *testing.T) {

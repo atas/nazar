@@ -150,9 +150,7 @@ func TestSecretAddRefusals(t *testing.T) {
 		{[]string{"secret", "add", "GH_TOKEN"}, strings.Repeat("v", 32<<10+1), "larger than 32 KiB"},
 	} {
 		h.pipeIn(c.in)
-		if code := h.run(c.args...); code != control.ExitUsage || !strings.Contains(h.errb.String(), c.want) {
-			t.Errorf("%q: exit %d, stderr %q, want %q", c.args, code, h.errb.String(), c.want)
-		}
+		h.failsWith(t, control.ExitUsage, c.args, c.want)
 		if strings.Contains(h.out.String()+h.errb.String(), cliValue) {
 			t.Errorf("%q: the value was echoed", c.args)
 		}
@@ -213,9 +211,7 @@ func TestSecretAddRefusedUnderTheTestPeerHook(t *testing.T) {
 	h.env["NAZAR_TEST_PEER"] = "same-user"
 	h.a.verifier = nil
 	h.pipeIn(cliValue)
-	if code := h.run("secret", "add", "X"); code != control.ExitUsage || !strings.Contains(h.errb.String(), "NAZAR_TEST_PEER") {
-		t.Fatalf("exit %d %q", code, h.errb.String())
-	}
+	h.failsWith(t, control.ExitUsage, []string{"secret", "add", "X"}, "NAZAR_TEST_PEER")
 	h.sentNothing(t, "secret add under the test peer hook")
 }
 
