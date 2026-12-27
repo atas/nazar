@@ -142,7 +142,7 @@ var allowAll = testd.Script{Chain: "iterm", Auth: "allow", Confirm: "allow"}
 
 func newWorld(t *testing.T, script testd.Script) *world {
 	t.Helper()
-	w := newHome(t, "nzit")
+	w := newHome(t)
 	w.script, w.audit = filepath.Join(w.home, "script.json"), filepath.Join(w.home, "audit.log")
 	w.setScript(script)
 	w.startDaemon(exec.Command(filepath.Join(bin, "nazar-testd"), "-home", w.home, "-script", w.script, "-known-hosts", w.kh, "-timeout", "3s"),
@@ -151,15 +151,12 @@ func newWorld(t *testing.T, script testd.Script) *world {
 }
 
 // newHome makes a world's home under /tmp (short: sun_path is 104 bytes)
-// with an empty known_hosts, removed at cleanup. It has no daemon yet.
-func newHome(t *testing.T, prefix string) *world {
+// with an empty known_hosts. It has no daemon yet. The home is removed
+// last: startDaemon's cleanup, registered later, reads the log first.
+func newHome(t *testing.T) *world {
 	t.Helper()
-	home, err := os.MkdirTemp("/tmp", prefix)
-	if err != nil {
-		t.Fatal(err)
-	}
+	home := testutil.ShortDir(t)
 	trackDir(home)
-	t.Cleanup(func() { os.RemoveAll(home) }) // last: startDaemon's cleanup reads the log first
 	w := &world{t: t, home: home, kh: filepath.Join(home, "known_hosts"), sock: layout.AgentSocket(home), ctlSock: layout.ControlSocket(home)}
 	testutil.WriteFile(t, w.kh, "", 0o600)
 	return w

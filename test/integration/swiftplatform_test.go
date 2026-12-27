@@ -79,7 +79,7 @@ func newSwiftWorld(t *testing.T) (*world, string) {
 	t.Helper()
 	host := smokeHost(t)
 	searchBefore := userSearchList(t)
-	w := newHome(t, "nzsw")
+	w := newHome(t)
 	sub := "dev.nazar.test." + hex.EncodeToString(testutil.RandomBytes(t, 6))
 	kc := filepath.Join(w.home, "kc")
 	w.startDaemon(exec.Command(host, "--home", w.home, "--keychain-dir", kc, "--log-subsystem", sub), "host.log", 5*time.Second, func() {
@@ -257,7 +257,7 @@ func TestSwiftPlatformRefusesUserPresenceKeys(t *testing.T) {
 func TestSwiftPlatformSmokeHostRefusesUnsafeArguments(t *testing.T) {
 	host := smokeHost(t)
 	searchBefore := userSearchList(t)
-	home := newHome(t, "nzsa").home
+	home := newHome(t).home
 	kc := filepath.Join(home, "kc")
 	good := "dev.nazar.test.args"
 	cases := map[string][]string{
