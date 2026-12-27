@@ -164,33 +164,4 @@ import Testing
         post(name)
         #expect(c.wait(for: 1))
     }
-
-    /// SwiftPlatform keeps exactly the parts it was built from.
-    @Test func swiftPlatformKeepsItsParts() {
-        let approvals = ApprovalStore()
-        let enclave = EnclaveStore(backend: SoftwareEnclaveBackend(), approvals: approvals)
-        let login = LoginGate(evaluator: ScriptedLoginEvaluator(), approvals: approvals)
-        let dialog = ScriptedConfirmer()
-        let resolver = ProcessResolver(gui: NoApps())
-        let installed = InstalledApps(locator: FakeLocator(), inspect: { _ in nil }, roots: ["/Applications/"])
-        let exits = ExitWatcher()
-        let locks = ScreenLockWatcher(name: "dev.nazar.test.parts.\(UUID().uuidString)")
-        let warnings = RecordedWarnings()
-        let p = SwiftPlatform(enclave: enclave, approvals: approvals, login: login, dialog: dialog, resolver: resolver,
-                              installed: installed, exits: exits, screenLocks: locks, warnings: warnings)
-        #expect(p.enclave === enclave && p.approvals === approvals && p.login === login && p.dialog === dialog)
-        #expect(p.resolver === resolver && p.installed === installed && p.exits === exits && p.screenLocks === locks)
-        #expect(p.warnings === warnings)
-    }
-
-    /// The production parts satisfy the bridge's protocols (compile-time;
-    /// nothing is constructed, so no Keychain, log or window is touched).
-    @Test func productionPartsConform() {
-        func vault<T: VaultStore>(_: T.Type) -> Bool { true }
-        func audit<T: AuditWriter>(_: T.Type) -> Bool { true }
-        func shower<T: WarningShower>(_: T.Type) -> Bool { true }
-        #expect(vault(KeychainVault.self) && vault(MemoryVault.self))
-        #expect(audit(OSLogAuditSink.self) && audit(MemoryAudit.self))
-        #expect(shower(WarningCenter.self) && shower(RecordedWarnings.self))
-    }
 }

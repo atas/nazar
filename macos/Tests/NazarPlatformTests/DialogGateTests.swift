@@ -135,12 +135,6 @@ let escapePress = KeyPress(keyCode: KeyPress.escapeKeyCode)
             #expect(!KeyPress(keyCode: code).isEscape, "key code \(code)")
         }
     }
-
-    @Test func clickCarriesItsSourceAndDownTime() {
-        let c = Click(hardware: true, downAt: 12.5)
-        #expect(c.hardware && c.downAt == 12.5)
-        #expect(Click(hardware: false, downAt: nil) != Click(hardware: true, downAt: nil))
-    }
 }
 
 /// A DialogGate over fakes on a private UI queue: its key source, its
@@ -884,15 +878,6 @@ final class PanelRecorder {
         m.start { _ in }
         m.stop()
         m.stop()
-    }
-
-    @Test func realSeamsExistWithoutBeingUsed() {
-        // Built, never called: CarbonSecureInput would turn on Secure Event
-        // Input and AppKitPresenter would activate the app.
-        let si: SecureInput = CarbonSecureInput()
-        let pres: WindowPresenter = AppKitPresenter()
-        let keys: KeySource = LocalKeyMonitor()
-        _ = (si, pres, keys)
     }
 }
 

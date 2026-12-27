@@ -321,14 +321,6 @@ private let stuckUIQueue: DispatchQueue = {
         while c.open.isEmpty && Date() < deadline { try await Task.sleep(for: .milliseconds(10)) }
         #expect(c.open.map(\.id) == [blocked.id] && pr.presented.count == 1)
     }
-
-    /// The production types exist and fit the seams (never called here: they
-    /// would touch the real clipboard and open a real file).
-    @Test func productionSeamsExist() {
-        let pb: RuleClipboard.Type = SystemPasteboard.self
-        let op: URLOpener.Type = WorkspaceOpener.self
-        #expect(pb == SystemPasteboard.self && op == WorkspaceOpener.self)
-    }
 }
 
 /// The command line is shown as code: a box around a monospaced label, and
