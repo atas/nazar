@@ -160,9 +160,9 @@ const uiK8s = `k8s:
 `
 
 // addK8s sets up hydra and loose with k8s ca create (one login prompt each,
-// from the iTerm2 tab; their clusters in ~/.kube/config, kubectl on PATH),
-// then replaces their entries with uiK8s in config.yaml, approved with
-// config apply: loose keeps its CA and has no entry (an old ca create).
+// from the iTerm2 tab; their clusters in ~/.kube/config), then replaces
+// their entries with uiK8s in config.yaml, approved with config apply:
+// loose keeps its CA and has no entry (an old ca create).
 func (w *uiWorld) addK8s(t *testing.T) {
 	t.Helper()
 	cfg := layout.ConfigFile(w.h.home)
@@ -175,12 +175,6 @@ func (w *uiWorld) addK8s(t *testing.T) {
 	testutil.WriteFile(t, kube, "apiVersion: v1\nkind: Config\nclusters:\n"+
 		"- name: hydra\n  cluster: {server: \"https://hydra.example:16443\", certificate-authority-data: "+b64+"}\n"+
 		"- name: loose\n  cluster: {server: \"https://loose.example\", certificate-authority-data: "+b64+"}\n", 0o600)
-	bin := filepath.Join(w.h.home, "bin")
-	_ = os.MkdirAll(bin, 0o700)
-	testutil.Script(t, filepath.Join(bin, "kubectl"))
-	real, _ := filepath.EvalSymlinks(filepath.Join(bin, "kubectl"))
-	w.f.SetCodeHash(real, []byte{0x6b, 0x75, 0x62, 0x65})
-	w.h.env["PATH"] = bin
 	w.h.a.selfPath = func() (string, error) { return "/Users/u/.local/bin/nazar", nil }
 	for n, server := range map[string]string{"hydra": "https://hydra.example:16443", "loose": "https://loose.example"} {
 		w.f.Advance(2 * time.Minute) // never inside a prompt cooldown

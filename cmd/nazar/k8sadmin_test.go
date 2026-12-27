@@ -35,12 +35,11 @@ type kubeWorld struct {
 	kc, body  string // the kubeconfig and what it held
 	clusterCA []byte
 	adminCert []byte
-	kubectl   string
 }
 
 // kubeHarness is a harness with a kubeconfig at $KUBECONFIG holding the
 // hydra context (the current one), its cluster and an admin user with a
-// client certificate, a key and a token; kubectl on $PATH.
+// client certificate, a key and a token.
 func kubeHarness(t *testing.T) *kubeWorld {
 	t.Helper()
 	h := newHarness(t)
@@ -66,12 +65,7 @@ contexts:
 current-context: hydra
 `
 	testutil.WriteFile(t, w.kc, w.body, 0o600)
-	bin := filepath.Join(t.TempDir(), "bin")
-	w.kubectl = filepath.Join(bin, "kubectl")
-	_ = os.MkdirAll(bin, 0o755)
-	testutil.Script(t, w.kubectl)
 	h.env["KUBECONFIG"] = w.kc
-	h.env["PATH"] = "relative/bin:" + bin + ":/nonexistent"
 	h.a.selfPath = func() (string, error) { return "/Users/u/.local/bin/nazar", nil }
 	return w
 }
@@ -576,10 +570,6 @@ func TestK8sTempFileGoesOnASignal(t *testing.T) {
 // The kubeconfig of a new Mac: none yet. ~/.kube/config is made, 0600.
 func TestK8sCACreateMakesAKubeconfig(t *testing.T) {
 	h := newHarness(t)
-	bin := filepath.Join(t.TempDir(), "bin")
-	_ = os.MkdirAll(bin, 0o755)
-	testutil.Script(t, filepath.Join(bin, "kubectl"))
-	h.env["PATH"] = bin
 	h.a.selfPath = func() (string, error) { return "/Users/u/.local/bin/nazar", nil }
 	h.serve(t, func(_ context.Context, req control.Request, out control.Emitter) {
 		_ = out.Emit(setUpReply(t, req.Args["name"]))
