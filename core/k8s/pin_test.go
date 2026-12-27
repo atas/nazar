@@ -14,6 +14,7 @@ import (
 	"errors"
 	"math/big"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -156,18 +157,6 @@ func exts(c *x509.Certificate) []ext {
 	return out
 }
 
-func sameExts(a, b []ext) bool {
-	if len(a) != len(b) {
-		return false
-	}
-	for i := range a {
-		if a[i] != b[i] {
-			return false
-		}
-	}
-	return true
-}
-
 // The CA certificate's template, field by field, and the leaf's.
 func TestPinCertificateProfiles(t *testing.T) {
 	s, p, _ := newStore(t)
@@ -183,7 +172,7 @@ func TestPinCertificateProfiles(t *testing.T) {
 		!bytes.Equal(c.SubjectKeyId, ski[:20]) || len(c.AuthorityKeyId) != 0 || c.SerialNumber.BitLen() != 127 {
 		t.Fatalf("CA certificate: v%d subject %x ski %x aki %x serial %d bits", c.Version, c.RawSubject, c.SubjectKeyId, c.AuthorityKeyId, c.SerialNumber.BitLen())
 	}
-	if want := []ext{{"2.5.29.15", true}, {"2.5.29.19", true}, {"2.5.29.14", false}}; !sameExts(exts(c), want) {
+	if want := []ext{{"2.5.29.15", true}, {"2.5.29.19", true}, {"2.5.29.14", false}}; !slices.Equal(exts(c), want) {
 		t.Fatalf("CA extensions %v, want %v", exts(c), want)
 	}
 	if !c.NotBefore.Equal(t0.Add(-time.Minute)) || !c.NotAfter.Equal(t0.AddDate(10, 0, 0)) {
@@ -201,7 +190,7 @@ func TestPinCertificateProfiles(t *testing.T) {
 		!bytes.Equal(leaf.AuthorityKeyId, c.SubjectKeyId) || leaf.SerialNumber.BitLen() != 127 {
 		t.Fatalf("leaf: v%d subject %x ski %x aki %x serial %d bits", leaf.Version, leaf.RawSubject, leaf.SubjectKeyId, leaf.AuthorityKeyId, leaf.SerialNumber.BitLen())
 	}
-	if want := []ext{{"2.5.29.15", true}, {"2.5.29.37", false}, {"2.5.29.19", true}, {"2.5.29.35", false}}; !sameExts(exts(leaf), want) {
+	if want := []ext{{"2.5.29.15", true}, {"2.5.29.37", false}, {"2.5.29.19", true}, {"2.5.29.35", false}}; !slices.Equal(exts(leaf), want) {
 		t.Fatalf("leaf extensions %v, want %v", exts(leaf), want)
 	}
 	if !leaf.NotBefore.Equal(t0.Add(89*time.Minute)) || !leaf.NotAfter.Equal(t0.Add(105*time.Minute)) || !cred.NotAfter.Equal(leaf.NotAfter) {
