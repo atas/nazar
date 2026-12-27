@@ -35,8 +35,8 @@ import Testing
     @Test func allowIssuesALiveRefWithItsOwnContext() throws {
         let ev = ScriptedLoginEvaluator()
         let (g, store) = gate(ev)
-        ev.push(true)
-        ev.push(true)
+        ev.answers.push(true)
+        ev.answers.push(true)
         let a = try g.authenticate(policy: 1, prompt: prompt)
         let b = try g.authenticate(policy: 1, prompt: prompt)
         #expect(a != 0 && b != 0 && a != b)
@@ -62,7 +62,7 @@ import Testing
     @Test func denyIssuesNothing() {
         let ev = ScriptedLoginEvaluator()
         let (g, store) = gate(ev)
-        ev.push(false)
+        ev.answers.push(false)
         #expect(throws: PlatformError.denied) { try g.authenticate(policy: 1, prompt: prompt) }
         #expect(store.liveCount == 0)
         #expect(ev.reasons.count == 1)
@@ -71,9 +71,9 @@ import Testing
     @Test func aDenialLeavesEarlierApprovalsAloneAndTheGateUsable() throws {
         let ev = ScriptedLoginEvaluator()
         let (g, store) = gate(ev)
-        ev.push(true)
-        ev.push(false)
-        ev.push(true)
+        ev.answers.push(true)
+        ev.answers.push(false)
+        ev.answers.push(true)
         let a = try g.authenticate(policy: 1, prompt: prompt)
         #expect(throws: PlatformError.denied) { try g.authenticate(policy: 1, prompt: prompt) }
         let c = try g.authenticate(policy: 1, prompt: prompt) // the turn was handed back after the denial
@@ -85,8 +85,8 @@ import Testing
     @Test func scriptedAnswersAreUsedInOrderThenTheDefault() throws {
         let ev = ScriptedLoginEvaluator(defaultAnswer: false)
         let (g, store) = gate(ev)
-        ev.push(false)
-        ev.push(true)
+        ev.answers.push(false)
+        ev.answers.push(true)
         #expect(throws: PlatformError.denied) { try g.authenticate(policy: 1, prompt: prompt) }
         #expect(try g.authenticate(policy: 1, prompt: prompt) != 0)
         #expect(throws: PlatformError.denied) { try g.authenticate(policy: 1, prompt: prompt) }
@@ -133,7 +133,7 @@ import Testing
         let ev = ScriptedLoginEvaluator(defaultAnswer: false)
         let g = gate(ev).0
         #expect(throws: PlatformError.denied) { try g.authenticate(policy: policy, prompt: prompt) }
-        ev.push(true)
+        ev.answers.push(true)
         #expect(try g.authenticate(policy: policy, prompt: prompt) != 0)
         #expect(ev.reasons.count == 2)
     }

@@ -2,11 +2,10 @@ import Foundation
 import LocalAuthentication
 
 /// A scripted login prompt for tests, the seamed conformance run and the
-/// smoke host. Never used by nazar-agent. Answers queued with
-/// `push` are used in order, then `defaultAnswer`.
+/// smoke host. Never used by nazar-agent.
 public final class ScriptedLoginEvaluator: LoginEvaluator, @unchecked Sendable {
     private let lock = NSLock()
-    private let answers: ScriptedAnswers
+    public let answers: ScriptedAnswers
     private var _reasons: [String] = []
     private var _timeouts: [TimeInterval] = []
     private var _contexts: [ScriptedAuthContext] = []
@@ -19,12 +18,6 @@ public final class ScriptedLoginEvaluator: LoginEvaluator, @unchecked Sendable {
 
     /// Answers from a queue another scripted gate may share.
     public init(answers: ScriptedAnswers) { self.answers = answers }
-
-    /// The answer when nothing is queued.
-    public var defaultAnswer: Bool {
-        get { answers.defaultAnswer }
-        set { answers.defaultAnswer = newValue }
-    }
 
     /// Every reason shown, in order.
     public var reasons: [String] { lock.withLock { _reasons } }
@@ -49,8 +42,6 @@ public final class ScriptedLoginEvaluator: LoginEvaluator, @unchecked Sendable {
         get { lock.withLock { _delay } }
         set { lock.withLock { _delay = newValue } }
     }
-
-    public func push(_ allow: Bool) { answers.push(allow) }
 
     public func evaluate(reason: String, timeout: TimeInterval) throws -> AuthContext {
         let (answer, pause) = lock.withLock {

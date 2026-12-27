@@ -272,16 +272,16 @@ func call(_ d: Data, _ body: (UnsafePointer<UInt8>?, Int) -> Int32) -> Int32 {
     @Test func gatesThroughTheTable() {
         let e = Env()
         let prompt = Data(#"{"title":"t","lines":[],"commandLine":0,"unknown":false,"reason":"r","timeoutMillis":2000}"#.utf8)
-        e.login.push(true)
+        e.login.answers.push(true)
         let (st, ref) = e.authenticate(1, prompt)
         #expect(st == NZ_OK && ref != 0)
-        e.login.push(false)
+        e.login.answers.push(false)
         #expect(e.authenticate(1, prompt) == (Int32(NZ_DENIED), 0))
         e.cb.release_approval(ref)
         e.cb.release_approval(ref)
         e.cb.release_approval(0)
         #expect(e.platform.approvals.liveCount == 0)
-        e.confirm.push(true)
+        e.confirm.answers.push(true)
         #expect(e.confirm(prompt) == (Int32(NZ_OK), 1))
         #expect(e.confirm(Data("{".utf8)) == (Int32(NZ_INVALID), 0))
         e.warn(Data(#"{"id":"w","title":"Blocked","lines":["l"],"commandLine":0,"count":2,"suggestedRule":""}"#.utf8))
@@ -439,8 +439,8 @@ func call(_ d: Data, _ body: (UnsafePointer<UInt8>?, Int) -> Int32) -> Int32 {
         #expect(call(kaKey) { hp, hn in call(peer) { pp, pn in e.cb.key_agreement(hp, hn, pp, pn, 0, nil) } } == NZ_ERR)
         #expect(sw.signCalls == 0 && sw.agreeCalls == 0)
 
-        e.login.defaultAnswer = true
-        e.confirm.defaultAnswer = true
+        e.login.answers.defaultAnswer = true
+        e.confirm.answers.defaultAnswer = true
         #expect(call(Self.prompt) { e.cb.authenticate(1, $0, $1, nil) } == NZ_ERR)
         #expect(e.login.reasons.isEmpty && e.platform.approvals.liveCount == 0)
         #expect(call(Self.prompt) { e.cb.confirm($0, $1, nil) } == NZ_ERR)
@@ -509,8 +509,8 @@ func call(_ d: Data, _ body: (UnsafePointer<UInt8>?, Int) -> Int32) -> Int32 {
         #expect(e.audit(0, big) == NZ_INVALID)
         #expect(e.audit.lines.isEmpty)
 
-        e.login.defaultAnswer = true
-        e.confirm.defaultAnswer = true
+        e.login.answers.defaultAnswer = true
+        e.confirm.answers.defaultAnswer = true
         var ref: UInt64 = 0
         #expect(e.cb.authenticate(1, nil, 10, &ref) == NZ_INVALID && ref == 0)
         #expect(call(Self.prompt) { p, _ in e.cb.authenticate(1, p, -1, &ref) } == NZ_INVALID && ref == 0)
@@ -568,7 +568,7 @@ func call(_ d: Data, _ body: (UnsafePointer<UInt8>?, Int) -> Int32) -> Int32 {
         // unchanged after Go overwrites the buffers.
         let title = String(repeating: "Allow ssh to github.com? ", count: 4)
         var prompt: [UInt8] = Array(#"{"title":"\#(title)","lines":["l1","l2"],"commandLine":0,"unknown":false,"reason":"r","timeoutMillis":2000}"#.utf8)
-        e.confirm.push(true)
+        e.confirm.answers.push(true)
         var allowed: Int32 = 0
         #expect(prompt.withUnsafeBufferPointer { e.cb.confirm($0.baseAddress, $0.count, &allowed) } == NZ_OK && allowed == 1)
         for i in prompt.indices { prompt[i] = UInt8(ascii: "}") }
@@ -597,7 +597,7 @@ func call(_ d: Data, _ body: (UnsafePointer<UInt8>?, Int) -> Int32) -> Int32 {
         #expect(e.sign(handle, msg, approval: .max).0 == NZ_AUTH_REQUIRED)
         #expect(sw.signCalls == 0)
 
-        e.login.push(true)
+        e.login.answers.push(true)
         let (ast, ref) = e.authenticate(1, Self.prompt)
         #expect(ast == NZ_OK && ref != 0)
         #expect(e.login.reasons == ["r"])
@@ -613,7 +613,7 @@ func call(_ d: Data, _ body: (UnsafePointer<UInt8>?, Int) -> Int32) -> Int32 {
         #expect(sw.signCalls == 1)
 
         // Refs are never reused.
-        e.login.push(true)
+        e.login.answers.push(true)
         let (st2, ref2) = e.authenticate(0, Self.prompt)
         #expect(st2 == NZ_OK && ref2 != 0 && ref2 != ref)
         e.cb.release_approval(ref2)
@@ -686,7 +686,7 @@ func call(_ d: Data, _ body: (UnsafePointer<UInt8>?, Int) -> Int32) -> Int32 {
     @Test func promptsAreDecodedStrictlyAndBadOnesNeverShow() {
         let e = Env()
         let full = Data(#"{"title":"Allow ssh?","lines":["a","b"],"commandLine":0,"unknown":true,"reason":"why","timeoutMillis":1500}"#.utf8)
-        e.confirm.push(false)
+        e.confirm.answers.push(false)
         #expect(e.confirm(full) == (Int32(NZ_OK), 0))
         #expect(e.confirm.prompts == [PromptSpec(title: "Allow ssh?", lines: ["a", "b"], unknown: true, reason: "why", timeoutMillis: 1500)])
 
@@ -696,7 +696,7 @@ func call(_ d: Data, _ body: (UnsafePointer<UInt8>?, Int) -> Int32) -> Int32 {
             #expect(e.confirm(bad) == (Int32(NZ_INVALID), 0))
             #expect(e.authenticate(1, bad) == (Int32(NZ_INVALID), 0))
         }
-        e.login.defaultAnswer = true
+        e.login.answers.defaultAnswer = true
         for policy: Int32 in [-1, 2, .max, .min] {
             #expect(e.authenticate(policy, Self.prompt) == (Int32(NZ_INVALID), 0))
         }

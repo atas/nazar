@@ -884,9 +884,9 @@ final class PanelRecorder {
 @Suite struct ScriptedConfirmerTests {
     @Test func answersInOrderThenTheDefaultAndRecordsPrompts() throws {
         let c = ScriptedConfirmer()
-        c.push(true)
-        c.push(false)
-        c.push(true)
+        c.answers.push(true)
+        c.answers.push(false)
+        c.answers.push(true)
         #expect(try c.answer(PromptSpec(title: "a")) == .allowed)
         #expect(try c.answer(PromptSpec(title: "b")) == .denied)
         #expect(try c.answer(PromptSpec(title: "c")) == .allowed)
@@ -894,13 +894,13 @@ final class PanelRecorder {
         #expect(c.prompts.map(\.title) == ["a", "b", "c", "d"])
         let yes = ScriptedConfirmer(defaultAnswer: true)
         #expect(try yes.answer(PromptSpec(title: "x")) == .allowed)
-        yes.defaultAnswer = false
+        yes.answers.defaultAnswer = false
         #expect(try yes.answer(PromptSpec(title: "y")) == .denied)
     }
 
     @Test func safeUnderConcurrentCallers() {
         let c = ScriptedConfirmer()
-        for i in 0..<100 { c.push(i % 2 == 0) }
+        for i in 0..<100 { c.answers.push(i % 2 == 0) }
         let yes = Box(0)
         DispatchQueue.concurrentPerform(iterations: 200) { i in
             if (try? c.answer(PromptSpec(title: "p\(i)"))) == .allowed { yes.mutate { $0 += 1 } }

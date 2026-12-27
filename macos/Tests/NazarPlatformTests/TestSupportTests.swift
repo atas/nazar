@@ -124,7 +124,7 @@ import Testing
         let p = SwiftPlatform.testPlatform(backend: SoftwareEnclaveBackend(), login: login, dialog: confirm)
         let (h, _) = try p.enclave.createKey(purpose: 1, auth: 1, access: 0)
         #expect(throws: PlatformError.authRequired) { try p.enclave.sign(handle: h, data: Data("x".utf8), approval: 1) }
-        login.push(true)
+        login.answers.push(true)
         let ref = try p.login.authenticate(policy: 1, prompt: PromptSpec(title: "t", reason: "r", timeoutMillis: 2000))
         #expect(p.approvals.liveCount == 1)
         _ = try p.enclave.sign(handle: h, data: Data("x".utf8), approval: ref)
@@ -142,7 +142,7 @@ import Testing
         let p = SwiftPlatform.testPlatform(backend: SoftwareEnclaveBackend(), login: login, dialog: confirm, warnings: w)
         #expect(p.dialog === confirm)
         #expect(p.warnings === w)
-        confirm.push(true)
+        confirm.answers.push(true)
         #expect(try p.dialog.answer(PromptSpec(title: "c")) == .allowed)
         #expect(confirm.prompts.map(\.title) == ["c"])
         p.warnings.show(WarningSpec(id: "i", title: "t"))
