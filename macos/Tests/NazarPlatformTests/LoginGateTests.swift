@@ -109,13 +109,7 @@ import Testing
         let ev = ScriptedLoginEvaluator(defaultAnswer: true)
         let (g, store) = gate(ev)
         store.setNextForTesting(UInt64.max)
-        do {
-            let r = try g.authenticate(policy: 1, prompt: prompt)
-            Issue.record("exhausted store issued ref \(r)")
-        } catch PlatformError.failed {
-        } catch {
-            Issue.record("want .failed, got \(error)")
-        }
+        #expect(throws: PlatformError.failed("approval refs exhausted")) { try g.authenticate(policy: 1, prompt: prompt) }
         #expect(store.liveCount == 0)
         #expect(ev.contexts.count == 1)
         #expect(ev.contexts.first?.invalidated == true) // an authenticated context is never left alive unowned

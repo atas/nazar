@@ -72,11 +72,8 @@ func identity(of url: URL) throws -> AppIdentity {
         let planted = s.plant(service: v.service, account: "state/trust", value: Data("forged".utf8),
                               entries: FakeKeychainStore.ownShape(trusted: [forgedID]))
         s.clearLog()
-        do {
-            _ = try v.get("state/trust")
-            Issue.record("get read an item made for another signature at the agent's path")
-        } catch let e as PlatformError {
-            #expect(e == .failed("vault state/trust: item trusts another application (\(FakeKeychainStore.decryptGroup))"), "\(e)")
+        #expect(throws: PlatformError.failed("vault state/trust: item trusts another application (\(FakeKeychainStore.decryptGroup))")) {
+            try v.get("state/trust")
         }
         #expect(s.calls == ["find", "accessList"], "the value was touched: \(s.calls)")
         #expect(throws: PlatformError.self) { try v.put("state/trust", Data("mine".utf8)) }
