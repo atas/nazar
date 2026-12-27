@@ -32,10 +32,7 @@ func TestAddK8sContext(t *testing.T) {
 	if !strings.Contains(string(out), "# mine") || !strings.Contains(string(out), "# keep") {
 		t.Fatalf("comments lost:\n%s", out)
 	}
-	c, probs := Parse(out, env)
-	if probs.HasErrors() {
-		t.Fatalf("%s\n%s", probs.Error(), out)
-	}
+	c := parsed(t, out)
 	k := c.K8s["hydra"]
 	if k == nil || k.Credential != CredentialCACert || k.Identity.User != "admin" || !slices.Equal(k.Identity.Groups, []string{"system:masters"}) ||
 		k.Cluster.Server != "https://hydra.example:16443" || k.Cluster.CASHA256 != caHash || k.Cluster.TLSServerName != "hydra.internal" || k.Cluster.ProxyURL != "" ||

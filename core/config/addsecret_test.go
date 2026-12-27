@@ -20,10 +20,7 @@ func TestAddSecret(t *testing.T) {
 	if !strings.Contains(string(out), "# mine") || !strings.Contains(string(out), "# keep") {
 		t.Fatalf("comments lost:\n%s", out)
 	}
-	c, probs := Parse(out, env)
-	if probs.HasErrors() {
-		t.Fatalf("%s\n%s", probs.Error(), out)
-	}
+	c := parsed(t, out)
 	s := c.Secrets["k8s/hydra"]
 	if s == nil || s.Own == nil || s.Own.Gate != GateBlock || len(s.Rules) != 1 || len(s.Deliver) != 2 {
 		t.Fatalf("k8s/hydra = %+v\n%s", s, out)

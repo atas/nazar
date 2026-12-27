@@ -20,10 +20,7 @@ func TestAddAWSEntry(t *testing.T) {
 	if !strings.Contains(string(out), "# mine") || !strings.Contains(string(out), "# keep") {
 		t.Fatalf("comments lost:\n%s", out)
 	}
-	c, probs := Parse(out, env)
-	if probs.HasErrors() {
-		t.Fatalf("%s\n%s", probs.Error(), out)
-	}
+	c := parsed(t, out)
 	e := c.AWS["dev"]
 	if e == nil || e.Identity.User != "you-nazar" || e.Connected() || e.Duration != DefaultAWSDuration ||
 		e.Own == nil || e.Own.Gate != GateBlock || strings.Contains(string(out), "clients") {
