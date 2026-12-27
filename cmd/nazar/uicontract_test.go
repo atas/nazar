@@ -301,7 +301,7 @@ func (w *uiWorld) secretFixtures(t *testing.T, fx map[string]string) {
 	t.Helper()
 	w.afterCooldown() // out of the denied prompt's cooldown
 	w.h.pipeIn(fixtureSecretValue + "\n")
-	fx["secret-add"] = w.mustCLI(t, 0, "secret", "add", "GH_TOKEN")
+	w.mustCLI(t, 0, "secret", "add", "GH_TOKEN")
 	// NOTES added from Nazar UI.app (no terminal between it and the
 	// CLI): blocked, with no rule; the tab opens its rule sheet.
 	ui := w.f.Launch(platform.ProcessRef{}, fake.Proc{Path: "/Applications/Nazar UI.app/Contents/MacOS/NazarUI",
