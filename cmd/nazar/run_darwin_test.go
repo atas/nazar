@@ -43,16 +43,6 @@ func compileProbe(t *testing.T, dir string) string {
 	return real
 }
 
-// signHardened signs bin ad hoc with the hardened runtime (never a real
-// identity).
-func signHardened(t *testing.T, bin string, args ...string) {
-	t.Helper()
-	argv := append(append([]string{"--force", "--sign", "-", "--options", "runtime"}, args...), bin)
-	if out, err := exec.Command("/usr/bin/codesign", argv...).CombinedOutput(); err != nil {
-		t.Fatalf("codesign: %v\n%s", err, out)
-	}
-}
-
 // probeReport runs argv in dir and returns the probe's key=value lines.
 func probeReport(t *testing.T, dir string, env []string, argv ...string) map[string]string {
 	t.Helper()
@@ -87,11 +77,11 @@ func sigList(keep func(unix.Signal) bool) string {
 func TestRunResetsTheProcessBeforeExecOnMacOS(t *testing.T) {
 	h := newHarness(t)
 	nazar := buildNazar(t, h.home)
-	signHardened(t, nazar, "--identifier", "dev.nazar.cli") // as make agent signs it
+	testutil.SignAdHoc(t, nazar, "--options", "runtime", "--identifier", "dev.nazar.cli") // as make agent signs it
 	probe := compileProbe(t, h.home)
 	hardened := filepath.Join(filepath.Dir(probe), "runprobe-hardened")
 	testutil.CopyFile(t, probe, hardened)
-	signHardened(t, hardened)
+	testutil.SignAdHoc(t, hardened, "--options", "runtime")
 	dev, ino := rootIdentity(t)
 	var mu sync.Mutex // plan is read by the server's goroutine
 	var plan control.RunPlan

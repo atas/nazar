@@ -3,7 +3,6 @@
 package main
 
 import (
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -21,13 +20,7 @@ func signedBundle(t *testing.T, dir string) string {
 	t.Helper()
 	app := filepath.Join(dir, "Nazar.app")
 	testutil.CopyFile(t, "/usr/bin/true", filepath.Join(app, "Contents", "MacOS", appExeName))
-	plist := `<?xml version="1.0" encoding="UTF-8"?><!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd"><plist version="1.0"><dict>` +
-		`<key>CFBundleIdentifier</key><string>dev.nazar.test</string><key>CFBundleExecutable</key><string>` + appExeName + `</string>` +
-		`<key>CFBundlePackageType</key><string>APPL</string></dict></plist>`
-	testutil.WriteFile(t, filepath.Join(app, "Contents", "Info.plist"), plist, 0o644)
-	if out, err := exec.Command("/usr/bin/codesign", "--force", "--sign", "-", app).CombinedOutput(); err != nil {
-		t.Fatalf("codesign: %v\n%s", err, out)
-	}
+	testutil.SignBundle(t, app, "dev.nazar.test", appExeName)
 	return app
 }
 

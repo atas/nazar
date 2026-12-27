@@ -29,13 +29,7 @@ func bundle(t *testing.T, dir, name, id string) string {
 	if out, err := exec.Command("go", "build", "-o", filepath.Join(macos, "NazarApp"), "./testdata/peerlistener").CombinedOutput(); err != nil {
 		t.Fatalf("build: %v\n%s", err, out)
 	}
-	plist := `<?xml version="1.0" encoding="UTF-8"?><!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd"><plist version="1.0"><dict>` +
-		`<key>CFBundleIdentifier</key><string>` + id + `</string><key>CFBundleExecutable</key><string>NazarApp</string>` +
-		`<key>CFBundlePackageType</key><string>APPL</string></dict></plist>`
-	testutil.WriteFile(t, filepath.Join(app, "Contents", "Info.plist"), plist, 0o644)
-	if out, err := exec.Command("/usr/bin/codesign", "--force", "--sign", "-", app).CombinedOutput(); err != nil {
-		t.Fatalf("codesign: %v\n%s", err, out)
-	}
+	testutil.SignBundle(t, app, id, "NazarApp")
 	return app
 }
 

@@ -261,15 +261,6 @@ func mkdir(t *testing.T, dir string) {
 	}
 }
 
-// signAdHoc re-signs path ad hoc (never an identity) as id, with no
-// options: another signature, so another cdhash.
-func signAdHoc(t *testing.T, path, id string) {
-	t.Helper()
-	if out, err := exec.Command("/usr/bin/codesign", "--force", "--sign", "-", "--identifier", id, path).CombinedOutput(); err != nil {
-		t.Fatalf("codesign %s: %v\n%s", path, err, out)
-	}
-}
-
 // testK8sRealKubectl is TestNazarK8sRealKubectl.
 func testK8sRealKubectl(t *testing.T, b *cbridge.Bridge) {
 	kubectl, err := exec.LookPath("kubectl")
@@ -303,7 +294,7 @@ func (w *k8sWorld) movedKubectl(t *testing.T) {
 	w.minted(t, cp, w.plugin)
 	next := filepath.Join(filepath.Dir(cp), ".kubectl.next")
 	testutil.CopyFile(t, cp, next)
-	signAdHoc(t, next, "dev.nazar.test.kubectl")
+	testutil.SignAdHoc(t, next, "--identifier", "dev.nazar.test.kubectl")
 	if cdhashOf(t, next) == cdhashOf(t, cp) {
 		t.Fatal("re-signing did not change the cdhash")
 	}
@@ -423,7 +414,7 @@ func (w *k8sWorld) otherBuild(t *testing.T) {
 	other := filepath.Join(w.tmp, "other", "nazar")
 	mkdir(t, filepath.Dir(other))
 	testutil.CopyFile(t, w.cli, other)
-	signAdHoc(t, other, "dev.nazar.cli")
+	testutil.SignAdHoc(t, other, "--identifier", "dev.nazar.cli")
 	if cdhashOf(t, other) == w.pin {
 		t.Fatal("re-signing did not change the cdhash")
 	}

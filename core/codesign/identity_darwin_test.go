@@ -7,6 +7,8 @@ import (
 	"os/exec"
 	"path/filepath"
 	"testing"
+
+	"github.com/atas/nazar/internal/testutil"
 )
 
 // Milestone 6 (spec 4): a peer is known by its signature, never by where
@@ -42,9 +44,7 @@ func TestSameSignatureAtAnotherPathIsTheSamePeer(t *testing.T) {
 func TestAnotherSignatureAtTheSamePathIsRefused(t *testing.T) {
 	app := bundle(t, t.TempDir(), "nazar-agent", "dev.nazar.test")
 	req := requirement(t, app)
-	if out, err := exec.Command("/usr/bin/codesign", "--force", "--sign", "-", "--identifier", "dev.nazar.test.other", app).CombinedOutput(); err != nil {
-		t.Fatalf("codesign: %v\n%s", err, out)
-	}
+	testutil.SignAdHoc(t, app, "--identifier", "dev.nazar.test.other")
 	if now, err := DesignatedRequirement(app); err != nil || now == req {
 		t.Fatalf("re-signed bundle's requirement %q (%v) is still %q", now, err, req)
 	}
