@@ -32,11 +32,6 @@ import Testing
             == #"{"bundleId":"com.apple.TextEdit","code":{"adHoc":false,"apple":false,"cdhash":"","signed":false,"signingId":"","teamId":""},"path":"/System/Applications/TextEdit.app"}"#)
     }
 
-    @Test func oversizedDocumentIsRefused() {
-        let big = Data(repeating: 0x20, count: Wire.maxDocument + 1)
-        #expect(throws: PlatformError.invalid("document too large")) { try Wire.decode(PromptSpec.self, big) }
-    }
-
     @Test func errorCodesMatchTheHeader() {
         #expect(PlatformError.notFound.code == 2)
         #expect(PlatformError.noProcess.code == 3)

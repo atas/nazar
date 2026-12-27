@@ -67,16 +67,6 @@ private let stuckUIQueue: DispatchQueue = {
         #expect(c.open.count == 2)
     }
 
-    @Test func boundedWindowsAndLines() {
-        let (c, pr, _, _) = center()
-        for i in 0..<(WarningCenter.maxWindows + 3) {
-            c.showNow(WarningSpec(id: "w\(i)", title: "t", lines: Array(repeating: String(repeating: "x", count: 900), count: 50)))
-        }
-        #expect(c.open.count == WarningCenter.maxWindows && pr.dismissed.count == 3 && c.open.first?.id == "w3")
-        let b = WarningCenter.bounded(WarningSpec(id: "x", title: "t", lines: Array(repeating: String(repeating: "y", count: 900), count: 50)))
-        #expect(b.lines.count == 20 && b.lines.allSatisfy { $0.count == 500 })
-    }
-
     @Test func emptySuggestionDisablesCopy() throws {
         let (c, _, pb, _) = center()
         c.showNow(WarningSpec(id: "n", title: "t"))

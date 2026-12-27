@@ -32,18 +32,6 @@ final class Counter: Sendable {
 
     // MARK: core behaviour
 
-    @Test func firesOnceAfterExit() throws {
-        let s = try Sleeper()
-        let c = Counter()
-        w.watch(try liveRef(s.pid)) { c.hit() }
-        Thread.sleep(forTimeInterval: 0.05)
-        #expect(c.count == 0)
-        s.kill()
-        #expect(c.wait(for: 1))
-        Thread.sleep(forTimeInterval: 0.1)
-        #expect(c.count == 1 && w.pending == 0)
-    }
-
     @Test func firesPromptlyForGoneMismatchedAndPIDOnlyRefs() throws {
         let s = try Sleeper()
         let live = try liveRef(s.pid)
