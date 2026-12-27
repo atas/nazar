@@ -81,7 +81,6 @@ func TestSeamedModeScriptsGatesAndKeepsUserPresenceKeys(t *testing.T) {
 
 func TestSpawnGivesTheFullRefOfALiveChild(t *testing.T) {
 	c := newChildren(t)
-	t.Cleanup(c.KillAll)
 	ref := c.Spawn()
 	if !ref.IsFull() {
 		t.Fatalf("spawn = %v, want a positive PID and a non-zero generation", ref)
@@ -110,7 +109,6 @@ func TestSpawnGivesTheFullRefOfALiveChild(t *testing.T) {
 
 func TestExitKillsAndReaps(t *testing.T) {
 	c := newChildren(t)
-	t.Cleanup(c.KillAll)
 	ref := c.Spawn()
 	c.Exit(ref)
 	// Reaped, not a zombie: a zombie still answers kill(pid, 0) and
@@ -129,7 +127,6 @@ func TestExitKillsAndReaps(t *testing.T) {
 
 func TestPeerIsConnectedToTheReturnedPID(t *testing.T) {
 	c := newChildren(t)
-	t.Cleanup(c.KillAll)
 	fd, pid := c.peer()
 	if fd < 0 || pid <= 0 {
 		t.Fatalf("peer = %d, %d", fd, pid)

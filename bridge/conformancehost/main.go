@@ -112,7 +112,6 @@ func main() {}
 // newEnv gives one subtest the platform and hooks over real processes.
 func newEnv(t *testing.T, b *cbridge.Bridge, h hostHooks, mode int) conformance.Env {
 	procs := newChildren(t)
-	t.Cleanup(procs.KillAll)
 	env := conformance.Env{P: b, Spawn: procs.Spawn, Exit: procs.Exit, Peer: procs.peer,
 		Exec: b.Exec(), Execer: procs.execer, Mounts: mounts.New(), Mount: mountScratch,
 		Pipes: pipes.New(), Stdout: procs.Stdout}
@@ -129,14 +128,17 @@ func newEnv(t *testing.T, b *cbridge.Bridge, h hostHooks, mode int) conformance.
 // socket of ours for Peer.
 type children struct{ *proctest.Children }
 
+// newChildren is an empty table; whatever it holds is ended with t.
 func newChildren(t *testing.T) *children {
-	return &children{&proctest.Children{
+	c := &children{&proctest.Children{
 		T: t,
 		Ref: func(t *testing.T, pid int) platform.ProcessRef {
 			return platform.ProcessRef{PID: pid, Generation: generation(t, pid)}
 		},
 		Terminal: openTerminal,
 	}}
+	t.Cleanup(c.KillAll)
+	return c
 }
 
 // execer starts NazarExecProbe (built next to this host by `swift build`)
