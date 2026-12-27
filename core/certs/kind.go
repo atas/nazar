@@ -8,6 +8,7 @@
 package certs
 
 import (
+	"crypto/rand"
 	"encoding/hex"
 	"errors"
 	"math/big"
@@ -81,11 +82,12 @@ type Serial struct{ n *big.Int }
 
 // NewSerial is a random serial: positive, and a full 127 bits.
 func NewSerial() (Serial, error) {
-	n, err := randomSerial()
-	if err != nil {
+	b := make([]byte, 16)
+	if _, err := rand.Read(b); err != nil {
 		return Serial{}, err
 	}
-	return Serial{n}, nil
+	b[0] = b[0]&0x7f | 0x40 // positive, and a full 127 bits
+	return Serial{new(big.Int).SetBytes(b)}, nil
 }
 
 // Hex is the serial as 32 hex digits: the AWS role session name. The zero
