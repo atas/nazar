@@ -84,15 +84,8 @@ public enum ProcArgs {
     /// The offset of the last string from i on that starts "pfz=" on an
     /// 8-byte boundary of the string area, or nil.
     static func lastPFZ(_ buf: [UInt8], from i: Int) -> Int? {
-        let pfz = Array("pfz=".utf8)
-        var last: Int?
-        var k = i
-        while k < buf.count {
-            if buf[k] == 0 { k += 1; continue }
-            if (k - 4) % 8 == 0, buf[k...].starts(with: pfz) { last = k }
-            while k < buf.count && buf[k] != 0 { k += 1 }
-        }
-        return last
+        buf.dropFirst(i).split(separator: 0)
+            .last { ($0.startIndex - 4) % 8 == 0 && $0.starts(with: "pfz=".utf8) }?.startIndex
     }
 
     /// No run of 8 or more NULs from i up to the last non-NUL byte.
@@ -108,15 +101,10 @@ public enum ProcArgs {
 
     /// From i on, only NULs and strings named in appleKeys.
     static func onlyAppleStrings(_ buf: [UInt8], from i: Int) -> Bool {
-        var k = i
-        while k < buf.count {
-            if buf[k] == 0 { k += 1; continue }
-            let start = k
-            while k < buf.count && buf[k] != 0 { k += 1 }
-            guard let eq = buf[start..<k].firstIndex(of: UInt8(ascii: "=")),
-                  appleKeys.contains(String(decoding: buf[start..<eq], as: UTF8.self)) else { return false }
+        buf.dropFirst(i).split(separator: 0).allSatisfy { s in
+            guard let eq = s.firstIndex(of: UInt8(ascii: "=")) else { return false }
+            return appleKeys.contains(String(decoding: s[..<eq], as: UTF8.self))
         }
-        return true
     }
 
     public static func parse(_ buf: [UInt8]) -> (execPath: String, args: [String])? {
