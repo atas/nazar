@@ -265,30 +265,24 @@ func (d *Daemon) caSetUp(k *caKind, s caSetup, data []byte, active *config.Confi
 }
 
 // makeCA makes the approved entry: its CA in the vault, its certificate
-// file and its config entry p (config.yaml held data before). Each step
-// that fails undoes the ones before it, and is logged as g's. The caller
-// holds reloadMu.
+// file and its config entry p (config.yaml held data before). A step that
+// fails undoes the ones before it, and is logged as g's. The caller holds
+// reloadMu.
 func (d *Daemon) makeCA(g gatedOp, k *caKind, s caSetup, p configPreview, data []byte) error {
 	name, store := s.name, k.store(d)
-	var undo []func()
-	failed := func(what string, err error) error {
-		for i := len(undo) - 1; i >= 0; i-- {
-			undo[i]()
-		}
-		g.failed(what+"; nothing kept", err)
-		return fmt.Errorf("%s; nothing was kept: %w", what, err)
-	}
 	ca, err := store.Create(name, s.access)
 	if err != nil {
 		g.failed("the CA could not be made", err)
 		return d.caProblem(k, name, err)
 	}
-	undo = append(undo, func() {
-		if err := store.Delete(name); err != nil {
-			d.o.Logf("%s: undoing the CA of %s: %v", k.cli, name, err)
+	failed := func(what string, err error) error {
+		if derr := store.Delete(name); derr != nil {
+			d.o.Logf("%s: undoing the CA of %s: %v", k.cli, name, derr)
 		}
 		_ = os.Remove(d.caFile(k, name))
-	})
+		g.failed(what+"; nothing kept", err)
+		return fmt.Errorf("%s; nothing was kept: %w", what, err)
+	}
 	if err := writePublic(d.caFile(k, name), ca.CertPEM()); err != nil {
 		return failed("the certificate file could not be written", err)
 	}
