@@ -136,6 +136,16 @@ func (e *adminEnv) caCreate(t *testing.T, name string) (control.K8sContext, *con
 	return e.create(t, e.createArgs(name))
 }
 
+// mustCACreate is caCreate for a context that must be set up.
+func (e *adminEnv) mustCACreate(t *testing.T, name string) control.K8sContext {
+	t.Helper()
+	c, p := e.caCreate(t, name)
+	if p != nil {
+		t.Fatal(p)
+	}
+	return c
+}
+
 func (e *adminEnv) certFile(name string) string {
 	return filepath.Join(layout.KeysDir(e.home), "k8s-ca-"+name+".crt")
 }
@@ -159,10 +169,7 @@ func TestK8sCACreateSetsUpOnOnePrompt(t *testing.T) {
 	e := startAdmin(t)
 	e.approved(t, e.noKubectl())
 	logins := e.logins()
-	c, p := e.caCreate(t, "hydra")
-	if p != nil {
-		t.Fatal(p)
-	}
+	c := e.mustCACreate(t, "hydra")
 	e.wantLogins(t, logins+1, "one login prompt")
 	// The prompt shows everything that is made.
 	prompt := e.f.Shown()[len(e.f.Shown())-1].Prompt
@@ -213,9 +220,7 @@ func TestK8sCACreateSetsUpOnOnePrompt(t *testing.T) {
 // mint test of k8s_test.go to the entry ca create writes).
 func TestK8sCACreateMintsForUserNazarWithNoGroups(t *testing.T) {
 	e := startAdmin(t)
-	if _, p := e.caCreate(t, "hydra"); p != nil {
-		t.Fatal(p)
-	}
+	e.mustCACreate(t, "hydra")
 	tab := e.f.ITermTab(platform.ProcessRef{}, fake.KubectlProc("get", "pods"), credCLI("hydra"))
 	e.f.SetDefaultPeer(tab.Peer())
 	var cred control.K8sCredential
@@ -282,9 +287,7 @@ func TestK8sCACreateUndoesAFailedStep(t *testing.T) {
 // An apps.kubectl the user has is kept as it is.
 func TestK8sCACreateKeepsAnAppsKubectl(t *testing.T) {
 	e := startAdmin(t)
-	if _, p := e.caCreate(t, "hydra"); p != nil {
-		t.Fatal(p)
-	}
+	e.mustCACreate(t, "hydra")
 	if m := e.d.stager.Active().Apps["kubectl"]; m.Kind != config.MatchSigned {
 		t.Fatalf("apps.kubectl %+v", m)
 	}
@@ -349,9 +352,7 @@ func TestK8sCACreateRefusalsBeforeAnyPrompt(t *testing.T) {
 	}
 	e.wantLogins(t, logins, "no prompt for a refusal")
 	// A CA or an entry of that name already, another case of it.
-	if _, p := e.caCreate(t, "hydra"); p != nil {
-		t.Fatal(p)
-	}
+	e.mustCACreate(t, "hydra")
 	logins = e.logins()
 	other := e.createArgs("hydra")
 	other["server"] = "https://evil.example"
@@ -403,9 +404,7 @@ func TestK8sCACreateRefusesUnapprovedChanges(t *testing.T) {
 
 func TestK8sCAShow(t *testing.T) {
 	e := startAdmin(t)
-	if _, p := e.caCreate(t, "hydra"); p != nil {
-		t.Fatal(p)
-	}
+	e.mustCACreate(t, "hydra")
 	logins := e.logins()
 	var ca control.K8sCA
 	if err := e.call(t, control.CmdK8sCAShow, map[string]string{"name": "hydra"}, control.KindK8sCA, &ca); err != nil {
@@ -433,9 +432,7 @@ func TestK8sCACreateNeverFollowsAPlantedLink(t *testing.T) {
 	if err := os.Symlink(victim, e.certFile("hydra")); err != nil {
 		t.Fatal(err)
 	}
-	if _, p := e.caCreate(t, "hydra"); p != nil {
-		t.Fatal(p)
-	}
+	e.mustCACreate(t, "hydra")
 	testutil.WantFile(t, victim, "victim", "the link's target was written")
 	if fi, err := os.Lstat(e.certFile("hydra")); err != nil || fi.Mode()&os.ModeSymlink != 0 {
 		t.Fatal("the link is replaced by the certificate file")
@@ -444,9 +441,7 @@ func TestK8sCACreateNeverFollowsAPlantedLink(t *testing.T) {
 
 func TestK8sCACreateRefusesAnUnreadableItem(t *testing.T) {
 	e := startAdmin(t)
-	if _, p := e.caCreate(t, "hydra"); p != nil {
-		t.Fatal(p)
-	}
+	e.mustCACreate(t, "hydra")
 	e.vault.lock("k8s-ca/hydra")
 	logins := e.logins()
 	if _, p := e.caCreate(t, "hydra"); p == nil || p.Code != control.CodeError {
@@ -466,9 +461,7 @@ func TestK8sCACreateRefusesAnUnreadableItem(t *testing.T) {
 
 func TestK8sListAndAdvice(t *testing.T) {
 	e := startAdmin(t)
-	if _, p := e.caCreate(t, "hydra"); p != nil {
-		t.Fatal(p)
-	}
+	e.mustCACreate(t, "hydra")
 	if _, err := e.d.k8sCA.Create("loose", platform.AccessWhenUnlocked); err != nil { // a CA with no entry (an old ca create)
 		t.Fatal(err)
 	}
@@ -516,9 +509,7 @@ func TestK8sListAndAdvice(t *testing.T) {
 
 func TestK8sForget(t *testing.T) {
 	e := startAdmin(t)
-	if _, p := e.caCreate(t, "hydra"); p != nil {
-		t.Fatal(p)
-	}
+	e.mustCACreate(t, "hydra")
 	// A remembered approval for hydra: kubectl in an iTerm2 tab, the login
 	// rule ca create wrote, allowed.
 	tab := e.f.ITermTab(platform.ProcessRef{}, fake.KubectlProc("get", "pods"), credCLI("hydra"))
@@ -566,9 +557,7 @@ func TestK8sForget(t *testing.T) {
 		t.Fatalf("unknown: %v", err)
 	}
 	e.f.Advance(2 * time.Minute) // past the prompt cooldown of the refusal above
-	if _, p := e.caCreate(t, "staging"); p != nil {
-		t.Fatal(p)
-	}
+	e.mustCACreate(t, "staging")
 	e.f.SetDefaults(fake.Answer{}, fake.Answer{})
 	if err := e.call(t, control.CmdK8sForget, map[string]string{"name": "staging"}, control.KindK8sContext, &c); control.AsProblem(err) == nil || control.AsProblem(err).Code != control.CodeRefused {
 		t.Fatalf("denied: %v", err)
@@ -584,9 +573,7 @@ func TestK8sForget(t *testing.T) {
 func TestK8sForgetGuards(t *testing.T) {
 	ready := func(t *testing.T) *adminEnv {
 		e := startAdmin(t)
-		if _, p := e.caCreate(t, "hydra"); p != nil {
-			t.Fatal(p)
-		}
+		e.mustCACreate(t, "hydra")
 		return e
 	}
 	intact := func(t *testing.T, e *adminEnv) {

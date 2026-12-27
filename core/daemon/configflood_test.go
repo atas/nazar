@@ -138,6 +138,16 @@ func (e *env) apply(t *testing.T) (control.ConfigDiff, *control.Problem) {
 	return diff, control.AsProblem(err)
 }
 
+// mustApply is apply for a change that must be put in force.
+func (e *env) mustApply(t *testing.T) control.ConfigDiff {
+	t.Helper()
+	diff, p := e.apply(t)
+	if p != nil || !diff.Applied {
+		t.Fatalf("config apply: %+v, %v", diff, p)
+	}
+	return diff
+}
+
 // denyFirst stages rules, lets the background prompt be denied (the fake's
 // default) and waits for its audit line.
 func (e *env) denyFirst(t *testing.T) {
@@ -393,10 +403,7 @@ func TestConfigApplyCooldown(t *testing.T) {
 	// staged change.
 	e.f.Advance(configApplyCooldown + time.Second)
 	e.f.ScriptAuth(fake.Answer{Allow: true})
-	diff, p := e.apply(t)
-	if p != nil || !diff.Applied {
-		t.Fatalf("approved config apply: %+v %+v", diff, p)
-	}
+	e.mustApply(t)
 	e.wantLogins(t, 3, "approved config apply: want exactly one more prompt")
 	if !bytes.Equal(e.d.stager.Active().Raw, []byte(rev(rules, 2))) {
 		t.Fatal("config apply must apply the staged content")
@@ -571,9 +578,7 @@ func TestRelaunchAfterDenialStaysSuppressed(t *testing.T) {
 	// relaunch a new loosening prompts once on its own again.
 	e.f.Advance(configApplyCooldown)
 	e.f.ScriptAuth(fake.Answer{Allow: true})
-	if diff, p := e.apply(t); p != nil || !diff.Applied {
-		t.Fatalf("approved config apply: %+v %+v", diff, p)
-	}
+	e.mustApply(t)
 	if _, err := e.vault.Get(PromptsVaultItem); !errors.Is(err, platform.ErrNotFound) {
 		t.Fatalf("an approval must remove the suppression from the vault: %v", err)
 	}

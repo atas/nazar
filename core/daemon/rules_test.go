@@ -196,9 +196,7 @@ func TestRuleAddIsStagedWithoutAPrompt(t *testing.T) {
 	if lines := e.configAudit(t, audit.Blocked); len(lines) == 0 || !strings.Contains(lines[len(lines)-1]["reason"], "rule.add github") {
 		t.Fatalf("the edit must be audited with its caller: %v", lines)
 	}
-	if diff, p := e.apply(t); p != nil || !diff.Applied {
-		t.Fatalf("apply: %+v %+v", diff, p)
-	}
+	e.mustApply(t)
 	if e.logins() != logins+1 || len(e.d.stager.Active().SSHAgent.Keys["github"].Rules) != 3 {
 		t.Fatal("config apply must show one prompt and apply the rule")
 	}
@@ -294,9 +292,7 @@ func TestLoosensRefusalDetailsAreTheStagedDiff(t *testing.T) {
 			t.Fatalf("%v: refusal details\n%s\nwant the staged diff\n%s", args, strings.Join(p.Details, "\n"), strings.Join(want, "\n"))
 		}
 		// Back to the base config for the next case.
-		if diff, p := e.apply(t); p != nil || !diff.Applied {
-			t.Fatalf("apply: %+v %+v", diff, p)
-		}
+		e.mustApply(t)
 		e.f.Advance(2 * time.Minute)
 		e.activate(t, editBase)
 	}
@@ -355,9 +351,7 @@ func TestRuleSetAndKeySet(t *testing.T) {
 	// be reported as staged with the other change.
 	res, p = e.edit(t, map[string]string{"op": control.EditKeySet, "key": "hydra", "gate": "block"})
 	notApproved(t, "a tightening on a staged file", res, p)
-	if diff, p := e.apply(t); p != nil || !diff.Applied {
-		t.Fatalf("apply: %+v %+v", diff, p)
-	}
+	e.mustApply(t)
 	res, p = e.edit(t, map[string]string{"op": control.EditKeySet, "key": "hydra", "gate": "block"})
 	if p != nil || !res.Changed || !res.Applied || res.Staged != nil {
 		t.Fatalf("the tightening once nothing is staged: %+v %+v", res, p)
@@ -827,9 +821,7 @@ ssh_agent:
 		t.Fatalf("plain: %+v %+v", r, p)
 	}
 	e.f.Advance(2 * time.Minute)
-	if d, p := e.apply(t); p != nil || !d.Applied {
-		t.Fatalf("apply: %+v %v", d, p)
-	}
+	e.mustApply(t)
 	// A fitting rule (login + use) and a tightening (block) on the presence
 	// key go through: the rule applied at once (it loosens nothing against
 	// the key's own login + use gate; a looser fitting rule would be
@@ -855,9 +847,7 @@ ssh_agent:
 		t.Fatalf("dialog rule on hydra once the key is gone: want it staged, got %+v %+v", r, p)
 	}
 	e.f.Advance(2 * time.Minute)
-	if d, p := e.apply(t); p != nil || !d.Applied {
-		t.Fatalf("apply the dialog rule: %+v %v", d, p)
-	}
+	e.mustApply(t)
 	e.f.Advance(2 * time.Minute)
 	k, err := e.sshKeyCreate(t, "hydra")
 	if err != nil {

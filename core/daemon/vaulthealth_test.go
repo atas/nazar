@@ -163,9 +163,7 @@ func TestRemediesInOrderRecover(t *testing.T) {
 	e.f.Advance(configApplyCooldown + time.Second)
 	v.securityDelete(trust.VaultItem)
 	v.securityDelete(configstage.ApprovedVaultItem)
-	if diff, p := e.apply(t); p != nil || !diff.Applied {
-		t.Fatalf("apply after deleting config/approved: %+v %+v", diff, p)
-	}
+	e.mustApply(t)
 	if e.d.stager.Active().SSHAgent.Keys["github"] == nil {
 		t.Fatal("config not in force")
 	}
@@ -365,9 +363,7 @@ func TestTrustRemedyStandsAlone(t *testing.T) {
 	v.securityDelete(configstage.ApprovedVaultItem)
 	v.securityDelete(keys.VaultPrefix + "github")
 	// keyConfig has no app: matcher, so the apply needs no pin.
-	if diff, p := e.apply(t); p != nil || !diff.Applied {
-		t.Fatalf("apply: %+v %+v", diff, p)
-	}
+	e.mustApply(t)
 	st := e.status(t)
 	if len(st.Vault) != 1 || st.Vault[0].Item != trust.VaultItem || st.Vault[0].Remedy != deleteItem(trust.VaultItem)+", then "+retrust {
 		t.Fatalf("vault problems %+v", st.Vault)
@@ -655,9 +651,7 @@ func TestDeleteOfAnUnreadableKeyIsRefusedWithTheFix(t *testing.T) {
 	// key's entry lives in is in force again).
 	v.securityDelete(trust.VaultItem)
 	v.securityDelete(configstage.ApprovedVaultItem)
-	if diff, p := e.apply(t); p != nil || !diff.Applied {
-		t.Fatalf("apply: %+v %+v", diff, p)
-	}
+	e.mustApply(t)
 	v.securityDelete(keys.VaultPrefix + "github")
 	k, err := e.sshKeyCreate(t, "github")
 	if err != nil || !k.Usable {
@@ -702,9 +696,7 @@ func TestUnreadableKeyRemedyWorksTopToBottom(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if diff, p := e.apply(t); p != nil || !diff.Applied { // keyConfig has no app: matcher: no re-trust step
-		t.Fatalf("apply: %+v %+v", diff, p)
-	}
+	e.mustApply(t) // keyConfig has no app: matcher: no re-trust step
 	st := e.status(t)
 	if len(st.Vault) != 1 || st.Vault[0].Item != keys.VaultPrefix+"github" || st.Vault[0].Remedy != keyRemedy("github") {
 		t.Fatalf("vault problems %+v", st.Vault)

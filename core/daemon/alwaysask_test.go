@@ -287,9 +287,7 @@ func TestAlwaysAskKeyRefusesLooserEdits(t *testing.T) {
 		t.Fatalf("a fitting login rule: want it staged, got %+v %+v", r, p)
 	}
 	e.f.Advance(2 * time.Minute)
-	if d, p := e.apply(t); p != nil || !d.Applied {
-		t.Fatalf("apply: %+v %v", d, p)
-	}
+	e.mustApply(t)
 	if r, p := e.edit(t, map[string]string{"op": control.EditRuleRemove, "key": "prod", "index": "2"}); p != nil || !r.Applied {
 		t.Fatalf("a tightening applies at once: %+v %+v", r, p)
 	}

@@ -76,9 +76,7 @@ func startLinuxHelper(t *testing.T, mod func(f *fake.Fake, o *Options)) (*env, s
 	e.approved(t, helperLinuxConfig(path))
 	e.asCLI(fake.NazarCLIProc("secret", "add", "GH_TOKEN"))
 	e.f.SetDefaults(fake.Answer{Allow: true}, fake.Answer{Allow: true})
-	if _, p := e.addSecret(t, "GH_TOKEN", testValue); p != nil {
-		t.Fatal(p)
-	}
+	e.mustAddSecret(t, "GH_TOKEN", testValue)
 	e.f.SetDefaults(fake.Answer{}, fake.Answer{Allow: true})
 	return e, path
 }

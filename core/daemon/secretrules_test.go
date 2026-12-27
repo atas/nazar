@@ -128,9 +128,7 @@ func TestSecretRuleEditIsStagedLikeAKey(t *testing.T) {
 	if shown := e.secretList(t)["GH_TOKEN"].Policy; shown == nil || !shown.Staged || len(shown.Rules) != 2 || shown.Rules[0].Policy.Gate != "dialog" {
 		t.Fatalf("shown after the edit: %+v", shown)
 	}
-	if diff, p := e.apply(t); p != nil || !diff.Applied {
-		t.Fatalf("apply: %+v %+v", diff, p)
-	}
+	e.mustApply(t)
 	if e.logins() != logins+1 || len(e.d.stager.Active().Secrets["GH_TOKEN"].Rules) != 2 {
 		t.Fatal("config apply must show one prompt and apply the rule")
 	}

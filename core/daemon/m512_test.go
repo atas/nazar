@@ -120,9 +120,7 @@ func TestEditRefusedAfterItsOwnStagedLoosening(t *testing.T) {
 	res, p = e.edit(t, map[string]string{"op": control.EditRuleSet, "key": "github", "index": "2", "gate": "dialog", "expire": ""})
 	notApproved(t, "the staged loosening again", res, p)
 	// Once approved, edits work again, and a tightening is in force at once.
-	if diff, p := e.apply(t); p != nil || !diff.Applied {
-		t.Fatalf("apply: %+v %+v", diff, p)
-	}
+	e.mustApply(t)
 	res, p = e.edit(t, map[string]string{"op": control.EditKeySet, "key": "hydra", "gate": "block"})
 	if p != nil || !res.Applied || res.Staged != nil || !res.Changed {
 		t.Fatalf("tightening after the approval: %+v %+v", res, p)

@@ -156,9 +156,7 @@ func claimSites() []claimSite {
 			after: func(t *testing.T, e *env) {
 				e.vault.SetFailPut(nil)
 				e.f.ScriptAuth(fake.Answer{Allow: true})
-				if diff, p := e.apply(t); p != nil || !diff.Applied {
-					t.Fatalf("config apply once the vault works: %+v %+v", diff, p)
-				}
+				e.mustApply(t)
 			},
 		},
 		{
@@ -179,9 +177,7 @@ func claimSites() []claimSite {
 			after: func(t *testing.T, e *env) {
 				e.vault.SetFailPut(nil)
 				e.f.ScriptAuth(fake.Answer{Allow: true})
-				if diff, p := e.apply(t); p != nil || !diff.Applied {
-					t.Fatalf("config apply once the vault works: %+v %+v", diff, p)
-				}
+				e.mustApply(t)
 			},
 		},
 	}

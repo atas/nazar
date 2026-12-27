@@ -233,9 +233,7 @@ func TestK8sRuleEditIsStagedLikeAKey(t *testing.T) {
 	if shown := e.k8sList(t)["hydra"].Policy; shown == nil || !shown.Staged || len(shown.Rules) != 2 || shown.Rules[0].Apps[0].Ref != "signed:TOOLTEAM01:dev.example.tool" {
 		t.Fatalf("shown after the edit: %+v", shown)
 	}
-	if diff, p := e.apply(t); p != nil || !diff.Applied {
-		t.Fatalf("apply: %+v %+v", diff, p)
-	}
+	e.mustApply(t)
 	c := e.d.stager.Active()
 	if e.logins() != logins+1 || len(c.K8s["hydra"].Rules) != 2 {
 		t.Fatal("config apply must show one prompt and apply the rule")
@@ -312,9 +310,7 @@ func TestK8sCACreateWithoutATerminalNamesTheRuleCommand(t *testing.T) {
 	uiCode := platform.CodeIdentity{Signed: true, TeamID: "ABCDE12345", SigningID: "dev.nazar.ui", CDHash: []byte{0xd1}}
 	ui := e.f.Launch(platform.ProcessRef{}, fake.Proc{Path: "/Applications/Nazar UI.app/Contents/MacOS/NazarUI", Code: uiCode, App: &fake.App{BundleID: "dev.nazar.ui", Name: "Nazar UI"}})
 	e.f.SetDefaultPeer(e.f.Launch(ui, fake.NazarCLIProc("--json", "k8s", "ca", "create", "hydra", e.pin.Server)))
-	if _, p := e.caCreate(t, "hydra"); p != nil {
-		t.Fatal(p)
-	}
+	e.mustCACreate(t, "hydra")
 	prompt := e.f.Shown()[len(e.f.Shown())-1].Prompt
 	if lines := strings.Join(prompt.Lines, "\n"); !strings.Contains(lines, "no rule yet: every caller is blocked until one is added (nazar k8s rule add hydra …)") {
 		t.Fatalf("prompt %q", lines)

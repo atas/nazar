@@ -61,9 +61,7 @@ func TestLinuxPromptsNeverSayFixed(t *testing.T) {
 		}
 	}
 	k := startAdminOn(t, true)
-	if _, p := k.caCreate(t, "hydra"); p != nil {
-		t.Fatal(p)
-	}
+	k.mustCACreate(t, "hydra")
 	if lines := strings.Join(lastLoginLines(k.env), "\n"); strings.Contains(lines, "fixed for") || strings.Contains(lines, "chip") {
 		t.Errorf("k8s ca create prompt claims a chip's protection:\n%s", lines)
 	}
@@ -306,9 +304,7 @@ func TestK8sCAWording(t *testing.T) {
 			"nazar deletes its copy of the CA. A copy of " + fileWords.dir + " made earlier, such as a backup, still works on this TPM. Certificates it minted stay valid until they end."},
 	} {
 		e := startAdminOn(t, tc.linux)
-		if _, p := e.caCreate(t, "hydra"); p != nil {
-			t.Fatal(p)
-		}
+		e.mustCACreate(t, "hydra")
 		if lines := lastLoginLines(e.env); len(lines) < 2 || lines[0] != tc.made || lines[1] != tc.access {
 			t.Errorf("linux %v: create prompt %q, want %q, %q", tc.linux, lines, tc.made, tc.access)
 		}

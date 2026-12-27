@@ -106,10 +106,7 @@ func TestStaleApprovalDoesNotReopenAutoPrompts(t *testing.T) {
 	// says now.
 	e.f.Advance(configApplyCooldown)
 	e.f.ScriptAuth(fake.Answer{Allow: true})
-	diff, p := e.apply(t)
-	if p != nil || !diff.Applied {
-		t.Fatalf("config apply after the cooldown: %+v %+v", diff, p)
-	}
+	e.mustApply(t)
 	e.wantLogins(t, 2, "config apply must show exactly one prompt")
 	if !bytes.Equal(e.d.stager.Active().Raw, []byte(rev(rules, n))) {
 		t.Fatal("config apply must apply the current content")

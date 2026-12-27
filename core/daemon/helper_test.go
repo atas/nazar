@@ -57,9 +57,7 @@ func startHelper(t *testing.T) *env {
 	e := startSecrets(t)
 	e.approved(t, helperConfig)
 	e.asCLI(fake.NazarCLIProc("secret", "add", "GH_TOKEN"))
-	if _, p := e.addSecret(t, "GH_TOKEN", testValue); p != nil {
-		t.Fatal(p)
-	}
+	e.mustAddSecret(t, "GH_TOKEN", testValue)
 	e.f.SetDefaults(fake.Answer{}, fake.Answer{Allow: true})
 	return e
 }

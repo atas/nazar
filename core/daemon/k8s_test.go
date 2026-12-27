@@ -435,9 +435,7 @@ func TestCredentialNeverLeavesThroughAnythingButTheReply(t *testing.T) {
 // spec 9 fix, as an error (exit 1), and audited.
 func TestK8sCredentialRefusesAnUnusableCA(t *testing.T) {
 	e := startAdmin(t)
-	if _, p := e.caCreate(t, "hydra"); p != nil {
-		t.Fatal(p)
-	}
+	e.mustCACreate(t, "hydra")
 	e.approved(t, k8sConfig(e.pin.Server, e.pin.CASHA256))
 	e.vault.lock("k8s-ca/hydra")
 	e.asCLI(fake.KubectlProc("get", "pods"), credCLI("hydra"))
