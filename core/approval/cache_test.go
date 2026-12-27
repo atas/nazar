@@ -34,14 +34,6 @@ func (c *clock) add(d time.Duration) {
 	c.mu.Unlock()
 }
 
-func newCache() (*Cache, *clock, *[]platform.ApprovalRef) {
-	ck := &clock{t: time.Date(2026, 10, 4, 0, 0, 0, 0, time.UTC)}
-	var released []platform.ApprovalRef
-	var mu sync.Mutex
-	c := New(ck.now, func(r platform.ApprovalRef) { mu.Lock(); released = append(released, r); mu.Unlock() })
-	return c, ck, &released
-}
-
 // releases counts ReleaseApproval calls per ref; safe for concurrent use.
 type releases struct {
 	mu sync.Mutex
@@ -73,7 +65,7 @@ func (r *releases) total() int {
 	return t
 }
 
-func newRecCache() (*Cache, *clock, *releases) {
+func newCache() (*Cache, *clock, *releases) {
 	ck := &clock{t: time.Date(2026, 10, 4, 0, 0, 0, 0, time.UTC)}
 	rec := &releases{}
 	return New(ck.now, rec.release), ck, rec
@@ -109,7 +101,7 @@ var k1 = Key{Target: "ssh:github", Rule: "1:aa", ScopeID: "session:4120@1", Rece
 // ---- Expiry (spec 4.3: removed when `expire` runs out) ----
 
 func TestExpiry(t *testing.T) {
-	c, ck, rel := newCache()
+	c, ck, rec := newCache()
 	c.Put(Entry{Key: k1, Created: ck.now(), Expires: ck.now().Add(8 * time.Hour), Ref: 7})
 	if _, ok := c.Lookup(k1); !ok {
 		t.Fatal("fresh entry missing")
@@ -122,13 +114,13 @@ func TestExpiry(t *testing.T) {
 	if _, ok := c.Lookup(k1); ok {
 		t.Fatal("entry still there at expiry")
 	}
-	if len(*rel) != 1 || (*rel)[0] != 7 {
-		t.Fatalf("released %v", *rel)
+	if rec.total() != 1 || rec.count(7) != 1 {
+		t.Fatalf("released %v", rec.n)
 	}
 }
 
 func TestZeroExpiresLastsUntilRevoked(t *testing.T) {
-	c, ck, rec := newRecCache()
+	c, ck, rec := newCache()
 	c.Put(Entry{Key: k1, Created: ck.now(), Ref: 3})
 	ck.add(10 * 365 * 24 * time.Hour)
 	if _, ok := c.Lookup(k1); !ok {
@@ -143,7 +135,7 @@ func TestZeroExpiresLastsUntilRevoked(t *testing.T) {
 }
 
 func TestAlreadyExpiredEntryIsNeverReturned(t *testing.T) {
-	c, ck, rec := newRecCache()
+	c, ck, rec := newCache()
 	c.Put(Entry{Key: k1, Created: ck.now(), Expires: ck.now().Add(-time.Second), Ref: 9})
 	if _, ok := c.Lookup(k1); ok {
 		t.Fatal("entry that expired before Put was returned")
@@ -160,7 +152,7 @@ func TestAlreadyExpiredEntryIsNeverReturned(t *testing.T) {
 }
 
 func TestLookupDoesNotExtendExpiry(t *testing.T) {
-	c, ck, _ := newRecCache()
+	c, ck, _ := newCache()
 	c.Put(Entry{Key: k1, Created: ck.now(), Expires: ck.now().Add(time.Hour)})
 	for i := 0; i < 59; i++ {
 		ck.add(time.Minute)
@@ -175,7 +167,7 @@ func TestLookupDoesNotExtendExpiry(t *testing.T) {
 }
 
 func TestExpiryComparesInstantsAcrossTimeZones(t *testing.T) {
-	c, ck, _ := newRecCache()
+	c, ck, _ := newCache()
 	mst := time.FixedZone("MST", -7*3600)
 	c.Put(Entry{Key: k1, Created: ck.now(), Expires: ck.now().Add(time.Hour).In(mst)})
 	ck.add(time.Hour - time.Second)
@@ -291,7 +283,7 @@ func TestOpIsPartOfTheKey(t *testing.T) {
 }
 
 func TestReceiverApprovalDoesNotCoverOtherReceivers(t *testing.T) {
-	c, ck, _ := newRecCache()
+	c, ck, _ := newCache()
 	withTo := Key{Target: "ssh:github", Rule: "2:cc", ScopeID: "session:1@1", Receiver: "signed:TEAM1"}
 	c.Put(Entry{Key: withTo, Created: ck.now()})
 	for _, r := range []string{"", "signed:TEAM2", "signed:team1", "signed:TEAM1 "} {
@@ -304,7 +296,7 @@ func TestReceiverApprovalDoesNotCoverOtherReceivers(t *testing.T) {
 }
 
 func TestLookupReturnsStoredEntry(t *testing.T) {
-	c, ck, _ := newRecCache()
+	c, ck, _ := newCache()
 	want := Entry{
 		Key:     k1,
 		Scope:   "session",
@@ -329,11 +321,11 @@ func TestLookupReturnsStoredEntry(t *testing.T) {
 // ---- Put ----
 
 func TestPutReplacesAndReleasesOld(t *testing.T) {
-	c, ck, rel := newCache()
+	c, ck, rec := newCache()
 	c.Put(Entry{Key: k1, Created: ck.now(), Ref: 1})
 	c.Put(Entry{Key: k1, Created: ck.now(), Ref: 2})
-	if len(*rel) != 1 || (*rel)[0] != 1 {
-		t.Fatalf("released %v", *rel)
+	if rec.total() != 1 || rec.count(1) != 1 {
+		t.Fatalf("released %v", rec.n)
 	}
 	e, ok := c.Lookup(k1)
 	if !ok || e.Ref != 2 {
@@ -345,7 +337,7 @@ func TestPutReplacesAndReleasesOld(t *testing.T) {
 }
 
 func TestZeroRefIsNeverReleased(t *testing.T) {
-	c, ck, rec := newRecCache()
+	c, ck, rec := newCache()
 	c.Put(Entry{Key: k1, Created: ck.now(), Expires: ck.now().Add(time.Minute)}) // dialog gate: no ref
 	c.Put(Entry{Key: k1, Created: ck.now()})                                     // replace
 	c.Put(Entry{Key: Key{Target: "ssh:b"}, Created: ck.now(), Expires: ck.now().Add(time.Minute)})
@@ -373,7 +365,7 @@ func TestNilReleaseIsAllowed(t *testing.T) {
 // ---- Revocation (spec 4.3: session root exits, app quits, `nazar revoke`) ----
 
 func TestRevokes(t *testing.T) {
-	c, ck, rel := newCache()
+	c, ck, rec := newCache()
 	put := func(target, scope, app string, ref platform.ApprovalRef) {
 		c.Put(Entry{Key: Key{Target: target, Rule: "1:aa", ScopeID: scope}, App: app, Created: ck.now(), Ref: ref})
 	}
@@ -387,8 +379,8 @@ func TestRevokes(t *testing.T) {
 	if n := c.RevokeTarget("ssh:a", "revoked"); n != 2 {
 		t.Fatalf("RevokeTarget removed %d", n)
 	}
-	if len(c.List()) != 0 || len(*rel) != 4 {
-		t.Fatalf("left %d released %d", len(c.List()), len(*rel))
+	if len(c.List()) != 0 || rec.total() != 4 {
+		t.Fatalf("left %d released %d", len(c.List()), rec.total())
 	}
 	put("ssh:a", "app:T:com.x", "com.x", 5)
 	if c.RevokeApp("com.x", "revoked") != 1 || c.RevokeAll("revoked") != 0 {
@@ -397,7 +389,7 @@ func TestRevokes(t *testing.T) {
 }
 
 func TestRevokesMatchExactlyNotByPrefix(t *testing.T) {
-	c, ck, rec := newRecCache()
+	c, ck, rec := newCache()
 	put := func(target, scope, app string, ref platform.ApprovalRef) {
 		c.Put(Entry{Key: Key{Target: target, Rule: "1:aa", ScopeID: scope}, App: app, Created: ck.now(), Ref: ref})
 	}
@@ -423,7 +415,7 @@ func TestRevokesMatchExactlyNotByPrefix(t *testing.T) {
 }
 
 func TestRevokeAppCoversEveryScopeOfThatApp(t *testing.T) {
-	c, ck, _ := newRecCache()
+	c, ck, _ := newCache()
 	c.Put(Entry{Key: Key{Target: "ssh:a", Rule: "1:aa", ScopeID: "session:1@1"}, App: "com.googlecode.iterm2", Created: ck.now()})
 	c.Put(Entry{Key: Key{Target: "ssh:b", Rule: "1:aa", ScopeID: "app:T:com.googlecode.iterm2"}, App: "com.googlecode.iterm2", Created: ck.now()})
 	c.Put(Entry{Key: Key{Target: "ssh:a", Rule: "1:aa", ScopeID: "session:2@1"}, App: "com.apple.Terminal", Created: ck.now()})
@@ -436,7 +428,7 @@ func TestRevokeAppCoversEveryScopeOfThatApp(t *testing.T) {
 }
 
 func TestRevokeWhere(t *testing.T) {
-	c, ck, rec := newRecCache()
+	c, ck, rec := newCache()
 	for i := 1; i <= 6; i++ {
 		c.Put(Entry{Key: Key{Target: fmt.Sprintf("ssh:%d", i), Rule: "1:aa", ScopeID: "s"}, Created: ck.now(), Ref: platform.ApprovalRef(i)})
 	}
@@ -462,7 +454,7 @@ func TestRevokeWhere(t *testing.T) {
 }
 
 func TestRevokeOnEmptyCache(t *testing.T) {
-	c, _, rec := newRecCache()
+	c, _, rec := newCache()
 	ch, cancel := c.Subscribe()
 	defer cancel()
 	if c.RevokeAll("x")+c.RevokeTarget("ssh:a", "x")+c.RevokeScope("s", "x")+c.RevokeApp("a", "x")+
@@ -476,7 +468,7 @@ func TestRevokeOnEmptyCache(t *testing.T) {
 }
 
 func TestRevokedEntryIsGoneForGood(t *testing.T) {
-	c, ck, rec := newRecCache()
+	c, ck, rec := newCache()
 	c.Put(Entry{Key: k1, Created: ck.now(), Ref: 8})
 	c.RevokeAll("revoked")
 	if _, ok := c.Lookup(k1); ok {
@@ -501,7 +493,7 @@ func TestRetainRules(t *testing.T) {
 }
 
 func TestRetainRulesIsPerTargetAndKeepsAllScopes(t *testing.T) {
-	c, ck, rec := newRecCache()
+	c, ck, rec := newCache()
 	// Rule IDs can repeat across keys; a live rule of ssh:a must not keep
 	// an approval of ssh:b alive.
 	c.Put(Entry{Key: Key{Target: "ssh:a", Rule: "1:aa", ScopeID: "session:1@1"}, Created: ck.now(), Ref: 1})
@@ -520,7 +512,7 @@ func TestRetainRulesIsPerTargetAndKeepsAllScopes(t *testing.T) {
 }
 
 func TestRetainRulesFalseValueIsNotLive(t *testing.T) {
-	c, ck, _ := newRecCache()
+	c, ck, _ := newCache()
 	c.Put(Entry{Key: Key{Target: "ssh:a", Rule: "1:aa", ScopeID: "s"}, Created: ck.now()})
 	if n := c.RetainRules(map[string]bool{"ssh:a|1:aa": false}, "config changed"); n != 1 {
 		t.Fatalf("an entry mapped to false must be dropped; removed %d", n)
@@ -530,7 +522,7 @@ func TestRetainRulesFalseValueIsNotLive(t *testing.T) {
 func TestRetainRulesEmptyDropsEverything(t *testing.T) {
 	for name, live := range map[string]map[string]bool{"nil": nil, "empty": {}} {
 		t.Run(name, func(t *testing.T) {
-			c, ck, rec := newRecCache()
+			c, ck, rec := newCache()
 			c.Put(Entry{Key: Key{Target: "ssh:a", Rule: "1:aa", ScopeID: "s"}, Created: ck.now(), Ref: 1})
 			c.Put(Entry{Key: Key{Target: "ssh:b", Rule: "1:aa", ScopeID: "s"}, Created: ck.now(), Ref: 2})
 			if n := c.RetainRules(live, "config changed"); n != 2 {
@@ -546,7 +538,7 @@ func TestRetainRulesEmptyDropsEverything(t *testing.T) {
 // ---- Sweep and List ----
 
 func TestSweep(t *testing.T) {
-	c, ck, rec := newRecCache()
+	c, ck, rec := newCache()
 	c.Put(Entry{Key: Key{Target: "ssh:a"}, Created: ck.now(), Expires: ck.now().Add(time.Minute), Ref: 1})
 	c.Put(Entry{Key: Key{Target: "ssh:b"}, Created: ck.now(), Expires: ck.now().Add(time.Hour), Ref: 2})
 	c.Put(Entry{Key: Key{Target: "ssh:c"}, Created: ck.now(), Ref: 3})
@@ -566,7 +558,7 @@ func TestSweep(t *testing.T) {
 }
 
 func TestListIsLiveOldestFirst(t *testing.T) {
-	c, ck, rec := newRecCache()
+	c, ck, rec := newCache()
 	t0 := ck.now()
 	c.Put(Entry{Key: Key{Target: "ssh:c"}, Created: t0.Add(2 * time.Minute)})
 	c.Put(Entry{Key: Key{Target: "ssh:a"}, Created: t0})
@@ -619,7 +611,7 @@ func TestEventTypeValues(t *testing.T) {
 }
 
 func TestEventsCarryTheEntry(t *testing.T) {
-	c, ck, _ := newRecCache()
+	c, ck, _ := newCache()
 	ch, cancel := c.Subscribe()
 	defer cancel()
 	e := Entry{Key: k1, Scope: "session", Created: ck.now(), Chain: "iTerm2 → ssh", App: "com.googlecode.iterm2", Ref: 11}
@@ -641,7 +633,7 @@ func TestExpiryEmitsRemovedExpired(t *testing.T) {
 		"List":   func(c *Cache) { c.List() },
 	} {
 		t.Run(name, func(t *testing.T) {
-			c, ck, _ := newRecCache()
+			c, ck, _ := newCache()
 			c.Put(Entry{Key: k1, Created: ck.now(), Expires: ck.now().Add(time.Minute)})
 			ch, cancel := c.Subscribe()
 			defer cancel()
@@ -658,7 +650,7 @@ func TestExpiryEmitsRemovedExpired(t *testing.T) {
 }
 
 func TestReplaceEmitsRemovedThenAdded(t *testing.T) {
-	c, ck, _ := newRecCache()
+	c, ck, _ := newCache()
 	c.Put(Entry{Key: k1, Created: ck.now(), Ref: 1})
 	ch, cancel := c.Subscribe()
 	defer cancel()
@@ -672,7 +664,7 @@ func TestReplaceEmitsRemovedThenAdded(t *testing.T) {
 }
 
 func TestEveryRevokedEntryEmitsOneEvent(t *testing.T) {
-	c, ck, _ := newRecCache()
+	c, ck, _ := newCache()
 	for i := 0; i < 5; i++ {
 		c.Put(Entry{Key: Key{Target: fmt.Sprintf("ssh:%d", i)}, Created: ck.now()})
 	}
@@ -693,7 +685,7 @@ func TestEveryRevokedEntryEmitsOneEvent(t *testing.T) {
 }
 
 func TestMultipleSubscribersEachGetEvents(t *testing.T) {
-	c, ck, _ := newRecCache()
+	c, ck, _ := newCache()
 	ch1, cancel1 := c.Subscribe()
 	ch2, cancel2 := c.Subscribe()
 	defer cancel2()
@@ -712,7 +704,7 @@ func TestMultipleSubscribersEachGetEvents(t *testing.T) {
 }
 
 func TestSlowSubscriberDoesNotBlockCache(t *testing.T) {
-	c, ck, _ := newRecCache()
+	c, ck, _ := newCache()
 	_, cancel := c.Subscribe() // never read
 	defer cancel()
 	done := make(chan struct{})
@@ -729,7 +721,7 @@ func TestSlowSubscriberDoesNotBlockCache(t *testing.T) {
 }
 
 func TestUseAfterCancelIsSafe(t *testing.T) {
-	c, ck, _ := newRecCache()
+	c, ck, _ := newCache()
 	_, cancel := c.Subscribe()
 	cancel()
 	// Sending on a closed channel would panic.
@@ -738,7 +730,7 @@ func TestUseAfterCancelIsSafe(t *testing.T) {
 }
 
 func TestConcurrentSubscribeCancelAndChanges(t *testing.T) {
-	c, ck, _ := newRecCache()
+	c, ck, _ := newCache()
 	var wg sync.WaitGroup
 	stop := make(chan struct{})
 	wg.Add(1)
@@ -778,7 +770,7 @@ func TestConcurrentSubscribeCancelAndChanges(t *testing.T) {
 // ---- Concurrency: every LAContext ref released exactly once ----
 
 func TestReleaseExactlyOnceUnderConcurrency(t *testing.T) {
-	c, ck, rec := newRecCache()
+	c, ck, rec := newCache()
 	const n = 3000
 	var wg sync.WaitGroup
 	var nextRef atomic.Uint64
