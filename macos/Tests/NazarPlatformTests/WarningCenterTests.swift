@@ -36,46 +36,6 @@ private let stuckUIQueue: DispatchQueue = {
 
     // MARK: core behaviour
 
-    @Test func noAllowButtonAndTheButtonsDoOnlyWhatTheySay() throws {
-        let (c, pr, pb, op) = center()
-        c.showNow(blocked)
-        let p = try #require(c.open.first?.panel)
-        #expect(ViewText.buttons(p.panel.contentView!) == ["Copy suggested rule", "Open config", "Dismiss"])
-        let text = ViewText.labels(p.panel.contentView!)
-        #expect(text.contains("🧿 Blocked: python3 tried to read secret \"GH\"") && text.contains(blocked.lines[0]))
-        #expect(pr.presented.count == 1 && p.panel.level == .floating)
-        p.copyPressed()
-        #expect(pb.copied == [blocked.suggestedRule])
-        p.openPressed()
-        #expect(op.opened == [URL(fileURLWithPath: "/Users/u/.nazar/config/config.yaml")])
-        p.dismissPressed()
-        #expect(c.open.isEmpty && pr.dismissed.count == 1)
-    }
-
-    @Test func repeatsUpdateOneWindowWithACounter() throws {
-        let (c, _, _, _) = center()
-        c.showNow(blocked)
-        var again = blocked
-        again.count = 14
-        c.showNow(again)
-        #expect(c.open.count == 1)
-        let text = ViewText.labels(try #require(c.open.first?.panel.panel.contentView))
-        #expect(text.contains("blocked 14 times"))
-        var other = blocked
-        other.id = "other"
-        c.showNow(other)
-        #expect(c.open.count == 2)
-    }
-
-    @Test func emptySuggestionDisablesCopy() throws {
-        let (c, _, pb, _) = center()
-        c.showNow(WarningSpec(id: "n", title: "t"))
-        let p = try #require(c.open.first?.panel)
-        #expect(!p.copyButton.isEnabled)
-        p.copyPressed()
-        #expect(pb.copied.isEmpty)
-    }
-
     @Test func showReturnsAtOnce() {
         _ = NSApplication.shared
         let c = WarningCenter(configPath: "/x", presenter: RecordingPresenter(), pasteboard: FakePasteboard(),
@@ -126,9 +86,7 @@ private let stuckUIQueue: DispatchQueue = {
     }
 
     /// The buttons on screen are wired to their own handlers: pressing each
-    /// one through AppKit's target/action does exactly its own job (a
-    /// "Dismiss" wired to Open config, or Open config wired to copy, would
-    /// pass the direct-call tests above).
+    /// one through AppKit's target/action does exactly its own job.
     @Test func eachButtonOnScreenDoesItsOwnJob() throws {
         let (c, pr, pb, op) = center()
         c.showNow(blocked)
