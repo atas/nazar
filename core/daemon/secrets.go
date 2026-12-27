@@ -33,33 +33,26 @@ const errNotCLI = "peer is not the nazar CLI"
 // not find to be the genuine nazar CLI (control.PeerIsNazarCLI): one
 // blocked audit line with the caller's chain, no prompt, nothing opened.
 func (d *Daemon) refuseNotCLI(req control.Request, peer *caller.Chain) error {
-	if req.Command == control.CmdK8sCredential {
-		return d.refuseCredentialNotCLI(k8sKind, req, peer)
-	}
-	if req.Command == control.CmdAWSCredential {
-		return d.refuseCredentialNotCLI(awsKind, req, peer)
-	}
+	peer = caller.OrUnknown(peer)
 	name := req.Args["name"]
 	dlv := config.DeliverStdout
+	var recv *caller.Chain
 	switch req.Command {
+	case control.CmdK8sCredential:
+		return d.refuseCredentialNotCLI(k8sKind, req, peer)
+	case control.CmdAWSCredential:
+		return d.refuseCredentialNotCLI(awsKind, req, peer)
 	case control.CmdSecretHelper:
 		dlv = config.DeliverHelper
 		name, _ = d.stager.Active().GitSecret(req.Args["host"])
-	case control.CmdSecretRun:
+		recv = d.gitReceiver(peer)
+	case control.CmdSecretRun: // nothing was resolved: no receiver
 		dlv = config.DeliverLateEnv
+	default:
+		recv = peer.Parent()
 	}
 	if !config.ValidSecretName(name) {
 		name = "(invalid name)"
-	}
-	var recv *caller.Chain
-	if peer != nil {
-		switch req.Command {
-		case control.CmdSecretHelper:
-			recv = d.gitReceiver(peer)
-		case control.CmdSecretRun: // nothing was resolved: no receiver
-		default:
-			recv = peer.Parent()
-		}
 	}
 	d.broker.Refuse(broker.Request{Entry: config.SecretEntry(name), Delivery: dlv, Chain: peer, Receiver: recv, Operation: req.Command}, errNotCLI)
 	return control.NewProblem(control.CodeRefused, errNotCLI)
