@@ -236,14 +236,17 @@ for t in sh uname mktemp rm mkdir awk sed tar gzip cmp sort chmod mv ln grep rea
 done
 realsha=$(command -v sha256sum)
 realcp=$(command -v cp)
-realcurl=$(command -v curl)
 # minimal <dir of extras>: install.sh with only the tools and the extras.
 minimal() { inst_with "$1:$tools" "$tools/sh" "$V"; }
+# extra <name> <tool>: a fresh dir of extras at $ex, with the real tool in it.
+extra() {
+    ex="$tmp/ex-$1"
+    mkdir -p "$ex"
+    ln -s "$(command -v "$2")" "$ex/$2"
+}
 
 # shasum when there is no sha256sum.
-ex="$tmp/ex-shasum"
-mkdir -p "$ex"
-ln -s "$realcurl" "$ex/curl"
+extra shasum curl
 cat >"$ex/shasum" <<SH
 #!/bin/sh
 [ "\$1" = -a ] && [ "\$2" = 256 ] || exit 9
@@ -267,17 +270,13 @@ refused "shasum catches a corrupted tarball" "checksum mismatch"
 good_rel
 
 # Neither is a refusal, not an unchecked install.
-ex="$tmp/ex-nosum"
-mkdir -p "$ex"
-ln -s "$realcurl" "$ex/curl"
+extra nosum curl
 new_home
 minimal "$ex"
 refused "no sha256sum and no shasum is refused" "sha256sum"
 
 # wget when there is no curl (a desktop may have only that).
-ex="$tmp/ex-wget"
-mkdir -p "$ex"
-ln -s "$realsha" "$ex/sha256sum"
+extra wget sha256sum
 cat >"$ex/wget" <<SH
 #!/bin/sh
 [ "\$1" = -q ] && [ "\$2" = -O ] || exit 9
@@ -292,9 +291,7 @@ check "wget was used" test -s "$tmp/wget-ran"
 check "wget instead of curl installs" test -x "$H/.local/lib/nazar/$V/nazar"
 
 # Neither is a refusal.
-ex="$tmp/ex-nofetch"
-mkdir -p "$ex"
-ln -s "$realsha" "$ex/sha256sum"
+extra nofetch sha256sum
 new_home
 minimal "$ex"
 refused "no curl and no wget is refused" "curl or wget"
