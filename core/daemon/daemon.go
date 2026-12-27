@@ -205,6 +205,12 @@ func (o *Options) defaults() {
 	if o.VaultDir == "" {
 		o.VaultDir = layout.SystemFor(o.UID).Vault()
 	}
+	if o.RunDir == "" {
+		o.RunDir = layout.RunDir(o.Home)
+	}
+	if o.AWS == nil {
+		o.AWS = &aws.Client{}
+	}
 	if o.RunHost == nil {
 		served := o.UID
 		o.RunHost = func(uid int) (envpolicy.Host, error) { return defaultRunHost(served, uid) }

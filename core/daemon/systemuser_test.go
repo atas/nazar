@@ -405,8 +405,8 @@ func TestSocketsArePrivateByDefault(t *testing.T) {
 	if fi, err := os.Stat(layout.RunDir(e.home)); err != nil || fi.Mode().Perm() != 0o700 {
 		t.Fatalf("run/: %v %v, want mode 700", fi, err)
 	}
-	if e.d.o.UID != os.Getuid() || e.d.runDir() != layout.RunDir(e.home) {
-		t.Fatalf("defaults: UID %d, run folder %s", e.d.o.UID, e.d.runDir())
+	if e.d.o.UID != os.Getuid() || e.d.o.RunDir != layout.RunDir(e.home) {
+		t.Fatalf("defaults: UID %d, run folder %s", e.d.o.UID, e.d.o.RunDir)
 	}
 }
 
