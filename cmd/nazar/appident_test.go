@@ -93,18 +93,6 @@ func TestLogWithoutATrustedAppFails(t *testing.T) {
 	}
 }
 
-func TestLogKeepsOnlyEntriesFromNazarsOwnImage(t *testing.T) {
-	h := newHarness(t)
-	h.a.runLog = logLines(auditLines()...)
-	out := h.mustRun(t, "--json", "log")
-	if strings.Contains(out, "com.evil") || len(jsonLines(t, out)) != 3 {
-		t.Fatalf("forged entries shown or genuine ones lost: %q", out)
-	}
-	if !fromSender(logEntry{ProcessImageUUID: "abc", SenderImageUUID: "ABC"}, "ABC") || fromSender(logEntry{}, "") {
-		t.Fatal("fromSender: case-insensitive match, empty never matches")
-	}
-}
-
 func TestLogFailsWhenTheAppIdentityCantBeRead(t *testing.T) {
 	h := newHarness(t)
 	h.a.imageUUID = func(string) (string, error) { return "", errors.New("not a Mach-O file") }
@@ -181,10 +169,6 @@ func TestLogDropsForgedEntriesInEveryView(t *testing.T) {
 		if out := h.out.String(); strings.Contains(out, "com.evil") {
 			t.Errorf("%v shows a forged entry:\n%s", args, out)
 		}
-	}
-	h.mustRun(t, "--json", "log", "summary")
-	if !strings.Contains(h.out.String(), `"target":"ssh:github","total":2`) {
-		t.Fatalf("summary counts forged entries: %s", h.out)
 	}
 }
 

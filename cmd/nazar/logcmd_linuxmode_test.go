@@ -436,29 +436,19 @@ func TestMacLogNeverReadsTheFile(t *testing.T) {
 	testutil.WantAll(t, "macOS log --help", h.mustRun(t, "log", "--help"), "Show nazar's entries in the macOS log", "entries written by nazar-agent itself are shown.")
 }
 
-// On Linux the help says where the entries are, and promises no check of
-// who wrote them: there is none.
+// On Linux the help says where the entries are and that only nazar-agent
+// writes them (you read the file through your group). It promises no check
+// of who wrote them (there is none) and no longer says any program can.
 func TestLinuxLogHelp(t *testing.T) {
 	h := linuxHarness(t)
 	out := h.mustRun(t, "log", "--help")
-	if strings.Contains(out, "macOS") || strings.Contains(out, "written by nazar-agent itself") || !strings.Contains(out, "~/.nazar/log/audit.log") {
-		t.Fatalf("%s", out)
+	testutil.WantAll(t, "log --help", out, "~/.nazar/log/audit.log", "Only nazar-agent writes that file.")
+	for _, no := range []string{"macOS", "written by nazar-agent itself", "Any program", "can't prove"} {
+		if strings.Contains(out, no) {
+			t.Fatalf("log --help says %q:\n%s", no, out)
+		}
 	}
 	if code := h.run("log", "summary", "--help"); code != 0 || strings.Contains(h.out.String(), "macOS") || !strings.Contains(h.out.String(), "audit log") {
 		t.Fatalf("summary: exit %d\n%s", code, h.out)
-	}
-}
-
-// On Linux the log file is the agent's: you read it through your group and
-// only nazar-agent writes it. The help says so, and no longer says any
-// program can write it.
-func TestLinuxLogHelpSaysWhoWritesTheFile(t *testing.T) {
-	h := linuxHarness(t)
-	out := h.mustRun(t, "log", "--help")
-	if !strings.Contains(out, "Only nazar-agent writes that file.") || !strings.Contains(out, "~/.nazar/log/audit.log") {
-		t.Fatalf("log --help:\n%s", out)
-	}
-	if strings.Contains(out, "Any program") || strings.Contains(out, "can't prove") {
-		t.Fatalf("log --help still says any program can write the file:\n%s", out)
 	}
 }

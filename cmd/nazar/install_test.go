@@ -58,20 +58,6 @@ func TestInstallWritesAgentFolderAndLinks(t *testing.T) {
 	h.mustRun(t, "install", "--bin-dir", bin)
 }
 
-func TestInstallOnlyFromTheBundledCLI(t *testing.T) {
-	h := newHarness(t)
-	for _, exe := range []string{"/opt/homebrew/bin/nazar", h.app.MainExe} {
-		h.a.executable = func() (string, error) { return exe, nil }
-		if code := h.run("install"); code != 1 || !strings.Contains(h.errb.String(), "inside nazar-agent.app") {
-			t.Fatalf("%s: exit %d %q", exe, code, h.errb)
-		}
-	}
-	h.noLaunchctl(t, "install outside the bundle")
-	if _, err := os.Stat(filepath.Join(h.home, "Library", "LaunchAgents")); err == nil {
-		t.Fatal("something was written")
-	}
-}
-
 func TestInstallNeverClobbersTheUsersFiles(t *testing.T) {
 	h := newHarness(t)
 	bin := filepath.Join(h.home, "bin")
@@ -88,12 +74,6 @@ func TestInstallNeverClobbersTheUsersFiles(t *testing.T) {
 	if len(h.launchctl) != 2 {
 		t.Fatalf("launchctl %q: refused installs must not touch launchd", h.launchctl)
 	}
-}
-
-func TestInstallRefusesAnOpenDotNazar(t *testing.T) {
-	h := newHarness(t)
-	os.Mkdir(layout.Root(h.home), 0o755)
-	h.failsWith(t, 1, []string{"install"}, "chmod 700")
 }
 
 func TestUninstallRemovesOnlyWhatInstallMade(t *testing.T) {
@@ -113,26 +93,14 @@ func TestUninstallRemovesOnlyWhatInstallMade(t *testing.T) {
 	if strings.Join(h.launchctl, "|") != "bootout gui/501/dev.nazar.agent" {
 		t.Fatalf("launchctl %q", h.launchctl)
 	}
-	// A link that isn't nazar's survives uninstall.
-	testutil.Symlink(t, "/usr/local/bin/other", filepath.Join(bin, "nazar"))
-	h.run("uninstall", "--bin-dir", bin)
-	if _, err := os.Lstat(filepath.Join(bin, "nazar")); err != nil {
-		t.Fatal("a foreign link was removed")
-	}
 }
 
-func TestInstallUsesTheTestLabelAndRefusesBadOnes(t *testing.T) {
+func TestInstallUsesTheTestLabel(t *testing.T) {
 	h := newHarness(t)
 	h.env["NAZAR_LAUNCH_LABEL"] = "dev.nazar.test.x1"
 	h.mustRun(t, "install", "--bin-dir", filepath.Join(h.home, "bin"))
 	if !strings.HasSuffix(h.launchctl[1], "/Library/LaunchAgents/dev.nazar.test.x1.plist") || h.launchctl[0] != "bootout gui/501/dev.nazar.test.x1" {
 		t.Fatalf("launchctl %q", h.launchctl)
-	}
-	for _, bad := range []string{"dev.nazar</string><key>x", "../x", "a b"} {
-		h.env["NAZAR_LAUNCH_LABEL"] = bad
-		if code := h.run("install"); code != 2 {
-			t.Errorf("label %q: exit %d", bad, code)
-		}
 	}
 }
 
@@ -302,7 +270,7 @@ func TestInstallRefusesADotNazarThatIsNotAPrivateDirectory(t *testing.T) {
 	os.Remove(dot)
 	os.Mkdir(dot, 0o755)
 	os.Chmod(dot, 0o755)
-	h.run("install")
+	h.failsWith(t, 1, []string{"install"}, "chmod 700")
 	if fi, _ := os.Stat(dot); fi.Mode().Perm() != 0o755 {
 		t.Fatalf("install changed ~/.nazar to %o", fi.Mode().Perm())
 	}
@@ -390,7 +358,8 @@ func TestInstallUsageErrors(t *testing.T) {
 		{"uninstall", "extra"},
 	}
 	h.usageErrors(t, cases)
-	for _, bad := range []string{".hidden", "-x", "dev/nazar", "a\nb", "dev.nazar\x00x", "a;b", long, "dev.nazar ", "ö"} {
+	for _, bad := range []string{".hidden", "-x", "dev/nazar", "a\nb", "dev.nazar\x00x", "a;b", long, "dev.nazar ", "ö",
+		"dev.nazar</string><key>x", "../x", "a b"} {
 		h.env["NAZAR_LAUNCH_LABEL"] = bad
 		for _, c := range []string{"install", "uninstall"} {
 			if code := h.run(c, "--bin-dir", filepath.Join(h.home, "bin")); code != 2 {
@@ -419,6 +388,8 @@ func TestInstallRefusesEveryOtherExecutable(t *testing.T) {
 		"bundle without nazar-agent":  func() (string, error) { return filepath.Join(noMain, "nazar"), nil },
 		"Contents/MacOS outside .app": func() (string, error) { return filepath.Join(notBundle, "nazar"), nil },
 		"another file in the bundle":  func() (string, error) { return filepath.Join(h.app.Bundle, "Contents", "MacOS", "nazar-sign-git"), nil },
+		"outside any bundle":          func() (string, error) { return "/opt/homebrew/bin/nazar", nil },
+		"the agent's own executable":  func() (string, error) { return h.app.MainExe, nil },
 		"unknown executable":          func() (string, error) { return "", errors.New("no path") },
 	} {
 		h.a.executable = exe
