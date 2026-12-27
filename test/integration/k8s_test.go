@@ -234,7 +234,7 @@ func says(t *testing.T, out, phrase string, docs ...string) {
 		t.Errorf("the output does not say %q:\n%s", phrase, out)
 	}
 	for _, d := range docs {
-		b, err := os.ReadFile(filepath.Join(repo, d))
+		b, err := os.ReadFile(filepath.Join(testutil.RepoRoot(), d))
 		if err != nil || !strings.Contains(string(b), phrase) {
 			t.Errorf("%s does not say %q, which nazar prints (%v)", d, phrase, err)
 		}

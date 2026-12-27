@@ -75,15 +75,15 @@ func RepoRoot() string {
 	return filepath.Join(filepath.Dir(here), "..", "..")
 }
 
-// BuildBinaries builds bins from the repository at repo into dir.
-func BuildBinaries(repo, dir string, bins ...Binary) error {
+// BuildBinaries builds bins from this repository into dir.
+func BuildBinaries(dir string, bins ...Binary) error {
 	for _, b := range bins {
 		args := []string{"build", "-o", filepath.Join(dir, b.Name)}
 		if b.Tags != "" {
 			args = append(args, "-tags", b.Tags)
 		}
 		cmd := exec.Command(GoTool(), append(args, b.Pkg)...)
-		cmd.Dir = repo
+		cmd.Dir = RepoRoot()
 		if out, err := cmd.CombinedOutput(); err != nil {
 			return fmt.Errorf("build %s: %v\n%s", b.Name, err, out)
 		}

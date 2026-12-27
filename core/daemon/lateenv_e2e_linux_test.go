@@ -60,12 +60,11 @@ func newE2EWorld(t *testing.T, cfg func(w *e2eWorld) string) *e2eWorld {
 	if testing.Short() {
 		t.Skip("end to end: builds the CLI and runs real interpreters")
 	}
-	repo := testutil.RepoRoot()
 	tmp := testutil.RealShortDir(t)
 	w := &e2eWorld{tmp: tmp, cli: filepath.Join(tmp, "nazar"), rhome: filepath.Join(tmp, "home")}
 	// The nazartest build, for NAZAR_TEST_PEER: the agent here is the test
 	// binary, not the nazar-agent an install recorded.
-	if err := testutil.BuildBinaries(repo, tmp, testutil.Binary{Name: "nazar", Pkg: "./cmd/nazar", Tags: "nazartest"}); err != nil {
+	if err := testutil.BuildBinaries(tmp, testutil.Binary{Name: "nazar", Pkg: "./cmd/nazar", Tags: "nazartest"}); err != nil {
 		t.Fatal(err)
 	}
 	// The loaders as the agent bundle holds them: a copy, so
@@ -74,7 +73,7 @@ func newE2EWorld(t *testing.T, cfg func(w *e2eWorld) string) *e2eWorld {
 	// reports into tmp.
 	top := testutil.RealShortDir(t)
 	loaders := filepath.Join(top, "loaders")
-	rune2e.CopyLoaders(t, filepath.Join(repo, "loaders"), loaders)
+	rune2e.CopyLoaders(t, filepath.Join(testutil.RepoRoot(), "loaders"), loaders)
 	os.MkdirAll(w.rhome, 0o700)
 	me := testutil.CurrentUser(t)
 	w.env = startWith(t, func(f *fake.Fake, o *Options) {
@@ -173,7 +172,7 @@ func TestShippedCLIRunsRun(t *testing.T) {
 	}
 	dir := t.TempDir()
 	cli := filepath.Join(dir, "nazar")
-	if err := testutil.BuildBinaries(testutil.RepoRoot(), dir, testutil.Binary{Name: "nazar", Pkg: "./cmd/nazar"}); err != nil {
+	if err := testutil.BuildBinaries(dir, testutil.Binary{Name: "nazar", Pkg: "./cmd/nazar"}); err != nil {
 		t.Fatal(err)
 	}
 	run := exec.Command(cli, "run", "--secret", "API", "--", "/bin/true")

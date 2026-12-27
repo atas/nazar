@@ -975,7 +975,7 @@ func buildNazar(t *testing.T, dir string) string {
 	if testing.Short() {
 		t.Skip("builds the binary")
 	}
-	if err := testutil.BuildBinaries(testutil.RepoRoot(), dir, testutil.Binary{Name: "nazar", Pkg: "./cmd/nazar"}); err != nil {
+	if err := testutil.BuildBinaries(dir, testutil.Binary{Name: "nazar", Pkg: "./cmd/nazar"}); err != nil {
 		t.Fatal(err)
 	}
 	return filepath.Join(dir, "nazar")
