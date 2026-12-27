@@ -20,8 +20,10 @@ package main
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"sync"
 	"syscall"
 	"testing"
@@ -33,6 +35,7 @@ import (
 	"github.com/atas/nazar/core/platform"
 	"github.com/atas/nazar/core/platform/fake"
 	"github.com/atas/nazar/core/platform/pipes"
+	"github.com/atas/nazar/internal/testutil"
 	"golang.org/x/sys/unix"
 )
 
@@ -227,15 +230,7 @@ func alive(pid int) bool {
 
 func waitGone(t *testing.T, pids []int) {
 	t.Helper()
-	end := time.Now().Add(5 * time.Second)
-	for _, pid := range pids {
-		for alive(pid) {
-			if time.Now().After(end) {
-				t.Fatalf("PID %d still exists after cleanup", pid)
-			}
-			time.Sleep(20 * time.Millisecond)
-		}
-	}
+	testutil.WaitFor(t, 5*time.Second, fmt.Sprintf("PIDs %v to be reaped", pids), func() bool { return !slices.ContainsFunc(pids, alive) })
 }
 
 func socketDirs(t *testing.T) map[string]bool {

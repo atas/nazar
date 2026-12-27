@@ -676,19 +676,16 @@ func TestHashCacheSeesRewrite(t *testing.T) {
 	// one); here the clock is moved instead of waited for, so the write is
 	// repeated until the file system's clock has moved on.
 	var is unix.Stat_t
-	for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(5 * time.Millisecond) {
+	if !testutil.Poll(5*time.Second, 5*time.Millisecond, func() bool {
 		if err := os.WriteFile(path, b, 0o644); err != nil {
 			t.Fatal(err)
 		}
 		if err := unix.Stat(path, &is); err != nil {
 			t.Fatal(err)
 		}
-		if is.Ctim != was.Ctim || is.Mtim != was.Mtim {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("the rewrite kept the file's timestamps for 5s")
-		}
+		return is.Ctim != was.Ctim || is.Mtim != was.Mtim
+	}) {
+		t.Fatalf("the rewrite kept the file's timestamps for 5s")
 	}
 	if is.Ino != was.Ino || is.Size != was.Size {
 		t.Fatalf("the rewrite changed the inode (%d to %d) or the size (%d to %d); the test needs an in-place rewrite", was.Ino, is.Ino, was.Size, is.Size)
