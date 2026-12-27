@@ -950,23 +950,6 @@ func TestServerDropsPeerTheCheckRejects(t *testing.T) {
 	}
 }
 
-// Without a check of its own, a Server uses unixsock.RequireSameUser, which
-// fails closed: a conn whose peer cannot be read is refused, never let in.
-func TestServerDefaultPeerCheckFailsClosed(t *testing.T) {
-	fs := newFakeServer(t, nil)
-	conn, err := net.DialUnix("unix", nil, &net.UnixAddr{Name: fs.path, Net: "unix"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := (&Server{}).checkPeer(conn); err != nil {
-		t.Fatalf("a same-user peer was refused: %v", err)
-	}
-	conn.Close()
-	if err := (&Server{}).checkPeer(conn); err == nil {
-		t.Fatal("the default peer check passed a closed conn")
-	}
-}
-
 // ---------------------------------------------------------------------------
 // Client: unavailable, peer verification, hostile servers
 // ---------------------------------------------------------------------------

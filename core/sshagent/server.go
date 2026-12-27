@@ -60,12 +60,6 @@ func errText(err error) string {
 	return display.Printable(err.Error(), 200)
 }
 
-// checkPeer runs the UID gate: CheckPeer when set, else
-// unixsock.RequireSameUser, which refuses a peer whose UID cannot be read.
-func (s *Server) checkPeer(c *net.UnixConn) error {
-	return unixsock.CheckPeer(c, s.CheckPeer)
-}
-
 // Serve accepts connections until l is closed, each on its own goroutine;
 // that is the only way it returns, and it then returns nil. Any other
 // accept error (EMFILE, ECONNABORTED, ...) is logged and retried with
@@ -87,25 +81,20 @@ func (s *Server) Serve(l *net.UnixListener) error {
 // it is judged by the fallback rule and never by someone else's.
 func (s *Server) handle(c *net.UnixConn) {
 	defer c.Close()
-	if err := s.checkPeer(c); err != nil {
+	if err := unixsock.CheckPeer(c, s.CheckPeer); err != nil {
 		s.logf("agent: refusing connection: %s", errText(err))
 		return
 	}
-	chain := unknownChain()
+	var chain *caller.Chain
 	err := unixsock.WithFD(c, func(fd int) error {
 		chain = s.Resolver.ResolveFD(fd)
 		return nil
 	})
 	if err != nil {
 		s.logf("agent: cannot identify peer: %s", errText(err))
-		chain = unknownChain()
 	}
 	s.ServeConn(c, chain)
 }
-
-// unknownChain is the chain of a peer that could not be identified at all,
-// as caller.Resolver.ResolveFD gives one.
-func unknownChain() *caller.Chain { return &caller.Chain{Unknown: true, Truncated: true} }
 
 // conn is per-connection protocol state.
 type conn struct {
@@ -140,7 +129,7 @@ func (c *conn) forwarded() bool {
 // or sends a malformed frame (empty or over agentproto.MaxMessageLen).
 func (s *Server) ServeConn(rw io.ReadWriter, chain *caller.Chain) {
 	if chain == nil {
-		chain = unknownChain()
+		chain = &caller.Chain{Unknown: true, Truncated: true} // as caller.Resolver.ResolveFD gives one
 	}
 	st := &conn{}
 	for {

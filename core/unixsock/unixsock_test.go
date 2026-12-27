@@ -672,6 +672,19 @@ func TestPeerUIDFailsClosedOnClosedConn(t *testing.T) {
 	}
 }
 
+// Without a check of its own, a server's gate is RequireSameUser: it passes a
+// live same-user conn and refuses one whose peer cannot be read.
+func TestCheckPeerDefaultFailsClosed(t *testing.T) {
+	srv, _ := connPair(t)
+	if err := CheckPeer(srv, nil); err != nil {
+		t.Fatalf("a same-user peer was refused: %v", err)
+	}
+	srv.Close()
+	if err := CheckPeer(srv, nil); err == nil {
+		t.Fatal("the default peer check passed a closed conn")
+	}
+}
+
 // After the peer hangs up, the credentials recorded at connect time are still
 // the peer's; nothing falls back to "current user" or root by default.
 func TestPeerUIDAfterPeerHangsUp(t *testing.T) {

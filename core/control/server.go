@@ -129,12 +129,6 @@ func (s *Server) logf(format string, args ...any) {
 	}
 }
 
-// checkPeer runs the UID gate: CheckPeer when set, else
-// unixsock.RequireSameUser, which refuses a peer whose UID cannot be read.
-func (s *Server) checkPeer(c *net.UnixConn) error {
-	return unixsock.CheckPeer(c, s.CheckPeer)
-}
-
 // Serve accepts connections until l is closed; that is the only way it
 // returns. It then closes every connection it is still serving, which
 // cancels the running handlers' ctx, waits for their goroutines to finish
@@ -151,7 +145,7 @@ func (s *Server) Serve(l *net.UnixListener) error {
 		s.track(c)
 		go func() {
 			defer s.untrack(c)
-			if err := s.checkPeer(c); err != nil {
+			if err := unixsock.CheckPeer(c, s.CheckPeer); err != nil {
 				s.logf("control: refusing connection: %v", err)
 				return
 			}

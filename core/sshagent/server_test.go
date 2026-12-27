@@ -1231,30 +1231,6 @@ func TestServeRunsPeerCheckBeforeResolving(t *testing.T) {
 	}
 }
 
-// Without a check of its own, a Server uses unixsock.RequireSameUser, which
-// passes a live same-user conn and fails closed on one whose peer cannot be
-// read, never letting it in.
-func TestServerDefaultPeerCheckFailsClosed(t *testing.T) {
-	dir := testutil.ShortDir(t)
-	path := filepath.Join(dir, "agent.sock")
-	l, err := unixsock.Listen(path) // never accepted: the conn sits in the backlog
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer l.Close()
-	conn, err := net.DialUnix("unix", nil, &net.UnixAddr{Name: path, Net: "unix"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := (&Server{}).checkPeer(conn); err != nil {
-		t.Fatalf("a same-user peer was refused: %v", err)
-	}
-	conn.Close()
-	if err := (&Server{}).checkPeer(conn); err == nil {
-		t.Fatal("the default peer check passed a closed conn")
-	}
-}
-
 // captureLog routes the server's log through a slice; it returns a snapshot
 // function that is safe to call while the connection goroutine runs.
 func captureLog(e *env) func() []string {
