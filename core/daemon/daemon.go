@@ -361,9 +361,7 @@ func (d *Daemon) Run(ctx context.Context) error {
 	ctrlDone := make(chan struct{})
 	go func() {
 		defer close(ctrlDone)
-		if err := ctrl.Serve(cl); err != nil {
-			d.o.Logf("control: %v", err)
-		}
+		ctrl.Serve(cl)
 	}()
 	d.mu.Lock()
 	d.running = true
@@ -434,11 +432,7 @@ func (d *Daemon) listenAgent(path string) error {
 	if old != nil {
 		old.Close()
 	}
-	go func() {
-		if err := d.agent.Serve(l); err != nil {
-			d.o.Logf("agent: %v", err)
-		}
-	}()
+	go d.agent.Serve(l)
 	return nil
 }
 

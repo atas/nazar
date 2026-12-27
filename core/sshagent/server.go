@@ -61,16 +61,16 @@ func errText(err error) string {
 }
 
 // Serve accepts connections until l is closed, each on its own goroutine;
-// that is the only way it returns, and it then returns nil. Any other
-// accept error (EMFILE, ECONNABORTED, ...) is logged and retried with
-// back-off (unixsock.AcceptLoop), as core/control does: the socket stays
-// bound while Serve is not accepting, so giving up would leave every later
-// ssh and git hanging on REQUEST_IDENTITIES instead of failing, and the
-// daemon (which runs Serve on a goroutine and discards its result) would
-// never notice. The trigger is reachable from a forwarded peer, which can
-// open as many agent channels, hence local connections, as it likes.
-func (s *Server) Serve(l *net.UnixListener) error {
-	return unixsock.AcceptLoop(l, func(err error, delay time.Duration) {
+// that is the only way it returns. Any other accept error (EMFILE,
+// ECONNABORTED, ...) is logged and retried with back-off
+// (unixsock.AcceptLoop), as core/control does: the socket stays bound while
+// Serve is not accepting, so giving up would leave every later ssh and git
+// hanging on REQUEST_IDENTITIES instead of failing, and the daemon (which
+// runs Serve on a goroutine) would never notice. The trigger is reachable
+// from a forwarded peer, which can open as many agent channels, hence local
+// connections, as it likes.
+func (s *Server) Serve(l *net.UnixListener) {
+	unixsock.AcceptLoop(l, func(err error, delay time.Duration) {
 		s.logf("agent: accept: %s; retrying in %v", errText(err), delay)
 	}, func(c *net.UnixConn) { go s.handle(c) })
 }

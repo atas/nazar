@@ -65,7 +65,7 @@ type testServer struct {
 	path  string
 	chain *caller.Chain // what Resolve returns
 	fds   chan int      // SO_TYPE of each fd Resolve was called with (-1: not a socket)
-	stop  func() error  // closes the listener, returns Serve's result
+	stop  func() error  // closes the listener, fails unless Serve returns
 }
 
 // serve runs a Server on a fresh socket. Resolve returns one fixed chain, so
@@ -98,15 +98,15 @@ func serveWith(t *testing.T, h Handler, configure func(*Server)) *testServer {
 	if configure != nil {
 		configure(srv)
 	}
-	done := make(chan error, 1)
-	go func() { done <- srv.Serve(l) }()
+	done := make(chan struct{})
+	go func() { defer close(done); srv.Serve(l) }()
 	var once sync.Once
 	var serveErr error
 	ts.stop = func() error {
 		once.Do(func() {
 			l.Close()
 			select {
-			case serveErr = <-done:
+			case <-done:
 			case <-time.After(5 * time.Second):
 				serveErr = errors.New("Serve did not return after the listener was closed")
 			}
@@ -767,7 +767,7 @@ func TestSlowClientIsCutOffAndDoesNotBlockOthers(t *testing.T) {
 	}
 }
 
-func TestServeReturnsNilWhenListenerClosed(t *testing.T) {
+func TestServeReturnsWhenListenerClosed(t *testing.T) {
 	ts := serve(t, &stubHandler{})
 	if err := ts.stop(); err != nil {
 		t.Fatal(err)
@@ -872,7 +872,7 @@ func TestServeSurvivesAcceptFailure(t *testing.T) {
 		t.Fatalf("%+v", res)
 	}
 	if err := ts.stop(); err != nil {
-		t.Fatalf("Serve returned %v, want nil once the listener is closed", err)
+		t.Fatal(err)
 	}
 }
 

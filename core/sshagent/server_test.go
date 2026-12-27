@@ -1034,7 +1034,7 @@ func TestConnectionUsableAfterDenial(t *testing.T) {
 	}
 }
 
-func listenAgent(t *testing.T, e *env) (string, *net.UnixListener, chan error) {
+func listenAgent(t *testing.T, e *env) (string, *net.UnixListener, chan struct{}) {
 	t.Helper()
 	dir := testutil.ShortDir(t)
 	path := filepath.Join(dir, "agent.sock")
@@ -1042,8 +1042,8 @@ func listenAgent(t *testing.T, e *env) (string, *net.UnixListener, chan error) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	done := make(chan error, 1)
-	go func() { done <- e.srv.Serve(l) }()
+	done := make(chan struct{})
+	go func() { defer close(done); e.srv.Serve(l) }()
 	t.Cleanup(func() {
 		l.Close()
 		select {
@@ -1055,20 +1055,18 @@ func listenAgent(t *testing.T, e *env) (string, *net.UnixListener, chan error) {
 	return path, l, done
 }
 
-func TestServeReturnsNilWhenListenerClosed(t *testing.T) {
+func TestServeReturnsWhenListenerClosed(t *testing.T) {
 	e := newEnv(t)
 	dir := testutil.ShortDir(t)
 	l, err := unixsock.Listen(filepath.Join(dir, "agent.sock"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	done := make(chan error, 1)
-	go func() { done <- e.srv.Serve(l) }()
+	done := make(chan struct{})
+	go func() { defer close(done); e.srv.Serve(l) }()
 	time.Sleep(20 * time.Millisecond)
 	l.Close()
-	if err := testutil.Recv(t, done, 5*time.Second, "Serve did not return"); err != nil {
-		t.Fatalf("Serve after Close: %v", err)
-	}
+	testutil.Recv(t, done, 5*time.Second, "Serve did not return")
 }
 
 // Over the real socket the caller comes from the socket peer: a process
@@ -1565,8 +1563,8 @@ func TestServeSurvivesAcceptFailure(t *testing.T) {
 	// listenAgent's cleanup then closes the listener and checks that Serve
 	// returns.
 	select {
-	case err := <-serveDone:
-		t.Fatalf("Serve returned %v on a transient accept error; it must keep accepting", err)
+	case <-serveDone:
+		t.Fatal("Serve returned on a transient accept error; it must keep accepting")
 	default:
 	}
 	keys, err := list()

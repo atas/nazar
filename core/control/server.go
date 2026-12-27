@@ -131,15 +131,15 @@ func (s *Server) logf(format string, args ...any) {
 
 // Serve accepts connections until l is closed; that is the only way it
 // returns. It then closes every connection it is still serving, which
-// cancels the running handlers' ctx, waits for their goroutines to finish
-// and returns nil: after Serve returns nothing it started is still running,
-// so a handler must return once its ctx is cancelled. Any other accept
-// error (EMFILE, ECONNABORTED, ...) is logged and retried with back-off,
-// because the socket stays bound while Serve is not accepting and clients
-// would hang on it. Peers running as another user are dropped before
+// cancels the running handlers' ctx, and waits for their goroutines to
+// finish: after Serve returns nothing it started is still running, so a
+// handler must return once its ctx is cancelled. Any other accept error
+// (EMFILE, ECONNABORTED, ...) is logged and retried with back-off, because
+// the socket stays bound while Serve is not accepting and clients would
+// hang on it. Peers running as another user are dropped before
 // anything is read. Serve must not run twice at once on one Server.
-func (s *Server) Serve(l *net.UnixListener) error {
-	err := unixsock.AcceptLoop(l, func(err error, delay time.Duration) {
+func (s *Server) Serve(l *net.UnixListener) {
+	unixsock.AcceptLoop(l, func(err error, delay time.Duration) {
 		s.logf("control: accept: %v; retrying in %v", err, delay)
 	}, func(c *net.UnixConn) {
 		s.track(c)
@@ -154,7 +154,6 @@ func (s *Server) Serve(l *net.UnixListener) error {
 	})
 	s.closeConns()
 	s.wg.Wait()
-	return err
 }
 
 // resolve is c's peer as Resolve finds it, nil without one.

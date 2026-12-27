@@ -273,19 +273,19 @@ const (
 )
 
 // AcceptLoop accepts connections on l and calls handle with each until l
-// is closed; that is the only way it returns, and it then returns nil.
-// handle must not block: it starts the connection's goroutine. Any other
-// accept error (EMFILE, ECONNABORTED, ...) is reported to onRetry with the
-// delay before the next try, and retried with back-off: the socket stays
-// bound while nobody accepts, so giving up would leave every later client
-// hanging on it instead of being answered.
-func AcceptLoop(l *net.UnixListener, onRetry func(err error, delay time.Duration), handle func(*net.UnixConn)) error {
+// is closed; that is the only way it returns. handle must not block: it
+// starts the connection's goroutine. Any other accept error (EMFILE,
+// ECONNABORTED, ...) is reported to onRetry with the delay before the next
+// try, and retried with back-off: the socket stays bound while nobody
+// accepts, so giving up would leave every later client hanging on it
+// instead of being answered.
+func AcceptLoop(l *net.UnixListener, onRetry func(err error, delay time.Duration), handle func(*net.UnixConn)) {
 	var delay time.Duration
 	for {
 		c, err := l.AcceptUnix()
 		if err != nil {
 			if errors.Is(err, net.ErrClosed) {
-				return nil
+				return
 			}
 			if delay == 0 {
 				delay = acceptRetryMin

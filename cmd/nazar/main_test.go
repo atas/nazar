@@ -132,7 +132,7 @@ func startControl(sock string, handler handlerFunc) (net.Listener, *atomic.Int32
 	}
 	dials := new(atomic.Int32)
 	srv := &control.Server{Resolve: func(int) *caller.Chain { dials.Add(1); return &caller.Chain{} }, Handler: handler}
-	go func() { _ = srv.Serve(l) }()
+	go srv.Serve(l)
 	return l, dials, nil
 }
 
