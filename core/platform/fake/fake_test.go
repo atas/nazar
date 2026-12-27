@@ -1139,6 +1139,10 @@ func TestPresenceKeyRefusesForgedAndForeignRefs(t *testing.T) {
 			t.Fatalf("Sign with unissued ref %v: %v, want ErrAuthRequired", ref, err)
 		}
 	}
+	kh, _, _ := f.CreateKey(platform.PurposeKeyAgreement, platform.AuthNone, platform.AccessWhenUnlocked)
+	if _, err := f.Sign(kh, []byte("x"), 0); err == nil {
+		t.Fatal("a key-agreement key signed")
+	}
 	if f.SignCalls() != 0 {
 		t.Fatalf("SignCalls = %d after refused signs", f.SignCalls())
 	}
@@ -1158,6 +1162,33 @@ func TestPresenceKeyRefusesForgedAndForeignRefs(t *testing.T) {
 	}
 	if f.SignCalls() != 2 {
 		t.Fatalf("SignCalls = %d, want 2", f.SignCalls())
+	}
+	// A deleted key is gone, not one that still asks for the user.
+	if err := f.DeleteKey(h); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.Sign(h, []byte("x"), 0); !errors.Is(err, platform.ErrNotFound) {
+		t.Fatalf("Sign with a deleted user-presence key: %v, want ErrNotFound", err)
+	}
+}
+
+// An unknown purpose or policy makes no key, whatever the other one is.
+func TestCreateKeyRefusesUnknownPurposeOrPolicy(t *testing.T) {
+	f := New(t0)
+	for _, c := range []struct {
+		purpose platform.Purpose
+		auth    platform.AuthPolicy
+	}{
+		{0, platform.AuthNone},
+		{3, platform.AuthNone},
+		{-1, platform.AuthUserPresence},
+		{platform.PurposeSign, 2},
+		{platform.PurposeSign, -1},
+		{platform.PurposeKeyAgreement, 99},
+	} {
+		if h, pub, err := f.CreateKey(c.purpose, c.auth, platform.AccessWhenUnlocked); err == nil || len(h) != 0 || len(pub) != 0 {
+			t.Errorf("CreateKey(%v, %v) = %x, %x, %v; want an error", c.purpose, c.auth, h, pub, err)
+		}
 	}
 }
 
