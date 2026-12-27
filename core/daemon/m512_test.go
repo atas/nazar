@@ -399,19 +399,12 @@ func (e *env) applyHash(t *testing.T, want string) (control.ConfigDiff, *control
 // prompt and applies it; asked again, it says nothing is staged.
 func TestConfigApplyIsBoundToTheStagedHash(t *testing.T) {
 	e := startQuiet(t)
-	res, p := e.edit(t, map[string]string{"op": control.EditRuleSet, "key": "github", "index": "2", "gate": "dialog", "expire": ""})
-	if p != nil || res.Staged == nil {
-		t.Fatalf("edit: %+v %+v", res, p)
-	}
+	res, edited := e.stageEdit(t)
 	want := res.Staged.Hash
-	edited := e.readConfig(t)
 	if want != contentHash([]byte(edited)) {
 		t.Fatalf("the staged hash %s is not the edit's content hash", want)
 	}
-	attacker := strings.Replace(edited, "      scope: use\n      gate: login\n", "      scope: use\n      gate: dialog\n", 1)
-	if attacker == edited {
-		t.Fatal("the rewrite changed nothing")
-	}
+	attacker := loosenHydra(t, edited)
 	logins := e.logins()
 	warnings := len(e.f.Warnings())
 	e.writeConfig(t, attacker) // lands between the window's edit and its config apply
@@ -490,17 +483,13 @@ func TestConfigApplyIsBoundToTheStagedHash(t *testing.T) {
 // prompt: the rewrite gets none.
 func TestConfigApplyHashWhileSuppressed(t *testing.T) {
 	e := startQuiet(t)
-	res, p := e.edit(t, map[string]string{"op": control.EditRuleSet, "key": "github", "index": "2", "gate": "dialog", "expire": ""})
-	if p != nil || res.Staged == nil {
-		t.Fatalf("edit: %+v %+v", res, p)
-	}
+	res, edited := e.stageEdit(t)
 	e.f.ScriptAuth(fake.Answer{Allow: false})
 	if _, p := e.applyHash(t, res.Staged.Hash); p == nil || p.Code != control.CodeRefused {
 		t.Fatalf("denied: %+v", p)
 	}
 	e.f.Advance(configApplyCooldown + time.Second)
-	edited := e.readConfig(t)
-	attacker := strings.Replace(edited, "      scope: use\n      gate: login\n", "      scope: use\n      gate: dialog\n", 1)
+	attacker := loosenHydra(t, edited)
 	logins := e.logins()
 	e.writeConfig(t, attacker)
 	if _, p := e.applyHash(t, res.Staged.Hash); p == nil || p.Code != control.CodeError {
