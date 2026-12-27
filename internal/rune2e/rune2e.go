@@ -465,13 +465,9 @@ func (r *Registry) Publish(t testing.TB, name string, manifest map[string]any, f
 	r.tars[tarPath] = tar
 	s1 := sha1.Sum(tar)
 	s512 := sha512.Sum512(tar)
-	v := map[string]any{}
-	for k, x := range manifest {
-		v[k] = x
-	}
-	v["dist"] = map[string]any{"tarball": r.srv.URL + "/" + tarPath, "shasum": hex.EncodeToString(s1[:]),
+	manifest["dist"] = map[string]any{"tarball": r.srv.URL + "/" + tarPath, "shasum": hex.EncodeToString(s1[:]),
 		"integrity": "sha512-" + base64.StdEncoding.EncodeToString(s512[:])}
-	doc, _ := json.Marshal(map[string]any{"name": name, "dist-tags": map[string]string{"latest": "1.0.0"}, "versions": map[string]any{"1.0.0": v}})
+	doc, _ := json.Marshal(map[string]any{"name": name, "dist-tags": map[string]string{"latest": "1.0.0"}, "versions": map[string]any{"1.0.0": manifest}})
 	r.docs[name] = doc
 }
 
