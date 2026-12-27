@@ -1459,25 +1459,9 @@ func TestPeerOfPidfdFailureIsNotThePeers(t *testing.T) {
 	peerModes(t, func(t *testing.T, p *Procs) {
 		sock := selfSocket(t)
 		self := fullRef(t, os.Getpid())
-		var lim unix.Rlimit
-		if err := unix.Getrlimit(unix.RLIMIT_NOFILE, &lim); err != nil {
-			t.Fatal(err)
-		}
-		// The lowest free descriptor: a limit at it makes the next one fail.
-		probe, err := unix.Open("/dev/null", unix.O_RDONLY|unix.O_CLOEXEC, 0)
-		if err != nil {
-			t.Fatal(err)
-		}
-		unix.Close(probe)
-		full := lim
-		full.Cur = uint64(probe)
-		if err := unix.Setrlimit(unix.RLIMIT_NOFILE, &full); err != nil {
-			t.Fatal(err)
-		}
+		restore := testutil.LowerFDLimit(t, 0) // the next descriptor fails
 		ref, perr := p.PeerOf(sock)
-		if err := unix.Setrlimit(unix.RLIMIT_NOFILE, &lim); err != nil {
-			t.Fatal(err)
-		}
+		restore()
 		if perr == nil || errors.Is(perr, platform.ErrNoProcess) || !errors.Is(perr, unix.EMFILE) {
 			t.Errorf("PeerOf with a full file table = %v, %v; want an EMFILE error that is not ErrNoProcess", ref, perr)
 		}
