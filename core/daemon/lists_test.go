@@ -96,9 +96,7 @@ func TestLegacyApprovedConfigIsRewrittenAndStaysApproved(t *testing.T) {
 	if _, staged := e.pending(); staged || e.stillStaged() {
 		t.Fatal("the rewritten file is staged")
 	}
-	if n := e.logins() - logins; n != 0 {
-		t.Fatalf("%d prompts, want none", n)
-	}
+	e.wantLogins(t, logins, "nothing may prompt")
 
 	// A second start finds nothing to do: the backup keeps the old file.
 	e.relaunch(t)

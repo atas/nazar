@@ -164,9 +164,7 @@ func TestK8sCACreateSetsUpOnOnePrompt(t *testing.T) {
 	if p != nil {
 		t.Fatal(p)
 	}
-	if e.logins() != logins+1 {
-		t.Fatalf("one login prompt, got %d", e.logins()-logins)
-	}
+	e.wantLogins(t, logins+1, "one login prompt")
 	// The prompt shows everything that is made.
 	prompt := e.f.Shown()[len(e.f.Shown())-1].Prompt
 	text := prompt.Title + "\n" + strings.Join(prompt.Lines, "\n")
@@ -254,9 +252,7 @@ func TestK8sCACreateDeniedMakesNothing(t *testing.T) {
 	if _, p := e.caCreate(t, "hydra"); p == nil || p.Code != control.CodeRefused {
 		t.Fatalf("denied: %+v", p)
 	}
-	if e.logins() != logins+1 {
-		t.Fatal("one prompt")
-	}
+	e.wantLogins(t, logins+1, "one prompt")
 	e.nothingMade(t, "hydra", cfg)
 }
 
@@ -358,9 +354,7 @@ func TestK8sCACreateRefusalsBeforeAnyPrompt(t *testing.T) {
 			t.Errorf("%s: %+v", name, p)
 		}
 	}
-	if e.logins() != logins {
-		t.Fatal("no prompt for a refusal")
-	}
+	e.wantLogins(t, logins, "no prompt for a refusal")
 	// A CA or an entry of that name already, another case of it.
 	if _, p := e.caCreate(t, "hydra"); p != nil {
 		t.Fatal(p)
@@ -379,17 +373,13 @@ func TestK8sCACreateRefusalsBeforeAnyPrompt(t *testing.T) {
 	if _, p := e.caCreate(t, "loose"); p == nil || p.Code != control.CodeError || !strings.Contains(p.Message, "nazar k8s forget loose") {
 		t.Errorf("a CA without an entry: %+v", p)
 	}
-	if e.logins() != logins {
-		t.Fatal("no prompt for a refusal")
-	}
+	e.wantLogins(t, logins, "no prompt for a refusal")
 	e.approved(t, e.readConfig(t)+"    byhand:\n      credential: ca-cert\n      identity: {user: dev-nazar}\n      cluster: {server: \""+e.pin.Server+"\", ca_sha256: "+e.pin.CASHA256+"}\n      gate: block\n")
 	logins = e.logins()
 	if _, p := e.caCreate(t, "byhand"); p == nil || p.Code != control.CodeError || !strings.Contains(p.Message, "nazar k8s forget byhand") {
 		t.Errorf("an entry without a CA: %+v", p)
 	}
-	if e.logins() != logins {
-		t.Fatal("no prompt for a refusal")
-	}
+	e.wantLogins(t, logins, "no prompt for a refusal")
 	// A user name that can't be a Kubernetes user.
 	e2 := startAdmin(t)
 	e2.d.o.RunHost = func(int) (envpolicy.Host, error) { return envpolicy.Host{User: "a b"}, nil }
@@ -476,9 +466,7 @@ func TestK8sCACreateRefusesAnUnreadableItem(t *testing.T) {
 		!strings.Contains(err.Error(), "security delete-generic-password -s dev.nazar -a k8s-ca/hydra") {
 		t.Fatalf("forget of an unreadable CA names the fix: %v", err)
 	}
-	if e.logins() != logins {
-		t.Fatal("refused before any prompt")
-	}
+	e.wantLogins(t, logins, "refused before any prompt")
 	e.vault.locked = map[string]bool{}
 	if _, err := e.d.k8sCA.Get("hydra"); err != nil {
 		t.Fatal("nothing was deleted")

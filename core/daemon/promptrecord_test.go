@@ -157,16 +157,12 @@ func TestOpenPromptRecordSurvivesLateDeleteOfPreviousPrompt(t *testing.T) {
 				}
 				e.stage(t, rules, false)
 				settle()
-				if got := e.logins(); got != 2 {
-					t.Fatalf("a relaunch during prompt B must inherit its cooldown, no prompt may open: %d", got)
-				}
+				e.wantLogins(t, 2, "a relaunch during prompt B must inherit its cooldown, no prompt may open")
 				return
 			}
 			e.stage(t, loose, false) // already on disk; waits for the new process to stage it
 			settle()
-			if got := e.logins(); got != 2 {
-				t.Fatalf("a relaunch during config prompt B must inherit its suppression, no automatic prompt may open: %d", got)
-			}
+			e.wantLogins(t, 2, "a relaunch during config prompt B must inherit its suppression, no automatic prompt may open")
 			if got := len(e.contentBlocked(t)); got < 1 {
 				t.Fatal("the relaunched process must report the staged change blocked")
 			}
@@ -179,9 +175,7 @@ func TestOpenPromptRecordSurvivesLateDeleteOfPreviousPrompt(t *testing.T) {
 			blocked := len(e.contentBlocked(t))
 			e.stage(t, rev(loose, 1), false)
 			settle()
-			if got := e.logins(); got != 2 {
-				t.Fatalf("after the cooldown, the relaunch during config prompt B must still suppress automatic prompts: %d", got)
-			}
+			e.wantLogins(t, 2, "after the cooldown, the relaunch during config prompt B must still suppress automatic prompts")
 			if got := len(e.contentBlocked(t)); got != blocked+1 {
 				t.Fatalf("the content staged after the cooldown must get one blocked line: %d (was %d)", got, blocked)
 			}

@@ -116,9 +116,7 @@ func TestSecretRuleEditIsStagedLikeAKey(t *testing.T) {
 		t.Fatal("a loosening applied without approval")
 	}
 	time.Sleep(10 * e.o.PollInterval) // the poller would have prompted by now
-	if e.logins() != logins {
-		t.Fatal("an edit must not open a prompt of its own")
-	}
+	e.wantLogins(t, logins, "an edit must not open a prompt of its own")
 	if lines := e.configAudit(t, audit.Blocked); len(lines) == 0 || !strings.Contains(lines[len(lines)-1]["reason"], "rule.add secret:GH_TOKEN") {
 		t.Fatalf("audit %v", lines)
 	}

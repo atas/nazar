@@ -104,9 +104,7 @@ func TestStaleApprovalReleasesTheClaim(t *testing.T) {
 			if applied || !errors.Is(err, configstage.ErrStale) {
 				t.Fatalf("approveStaged for a stale hash: want (false, ErrStale), got (%v, %v)", applied, err)
 			}
-			if got := e.logins(); got != before {
-				t.Fatalf("no prompt may be shown for a stale hash: %d (was %d)", got, before)
-			}
+			e.wantLogins(t, before, "no prompt may be shown for a stale hash")
 			if e.isOpen() {
 				t.Fatal("a claim whose prompt was never shown must be released: the prompt still counts as open")
 			}
@@ -121,9 +119,7 @@ func TestStaleApprovalReleasesTheClaim(t *testing.T) {
 			if p != nil {
 				t.Fatalf("config apply after a released claim must prompt and apply, got %+v", p)
 			}
-			if got := e.logins(); got != before+1 {
-				t.Fatalf("config apply after a released claim shows exactly one prompt: %d (was %d)", got, before)
-			}
+			e.wantLogins(t, before+1, "config apply after a released claim shows exactly one prompt")
 			if diff.Hash != e.d.stager.Active().Hash || e.stillStaged() {
 				t.Fatalf("the current content must be active now: diff %s, active %s", diff.Hash, e.d.stager.Active().Hash)
 			}
@@ -179,9 +175,7 @@ func TestInheritedCooldownIsCappedAtOneCooldown(t *testing.T) {
 			e.relaunch(t)
 			e.stage(t, rules, false)
 			waitFor(t, func() bool { return len(e.contentBlocked(t)) == 1 })
-			if got := e.logins(); got != 0 {
-				t.Fatalf("a record from the future still cools down: %d prompts", got)
-			}
+			e.wantLogins(t, 0, "a record from the future still cools down")
 			if _, p := e.apply(t); p == nil || p.ExitCode() != control.ExitStaged || !fullCooldown.MatchString(p.Message) {
 				t.Fatalf("config apply on a record from the future: want exit %d with one cooldown left (60 s), got %+v", control.ExitStaged, p)
 			}
@@ -191,9 +185,7 @@ func TestInheritedCooldownIsCappedAtOneCooldown(t *testing.T) {
 			if _, p := e.apply(t); p != nil {
 				t.Fatalf("config apply one cooldown after a relaunch on a record from the future must prompt and apply, got %+v", p)
 			}
-			if got := e.logins(); got != 1 {
-				t.Fatalf("exactly one prompt: %d", got)
-			}
+			e.wantLogins(t, 1, "exactly one prompt")
 		})
 	}
 }
@@ -241,9 +233,7 @@ func TestRelaunchLateInALongPromptInheritsACooldown(t *testing.T) {
 				e.stage(t, rules, false) // already on disk; waits for the new process to stage it
 			}
 			settle()
-			if got := e.logins(); got != 1 {
-				t.Fatalf("a relaunch during an open prompt must not open another: %d", got)
-			}
+			e.wantLogins(t, 1, "a relaunch during an open prompt must not open another")
 			if p := trust(); p == nil || p.ExitCode() != control.ExitRefused || !fullCooldown.MatchString(p.Message) {
 				t.Fatalf("trust after a relaunch 3 minutes into a 5-minute prompt: want exit %d with one cooldown left (60 s), got %+v", control.ExitRefused, p)
 			}
@@ -252,9 +242,7 @@ func TestRelaunchLateInALongPromptInheritsACooldown(t *testing.T) {
 					t.Fatalf("config apply after that relaunch: want exit %d with one cooldown left (60 s), got %+v", control.ExitStaged, p)
 				}
 			}
-			if got := e.logins(); got != 1 {
-				t.Fatalf("those refusals must not prompt: %d", got)
-			}
+			e.wantLogins(t, 1, "those refusals must not prompt")
 
 			// One cooldown later the commands ask again, exactly once.
 			e.f.Advance(configApplyCooldown)
@@ -262,9 +250,7 @@ func TestRelaunchLateInALongPromptInheritsACooldown(t *testing.T) {
 			if p := trust(); p != nil {
 				t.Fatalf("trust one cooldown after the relaunch: %+v", p)
 			}
-			if got := e.logins(); got != 2 {
-				t.Fatalf("exactly one prompt after the cooldown: %d", got)
-			}
+			e.wantLogins(t, 2, "exactly one prompt after the cooldown")
 		})
 	}
 }
@@ -342,9 +328,7 @@ func TestBlockWarningNamesTheCause(t *testing.T) {
 			e.stage(t, rev(rules, 7), false)
 			waitFor(t, func() bool { return len(e.contentBlocked(t)) == blocked+1 })
 			settle()
-			if got := e.logins(); got != before {
-				t.Fatalf("the blocked content must not prompt: %d (was %d)", got, before)
-			}
+			e.wantLogins(t, before, "the blocked content must not prompt")
 			w := e.lastStagedWarning(t)
 			text := strings.Join(w.Lines, "\n")
 			for _, s := range c.must {

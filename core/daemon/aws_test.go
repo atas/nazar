@@ -459,9 +459,7 @@ func TestAWSCACreate(t *testing.T) {
 	if p != nil {
 		t.Fatal(p)
 	}
-	if e.logins() != logins+1 {
-		t.Fatal("one login prompt")
-	}
+	e.wantLogins(t, logins+1, "one login prompt")
 	if !o.Configured || o.State != control.AWSStateNotConnected || o.Identity == nil || o.Identity.User != "dev-nazar" || o.CA == nil ||
 		!o.CA.WhileLocked || !strings.HasPrefix(o.CA.CertPEM, "-----BEGIN CERTIFICATE-----") || o.Duration != "1h" ||
 		!strings.Contains(o.Remedy, "not connected yet") {
@@ -529,9 +527,7 @@ func TestAWSCACreateRefusals(t *testing.T) {
 			t.Errorf("%s: %+v", name, p)
 		}
 	}
-	if e.logins() != logins {
-		t.Fatal("no prompt for a refused create")
-	}
+	e.wantLogins(t, logins, "no prompt for a refused create")
 	if l, _ := e.d.awsCA.List(); len(l) != 0 {
 		t.Fatal("nothing made")
 	}

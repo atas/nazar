@@ -162,9 +162,7 @@ func TestRuleAddIsStagedWithoutAPrompt(t *testing.T) {
 		t.Fatal("a loosening applied without approval")
 	}
 	time.Sleep(10 * e.o.PollInterval) // the poller would have prompted by now
-	if e.logins() != logins {
-		t.Fatal("an edit must not open a prompt of its own; `config apply` does")
-	}
+	e.wantLogins(t, logins, "an edit must not open a prompt of its own; `config apply` does")
 	staged, _ := e.rules(t, "github")
 	if !staged.Staged || len(staged.Rules) != 3 || staged.Rules[0].Apps[0].Name != "tool" {
 		t.Fatalf("rules after the edit: %+v", staged)
@@ -220,9 +218,7 @@ func TestLooseningEditWithoutTheFlagIsRefused(t *testing.T) {
 			t.Fatalf("allowLoosen %q: the refused edit staged something", allow)
 		}
 	}
-	if e.logins() != logins {
-		t.Fatal("a refused edit must not prompt")
-	}
+	e.wantLogins(t, logins, "a refused edit must not prompt")
 	lines := e.configAudit(t, audit.Blocked)
 	if len(lines) != blocked+5 || !strings.Contains(lines[len(lines)-1]["reason"], "rule.add github") || !strings.Contains(lines[len(lines)-1]["reason"], "allow-loosen-access") {
 		t.Fatalf("each refusal must be audited blocked with the caller and the flag: %v", lines[blocked:])
@@ -297,9 +293,7 @@ func TestTighteningNeedsNoFlagAndTheFlagIsHarmless(t *testing.T) {
 			t.Fatalf("%v: want in force, got %+v %+v", args, res, p)
 		}
 	}
-	if e.logins() != logins {
-		t.Fatal("a tightening needs no prompt")
-	}
+	e.wantLogins(t, logins, "a tightening needs no prompt")
 	if _, ok := e.d.stager.Pending(); ok {
 		t.Fatal("nothing may be staged")
 	}
@@ -316,9 +310,7 @@ func TestRuleRemoveAppliesAtOnce(t *testing.T) {
 	if k := e.d.stager.Active().SSHAgent.Keys["github"]; len(k.Rules) != 1 || k.Rules[0].Apps[0].Name != "iterm" {
 		t.Fatalf("not in force: %+v", k.Rules)
 	}
-	if e.logins() != logins {
-		t.Fatal("a tightening needs no prompt")
-	}
+	e.wantLogins(t, logins, "a tightening needs no prompt")
 }
 
 func TestRuleSetAndKeySet(t *testing.T) {

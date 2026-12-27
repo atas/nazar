@@ -141,9 +141,7 @@ func TestStartsWithItemsOfAnotherBuild(t *testing.T) {
 	if len(e.d.stager.Active().SSHAgent.Keys) != 0 || st.Staged == nil || !st.Staged.Loosens {
 		t.Fatalf("want the default active and config.yaml staged: active %+v staged %+v", e.d.stager.Active().SSHAgent.Keys, st.Staged)
 	}
-	if e.logins() != 0 {
-		t.Fatal("no prompt may open while the prompt record can't be written")
-	}
+	e.wantLogins(t, 0, "no prompt may open while the prompt record can't be written")
 	var list control.SSHKeyList
 	if err := e.call(t, control.CmdSSHKeyList, nil, control.KindSSHKeyList, &list); err != nil {
 		t.Fatal(err)
@@ -347,9 +345,7 @@ func TestRemediesListedInOrderRecoverWithMatchers(t *testing.T) {
 	// prompts: config apply, key create; nothing was refused,
 	// so no cooldown was ever started. The key needs no delete prompt: its
 	// item is removed by hand.
-	if n := e.logins(); n != 2 {
-		t.Fatalf("%d login prompts, want 2 (config apply, key create)", n)
-	}
+	e.wantLogins(t, 2, "config apply, key create")
 }
 
 // Why state/trust comes before config/approved: approving a config with an
@@ -436,9 +432,7 @@ func TestRecreateRefusals(t *testing.T) {
 	if e.readConfig(t) != written {
 		t.Fatal("re-creating must not edit config.yaml")
 	}
-	if n := e.f.CountShown(fake.KindAuthenticate); n != 3 {
-		t.Fatalf("%d login prompts, want 3 (create, delete, create again)", n)
-	}
+	e.wantLogins(t, 3, "create, delete, create again")
 }
 
 // hostile are planted ssh-key/ accounts no remedy may put in a command:
@@ -587,9 +581,7 @@ func TestRecreateDeniedIsRefused(t *testing.T) {
 	if p.ExitCode() != control.ExitRefused || !strings.Contains(p.Message, "not created") {
 		t.Fatalf("denied re-create: %+v", p)
 	}
-	if n := e.logins(); n != 3 {
-		t.Fatalf("%d login prompts, want 3 (create, delete, create again)", n)
-	}
+	e.wantLogins(t, 3, "create, delete, create again")
 	var list control.SSHKeyList
 	if err := e.call(t, control.CmdSSHKeyList, nil, control.KindSSHKeyList, &list); err != nil {
 		t.Fatal(err)
@@ -687,9 +679,7 @@ func TestDeleteOfAnUnreadableKeyIsRefusedWithTheFix(t *testing.T) {
 	if p.ExitCode() != control.ExitError || p.Message != want {
 		t.Fatalf("delete of an unreadable key: %+v\nwant %q", p, want)
 	}
-	if n := e.logins(); n != 0 {
-		t.Fatalf("%d login prompts: the refusal comes before any prompt", n)
-	}
+	e.wantLogins(t, 0, "the refusal comes before any prompt")
 	if _, err := v.Vault.Get(keys.VaultPrefix + "github"); err != nil || !v.isForeign(keys.VaultPrefix+"github") {
 		t.Fatalf("the item changed: %v", err)
 	}
@@ -706,9 +696,7 @@ func TestDeleteOfAnUnreadableKeyIsRefusedWithTheFix(t *testing.T) {
 	if err != nil || !k.Usable {
 		t.Fatalf("create after the fix: %+v %v", k, err)
 	}
-	if n := e.logins(); n != 2 {
-		t.Fatalf("%d login prompts, want 2 (config apply, key create)", n)
-	}
+	e.wantLogins(t, 2, "config apply, key create")
 }
 
 // After the item was removed by hand, the old fix's first step (`nazar
@@ -732,9 +720,7 @@ func TestDeleteOfAGoneKeyNamesCreate(t *testing.T) {
 	if p := del("nope"); p.ExitCode() != control.ExitError || p.Message != `no SSH key named "nope"` {
 		t.Fatalf("delete of a name with no entry: %+v", p)
 	}
-	if e.logins() != before {
-		t.Fatal("a delete of no key showed a prompt")
-	}
+	e.wantLogins(t, before, "a delete of no key showed a prompt")
 	k, err := e.sshKeyCreate(t, "github")
 	if err != nil || !k.Usable || !k.Configured {
 		t.Fatalf("the step it names: %+v %v", k, err)
@@ -761,9 +747,7 @@ func TestUnreadableKeyRemedyWorksTopToBottom(t *testing.T) {
 	}
 	before := e.logins()
 	e.followRemedies(t, v, st.Vault)
-	if n := e.logins() - before; n != 1 {
-		t.Fatalf("%d login prompts, want 1 (create)", n)
-	}
+	e.wantLogins(t, before+1, "create")
 	if st := e.status(t); len(st.Vault) != 0 {
 		t.Fatalf("still reported: %+v", st.Vault)
 	}

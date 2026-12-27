@@ -350,9 +350,7 @@ func TestSecretRm(t *testing.T) {
 	if _, p := rm("OLD"); p.ExitCode() != control.ExitError || !strings.Contains(p.Message, "nothing was changed. To fix it: "+secretRemedy("OLD")) {
 		t.Fatalf("rm of an unreadable secret: %+v", p)
 	}
-	if e.logins() != n {
-		t.Fatal("refused rm must show no prompt")
-	}
+	e.wantLogins(t, n, "refused rm must show no prompt")
 	if _, err := v.Vault.Get(secrets.VaultPrefix + "OLD"); err != nil {
 		t.Fatal("the unreadable item must stay")
 	}
@@ -576,7 +574,7 @@ func TestSecretGetSilentForAChildOfTheNamedApp(t *testing.T) {
 		t.Fatal(p)
 	}
 	e.f.SetDefaults(fake.Answer{}, fake.Answer{}) // a prompt would be refused
-	logins, dialogs := e.f.CountShown(fake.KindAuthenticate), e.f.CountShown(fake.KindConfirm)
+	logins, dialogs := e.logins(), e.f.CountShown(fake.KindConfirm)
 	get := func() (control.SecretValue, *control.Problem) {
 		var v control.SecretValue
 		err := e.call(t, control.CmdSecretGet, map[string]string{"name": "NOTES"}, control.KindSecretValue, &v)
@@ -594,7 +592,7 @@ func TestSecretGetSilentForAChildOfTheNamedApp(t *testing.T) {
 		t.Fatalf("a program outside the app: %+v (%d bytes)", p, len(v.ValueBase64))
 	}
 
-	if e.f.CountShown(fake.KindAuthenticate) != logins || e.f.CountShown(fake.KindConfirm) != dialogs {
+	if e.logins() != logins || e.f.CountShown(fake.KindConfirm) != dialogs {
 		t.Fatal("neither request may show a prompt")
 	}
 }

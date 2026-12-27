@@ -62,9 +62,7 @@ func TestMigratedConfigStaysApproved(t *testing.T) {
 	if e.stillStaged() {
 		t.Fatal("the moved config is staged")
 	}
-	if n := e.logins(); n != logins {
-		t.Fatalf("%d prompts after the move, want none", n-logins)
-	}
+	e.wantLogins(t, logins, "no prompt after the move")
 	if lines := e.configAudit(t, audit.Blocked); len(lines) != 0 {
 		t.Fatalf("config blocked after the move: %v", lines)
 	}

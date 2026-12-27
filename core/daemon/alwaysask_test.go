@@ -201,7 +201,7 @@ ssh_agent:
       gate: dialog
 `
 	e.activate(t, body)
-	asked := e.f.CountShown(fake.KindAuthenticate) // the approval of body
+	asked := e.logins() // the approval of body
 	for _, name := range []string{"sess", "dlg"} {
 		_, p := e.sshKeyCreate(t, name, "alwaysAsk", "true")
 		if p.ExitCode() != control.ExitUsage || !strings.Contains(p.Message, "already has an entry for") || !strings.Contains(p.Message, name) {
@@ -211,9 +211,7 @@ ssh_agent:
 			t.Errorf("%s: a key was created", name)
 		}
 	}
-	if n := e.f.CountShown(fake.KindAuthenticate) - asked; n != 0 {
-		t.Fatalf("a refused create asked %d times", n)
-	}
+	e.wantLogins(t, asked, "a refused create asked")
 	for _, name := range []string{"hydra", "blk"} {
 		k, err := e.sshKeyCreate(t, name, "alwaysAsk", "true")
 		if err != nil {
@@ -249,7 +247,7 @@ func TestCreateAlwaysAskTakesOnlyTrue(t *testing.T) {
 			t.Errorf("%q: %+v", v, p)
 		}
 	}
-	if e.f.CountShown(fake.KindAuthenticate) != 0 || e.readConfig(t) != "" {
+	if e.logins() != 0 || e.readConfig(t) != "" {
 		t.Fatal("nothing may be asked or written")
 	}
 }

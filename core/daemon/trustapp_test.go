@@ -212,7 +212,7 @@ func TestTrustAppEndToEnd(t *testing.T) {
 	}
 
 	e.f.InstallApp("/Applications/Tool.app", toolID, toolCode)
-	authBefore, confirmBefore := e.f.CountShown(fake.KindAuthenticate), e.f.CountShown(fake.KindConfirm)
+	authBefore, confirmBefore := e.logins(), e.f.CountShown(fake.KindConfirm)
 	pin, p := e.trustApp(t, toolID)
 	if p != nil {
 		t.Fatalf("trust --app: %+v", p)
@@ -223,9 +223,7 @@ func TestTrustAppEndToEnd(t *testing.T) {
 	if pin.BundleID != toolID || pin.Team != toolCode.Team() || pin.OldTeam != "" || pin.Path != "/Applications/Tool.app" || !pin.Changed {
 		t.Fatalf("%+v", pin)
 	}
-	if n := e.f.CountShown(fake.KindAuthenticate) - authBefore; n != 1 {
-		t.Fatalf("pinning is a loosening: exactly one login prompt, got %d", n)
-	}
+	e.wantLogins(t, authBefore+1, "pinning is a loosening: exactly one login prompt")
 	if e.f.CountShown(fake.KindConfirm) != confirmBefore {
 		t.Fatal("pinning must never use the dialog gate (spec 4.8: login, never dialog)")
 	}

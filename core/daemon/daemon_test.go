@@ -417,7 +417,7 @@ func TestCreateRefusesScopeAndGateArgs(t *testing.T) {
 			t.Fatalf("%v: %+v", args, p)
 		}
 	}
-	if e.f.CountShown(fake.KindAuthenticate) != 0 || e.readConfig(t) != "" {
+	if e.logins() != 0 || e.readConfig(t) != "" {
 		t.Fatal("nothing may be asked or written")
 	}
 }
@@ -468,7 +468,7 @@ ssh_agent:
 func TestLooseningIsStagedUntilApproved(t *testing.T) {
 	e := startWith(t, func(f *fake.Fake, o *Options) { o.Now = f.Now })
 	e.writeConfig(t, rules) // background prompt: default auth denies
-	waitFor(t, func() bool { return e.f.CountShown(fake.KindAuthenticate) == 1 })
+	waitFor(t, func() bool { return e.logins() == 1 })
 	waitFor(t, func() bool { return len(e.auditFor(t, "config")) == 1 })
 	// After a denial, `config apply` is refused for a cooldown.
 	e.f.Advance(configApplyCooldown + time.Second)
@@ -600,7 +600,7 @@ func TestCreateRefusedWhileStaged(t *testing.T) {
 	waitFor(t, func() bool { _, ok := e.d.stager.Pending(); return ok })
 	// The poller's own background prompt for the staged file (denied: the
 	// default answer) is the one prompt there may be.
-	waitFor(t, func() bool { return e.f.CountShown(fake.KindAuthenticate) == 1 })
+	waitFor(t, func() bool { return e.logins() == 1 })
 	if _, p := e.sshKeyCreate(t, "k"); p.ExitCode() != control.ExitStaged || !strings.Contains(p.Message, "nazar config check") {
 		t.Fatalf("%+v", p)
 	}
@@ -610,9 +610,7 @@ func TestCreateRefusedWhileStaged(t *testing.T) {
 	if _, p := e.sshKeyCreate(t, "github"); p.ExitCode() != control.ExitStaged || !strings.Contains(p.Message, "nazar config apply") || !strings.Contains(p.Message, "nazar ssh-key create github") {
 		t.Fatalf("%+v", p)
 	}
-	if e.f.CountShown(fake.KindAuthenticate) != 1 {
-		t.Fatal("create must not ask while a change is staged")
-	}
+	e.wantLogins(t, 1, "create must not ask while a change is staged")
 }
 
 func TestDeleteNeedsLogin(t *testing.T) {

@@ -3,6 +3,7 @@ package daemon
 import (
 	"bytes"
 	"errors"
+	"fmt"
 	"regexp"
 	"strings"
 	"testing"
@@ -88,9 +89,7 @@ func TestStaleApprovalDoesNotReopenAutoPrompts(t *testing.T) {
 		e.stage(t, rev(rules, i), i%2 == 0)
 	}
 	settle()
-	if got := e.logins(); got != 1 {
-		t.Fatalf("after an approval that applied nothing, %d rewrites must show no new prompt: %d login prompts", n-1, got)
-	}
+	e.wantLogins(t, 1, fmt.Sprintf("after an approval that applied nothing, %d rewrites must show no new prompt", n-1))
 	if got := len(e.contentBlocked(t)); got != n {
 		t.Fatalf("want one blocked line per content staged after the prompt opened (%d), got %d", n, got)
 	}
@@ -104,9 +103,7 @@ func TestStaleApprovalDoesNotReopenAutoPrompts(t *testing.T) {
 	if _, p := e.apply(t); p == nil || p.ExitCode() != control.ExitStaged || !secondsLeft.MatchString(p.Message) {
 		t.Fatalf("config apply after a stale approval: want exit %d with the cooldown left, got %+v", control.ExitStaged, p)
 	}
-	if got := e.logins(); got != 1 {
-		t.Fatalf("that refusal must not prompt: %d", got)
-	}
+	e.wantLogins(t, 1, "that refusal must not prompt")
 
 	// After the cooldown, config apply asks once and applies what the file
 	// says now.
@@ -116,9 +113,7 @@ func TestStaleApprovalDoesNotReopenAutoPrompts(t *testing.T) {
 	if p != nil || !diff.Applied {
 		t.Fatalf("config apply after the cooldown: %+v %+v", diff, p)
 	}
-	if got := e.logins(); got != 2 {
-		t.Fatalf("config apply must show exactly one prompt: %d in all", got)
-	}
+	e.wantLogins(t, 2, "config apply must show exactly one prompt")
 	if !bytes.Equal(e.d.stager.Active().Raw, []byte(rev(rules, n))) {
 		t.Fatal("config apply must apply the current content")
 	}
@@ -161,9 +156,7 @@ func TestStaleConfigApplyApprovalCoolsDown(t *testing.T) {
 	}
 	e.stage(t, rev(rules, 2), true)
 	settle()
-	if got := e.logins(); got != 2 {
-		t.Fatalf("after a stale approval nothing prompts until the cooldown passed: %d", got)
-	}
+	e.wantLogins(t, 2, "after a stale approval nothing prompts until the cooldown passed")
 	e.f.Advance(configApplyCooldown)
 	e.f.ScriptAuth(fake.Answer{Allow: true})
 	if diff, p := e.apply(t); p != nil || !diff.Applied || e.logins() != 3 {
@@ -207,17 +200,13 @@ func TestStaleSSHKeyCreateApprovalCoolsDown(t *testing.T) {
 			t.Fatalf("ssh-key create %d after a stale approval: want exit %d with the cooldown, got %+v", i, control.ExitRefused, p)
 		}
 	}
-	if got := e.logins(); got != 1 {
-		t.Fatalf("the refusals must not prompt: %d", got)
-	}
+	e.wantLogins(t, 1, "the refusals must not prompt")
 	e.f.Advance(configApplyCooldown)
 	e.f.ScriptAuth(fake.Answer{Allow: true})
 	if _, err := e.sshKeyCreate(t, "k"); err != nil {
 		t.Fatalf("ssh-key create after the cooldown: %v", err)
 	}
-	if got := e.logins(); got != 2 {
-		t.Fatalf("ssh-key create after the cooldown shows exactly one prompt: %d in all", got)
-	}
+	e.wantLogins(t, 2, "ssh-key create after the cooldown shows exactly one prompt")
 }
 
 // loosenCommand is one control command that opens the login gate.
@@ -283,9 +272,7 @@ func TestLoosenCommandsCannotFloodLoginPrompts(t *testing.T) {
 					t.Fatalf("call %d must name the cooldown left: %q", i, p.Message)
 				}
 			}
-			if got := e.logins() - base; got != 1 {
-				t.Fatalf("%d denied calls must show exactly one login prompt, not %d", n, got)
-			}
+			e.wantLogins(t, base+1, fmt.Sprintf("%d denied calls must show exactly one login prompt", n))
 			if e.f.CountShown(fake.KindConfirm) != 0 {
 				t.Fatal("a loosen command never uses the dialog gate")
 			}
@@ -316,9 +303,7 @@ func TestLoosenCommandsCannotFloodLoginPrompts(t *testing.T) {
 			if p := c.call(t, e); p == nil || p.ExitCode() != control.ExitRefused {
 				t.Fatalf("after the cooldown: %+v", p)
 			}
-			if got := e.logins() - base; got != 2 {
-				t.Fatalf("after the cooldown exactly one prompt: %d", got)
-			}
+			e.wantLogins(t, base+2, "after the cooldown exactly one prompt")
 			if p := c.call(t, e); p == nil || !cooldownMsg.MatchString(p.Message) || e.logins()-base != 2 {
 				t.Fatalf("the new denial starts a new cooldown: %+v, %d prompts", p, e.logins()-base)
 			}
@@ -352,9 +337,7 @@ func TestLoginCooldownIsSharedAndSurvivesRelaunch(t *testing.T) {
 	if p := trust(); p == nil || p.ExitCode() != control.ExitRefused || !cooldownMsg.MatchString(p.Message) {
 		t.Fatalf("trust after a denied config prompt: %+v", p)
 	}
-	if got := e.logins(); got != 2 {
-		t.Fatalf("refused commands must not prompt: %d", got)
-	}
+	e.wantLogins(t, 2, "refused commands must not prompt")
 	if _, err := e.d.keys.Get("github"); err != nil {
 		t.Fatal("the key must still exist")
 	}
@@ -374,9 +357,7 @@ func TestLoginCooldownIsSharedAndSurvivesRelaunch(t *testing.T) {
 	// blocked, not asked about.
 	e.stage(t, rev(rules, 1), false)
 	settle()
-	if got := e.logins(); got != 3 {
-		t.Fatalf("no prompt may open during the cooldown: %d", got)
-	}
+	e.wantLogins(t, 3, "no prompt may open during the cooldown")
 
 	// The relaunched process inherits the cooldown from the vault.
 	e.f.Advance(time.Second)
@@ -384,9 +365,7 @@ func TestLoginCooldownIsSharedAndSurvivesRelaunch(t *testing.T) {
 	if p := del(); p == nil || p.ExitCode() != control.ExitRefused || !secondsLeft.MatchString(p.Message) {
 		t.Fatalf("ssh-key delete after a relaunch must be refused with the cooldown left (59 s): %+v", p)
 	}
-	if got := e.logins(); got != 3 {
-		t.Fatalf("the relaunched process must not prompt during the cooldown: %d", got)
-	}
+	e.wantLogins(t, 3, "the relaunched process must not prompt during the cooldown")
 
 	// A timed-out and a failed prompt cool down too.
 	e.f.Advance(configApplyCooldown)
@@ -421,9 +400,7 @@ func TestLoginCooldownIsSharedAndSurvivesRelaunch(t *testing.T) {
 	}
 	e.stage(t, rev(rules, 2), true)
 	settle()
-	if got := e.logins(); got != 7 {
-		t.Fatalf("an approved trust must not turn the automatic config prompt back on: %d", got)
-	}
+	e.wantLogins(t, 7, "an approved trust must not turn the automatic config prompt back on")
 	if _, err := e.vault.Get(PromptsVaultItem); err != nil {
 		t.Fatalf("the config suppression must still be in the vault: %v", err)
 	}
@@ -460,9 +437,7 @@ func TestOneLoginPromptAtATimeAcrossCommands(t *testing.T) {
 	}
 	waitFor(t, func() bool { return len(e.contentBlocked(t)) == 1 })
 	settle()
-	if got := e.logins(); got != 2 {
-		t.Fatalf("nothing may open a second prompt: %d", got)
-	}
+	e.wantLogins(t, 2, "nothing may open a second prompt")
 
 	release()
 	if p := <-done; p != nil {

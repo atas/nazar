@@ -136,9 +136,7 @@ func TestConfigWriteTighteningApplies(t *testing.T) {
 	if got := string(e.d.stager.Active().Raw); got != tighter {
 		t.Fatalf("after Reload the active config is %q", got)
 	}
-	if e.logins() != before {
-		t.Fatal("a tightening asked for approval")
-	}
+	e.wantLogins(t, before, "a tightening asked for approval")
 }
 
 // The write replaces the file only when it still is what the edit started
