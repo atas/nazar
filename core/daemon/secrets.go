@@ -449,9 +449,6 @@ func (d *Daemon) secretHelper(args map[string]string, peer *caller.Chain, out co
 // stored (secrets design 4). A vault that can't be listed is logged and
 // gives no advice.
 func (d *Daemon) secretAdvice(c *config.Config) []control.ConfigProblem {
-	if c == nil {
-		return nil
-	}
 	list, err := d.secrets.List()
 	if err != nil {
 		d.o.Logf("secrets: %v", err)

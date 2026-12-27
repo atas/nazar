@@ -483,9 +483,6 @@ func (d *Daemon) dropEntry(g gatedOp, newData []byte) error {
 
 // caAdvice warns about every entry c configures that has no CA.
 func (d *Daemon) caAdvice(k *caKind, c *config.Config) []control.ConfigProblem {
-	if c == nil {
-		return nil
-	}
 	var out []control.ConfigProblem
 	for _, name := range k.names(c) {
 		if _, err := k.store(d).Get(name); errors.Is(err, k.errs.NotFound) {

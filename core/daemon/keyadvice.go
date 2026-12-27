@@ -27,9 +27,6 @@ import (
 // be read has no known policy and gets nothing; a vault that can't be listed
 // is logged and gives no advice, never a failed check or status.
 func (d *Daemon) keyAdvice(c *config.Config) []control.ConfigProblem {
-	if c == nil {
-		return nil
-	}
 	list, err := d.keys.List()
 	if err != nil {
 		d.o.Logf("keys: %v", err)
