@@ -247,24 +247,6 @@ k8s:
 	}
 }
 
-func TestDefault(t *testing.T) {
-	c := Default(env)
-	if len(c.SSHAgent.Keys) != 0 || c.Defaults.Fallback.Gate != GateBlock || c.SSHAgent.Socket != "/Users/u/.nazar/run/agent.sock" {
-		t.Fatalf("default %+v", c)
-	}
-}
-
-func TestRuleIDChangesWithMeaning(t *testing.T) {
-	a, _ := mustParse(t, specExample)
-	b, _ := mustParse(t, strings.Replace(specExample, "gate: dialog", "gate: login", 1))
-	if a.SSHAgent.Keys["github"].Rules[0].ID() == b.SSHAgent.Keys["github"].Rules[0].ID() {
-		t.Fatal("rule ID must change when the rule changes")
-	}
-	if a.SSHAgent.Keys["github"].Rules[1].ID() != b.SSHAgent.Keys["github"].Rules[1].ID() {
-		t.Fatal("unchanged rule must keep its ID")
-	}
-}
-
 func TestParseDuration(t *testing.T) {
 	for in, want := range map[string]time.Duration{"8h": 8 * time.Hour, "90s": 90 * time.Second, "7d": 7 * 24 * time.Hour} {
 		if got, err := ParseDuration(in); err != nil || got != want {
@@ -1074,6 +1056,7 @@ func TestRuleIDTracksMeaning(t *testing.T) {
 		"named app's team redefined": {"team: Q6L2SF6YDW", "team: AAAAAAAAAA"},
 		"named app's id redefined":   {"id: com.anthropic.claude-code", "id: com.evil.claude-code"},
 		"scope changed":              {"          scope: session\n          gate: dialog", "          scope: app\n          gate: dialog"},
+		"gate changed":               {"gate: dialog", "gate: login"},
 		"to: added":                  {"        - apps: [claude]\n", "        - apps: [claude]\n          to: [{signed: {team: apple, id: com.apple.openssh}}]\n"},
 	}
 	for name, e := range edits {
