@@ -56,35 +56,31 @@ func readHiddenFrom(fd int) ([]byte, error) {
 	defer clear(buf)
 	for {
 		n, err := unix.Read(fd, buf)
-		if n > 0 {
-			chunk := buf[:n]
-			if i := bytes.IndexByte(chunk, '\n'); i >= 0 {
-				line = appendBounded(line, chunk[:i])
-				pending := n - i - 1
-				if more, err := unix.IoctlGetInt(fd, inputPending); err == nil {
-					pending += more
-				}
-				if err := checkHiddenLine(line, pending); err != nil {
-					clear(line)
-					return nil, err
-				}
-				return line, nil
-			}
-			line = appendBounded(line, chunk)
-		}
-		switch {
-		case errors.Is(err, unix.EINTR):
+		if errors.Is(err, unix.EINTR) {
 			continue
-		case err != nil:
+		}
+		if err != nil {
 			clear(line)
 			return nil, err
-		case n == 0: // Ctrl-D at the start of a line, or end of input
-			if err := checkHiddenLine(line, 0); err != nil {
-				clear(line)
-				return nil, err
-			}
-			return line, nil
 		}
+		text, rest, whole := bytes.Cut(buf[:n], []byte{'\n'})
+		line = appendBounded(line, text)
+		if n > 0 && !whole {
+			continue
+		}
+		// The line is whole, or n is 0: Ctrl-D at the start of a line, or
+		// end of input.
+		pending := len(rest)
+		if whole {
+			if more, err := unix.IoctlGetInt(fd, inputPending); err == nil {
+				pending += more
+			}
+		}
+		if err := checkHiddenLine(line, pending); err != nil {
+			clear(line)
+			return nil, err
+		}
+		return line, nil
 	}
 }
 
