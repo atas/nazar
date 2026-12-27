@@ -158,6 +158,7 @@ type Daemon struct {
 	// holding prompts.mu.
 	reloadMu sync.Mutex
 	hold     editHold // guarded by reloadMu
+	lastSeen string   // the hash of the config file last observed; guarded by reloadMu
 
 	// listenMu makes reading where the agent socket is and binding it
 	// one step (followAgentSocket). Lock order: listenMu before mu.
@@ -166,7 +167,6 @@ type Daemon struct {
 	mu        sync.Mutex
 	agentL    *net.UnixListener
 	agentPath string
-	lastSeen  string
 	running   bool
 
 	prompts loginPrompts
@@ -510,13 +510,10 @@ func (d *Daemon) observe() (staged bool) {
 		return false
 	}
 	h := contentHash(data)
-	d.mu.Lock()
-	same := h == d.lastSeen
-	d.lastSeen = h
-	d.mu.Unlock()
-	if same {
+	if h == d.lastSeen {
 		return false
 	}
+	d.lastSeen = h
 	r := d.stager.Observe(data)
 	switch {
 	case r.Invalid:

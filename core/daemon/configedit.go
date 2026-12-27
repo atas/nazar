@@ -213,9 +213,7 @@ func (d *Daemon) refuseLoosening(newData []byte, allowLoosen bool, what string, 
 // poller's to see (and to prompt for); this edit must not stage it, or mark
 // it seen, as its own. The caller holds reloadMu.
 func (d *Daemon) observeEdit(newData []byte, res *control.ConfigEdit, what string, peer *caller.Chain) error {
-	d.mu.Lock()
 	d.lastSeen = contentHash(newData)
-	d.mu.Unlock()
 	r := d.stager.Observe(newData)
 	pend, staged := d.stager.Pending()
 	switch {
