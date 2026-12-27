@@ -83,7 +83,7 @@ func TestOpenPromptRecordSurvivesLateDeleteOfPreviousPrompt(t *testing.T) {
 		t.Run(via, func(t *testing.T) {
 			var gate *gatedDeleteVault
 			e := startWith(t, func(f *fake.Fake, o *Options) {
-				withGate(30 * time.Second)(f, o)
+				withGate(30*time.Second)(f, o)
 				gate = newGatedDeleteVault(o.Vault)
 				o.Vault = gate
 			})

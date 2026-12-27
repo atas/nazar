@@ -63,7 +63,7 @@ func (e *env) holdLogin(t *testing.T, allow bool) (release func()) {
 // a later `config apply` (after the cooldown) applies the current content
 // with exactly one prompt.
 func TestStaleApprovalDoesNotReopenAutoPrompts(t *testing.T) {
-	e := startWith(t, withGate(10 * time.Second))
+	e := startWith(t, withGate(10*time.Second))
 	release := e.holdLogin(t, true) // the user WILL approve
 	e.stage(t, rules, false)
 	waitFor(t, func() bool { return e.logins() == 1 })
@@ -124,7 +124,7 @@ func TestStaleApprovalDoesNotReopenAutoPrompts(t *testing.T) {
 // looping `config apply` while rewriting the file gets one prompt per
 // cooldown, not one per approval.
 func TestStaleConfigApplyApprovalCoolsDown(t *testing.T) {
-	e := startWith(t, withGate(10 * time.Second))
+	e := startWith(t, withGate(10*time.Second))
 	e.denyFirst(t)
 	e.f.Advance(configApplyCooldown + time.Second)
 	release := e.holdLogin(t, true)
@@ -162,7 +162,7 @@ func TestStaleConfigApplyApprovalCoolsDown(t *testing.T) {
 // nothing if it changed. That approval, too, counts as not approved: the
 // next create is refused for the cooldown without a prompt.
 func TestStaleSSHKeyCreateApprovalCoolsDown(t *testing.T) {
-	e := startWith(t, withGate(10 * time.Second))
+	e := startWith(t, withGate(10*time.Second))
 	release := e.holdLogin(t, true)
 	done := make(chan *control.Problem, 1)
 	go func() {
@@ -307,7 +307,7 @@ func TestLoosenCommandsCannotFloodLoginPrompts(t *testing.T) {
 // and `trust` down, and a relaunch inherits it from the vault. A timed-out
 // and a failed prompt cool down like a denial.
 func TestLoginCooldownIsSharedAndSurvivesRelaunch(t *testing.T) {
-	e := startWith(t, withGate(300 * time.Millisecond))
+	e := startWith(t, withGate(300*time.Millisecond))
 	e.f.ScriptAuth(fake.Answer{Allow: true})
 	e.mustCreateKey(t, "github")
 	del := func() *control.Problem {
@@ -399,7 +399,7 @@ func TestLoginCooldownIsSharedAndSurvivesRelaunch(t *testing.T) {
 // apply` are refused without a prompt, and a new loosening in the file is
 // reported blocked. The command that holds the prompt completes normally.
 func TestOneLoginPromptAtATimeAcrossCommands(t *testing.T) {
-	e := startWith(t, withGate(10 * time.Second))
+	e := startWith(t, withGate(10*time.Second))
 	e.f.ScriptAuth(fake.Answer{Allow: true})
 	e.mustCreateKey(t, "github")
 	release := e.holdLogin(t, true)

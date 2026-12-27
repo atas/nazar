@@ -228,7 +228,7 @@ func TestConfigPromptTimeoutOrErrorSuppressesToo(t *testing.T) {
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			e := startWith(t, withGate(300 * time.Millisecond))
+			e := startWith(t, withGate(300*time.Millisecond))
 			e.f.ScriptAuth(tc.ans(t))
 			e.stage(t, rules, false)
 			waitFor(t, func() bool { return len(e.configAudit(t, tc.dec)) == 1 })
@@ -252,7 +252,7 @@ func TestConfigPromptTimeoutOrErrorSuppressesToo(t *testing.T) {
 // While a config prompt is open no second one appears, for new contents or
 // for `config apply`; when it ends denied, later rewrites stay silent.
 func TestNoSecondConfigPromptWhileOneIsOpen(t *testing.T) {
-	e := startWith(t, withGate(10 * time.Second))
+	e := startWith(t, withGate(10*time.Second))
 	hold := make(chan struct{})
 	released := false
 	release := func() {
@@ -593,7 +593,7 @@ func TestRelaunchAfterDenialStaysSuppressed(t *testing.T) {
 func TestRelaunchDuringOpenPromptStaysSuppressed(t *testing.T) {
 	for _, via := range []string{"background", "config apply"} {
 		t.Run(via, func(t *testing.T) {
-			e := startWith(t, withGate(30 * time.Second))
+			e := startWith(t, withGate(30*time.Second))
 			hold := make(chan struct{})
 			t.Cleanup(func() { close(hold) })
 			var applied chan *control.Problem
@@ -684,7 +684,7 @@ func TestRelaunchDuringOpenPromptStaysSuppressed(t *testing.T) {
 func TestRelaunchAfterActivityDuringOpenPromptStaysSuppressed(t *testing.T) {
 	for _, via := range []string{"config apply", "second content"} {
 		t.Run(via, func(t *testing.T) {
-			e := startWith(t, withGate(30 * time.Second))
+			e := startWith(t, withGate(30*time.Second))
 			hold := make(chan struct{})
 			t.Cleanup(func() { close(hold) })
 			e.f.ScriptAuth(fake.Answer{Wait: hold})
