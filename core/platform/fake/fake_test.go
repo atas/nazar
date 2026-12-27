@@ -68,15 +68,7 @@ func TestLaunchAndWalk(t *testing.T) {
 	if err != nil || p.Path != "/usr/bin/ssh" {
 		t.Fatalf("peer %+v %v", p, err)
 	}
-	var chain []platform.ProcessInfo
-	for ref := c.Peer(); ref != f.Launchd; {
-		info, err := f.Process(ref)
-		if err != nil {
-			t.Fatal(err)
-		}
-		chain = append(chain, info)
-		ref = info.Parent
-	}
+	chain := walk(t, f, c.Peer())
 	if len(chain) != 6 {
 		t.Fatalf("chain length %d, want 6", len(chain))
 	}
