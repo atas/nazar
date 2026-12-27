@@ -19,10 +19,7 @@ package conformance
 
 import (
 	"bytes"
-	"crypto/ecdh"
 	"crypto/ecdsa"
-	"crypto/elliptic"
-	"crypto/rand"
 	"crypto/sha256"
 	"crypto/x509"
 	"encoding/hex"
@@ -43,6 +40,7 @@ import (
 	"github.com/atas/nazar/core/platform"
 	"github.com/atas/nazar/core/platform/fake"
 	"github.com/atas/nazar/core/secrets/seal"
+	"github.com/atas/nazar/internal/testutil"
 )
 
 // Env is one platform under test plus the hooks that drive it. P is
@@ -222,7 +220,7 @@ func keyCreateAndSign(t *testing.T, newEnv NewEnv) {
 	if err != nil {
 		t.Fatalf("Sign: %v", err)
 	}
-	verify(t, pub, msg, sig)
+	testutil.VerifyP256(t, pub, msg, sig)
 	if ecdsa.VerifyASN1(pub, digest([]byte("another message")), sig) {
 		t.Fatal("signature verified for a different message")
 	}
@@ -231,12 +229,12 @@ func keyCreateAndSign(t *testing.T, newEnv NewEnv) {
 	if err != nil {
 		t.Fatalf("Sign with an arbitrary approval ref on an AuthNone key: %v", err)
 	}
-	verify(t, pub, msg, sig)
+	testutil.VerifyP256(t, pub, msg, sig)
 }
 
 func keyUnknownHandles(t *testing.T, newEnv NewEnv) {
 	p := newEnv(t).P
-	for name, h := range map[string][]byte{"nil": nil, "empty": {}, "random": randomBytes(t, 32), "short": {1, 2, 3}} {
+	for name, h := range map[string][]byte{"nil": nil, "empty": {}, "random": testutil.RandomBytes(t, 32), "short": {1, 2, 3}} {
 		wantSignErr(t, p, h, 0, platform.ErrNotFound)
 		wantAgreeErr(t, p, h, 0, platform.ErrNotFound)
 		if err := p.DeleteKey(h); !errors.Is(err, platform.ErrNotFound) {
@@ -268,30 +266,13 @@ func keyPurpose(t *testing.T, newEnv NewEnv) {
 func keyAgreement(t *testing.T, newEnv NewEnv) {
 	p := newEnv(t).P
 	handle, pub := createKey(t, p, platform.PurposeKeyAgreement, platform.AuthNone)
-	local, err := ecdh.P256().GenerateKey(rand.Reader)
-	if err != nil {
-		t.Fatal(err)
-	}
-	got, err := p.KeyAgreement(handle, local.PublicKey().Bytes(), 0)
-	if err != nil {
-		t.Fatalf("KeyAgreement: %v", err)
-	}
-	remote, err := ecdh.P256().NewPublicKey(pubBytes(t, pub))
-	if err != nil {
-		t.Fatalf("platform public key is not a P-256 point: %v", err)
-	}
-	want, err := local.ECDH(remote)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !bytes.Equal(got, want) {
-		t.Fatalf("shared secret %x, want %x (local ECDH)", got, want)
-	}
+	testutil.WantSharedSecret(t, pub, func(peer []byte) ([]byte, error) { return p.KeyAgreement(handle, peer, 0) })
+	valid := testutil.P256Point(t)
 	notOnCurve := make([]byte, 65)
 	notOnCurve[0] = 4
 	for name, peer := range map[string][]byte{
-		"nil": nil, "empty": {}, "prefix only": {4}, "truncated": local.PublicKey().Bytes()[:40],
-		"not on curve": notOnCurve, "compressed": append([]byte{2}, local.PublicKey().Bytes()[1:33]...),
+		"nil": nil, "empty": {}, "prefix only": {4}, "truncated": valid[:40],
+		"not on curve": notOnCurve, "compressed": append([]byte{2}, valid[1:33]...),
 	} {
 		if out, err := p.KeyAgreement(handle, peer, 0); err == nil || out != nil {
 			t.Errorf("KeyAgreement(%s peer key) = %x, %v; want an error", name, out, err)
@@ -376,14 +357,12 @@ func keyAccess(t *testing.T, newEnv NewEnv) {
 		if err != nil {
 			t.Fatalf("Sign with a %v key: %v", access, err)
 		}
-		if sum := sha256.Sum256([]byte("x")); !ecdsa.VerifyASN1(pubKey(t, pub), sum[:], der) {
-			t.Fatalf("a %v key's signature does not verify", access)
-		}
+		testutil.VerifyP256(t, testutil.P256Key(t, pub), []byte("x"), der)
 		kh, _, err := p.CreateKey(platform.PurposeKeyAgreement, platform.AuthNone, access)
 		if err != nil {
 			t.Fatalf("CreateKey(key-agreement, none, %v): %v", access, err)
 		}
-		if out, err := p.KeyAgreement(kh, p256Point(t), 0); err != nil || len(out) != 32 {
+		if out, err := p.KeyAgreement(kh, testutil.P256Point(t), 0); err != nil || len(out) != 32 {
 			t.Fatalf("KeyAgreement with a %v key = %x, %v", access, out, err)
 		}
 		_ = p.DeleteKey(h)
@@ -423,7 +402,7 @@ func k8sCA(t *testing.T, p platform.Platform) {
 			_ = store.Delete(name)
 		}
 	})
-	caPub := pubKey(t, ca.PublicKey)
+	caPub := testutil.P256Key(t, ca.PublicKey)
 	if certPub, ok := ca.Cert.PublicKey.(*ecdsa.PublicKey); !ok || !certPub.Equal(caPub) {
 		t.Fatal("the CA certificate is not for the key CreateKey made")
 	}
@@ -493,9 +472,9 @@ func approvalLiveRefSigns(t *testing.T, newEnv NewEnv) {
 	if err != nil {
 		t.Fatalf("Sign with a live ref: %v", err)
 	}
-	verify(t, pub, msg, sig)
+	testutil.VerifyP256(t, pub, msg, sig)
 	kaH, _ := createKey(t, env.P, platform.PurposeKeyAgreement, platform.AuthUserPresence)
-	if _, err := env.P.KeyAgreement(kaH, p256Point(t), ref); err != nil {
+	if _, err := env.P.KeyAgreement(kaH, testutil.P256Point(t), ref); err != nil {
 		t.Fatalf("KeyAgreement with a live ref: %v", err)
 	}
 	env.P.ReleaseApproval(ref)
@@ -822,11 +801,11 @@ func processUnknownInputs(t *testing.T, newEnv NewEnv) {
 			t.Errorf("ResponsibleFor(%s %v) = %v, true", name, ref, r)
 		}
 	}
-	path := "/nonexistent/nazar-conformance-" + hex.EncodeToString(randomBytes(t, 8))
+	path := "/nonexistent/nazar-conformance-" + hex.EncodeToString(testutil.RandomBytes(t, 8))
 	if h, err := p.CodeHash(path); !errors.Is(err, platform.ErrNotFound) || h != nil {
 		t.Errorf("CodeHash(missing path) = %x, %v; want ErrNotFound", h, err)
 	}
-	id := "dev.nazar.conformance.absent." + hex.EncodeToString(randomBytes(t, 8))
+	id := "dev.nazar.conformance.absent." + hex.EncodeToString(testutil.RandomBytes(t, 8))
 	if b, err := p.InstalledApp(id); !errors.Is(err, platform.ErrNotFound) || b.BundleID != "" || b.Path != "" {
 		t.Errorf("InstalledApp(absent bundle id) = %+v, %v; want ErrNotFound", b, err)
 	}
@@ -946,7 +925,7 @@ func wantSignErr(t *testing.T, p platform.Platform, handle []byte, ref platform.
 // wantAgreeErr is wantSignErr for KeyAgreement with a valid peer key.
 func wantAgreeErr(t *testing.T, p platform.Platform, handle []byte, ref platform.ApprovalRef, want error) {
 	t.Helper()
-	out, err := p.KeyAgreement(handle, p256Point(t), ref)
+	out, err := p.KeyAgreement(handle, testutil.P256Point(t), ref)
 	wantRefused(t, fmt.Sprintf("KeyAgreement(handle %x, ref %d)", handle, ref), out, err, want)
 }
 
@@ -1007,20 +986,7 @@ func createKey(t *testing.T, p platform.Platform, purpose platform.Purpose, auth
 	if len(handle) == 0 {
 		t.Fatal("CreateKey returned an empty handle")
 	}
-	return handle, pubKey(t, pub)
-}
-
-// pubKey parses the X9.63 uncompressed point CreateKey returns.
-func pubKey(t *testing.T, b []byte) *ecdsa.PublicKey {
-	t.Helper()
-	if len(b) != 65 || b[0] != 4 {
-		t.Fatalf("public key is %d bytes starting 0x%02x, want a 65-byte 0x04 point", len(b), first(b))
-	}
-	pub, err := ecdsa.ParseUncompressedPublicKey(elliptic.P256(), b)
-	if err != nil {
-		t.Fatalf("public key is not a P-256 point: %v", err)
-	}
-	return pub
+	return handle, testutil.P256Key(t, pub)
 }
 
 func pubBytes(t *testing.T, pub *ecdsa.PublicKey) []byte {
@@ -1032,46 +998,9 @@ func pubBytes(t *testing.T, pub *ecdsa.PublicKey) []byte {
 	return b
 }
 
-func first(b []byte) byte {
-	if len(b) == 0 {
-		return 0
-	}
-	return b[0]
-}
-
 func digest(msg []byte) []byte {
 	sum := sha256.Sum256(msg)
 	return sum[:]
-}
-
-func verify(t *testing.T, pub *ecdsa.PublicKey, msg, sig []byte) {
-	t.Helper()
-	if len(sig) == 0 {
-		t.Fatal("empty signature")
-	}
-	if !ecdsa.VerifyASN1(pub, digest(msg), sig) {
-		t.Fatalf("signature %x does not verify as DER ECDSA over SHA-256 of the input", sig)
-	}
-}
-
-// p256Point is a valid peer public key for KeyAgreement calls whose result
-// does not matter.
-func p256Point(t *testing.T) []byte {
-	t.Helper()
-	k, err := ecdh.P256().GenerateKey(rand.Reader)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return k.PublicKey().Bytes()
-}
-
-func randomBytes(t *testing.T, n int) []byte {
-	t.Helper()
-	b := make([]byte, n)
-	if _, err := rand.Read(b); err != nil {
-		t.Fatal(err)
-	}
-	return b
 }
 
 func waitFired(t *testing.T, fired <-chan struct{}, what string) {

@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"crypto/ecdh"
 	"crypto/ecdsa"
-	"crypto/elliptic"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
@@ -165,14 +164,7 @@ func TestEnclaveSignVerifiesAndEnforcesPresence(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	pk, err := ecdsa.ParseUncompressedPublicKey(elliptic.P256(), pub)
-	if err != nil {
-		t.Fatal(err)
-	}
-	sum := sha256.Sum256([]byte("data"))
-	if !ecdsa.VerifyASN1(pk, sum[:], der) {
-		t.Fatal("signature does not verify")
-	}
+	testutil.VerifyP256(t, testutil.P256Key(t, pub), []byte("data"), der)
 	f.ReleaseApproval(ref)
 	if _, err := f.Sign(h, []byte("x"), ref); !errors.Is(err, platform.ErrAuthRequired) {
 		t.Fatal("released ref must not sign")
@@ -1154,12 +1146,7 @@ func TestCreateKeyReturnsDistinctP256Keys(t *testing.T) {
 			if len(h) == 0 {
 				t.Fatal("empty handle")
 			}
-			if len(pub) != 65 || pub[0] != 0x04 {
-				t.Fatalf("public key is not an X9.63 uncompressed point: %x", pub)
-			}
-			if _, err := ecdsa.ParseUncompressedPublicKey(elliptic.P256(), pub); err != nil {
-				t.Fatalf("public key not on P-256: %v", err)
-			}
+			testutil.P256Key(t, pub)
 			if _, err := ecdh.P256().NewPublicKey(pub); err != nil {
 				t.Fatalf("public key rejected by ecdh: %v", err)
 			}
@@ -1298,16 +1285,13 @@ func TestPresenceKeyRefusesForgedAndForeignRefs(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	pk, _ := ecdsa.ParseUncompressedPublicKey(elliptic.P256(), pub)
+	pk := testutil.P256Key(t, pub)
 	for _, msg := range []string{"one", "two"} {
 		der, err := f.Sign(h, []byte(msg), ref)
 		if err != nil {
 			t.Fatalf("Sign with live ref: %v", err)
 		}
-		sum := sha256.Sum256([]byte(msg))
-		if !ecdsa.VerifyASN1(pk, sum[:], der) {
-			t.Fatal("signature does not verify")
-		}
+		testutil.VerifyP256(t, pk, []byte(msg), der)
 	}
 	if f.SignCalls() != 2 {
 		t.Fatalf("SignCalls = %d, want 2", f.SignCalls())
@@ -1318,17 +1302,14 @@ func TestSignaturesBindDataAndKey(t *testing.T) {
 	f := New(t0)
 	h1, pub1, _ := f.CreateKey(platform.PurposeSign, platform.AuthNone, platform.AccessWhenUnlocked)
 	_, pub2, _ := f.CreateKey(platform.PurposeSign, platform.AuthNone, platform.AccessWhenUnlocked)
-	pk1, _ := ecdsa.ParseUncompressedPublicKey(elliptic.P256(), pub1)
-	pk2, _ := ecdsa.ParseUncompressedPublicKey(elliptic.P256(), pub2)
+	pk1, pk2 := testutil.P256Key(t, pub1), testutil.P256Key(t, pub2)
 	der, err := f.Sign(h1, []byte("payload"), 0)
 	if err != nil {
 		t.Fatal(err)
 	}
 	sum := sha256.Sum256([]byte("payload"))
 	other := sha256.Sum256([]byte("payload2"))
-	if !ecdsa.VerifyASN1(pk1, sum[:], der) {
-		t.Fatal("signature does not verify over SHA-256(input)")
-	}
+	testutil.VerifyP256(t, pk1, []byte("payload"), der)
 	if ecdsa.VerifyASN1(pk1, other[:], der) {
 		t.Fatal("signature verifies over different data")
 	}
@@ -1339,10 +1320,7 @@ func TestSignaturesBindDataAndKey(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Sign(empty): %v", err)
 	}
-	esum := sha256.Sum256(nil)
-	if !ecdsa.VerifyASN1(pk1, esum[:], empty) {
-		t.Fatal("signature over empty input does not verify")
-	}
+	testutil.VerifyP256(t, pk1, nil, empty)
 }
 
 // Handles are opaque: anything other than an exact handle this enclave issued
@@ -1426,19 +1404,7 @@ func TestKeyAgreementDerivesTheSharedSecret(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	peer, _ := ecdh.P256().GenerateKey(rand.Reader)
-	secret, err := f.KeyAgreement(h, peer.PublicKey().Bytes(), 0)
-	if err != nil {
-		t.Fatal(err)
-	}
-	ours, err := ecdh.P256().NewPublicKey(pub)
-	if err != nil {
-		t.Fatal(err)
-	}
-	want, _ := peer.ECDH(ours)
-	if len(secret) != 32 || !bytes.Equal(secret, want) {
-		t.Fatalf("shared secret %x, want %x", secret, want)
-	}
+	testutil.WantSharedSecret(t, testutil.P256Key(t, pub), func(peer []byte) ([]byte, error) { return f.KeyAgreement(h, peer, 0) })
 }
 
 func TestKeyAgreementEnforcesPresence(t *testing.T) {
@@ -1495,7 +1461,7 @@ func TestConcurrentSigning(t *testing.T) {
 	h, pub, _ := f.CreateKey(platform.PurposeSign, platform.AuthUserPresence, platform.AccessWhenUnlocked)
 	f.ScriptAuth(Answer{Allow: true})
 	ref, _ := f.Authenticate(platform.AuthUserPresence, platform.Prompt{})
-	pk, _ := ecdsa.ParseUncompressedPublicKey(elliptic.P256(), pub)
+	pk := testutil.P256Key(t, pub)
 	const n = 32
 	var wg sync.WaitGroup
 	for i := range n {
