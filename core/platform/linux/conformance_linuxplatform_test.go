@@ -249,17 +249,7 @@ func (c *children) peer() (int, int) {
 	}
 	cmd := exec.Command(exe)
 	cmd.Env = append(os.Environ(), childEnv+"="+sock)
-	stdin, err := cmd.StdinPipe()
-	if err != nil {
-		c.T.Fatal(err)
-	}
-	stdout, err := cmd.StdoutPipe()
-	if err != nil {
-		c.T.Fatal(err)
-	}
-	cmd.Stderr = os.Stderr
-	c.Start(cmd)
-	c.Keep(func() { stdin.Close() })
+	_, _, stdout := testutil.StartChild(c.T, cmd)
 
 	conn, err := l.Accept()
 	if err != nil {
@@ -267,9 +257,7 @@ func (c *children) peer() (int, int) {
 	}
 	// The child says ok once connected, so the connection is its own and
 	// it is holding it.
-	if _, err := io.ReadFull(stdout, make([]byte, 3)); err != nil {
-		c.T.Fatalf("child did not report its connection: %v", err)
-	}
+	testutil.WaitLine(c.T, stdout, "ok")
 	f, err := conn.(*net.UnixConn).File()
 	if err != nil {
 		c.T.Fatal(err)
