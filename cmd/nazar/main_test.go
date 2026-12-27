@@ -300,11 +300,12 @@ func wantNoLinks(t *testing.T, dir string, names ...string) {
 // carries apiVersion nazar/v1 and a kind (spec 6).
 func jsonLines(t *testing.T, out string) []map[string]any {
 	t.Helper()
+	out = strings.TrimSpace(out)
+	if out == "" {
+		return nil
+	}
 	var objs []map[string]any
-	for _, l := range strings.Split(strings.TrimSpace(out), "\n") {
-		if l == "" {
-			continue
-		}
+	for _, l := range strings.Split(out, "\n") {
 		var m map[string]any
 		if err := json.Unmarshal([]byte(l), &m); err != nil {
 			t.Fatalf("stdout line is not one JSON object: %q (%v)", l, err)
