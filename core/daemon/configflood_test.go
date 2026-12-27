@@ -13,6 +13,7 @@ import (
 	"github.com/atas/nazar/core/control"
 	"github.com/atas/nazar/core/platform"
 	"github.com/atas/nazar/core/platform/fake"
+	"github.com/atas/nazar/internal/testutil"
 )
 
 // Config-approval prompts can't be flooded (spec 4.8, 6, 8).
@@ -674,11 +675,7 @@ func TestRelaunchDuringOpenPromptStaysSuppressed(t *testing.T) {
 			e.f.Advance(time.Second)
 			e.relaunch(t) // the prompt in the old process is never answered
 			if applied != nil {
-				select {
-				case <-applied:
-				case <-time.After(3 * time.Second):
-					t.Fatal("the old process's config apply call must have ended with its daemon")
-				}
+				testutil.Recv(t, applied, 3*time.Second, "the old process's config apply call must have ended with its daemon")
 			}
 			settle()
 			if got := e.logins(); got != before {

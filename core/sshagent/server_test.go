@@ -1072,13 +1072,8 @@ func TestServeReturnsNilWhenListenerClosed(t *testing.T) {
 	go func() { done <- e.srv.Serve(l) }()
 	time.Sleep(20 * time.Millisecond)
 	l.Close()
-	select {
-	case err := <-done:
-		if err != nil {
-			t.Fatalf("Serve after Close: %v", err)
-		}
-	case <-time.After(5 * time.Second):
-		t.Fatal("Serve did not return")
+	if err := testutil.Recv(t, done, 5*time.Second, "Serve did not return"); err != nil {
+		t.Fatalf("Serve after Close: %v", err)
 	}
 }
 
@@ -1591,15 +1586,10 @@ func TestServeSurvivesAcceptFailure(t *testing.T) {
 	// The triggering client is either served once the loop recovers (Linux
 	// leaves it queued) or told so at once (XNU closes the connection whose
 	// accept failed); it must not hang either way.
-	select {
-	case o := <-done:
-		if o.err != nil {
-			t.Logf("the client that hit the failure got: %v", o.err)
-		} else if len(o.keys) != 1 {
-			t.Fatalf("got %d keys, want 1", len(o.keys))
-		}
-	case <-time.After(10 * time.Second):
-		t.Fatal("the client that hit the accept failure hangs")
+	if o := testutil.Recv(t, done, 10*time.Second, "the client that hit the accept failure hangs"); o.err != nil {
+		t.Logf("the client that hit the failure got: %v", o.err)
+	} else if len(o.keys) != 1 {
+		t.Fatalf("got %d keys, want 1", len(o.keys))
 	}
 	// Serve is still running and accepting: the next client is served.
 	// listenAgent's cleanup then closes the listener and checks that Serve

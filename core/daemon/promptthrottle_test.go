@@ -12,6 +12,7 @@ import (
 	"github.com/atas/nazar/core/control"
 	"github.com/atas/nazar/core/platform"
 	"github.com/atas/nazar/core/platform/fake"
+	"github.com/atas/nazar/internal/testutil"
 )
 
 // The throttle's edges.
@@ -234,11 +235,7 @@ func TestRelaunchLateInALongPromptInheritsACooldown(t *testing.T) {
 			e.f.Advance(3 * time.Minute) // past a bare cooldown, within the timeout
 			e.relaunch(t)                // the prompt in the old process is never answered
 			if held != nil {
-				select {
-				case <-held:
-				case <-time.After(3 * time.Second):
-					t.Fatal("the old process's trust call must have ended with its daemon")
-				}
+				testutil.Recv(t, held, 3*time.Second, "the old process's trust call must have ended with its daemon")
 			}
 			if via != "trust" {
 				e.stage(t, rules, false) // already on disk; waits for the new process to stage it

@@ -11,6 +11,7 @@ import (
 	"github.com/atas/nazar/core/control"
 	"github.com/atas/nazar/core/platform"
 	"github.com/atas/nazar/core/platform/fake"
+	"github.com/atas/nazar/internal/testutil"
 )
 
 // The vault record of an open prompt survives the end of the
@@ -107,11 +108,7 @@ func TestOpenPromptRecordSurvivesLateDeleteOfPreviousPrompt(t *testing.T) {
 				t.Fatalf("setup: prompt A's record must cool down: %+v", r)
 			}
 			releaseA()
-			select {
-			case <-gate.started:
-			case <-time.After(3 * time.Second):
-				t.Fatal("setup: the approved prompt A must delete its record")
-			}
+			testutil.Recv(t, gate.started, 3*time.Second, "setup: the approved prompt A must delete its record")
 
 			// Prompt B, claimed in that window: a second trust, or the
 			// automatic prompt for the next loosening (A's applied config
@@ -128,13 +125,8 @@ func TestOpenPromptRecordSurvivesLateDeleteOfPreviousPrompt(t *testing.T) {
 			close(gate.proceed)
 			waitFor(t, func() bool { return e.logins() == 2 })
 			if via == "trust" {
-				select {
-				case p := <-doneA:
-					if p != nil {
-						t.Fatalf("the approved trust must complete: %+v", p)
-					}
-				case <-time.After(3 * time.Second):
-					t.Fatal("the approved trust must complete")
+				if p := testutil.Recv(t, doneA, 3*time.Second, "the approved trust must complete"); p != nil {
+					t.Fatalf("the approved trust must complete: %+v", p)
 				}
 			} else {
 				waitFor(t, func() bool { return len(e.configAudit(t, audit.Approved)) == 1 })

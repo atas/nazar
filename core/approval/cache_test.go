@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/atas/nazar/core/platform"
+	"github.com/atas/nazar/internal/testutil"
 )
 
 // These tests specify core/approval (spec 4.3 ApprovalCache, 4.4 concurrency):
@@ -724,11 +725,7 @@ func TestSlowSubscriberDoesNotBlockCache(t *testing.T) {
 		c.RevokeAll("revoked")
 		close(done)
 	}()
-	select {
-	case <-done:
-	case <-time.After(5 * time.Second):
-		t.Fatal("a subscriber that doesn't read blocked the cache")
-	}
+	testutil.Recv(t, done, 5*time.Second, "a subscriber that doesn't read blocked the cache")
 }
 
 func TestUseAfterCancelIsSafe(t *testing.T) {
@@ -903,11 +900,7 @@ func TestFlightDifferentKeysRunIndependently(t *testing.T) {
 	time.Sleep(10 * time.Millisecond)
 	done := make(chan struct{})
 	go func() { f.Do(Key{Target: "other"}, func() int { return 0 }); close(done) }()
-	select {
-	case <-done:
-	case <-time.After(time.Second):
-		t.Fatal("other key blocked behind k1")
-	}
+	testutil.Recv(t, done, time.Second, "other key blocked behind k1")
 	close(block)
 }
 
@@ -940,13 +933,8 @@ func TestFlightDoesNotShareAcrossKeyParts(t *testing.T) {
 				v, s := f.Do(other, func() string { return "own-prompt" })
 				got <- res{v, s}
 			}()
-			select {
-			case r := <-got:
-				if r.v != "own-prompt" || r.shared {
-					t.Fatalf("key differing in %s got %+v; want its own prompt", name, r)
-				}
-			case <-time.After(time.Second):
-				t.Fatalf("key differing in %s waited on k1's prompt", name)
+			if r := testutil.Recv(t, got, time.Second, fmt.Sprintf("key differing in %s waited on k1's prompt", name)); r.v != "own-prompt" || r.shared {
+				t.Fatalf("key differing in %s got %+v; want its own prompt", name, r)
 			}
 			close(release)
 			if v := <-leader; v != "approved-k1" {
@@ -1003,23 +991,13 @@ func TestFlightPanicDoesNotWedgeKey(t *testing.T) {
 	time.Sleep(20 * time.Millisecond)
 	close(release)
 	<-leaderDone
-	select {
-	case r := <-waiter:
-		if r.shared && r.v != 0 {
-			t.Fatalf("waiter shared a value the panicking fn never returned: %d", r.v)
-		}
-	case <-time.After(time.Second):
-		t.Fatal("waiter hung after the leader panicked")
+	if r := testutil.Recv(t, waiter, time.Second, "waiter hung after the leader panicked"); r.shared && r.v != 0 {
+		t.Fatalf("waiter shared a value the panicking fn never returned: %d", r.v)
 	}
 	done := make(chan int, 1)
 	go func() { v, _ := f.Do(k1, func() int { return 5 }); done <- v }()
-	select {
-	case v := <-done:
-		if v != 5 {
-			t.Fatalf("call after panic got %d, want 5", v)
-		}
-	case <-time.After(time.Second):
-		t.Fatal("key wedged after a panic")
+	if v := testutil.Recv(t, done, time.Second, "key wedged after a panic"); v != 5 {
+		t.Fatalf("call after panic got %d, want 5", v)
 	}
 }
 

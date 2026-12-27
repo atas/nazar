@@ -136,6 +136,19 @@ func WaitFor(t testing.TB, timeout time.Duration, what string, cond func() bool)
 	}
 }
 
+// Recv is the next value from ch (the zero value when ch is closed), and
+// fails the test with msg when there is none within timeout.
+func Recv[T any](t testing.TB, ch <-chan T, timeout time.Duration, msg string) T {
+	t.Helper()
+	select {
+	case v := <-ch:
+		return v
+	case <-time.After(timeout):
+		t.Fatal(msg)
+		panic("unreachable")
+	}
+}
+
 // SyncBuf is a bytes.Buffer that a writer on another goroutine (a command's
 // copy goroutine, a logger) and the test share.
 type SyncBuf struct {

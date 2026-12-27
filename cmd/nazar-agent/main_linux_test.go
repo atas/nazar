@@ -434,13 +434,8 @@ func TestHelperWaitsForTheSessionSocket(t *testing.T) {
 			if err := os.Rename(tmp, sys.SessionSocket()); err != nil {
 				t.Fatal(err)
 			}
-			select {
-			case r := <-done:
-				if r.code != 1 || !strings.Contains(r.stderr, peertrust.ErrNotInstalled.Error()) {
-					t.Fatalf("exit %d, stderr %q; want the helper to reach the listener and refuse it", r.code, r.stderr)
-				}
-			case <-time.After(10 * time.Second):
-				t.Fatal("the helper did not connect once the socket was there")
+			if r := testutil.Recv(t, done, 10*time.Second, "the helper did not connect once the socket was there"); r.code != 1 || !strings.Contains(r.stderr, peertrust.ErrNotInstalled.Error()) {
+				t.Fatalf("exit %d, stderr %q; want the helper to reach the listener and refuse it", r.code, r.stderr)
 			}
 		})
 	}

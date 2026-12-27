@@ -9,6 +9,8 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/atas/nazar/internal/testutil"
 )
 
 var _ Sink = (*FileSink)(nil)
@@ -184,13 +186,8 @@ func TestFileSinkFIFONeverBlocks(t *testing.T) {
 	}
 	done := make(chan error, 1)
 	go func() { done <- (&FileSink{Path: p}).WriteAudit(time.Now(), "decision=allowed") }()
-	select {
-	case err := <-done:
-		if err == nil {
-			t.Fatal("no error for a FIFO")
-		}
-	case <-time.After(5 * time.Second):
-		t.Fatal("WriteAudit blocked on a FIFO")
+	if err := testutil.Recv(t, done, 5*time.Second, "WriteAudit blocked on a FIFO"); err == nil {
+		t.Fatal("no error for a FIFO")
 	}
 }
 

@@ -522,11 +522,7 @@ func TestStreamingAndCancel(t *testing.T) {
 	if err != nil || n < 3 {
 		t.Fatalf("err %v n %d", err, n)
 	}
-	select {
-	case <-done:
-	case <-time.After(2 * time.Second):
-		t.Fatal("handler not cancelled after the client went away")
-	}
+	testutil.Recv(t, done, 2*time.Second, "handler not cancelled after the client went away")
 }
 
 func TestHandlerContextCancelledWhenClientDisconnects(t *testing.T) {
@@ -544,17 +540,9 @@ func TestHandlerContextCancelledWhenClientDisconnects(t *testing.T) {
 		t.Fatal(err)
 	}
 	conn.Write([]byte(mustJSON(t, Request{TypeMeta: Meta(KindRequest), Command: CmdStatus, Follow: true}) + "\n"))
-	select {
-	case <-started:
-	case <-time.After(2 * time.Second):
-		t.Fatal("handler never started")
-	}
+	testutil.Recv(t, started, 2*time.Second, "handler never started")
 	conn.Close()
-	select {
-	case <-ended:
-	case <-time.After(2 * time.Second):
-		t.Fatal("handler ctx not cancelled after the client closed the connection")
-	}
+	testutil.Recv(t, ended, 2*time.Second, "handler ctx not cancelled after the client closed the connection")
 }
 
 func TestFollowStreamOutlivesRequestReadDeadline(t *testing.T) {
@@ -812,11 +800,7 @@ func TestServeStopsItsConnectionsBeforeReturning(t *testing.T) {
 		asyncWrite(t, conn, []byte(mustJSON(t, Request{TypeMeta: Meta(KindRequest), Command: CmdStatus, Follow: true})+"\n"))
 	}
 	for range clients {
-		select {
-		case <-started:
-		case <-time.After(3 * time.Second):
-			t.Fatal("handlers did not start")
-		}
+		testutil.Recv(t, started, 3*time.Second, "handlers did not start")
 	}
 	if err := ts.stop(); err != nil {
 		t.Fatal(err)
@@ -871,15 +855,10 @@ func TestServeSurvivesAcceptFailure(t *testing.T) {
 	// The triggering client is either served once the loop recovers (Linux
 	// leaves it queued) or told so at once (XNU closes the connection whose
 	// accept failed); it must not hang either way.
-	select {
-	case err := <-done:
-		if err != nil {
-			t.Logf("the client that hit the failure got: %v", err)
-		} else if res.Revoked != 9 {
-			t.Fatalf("%+v", res)
-		}
-	case <-time.After(10 * time.Second):
-		t.Fatal("the client that hit the accept failure hangs")
+	if err := testutil.Recv(t, done, 10*time.Second, "the client that hit the accept failure hangs"); err != nil {
+		t.Logf("the client that hit the failure got: %v", err)
+	} else if res.Revoked != 9 {
+		t.Fatalf("%+v", res)
 	}
 	// Serve is still accepting: the next client is served, and Serve ends
 	// only when the listener is closed.
@@ -1004,11 +983,7 @@ func TestServeConnWithoutUnixSocket(t *testing.T) {
 		t.Fatal("ServeConn did not pass the peer chain through")
 	}
 	a.Close()
-	select {
-	case <-done:
-	case <-time.After(3 * time.Second):
-		t.Fatal("ServeConn did not return")
-	}
+	testutil.Recv(t, done, 3*time.Second, "ServeConn did not return")
 }
 
 // ---------------------------------------------------------------------------
@@ -1070,13 +1045,8 @@ func TestVerifierRejectsPeer(t *testing.T) {
 	if called {
 		t.Fatal("a reply from an unverified peer was delivered")
 	}
-	select {
-	case got := <-fs.received:
-		if len(got) != 0 {
-			t.Fatalf("client sent %q to an unverified peer", got)
-		}
-	case <-time.After(3 * time.Second):
-		t.Fatal("fake server saw no connection")
+	if got := testutil.Recv(t, fs.received, 3*time.Second, "fake server saw no connection"); len(got) != 0 {
+		t.Fatalf("client sent %q to an unverified peer", got)
 	}
 }
 
@@ -1306,11 +1276,7 @@ func TestClientCancelWithSilentServer(t *testing.T) {
 		client(fs.path).Do(ctx, NewRequest(CmdStatus, nil), ignore)
 		close(done)
 	}()
-	select {
-	case <-done:
-	case <-time.After(3 * time.Second):
-		t.Fatal("Do ignored its context while the server said nothing")
-	}
+	testutil.Recv(t, done, 3*time.Second, "Do ignored its context while the server said nothing")
 }
 
 func TestNoGoroutineLeakOnCancelledFollow(t *testing.T) {

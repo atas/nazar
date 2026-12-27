@@ -154,12 +154,8 @@ func TestRunFIFOPackageJSONDoesNotHang(t *testing.T) {
 	waitFor(t, func() bool { return r.auditCount(`reason="target never connected"`) == 1 })
 	stopped := make(chan struct{})
 	go func() { r.halt(); close(stopped) }()
-	select {
-	case <-stopped:
-		r.halt = nil
-	case <-time.After(3 * time.Second):
-		t.Fatal("the agent does not stop")
-	}
+	testutil.Recv(t, stopped, 3*time.Second, "the agent does not stop")
+	r.halt = nil
 }
 
 // An interpreter's peer is read again when it connects: an image a missed
@@ -234,12 +230,8 @@ func TestRunAgentStopping(t *testing.T) {
 	r.execAs(t, cli, plan, nil)
 	stopped := make(chan struct{})
 	go func() { r.halt(); close(stopped) }()
-	select {
-	case <-stopped:
-		r.halt = nil
-	case <-time.After(3 * time.Second):
-		t.Fatal("the agent does not stop while a handover waits")
-	}
+	testutil.Recv(t, stopped, 3*time.Second, "the agent does not stop while a handover waits")
+	r.halt = nil
 	if r.auditCount(`reason="nazar-agent stopped"`) != 1 {
 		t.Fatalf("audit:\n%s", strings.Join(r.sink.Lines(), "\n"))
 	}

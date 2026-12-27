@@ -11,6 +11,7 @@ import (
 
 	"github.com/atas/nazar/core/caller"
 	"github.com/atas/nazar/core/platform"
+	"github.com/atas/nazar/internal/testutil"
 )
 
 // Secrets design 7.2, 7.3: the secrets commands and kinds, and the
@@ -65,13 +66,7 @@ func TestPeerIsNazarCLIOnlyWhenTheCheckAccepts(t *testing.T) {
 	ask := func(cmd string) bool {
 		t.Helper()
 		_ = client(ts.path).Do(context.Background(), NewRequest(cmd, nil), ignore)
-		select {
-		case v := <-seen:
-			return v
-		case <-time.After(3 * time.Second):
-			t.Fatal("handler not called")
-		}
-		return false
+		return testutil.Recv(t, seen, 3*time.Second, "handler not called")
 	}
 	ts.chain = &caller.Chain{Procs: []platform.ProcessInfo{{Ref: cliRef}}}
 	if !ask(CmdSecretGet) || checks.Load() != 1 || fdType.Load() != syscall.SOCK_STREAM {
@@ -103,13 +98,8 @@ func TestPeerIsNazarCLIOnlyWhenTheCheckAccepts(t *testing.T) {
 	}}, VerifyCLI: func(int) (platform.ProcessRef, error) { return platform.ProcessRef{}, nil }}
 	go srv.ServeConn(b, &caller.Chain{Unknown: true})
 	asyncWrite(t, a, []byte(mustJSON(t, NewRequest(CmdSecretGet, nil))+"\n"))
-	select {
-	case v := <-noCheck:
-		if v {
-			t.Fatal("ServeConn has no socket to check, so its peer is never the CLI")
-		}
-	case <-time.After(3 * time.Second):
-		t.Fatal("handler not called")
+	if v := testutil.Recv(t, noCheck, 3*time.Second, "handler not called"); v {
+		t.Fatal("ServeConn has no socket to check, so its peer is never the CLI")
 	}
 	if PeerIsNazarCLI(context.Background()) {
 		t.Fatal("a plain context is not the CLI")
@@ -141,13 +131,8 @@ func TestPeerIsNazarCLIOnlyForTheResolvedPeer(t *testing.T) {
 	} {
 		ts.chain = c.chain
 		_ = client(ts.path).Do(context.Background(), NewRequest(CmdSecretGet, nil), ignore)
-		select {
-		case got := <-seen:
-			if got != c.want {
-				t.Errorf("chain %+v: PeerIsNazarCLI = %v, want %v", c.chain.Procs, got, c.want)
-			}
-		case <-time.After(3 * time.Second):
-			t.Fatal("handler not called")
+		if got := testutil.Recv(t, seen, 3*time.Second, "handler not called"); got != c.want {
+			t.Errorf("chain %+v: PeerIsNazarCLI = %v, want %v", c.chain.Procs, got, c.want)
 		}
 	}
 }

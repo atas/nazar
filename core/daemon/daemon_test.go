@@ -577,13 +577,8 @@ func TestAgentSignsThroughDaemonAndRevoke(t *testing.T) {
 	if err := e.call(t, control.CmdRevoke, map[string]string{"all": "true"}, control.KindRevokeResult, &rr); err != nil || rr.Revoked != 1 {
 		t.Fatalf("%+v %v", rr, err)
 	}
-	select {
-	case a := <-events:
-		if a.Event != "removed" || a.Reason != "revoked" {
-			t.Fatalf("%+v", a)
-		}
-	case <-time.After(2 * time.Second):
-		t.Fatal("status --follow did not stream the revoke")
+	if a := testutil.Recv(t, events, 2*time.Second, "status --follow did not stream the revoke"); a.Event != "removed" || a.Reason != "revoked" {
+		t.Fatalf("%+v", a)
 	}
 	if p := control.AsProblem(e.call(t, control.CmdRevoke, map[string]string{"all": "1", "key": "x"}, control.KindRevokeResult, &rr)); p.ExitCode() != control.ExitUsage {
 		t.Fatalf("%+v", p)
