@@ -133,9 +133,7 @@ func TestInstallRefusesAnAgentLinkThatCannotBeWrittenIntoAPlist(t *testing.T) {
 	testutil.Symlink(t, h.app.CLI, filepath.Join(bin, cliExeName))
 	testutil.Symlink(t, h.app.MainExe, filepath.Join(bin, appExeName))
 	h.a.selfPath = func() (string, error) { return filepath.Join(bin, cliExeName), nil }
-	if code := h.run("install"); code != 1 {
-		t.Fatalf("exit %d %s", code, h.errb)
-	}
+	h.failsWith(t, 1, []string{"install"})
 	lstatGone(t, filepath.Join(h.home, "Library", "LaunchAgents", "dev.nazar.agent.plist"), "plist")
 	if len(h.launchctl) != 0 {
 		t.Fatalf("launchctl ran: %q", h.launchctl)

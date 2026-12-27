@@ -165,9 +165,7 @@ func TestLinuxConfigEditKeepsARefusedEdit(t *testing.T) {
 	f := newEditFixture(t, editConfig)
 	f.refuse = control.NewProblem(control.CodeError, "config.yaml changed since the edit started; nothing was written")
 	f.editor(t, func(old string) string { return old + "# mine\n" })
-	if code := f.h.run("config", "edit"); code != control.ExitError {
-		t.Fatalf("exit %d, stderr %q", code, f.h.errb)
-	}
+	f.h.failsWith(t, control.ExitError, []string{"config", "edit"})
 	t.Cleanup(func() { os.Remove(f.edited[0]) })
 	if got := f.h.errb.String(); !strings.Contains(got, "changed since the edit started") || !strings.Contains(got, f.edited[0]) {
 		t.Fatalf("stderr %q names neither the reason nor the copy", got)

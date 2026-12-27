@@ -130,9 +130,7 @@ func TestConfigCheckShowsDaemonProblemsWhileStaged(t *testing.T) {
 	writeConfig(t, h, cleanCfg)
 	serveCheck(t, h, &control.ConfigDiff{TypeMeta: control.Meta(control.KindConfigDiff), Loosens: true, Changes: []string{"ssh:hydra: added rule 2"}},
 		control.ConfigProblem{Severity: "warning", Path: "ssh_agent.keys.hydra", Message: keyProblemMsg})
-	if code := h.run("config", "check"); code != control.ExitStaged {
-		t.Fatalf("exit %d, want %d\n%s", code, control.ExitStaged, h.out)
-	}
+	h.failsWith(t, control.ExitStaged, []string{"config", "check"})
 	if !strings.Contains(h.out.String(), keyProblemMsg) || !strings.Contains(h.out.String(), "ssh:hydra: added rule 2") {
 		t.Fatalf("staged diff and Nazar.app's problem must both show:\n%s", h.out)
 	}

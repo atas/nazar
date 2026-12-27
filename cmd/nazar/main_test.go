@@ -212,8 +212,8 @@ func (h *harness) mustRun(t *testing.T, args ...string) string {
 	return h.out.String()
 }
 
-// failsWith runs a command that must fail: it checks the exit code and
-// that stderr says each of wants.
+// failsWith is run for a command that must exit with code (0 for a table's
+// passing case): it checks the exit code and that stderr says each of wants.
 func (h *harness) failsWith(t *testing.T, code int, args []string, wants ...string) {
 	t.Helper()
 	if got := h.run(args...); got != code {
@@ -384,9 +384,7 @@ func TestUsageErrorsSendNothing(t *testing.T) {
 // With --json, a problem is one versioned Problem object on stdout.
 func TestUsageErrorAsJSONProblem(t *testing.T) {
 	h := newHarness(t)
-	if code := h.run("--json", "bogus"); code != control.ExitUsage {
-		t.Fatalf("exit %d", code)
-	}
+	h.failsWith(t, control.ExitUsage, []string{"--json", "bogus"})
 	objs := jsonLines(t, h.out.String())
 	if len(objs) != 1 || objs[0]["kind"] != control.KindProblem || objs[0]["code"] != control.CodeUsage {
 		t.Fatalf("stdout %q", h.out)
@@ -414,9 +412,7 @@ func TestUnavailableIsExit5(t *testing.T) {
 	h := newHarness(t)
 	// spec 9: `nazar status` explains and suggests `nazar install`.
 	h.failsWith(t, control.ExitUnavailable, []string{"status"}, "isn't running", "nazar install")
-	if code := h.run("--json", "status"); code != control.ExitUnavailable {
-		t.Fatal(code)
-	}
+	h.failsWith(t, control.ExitUnavailable, []string{"--json", "status"})
 	var p control.Problem
 	if err := json.Unmarshal(h.out.Bytes(), &p); err != nil || p.Kind != "Problem" || p.Code != "unavailable" {
 		t.Fatalf("--json problem: %s", h.out)
@@ -568,19 +564,13 @@ func TestRefusedAndStagedExitCodes(t *testing.T) {
 			out.Emit(control.NewProblem(control.CodeError, "no such app"))
 		}
 	})
-	if code := h.run("ssh-key", "create", "work"); code != control.ExitRefused {
-		t.Fatalf("exit %d", code)
-	}
+	h.failsWith(t, control.ExitRefused, []string{"ssh-key", "create", "work"})
 	if r := h.requests()[0]; r.Args["name"] != "work" || len(r.Args) != 1 {
 		t.Fatalf("create sends the name and nothing else: %+v", r.Args)
 	}
-	if code := h.run("config", "apply"); code != control.ExitStaged {
-		t.Fatalf("exit %d", code)
-	}
+	h.failsWith(t, control.ExitStaged, []string{"config", "apply"})
 	h.failsWith(t, control.ExitRefused, []string{"ssh-key", "delete", "work"}, "timed out")
-	if code := h.run("--json", "trust", "--app", "com.nope"); code != control.ExitError {
-		t.Fatalf("trust: exit %d", code)
-	}
+	h.failsWith(t, control.ExitError, []string{"--json", "trust", "--app", "com.nope"})
 	if objs := jsonLines(t, h.out.String()); len(objs) != 1 || objs[0]["kind"] != control.KindProblem || objs[0]["message"] != "no such app" {
 		t.Fatalf("trust --json: %q", h.out)
 	}
@@ -629,9 +619,7 @@ func TestConfigCheck(t *testing.T) {
 		out.Emit(control.ConfigCheck{TypeMeta: control.Meta(control.KindConfigCheck), Path: layout.ConfigFile(h.home),
 			Valid: true, Staged: &control.ConfigDiff{TypeMeta: control.Meta(control.KindConfigDiff), Loosens: true, Changes: []string{"ssh:github: added rule 1"}}})
 	})
-	if code := h.run("--json", "config", "check"); code != control.ExitStaged {
-		t.Fatalf("staged: exit %d\n%s", code, h.out)
-	}
+	h.failsWith(t, control.ExitStaged, []string{"--json", "config", "check"})
 	var c control.ConfigCheck
 	json.Unmarshal(h.out.Bytes(), &c)
 	if c.Staged == nil || c.Staged.Changes[0] != "ssh:github: added rule 1" {
@@ -639,9 +627,7 @@ func TestConfigCheck(t *testing.T) {
 	}
 	// An invalid file beats a staged diff: exit 1, never 4 or 0.
 	writeConfig(t, h, "apiVersion: nazar/v1\nkind: Config\nbogus_section: 1\n")
-	if code := h.run("--json", "config", "check"); code != control.ExitError {
-		t.Fatalf("invalid while staged: exit %d\n%s", code, h.out)
-	}
+	h.failsWith(t, control.ExitError, []string{"--json", "config", "check"})
 	if objs := jsonLines(t, h.out.String()); len(objs) != 1 || objs[0]["kind"] != control.KindConfigCheck || objs[0]["valid"] != false {
 		t.Fatalf("%s", h.out)
 	}
@@ -659,9 +645,7 @@ func TestConfigCheckWithoutTheApp(t *testing.T) {
 	other := filepath.Join(h.home, "other.yaml")
 	testutil.WriteFile(t, other, "kind: Config\n", 0o600)
 	h.env["NAZAR_CONFIG"] = other
-	if code := h.run("--json", "config", "check"); code != control.ExitError {
-		t.Fatalf("NAZAR_CONFIG with missing apiVersion: exit %d %s", code, h.out)
-	}
+	h.failsWith(t, control.ExitError, []string{"--json", "config", "check"})
 	if objs := jsonLines(t, h.out.String()); objs[0]["path"] != other {
 		t.Fatalf("path %v, want %s", objs[0]["path"], other)
 	}
@@ -762,9 +746,7 @@ func TestStatusStreamEndingInProblem(t *testing.T) {
 		out.Emit(control.Status{TypeMeta: control.Meta(control.KindStatus)})
 		out.Emit(control.NewProblem(control.CodeError, "approval cache gone"))
 	})
-	if code := h.run("--json", "status", "--follow"); code != control.ExitError {
-		t.Fatalf("exit %d", code)
-	}
+	h.failsWith(t, control.ExitError, []string{"--json", "status", "--follow"})
 	objs := jsonLines(t, h.out.String())
 	if len(objs) != 2 || objs[1]["kind"] != control.KindProblem {
 		t.Fatalf("%q", h.out)
@@ -1649,8 +1631,6 @@ func TestHumanOutputEscapesHostileStrings(t *testing.T) {
 	}
 	// Without nazar-agent, config check still prints the file's own problem.
 	h.env["NAZAR_CONTROL_SOCKET"] = filepath.Join(h.home, "absent.sock")
-	if code := h.run("config", "check"); code != control.ExitError {
-		t.Fatalf("exit %d\n%s", code, h.out)
-	}
+	h.failsWith(t, control.ExitError, []string{"config", "check"})
 	assertEscaped(t, "config check without the app", h, false)
 }

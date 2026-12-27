@@ -79,17 +79,13 @@ func TestInstallNeverClobbersTheUsersFiles(t *testing.T) {
 	bin := filepath.Join(h.home, "bin")
 	mine := filepath.Join(bin, "nazar")
 	testutil.WriteFile(t, mine, "my script", 0o755)
-	if code := h.run("install", "--bin-dir", bin); code != 1 {
-		t.Fatalf("regular file replaced: exit %d", code)
-	}
+	h.failsWith(t, 1, []string{"install", "--bin-dir", bin})
 	if b, _ := os.ReadFile(mine); string(b) != "my script" {
 		t.Fatal("the user's file changed")
 	}
 	os.Remove(mine)
 	testutil.Symlink(t, "/usr/local/bin/other", mine)
-	if code := h.run("install", "--bin-dir", bin); code != 1 {
-		t.Fatalf("foreign link replaced: exit %d", code)
-	}
+	h.failsWith(t, 1, []string{"install", "--bin-dir", bin})
 	os.Remove(mine)
 	testutil.Symlink(t, "/Applications/Old Nazar.app/Contents/MacOS/nazar", mine) // an older install
 	h.mustRun(t, "install", "--bin-dir", bin)
@@ -224,9 +220,7 @@ func TestInstallRefusesABundlePathAPlistCannotHold(t *testing.T) {
 	h.app = fakeBundle(t, weird)
 	h.a.executable = func() (string, error) { return h.app.CLI, nil }
 	bin := filepath.Join(h.home, "bin")
-	if code := h.run("install", "--bin-dir", bin); code != 1 {
-		t.Fatalf("exit %d %q: install accepted a path it cannot write into the plist", code, h.errb)
-	}
+	h.failsWith(t, 1, []string{"install", "--bin-dir", bin})
 	if strings.ContainsRune(h.errb.String(), '\x01') {
 		t.Fatalf("raw control byte reached the terminal: %q", h.errb)
 	}
@@ -304,17 +298,13 @@ func TestInstallRefusesADotNazarThatIsNotAPrivateDirectory(t *testing.T) {
 	elsewhere := filepath.Join(h.home, "elsewhere")
 	os.Mkdir(elsewhere, 0o700)
 	testutil.Symlink(t, elsewhere, dot)
-	if code := h.run("install"); code != 1 {
-		t.Fatalf("symlinked ~/.nazar: exit %d %q", code, h.errb)
-	}
+	h.failsWith(t, 1, []string{"install"})
 	if fi, err := os.Lstat(dot); err != nil || fi.Mode()&os.ModeSymlink == 0 {
 		t.Fatalf("the user's link was replaced: %v %v", fi, err)
 	}
 	os.Remove(dot)
 	testutil.WriteFile(t, dot, "x", 0o600)
-	if code := h.run("install"); code != 1 {
-		t.Fatalf("file at ~/.nazar: exit %d %q", code, h.errb)
-	}
+	h.failsWith(t, 1, []string{"install"})
 	if b, _ := os.ReadFile(dot); string(b) != "x" {
 		t.Fatal("the user's file changed")
 	}
@@ -377,13 +367,8 @@ func TestInstallReportsAFailedBootstrap(t *testing.T) {
 		}
 		return nil
 	}
-	if code := h.run("install", "--bin-dir", bin); code != 1 {
-		t.Fatalf("failed bootstrap: exit %d", code)
-	}
 	plist := filepath.Join(h.home, "Library", "LaunchAgents", "dev.nazar.agent.plist")
-	if !strings.Contains(h.errb.String(), plist) || !strings.Contains(h.errb.String(), "Input/output error") {
-		t.Fatalf("stderr %q should name %s and launchctl's error", h.errb, plist)
-	}
+	h.failsWith(t, 1, []string{"install", "--bin-dir", bin}, plist, "Input/output error")
 	// The harness's `print` is "not found" at once; a bootstrap that failed
 	// with error 5 is retried once.
 	if strings.Join(calls, ",") != "bootout,print,bootstrap,bootout,print,bootstrap,print,bootstrap" {
@@ -397,14 +382,10 @@ func TestInstallWithoutLaunchctlRefuses(t *testing.T) {
 	for _, c := range []string{"install", "uninstall"} {
 		h := newHarness(t)
 		h.a.launchctl = nil
-		if code := h.run(c, "--bin-dir", filepath.Join(h.home, "bin")); code != 1 {
-			t.Fatalf("%s: exit %d", c, code)
-		}
+		h.failsWith(t, 1, []string{c, "--bin-dir", filepath.Join(h.home, "bin")})
 		h = newHarness(t)
 		h.a.uid = nil
-		if code := h.run(c, "--bin-dir", filepath.Join(h.home, "bin")); code != 1 {
-			t.Fatalf("%s without uid: exit %d", c, code)
-		}
+		h.failsWith(t, 1, []string{c, "--bin-dir", filepath.Join(h.home, "bin")})
 		lstatGone(t, filepath.Join(h.home, "Library"), c)
 		lstatGone(t, filepath.Join(h.home, "bin"), c)
 	}

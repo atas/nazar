@@ -150,10 +150,8 @@ func TestRunRefusalFromTheAgent(t *testing.T) {
 	h := newHarness(t)
 	f := newRunFixture(t, h)
 	h.serveRun(t, nil, control.NewProblem(control.CodeRefused, "refused: to: mismatch"))
-	if code := h.run("run", "--secret", "API_KEY", "--", "node", f.srv); code != control.ExitRefused {
-		t.Fatalf("exit %d", code)
-	}
-	if h.execed != nil || f.resets != 0 || !strings.Contains(h.errb.String(), "to: mismatch") {
+	h.failsWith(t, control.ExitRefused, []string{"run", "--secret", "API_KEY", "--", "node", f.srv}, "to: mismatch")
+	if h.execed != nil || f.resets != 0 {
 		t.Fatalf("exec %q, stderr %q", h.execed, h.errb.String())
 	}
 }

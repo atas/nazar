@@ -119,9 +119,7 @@ func TestLinuxConfigCheckRefusesSigned(t *testing.T) {
 	if code := h.run("config", "check"); code != control.ExitError || !strings.Contains(h.out.String(), signedRefused) || !strings.Contains(h.out.String(), "isn't running") {
 		t.Fatalf("exit %d\n%s%s", code, h.out, h.errb)
 	}
-	if code := h.run("--json", "config", "check"); code != control.ExitError {
-		t.Fatalf("--json: exit %d\n%s", code, h.out)
-	}
+	h.failsWith(t, control.ExitError, []string{"--json", "config", "check"})
 	var c control.ConfigCheck
 	if err := json.Unmarshal(h.out.Bytes(), &c); err != nil || c.Valid {
 		t.Fatalf("%s (%v)", h.out, err)
@@ -203,9 +201,7 @@ func TestLinuxHelpHasTheHiddenPrompt(t *testing.T) {
 	}
 
 	h = linuxHarness(t)
-	if code := h.run(); code != control.ExitUsage {
-		t.Fatalf("no command: exit %d", code)
-	}
+	h.failsWith(t, control.ExitUsage, []string{})
 	if !strings.Contains(h.errb.String(), "(the value on stdin, or typed at a hidden prompt; never an argument)") {
 		t.Errorf("the usage on stderr lost the hidden prompt:\n%s", h.errb.String())
 	}

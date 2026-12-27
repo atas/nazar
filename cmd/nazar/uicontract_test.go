@@ -445,9 +445,7 @@ func (w *uiWorld) streamFixtures(t *testing.T, fx map[string]string) {
 
 	// nazar-agent not running.
 	n := newHarness(t)
-	if code := n.run("--json", "ssh-key", "list"); code != control.ExitUnavailable {
-		t.Fatalf("unavailable: %d", code)
-	}
+	n.failsWith(t, control.ExitUnavailable, []string{"--json", "ssh-key", "list"})
 	fx["unavailable"] = strings.ReplaceAll(n.out.String(), n.home, w.h.home)
 }
 

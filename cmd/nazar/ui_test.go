@@ -45,9 +45,7 @@ func TestUIOpensNazarUIByBundleID(t *testing.T) {
 func TestUINotInstalled(t *testing.T) {
 	h, _ := uiHarness(t, "", errUINotInstalled)
 	h.failsWith(t, control.ExitError, []string{"ui"}, "brew install --cask atas/tap/nazar-ui")
-	if code := h.run("--json", "ui"); code != control.ExitError {
-		t.Fatalf("--json: exit %d", code)
-	}
+	h.failsWith(t, control.ExitError, []string{"--json", "ui"})
 	objs := jsonLines(t, h.out.String())
 	if len(objs) != 1 || objs[0]["kind"] != control.KindProblem || !strings.Contains(objs[0]["message"].(string), "not installed") {
 		t.Fatalf("stdout %q", h.out)
@@ -67,9 +65,7 @@ func TestUIRefusals(t *testing.T) {
 		t.Fatalf("extra argument: exit %d, opened %q", code, *opened)
 	}
 	h.a.openUI = nil
-	if code := h.run("ui"); code != control.ExitError {
-		t.Fatalf("no seam: exit %d", code)
-	}
+	h.failsWith(t, control.ExitError, []string{"ui"})
 }
 
 // The only program the CLI opens through Launch Services is Nazar UI.app,

@@ -114,9 +114,7 @@ func TestSecretAddAtATerminalWithNoHiddenPrompt(t *testing.T) {
 	h.secretServer(t)
 	h.typeIn("must not be read")
 	h.a.readHidden = nil
-	if code := h.run("secret", "add", "GH_TOKEN"); code != control.ExitUsage {
-		t.Fatalf("exit %d: %s", code, h.errb.String())
-	}
+	h.failsWith(t, control.ExitUsage, []string{"secret", "add", "GH_TOKEN"})
 	h.sentNothing(t, "secret add with no hidden prompt")
 	got := h.errb.String()
 	if !strings.Contains(got, `printf '%s' "$NAME" | nazar secret add NAME`) {

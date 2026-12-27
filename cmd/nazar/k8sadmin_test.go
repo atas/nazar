@@ -656,9 +656,7 @@ func TestK8sForgetRemovesNazarsKubeconfigEntries(t *testing.T) {
 	w.mustRun(t, createHydraNazar...)
 	set, _ := os.ReadFile(w.kc)
 	// Denied: nothing removed.
-	if code := w.run("k8s", "forget", "hydra-nazar"); code != control.ExitRefused {
-		t.Fatal(code)
-	}
+	w.failsWith(t, control.ExitRefused, []string{"k8s", "forget", "hydra-nazar"})
 	if b, _ := os.ReadFile(w.kc); string(b) != string(set) {
 		t.Fatal("a denied forget changes nothing")
 	}

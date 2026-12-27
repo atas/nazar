@@ -217,17 +217,13 @@ func TestInstallSaysWhereGitSignsNow(t *testing.T) {
 // file is touched.
 func TestInstallMigrationRefusals(t *testing.T) {
 	h := newHarness(t)
-	if code := h.run("install", "--no-links", "--bin-dir", filepath.Join(h.home, "b")); code != 2 {
-		t.Fatalf("--no-links --bin-dir: exit %d", code)
-	}
+	h.failsWith(t, 2, []string{"install", "--no-links", "--bin-dir", filepath.Join(h.home, "b")})
 	agents := filepath.Join(h.home, "Library", "LaunchAgents")
 	if err := os.MkdirAll(filepath.Join(agents, "dev.nazar.plist", "x"), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	h.failsWith(t, 1, []string{"install"}, "is not a LaunchAgent plist")
-	if code := h.run("uninstall"); code != 1 {
-		t.Fatalf("uninstall with a legacy folder: exit %d", code)
-	}
+	h.failsWith(t, 1, []string{"uninstall"})
 	lstatGone(t, filepath.Join(agents, "dev.nazar.agent.plist"), "plist")
 	lstatGone(t, filepath.Join(h.home, ".local", "bin", "nazar"), "link")
 	if len(h.launchctl) != 0 {
@@ -359,9 +355,7 @@ func TestInstallRefusalLeavesTheOldInstall(t *testing.T) {
 	legacy := oldInstall(t, h)
 	other := filepath.Join(h.home, "other")
 	testutil.WriteFile(t, filepath.Join(other, "nazar"), "mine", 0o755)
-	if code := h.run("install", "--bin-dir", other); code != 1 {
-		t.Fatalf("exit %d %s", code, h.out)
-	}
+	h.failsWith(t, 1, []string{"install", "--bin-dir", other})
 	if len(h.launchctl) != 0 {
 		t.Fatalf("launchctl %q", h.launchctl)
 	}

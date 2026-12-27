@@ -76,17 +76,12 @@ func TestInstallWaitIsBounded(t *testing.T) {
 	h := newHarness(t)
 	l := &launchd{printsTil: 1 << 30, bootstrap: []error{errors.New("launchctl bootstrap: exit status 37: Operation already in progress")}}
 	l.install(h)
-	if code := h.run("install", "--bin-dir", filepath.Join(h.home, "bin")); code != 1 {
-		t.Fatalf("exit %d", code)
-	}
+	h.failsWith(t, 1, []string{"install", "--bin-dir", filepath.Join(h.home, "bin")}, "Operation already in progress")
 	if l.slept != bootoutWait {
 		t.Fatalf("slept %v, want exactly %v", l.slept, bootoutWait)
 	}
 	if !strings.HasSuffix(l.sequence(), ",print,bootstrap") || strings.Count(l.sequence(), "bootstrap") != 1 {
 		t.Fatalf("calls %q: one bootstrap, after the wait (error 37 is not retried)", l.sequence())
-	}
-	if !strings.Contains(h.errb.String(), "Operation already in progress") {
-		t.Fatalf("stderr %q", h.errb)
 	}
 }
 
@@ -103,14 +98,9 @@ func TestInstallRetriesBootstrapOnceOnEIO(t *testing.T) {
 	h2 := newHarness(t)
 	l2 := &launchd{bootstrap: []error{errEIO, errEIO, nil}}
 	l2.install(h2)
-	if code := h2.run("install", "--bin-dir", filepath.Join(h2.home, "bin")); code != 1 {
-		t.Fatalf("second EIO: exit %d, want 1", code)
-	}
+	h2.failsWith(t, 1, []string{"install", "--bin-dir", filepath.Join(h2.home, "bin")}, "Input/output error")
 	if got := l2.sequence(); strings.Count(got, "bootstrap") != 2 {
 		t.Fatalf("calls %q: exactly one retry", got)
-	}
-	if !strings.Contains(h2.errb.String(), "Input/output error") {
-		t.Fatalf("stderr %q", h2.errb)
 	}
 }
 
@@ -121,18 +111,13 @@ func TestInstallRetryWaitIsBounded(t *testing.T) {
 	h := newHarness(t)
 	l := &launchd{printsTil: 1 << 30, bootstrap: []error{errEIO, errEIO, errEIO}}
 	l.install(h)
-	if code := h.run("install", "--bin-dir", filepath.Join(h.home, "bin")); code != 1 {
-		t.Fatalf("exit %d", code)
-	}
+	plist := filepath.Join(h.home, "Library", "LaunchAgents", "dev.nazar.agent.plist")
+	h.failsWith(t, 1, []string{"install", "--bin-dir", filepath.Join(h.home, "bin")}, plist, "Input/output error")
 	if l.slept != 2*bootoutWait {
 		t.Fatalf("slept %v, want exactly %v", l.slept, 2*bootoutWait)
 	}
 	if got := l.sequence(); strings.Count(got, "bootstrap") != 2 || strings.Count(got, "bootout") != 1 || !strings.HasSuffix(got, ",print,bootstrap") {
 		t.Fatalf("calls %q: one bootout, two bootstraps each after a wait", got)
-	}
-	plist := filepath.Join(h.home, "Library", "LaunchAgents", "dev.nazar.agent.plist")
-	if !strings.Contains(h.errb.String(), plist) || !strings.Contains(h.errb.String(), "Input/output error") {
-		t.Fatalf("stderr %q should name %s and launchctl's error", h.errb, plist)
 	}
 }
 

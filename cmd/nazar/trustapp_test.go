@@ -80,9 +80,7 @@ func TestTrustAppUsageErrors(t *testing.T) {
 		{"trust", "bin/kubectl"},
 	})
 	h.sentNothing(t, "usage errors")
-	if code := h.run("--json", "trust", "--app"); code != control.ExitUsage {
-		t.Fatal(code)
-	}
+	h.failsWith(t, control.ExitUsage, []string{"--json", "trust", "--app"})
 	if objs := jsonLines(t, h.out.String()); len(objs) != 1 || objs[0]["kind"] != control.KindProblem {
 		t.Fatalf("--json usage error: %q", h.out)
 	}
@@ -90,9 +88,7 @@ func TestTrustAppUsageErrors(t *testing.T) {
 
 func TestTrustAppExitCodes(t *testing.T) {
 	h := newHarness(t)
-	if code := h.run("trust", "--app", appID); code != control.ExitUnavailable {
-		t.Fatalf("not running: exit %d", code)
-	}
+	h.failsWith(t, control.ExitUnavailable, []string{"trust", "--app", appID})
 	h.serve(t, func(_ context.Context, req control.Request, out control.Emitter) {
 		switch req.Args["app"] {
 		case "denied":
@@ -101,12 +97,8 @@ func TestTrustAppExitCodes(t *testing.T) {
 			out.Emit(control.NewProblem(control.CodeError, "app %q can't be pinned: not installed", req.Args["app"]))
 		}
 	})
-	if code := h.run("trust", "--app", "denied"); code != control.ExitRefused {
-		t.Fatalf("denied: exit %d", code)
-	}
-	if code := h.run("--json", "trust", "--app", "missing"); code != control.ExitError {
-		t.Fatalf("missing: exit %d", code)
-	}
+	h.failsWith(t, control.ExitRefused, []string{"trust", "--app", "denied"})
+	h.failsWith(t, control.ExitError, []string{"--json", "trust", "--app", "missing"})
 	if objs := jsonLines(t, h.out.String()); len(objs) != 1 || objs[0]["kind"] != control.KindProblem {
 		t.Fatalf("%q", h.out)
 	}
@@ -179,27 +171,21 @@ func TestTrustAppAgainstDaemon(t *testing.T) {
 	f, _ := startDaemon(t, h)
 
 	// Not installed: exit 1, no prompt.
-	if code := h.run("--json", "trust", "--app", appID); code != control.ExitError {
-		t.Fatalf("not installed: exit %d %q", code, h.out)
-	}
+	h.failsWith(t, control.ExitError, []string{"--json", "trust", "--app", appID})
 	if objs := jsonLines(t, h.out.String()); len(objs) != 1 || objs[0]["kind"] != control.KindProblem {
 		t.Fatalf("%q", h.out)
 	}
 	// Ambiguous: two bundles with the id, signed by different teams.
 	f.InstallApp("/Applications/Two.app", "com.example.two", appCode)
 	f.InstallApp("/Users/u/Applications/Two.app", "com.example.two", platform.CodeIdentity{Signed: true, TeamID: "OTHERTEAM9", SigningID: "com.example.two"})
-	if code := h.run("trust", "--app", "com.example.two"); code != control.ExitError {
-		t.Fatalf("ambiguous: exit %d", code)
-	}
+	h.failsWith(t, control.ExitError, []string{"trust", "--app", "com.example.two"})
 	if len(f.Shown()) != 0 {
 		t.Fatal("unpinnable apps must be refused before any prompt")
 	}
 
 	f.InstallApp("/Applications/Tool.app", appID, appCode)
 	// Denied: exit 3.
-	if code := h.run("trust", "--app", appID); code != control.ExitRefused {
-		t.Fatalf("denied: exit %d %q", code, h.errb)
-	}
+	h.failsWith(t, control.ExitRefused, []string{"trust", "--app", appID})
 	// Right after a denial the prompt is not shown again: exit 3 with
 	// the cooldown left, and no second prompt.
 	f.SetDefaults(fake.Answer{Allow: true}, fake.Answer{})
