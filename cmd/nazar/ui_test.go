@@ -148,11 +148,7 @@ func TestUIEscapesTheAppPath(t *testing.T) {
 // Flags `nazar ui` does not have are usage errors, and open nothing.
 func TestUIFlagsAreUsageErrors(t *testing.T) {
 	h, opened := uiHarness(t, "/Applications/Nazar UI.app", nil)
-	for _, args := range [][]string{{"ui", "--bin-dir", "/tmp"}, {"ui", "-b", "com.example.other"}, {"ui", "--", "dev.nazar.ui"}} {
-		if code := h.run(args...); code != control.ExitUsage {
-			t.Errorf("%q: exit %d", args, code)
-		}
-	}
+	h.usageErrors(t, [][]string{{"ui", "--bin-dir", "/tmp"}, {"ui", "-b", "com.example.other"}, {"ui", "--", "dev.nazar.ui"}})
 	if len(*opened) != 0 {
 		t.Fatalf("opened %q", *opened)
 	}

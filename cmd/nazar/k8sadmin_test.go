@@ -630,11 +630,7 @@ func TestK8sCACommands(t *testing.T) {
 	if err := json.Unmarshal(h.out.Bytes(), &ca); err != nil || ca.CertPEM != caPEM {
 		t.Fatalf("%v %+v", err, ca)
 	}
-	for _, bad := range [][]string{{"k8s", "ca"}, {"k8s", "ca", "rotate", "hydra"}, {"k8s", "import", "hydra"}, {"k8s", "ca", "show"}} {
-		if code := h.run(bad...); code != control.ExitUsage {
-			t.Errorf("%v: exit %d", bad, code)
-		}
-	}
+	h.usageErrors(t, [][]string{{"k8s", "ca"}, {"k8s", "ca", "rotate", "hydra"}, {"k8s", "import", "hydra"}, {"k8s", "ca", "show"}})
 }
 
 func TestK8sListAndForget(t *testing.T) {

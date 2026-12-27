@@ -235,7 +235,7 @@ func TestSuggestedCommandQuoting(t *testing.T) {
 func TestRuleCommandUsageErrors(t *testing.T) {
 	h := newHarness(t)
 	h.serve(t, editReply)
-	for _, args := range [][]string{
+	h.usageErrors(t, [][]string{
 		{"ssh-key", "rule"},
 		{"ssh-key", "rule", "move", "github", "1"},
 		{"ssh-key", "rule", "add", "github", "--gate", "login"},                     // no --apps
@@ -264,11 +264,7 @@ func TestRuleCommandUsageErrors(t *testing.T) {
 		{"apps"},                    // no subcommand
 		{"apps", "list", "x"},       // extra argument
 		{"ui", "now"},               // extra argument
-	} {
-		if code := h.run(args...); code != control.ExitUsage {
-			t.Errorf("%v: exit %d, want 2 (%s)", args, code, h.errb)
-		}
-	}
+	})
 	h.sentNothing(t, "usage errors")
 }
 
@@ -716,16 +712,12 @@ func TestConfigApplyShowsAndBindsTheStagedChange(t *testing.T) {
 		wantPrintable(t, fmt.Sprintf("hash %q", bad), h)
 	}
 	before = len(h.requests())
-	for _, args := range [][]string{
+	h.usageErrors(t, [][]string{
 		{"config", "apply", "--hash", good},
 		{"config", "apply", "--hash"},
 		{"config", "apply", good},
 		{"config", "check", "--hash", good},
-	} {
-		if code := h.run(args...); code != control.ExitUsage {
-			t.Fatalf("%v: exit %d, want 2 (%s)", args, code, h.errb)
-		}
-	}
+	})
 	if r := h.requests(); len(r) != before {
 		t.Fatalf("usage errors reached Nazar.app: %+v", r[before:])
 	}

@@ -63,9 +63,5 @@ func TestCreateSendsOnlyGivenFlags(t *testing.T) {
 	if r := h.requests()[0]; len(r.Args) != 1 || r.Args["name"] != "github" {
 		t.Fatalf("args %v", r.Args)
 	}
-	for _, bad := range [][]string{{"ssh-key", "create", "k", "--gate", "dialog", "--gate", "login"}, {"ssh-key", "create", "k", "--scope="}} {
-		if code := h.run(bad...); code != control.ExitUsage {
-			t.Errorf("%v: exit %d", bad, code)
-		}
-	}
+	h.usageErrors(t, [][]string{{"ssh-key", "create", "k", "--gate", "dialog", "--gate", "login"}, {"ssh-key", "create", "k", "--scope="}})
 }

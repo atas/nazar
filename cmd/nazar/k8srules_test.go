@@ -32,11 +32,7 @@ func checkRuleCommands(t *testing.T, h *harness, cases []ruleCase, bad [][]strin
 		}
 	}
 	sent := len(h.requests())
-	for _, argv := range bad {
-		if code := h.run(argv...); code != control.ExitUsage {
-			t.Errorf("%q: exit %d", argv, code)
-		}
-	}
+	h.usageErrors(t, bad)
 	if len(h.requests()) != sent {
 		t.Fatal("a usage error sent a request")
 	}

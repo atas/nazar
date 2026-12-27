@@ -422,16 +422,12 @@ func TestInstallElsewhereKeepsForeignLinks(t *testing.T) {
 func TestNoLinksUsage(t *testing.T) {
 	h := newHarness(t)
 	b := filepath.Join(h.home, "b")
-	for _, args := range [][]string{
+	h.usageErrors(t, [][]string{
 		{"install", "--bin-dir", b, "--no-links"},
 		{"install", "--no-links", "--bin-dir=" + b},
 		{"install", "-no-links", "-bin-dir", b},
 		{"uninstall", "--no-links"},
-	} {
-		if code := h.run(args...); code != 2 {
-			t.Errorf("%q: exit %d, want 2 (usage)", args, code)
-		}
-	}
+	})
 	if len(h.launchctl) != 0 {
 		t.Fatalf("launchctl %q", h.launchctl)
 	}

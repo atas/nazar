@@ -435,11 +435,7 @@ func TestInstallUsageErrors(t *testing.T) {
 		{"uninstall", "--bin-dir", "rel/bin"},
 		{"uninstall", "extra"},
 	}
-	for _, args := range cases {
-		if code := h.run(args...); code != 2 {
-			t.Errorf("%q: exit %d, want 2", args, code)
-		}
-	}
+	h.usageErrors(t, cases)
 	for _, bad := range []string{".hidden", "-x", "dev/nazar", "a\nb", "dev.nazar\x00x", "a;b", long, "dev.nazar ", "ö"} {
 		h.env["NAZAR_LAUNCH_LABEL"] = bad
 		for _, c := range []string{"install", "uninstall"} {

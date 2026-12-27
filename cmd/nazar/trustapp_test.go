@@ -74,7 +74,7 @@ func TestTrustAppHumanOutput(t *testing.T) {
 func TestTrustAppUsageErrors(t *testing.T) {
 	h := newHarness(t)
 	h.serve(t, replyFor)
-	for _, args := range [][]string{
+	h.usageErrors(t, [][]string{
 		{"trust", "--app"},
 		{"trust", "--app", ""},
 		{"trust", "--app=", "x"},
@@ -84,11 +84,7 @@ func TestTrustAppUsageErrors(t *testing.T) {
 		{"trust"},
 		{"trust", "/bin/ls"},
 		{"trust", "bin/kubectl"},
-	} {
-		if code := h.run(args...); code != control.ExitUsage {
-			t.Errorf("%v: exit %d, want 2 (stderr %q)", args, code, h.errb)
-		}
-	}
+	})
 	h.sentNothing(t, "usage errors")
 	if code := h.run("--json", "trust", "--app"); code != control.ExitUsage {
 		t.Fatal(code)

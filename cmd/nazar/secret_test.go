@@ -173,11 +173,7 @@ func TestSecretListAndRm(t *testing.T) {
 	if r := h.requests(); r[len(r)-1].Command != control.CmdSecretDelete || r[len(r)-1].Args["name"] != "GH_TOKEN" {
 		t.Fatalf("%+v", r[len(r)-1])
 	}
-	for _, bad := range [][]string{{"secret"}, {"secret", "rm"}, {"secret", "delete", "X"}, {"secret", "list", "x"}} {
-		if code := h.run(bad...); code != control.ExitUsage {
-			t.Errorf("%q: exit %d", bad, code)
-		}
-	}
+	h.usageErrors(t, [][]string{{"secret"}, {"secret", "rm"}, {"secret", "delete", "X"}, {"secret", "list", "x"}})
 }
 
 // Security review: a value typed at the hidden prompt is refused when

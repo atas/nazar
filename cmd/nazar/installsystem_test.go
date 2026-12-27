@@ -413,9 +413,7 @@ func TestInstallSystemNeedsSudo(t *testing.T) {
 	// --system takes no other flag.
 	l := newLinuxInstall(t)
 	l.asRoot()
-	for _, args := range [][]string{{"install", "--system", "--no-links"}, {"install", "--system", "--bin-dir", "/x"}, {"uninstall", "--system", "--bin-dir", "/x"}} {
-		l.failsWith(t, control.ExitUsage, args)
-	}
+	l.usageErrors(t, [][]string{{"install", "--system", "--no-links"}, {"install", "--system", "--bin-dir", "/x"}, {"uninstall", "--system", "--bin-dir", "/x"}})
 	l.systemWroteNothing()
 }
 

@@ -226,6 +226,16 @@ func (h *harness) failsWith(t *testing.T, code int, args []string, wants ...stri
 	}
 }
 
+// usageErrors runs each command, which must be a usage error (exit 2).
+func (h *harness) usageErrors(t *testing.T, cmds [][]string) {
+	t.Helper()
+	for _, args := range cmds {
+		if code := h.run(args...); code != control.ExitUsage {
+			t.Errorf("%q: exit %d, want 2 (stderr %q)", args, code, h.errb)
+		}
+	}
+}
+
 // decodeOut decodes stdout, a command's --json reply, as a T.
 func decodeOut[T any](t *testing.T, h *harness) T {
 	t.Helper()
@@ -305,11 +315,7 @@ func replyFor(_ context.Context, req control.Request, out control.Emitter) {
 
 func TestUsageAndHelp(t *testing.T) {
 	h := newHarness(t)
-	for _, args := range [][]string{{}, {"bogus"}, {"ssh-key"}, {"ssh-key", "create"}, {"ssh-key", "create", "a", "b"}, {"revoke", "--nope"}, {"config"}, {"log", "--since", "forever"}} {
-		if code := h.run(args...); code != control.ExitUsage {
-			t.Errorf("%v: exit %d, want 2 (stderr %q)", args, code, h.errb.String())
-		}
-	}
+	h.usageErrors(t, [][]string{{}, {"bogus"}, {"ssh-key"}, {"ssh-key", "create"}, {"ssh-key", "create", "a", "b"}, {"revoke", "--nope"}, {"config"}, {"log", "--since", "forever"}})
 	if code := h.run("help"); code != 0 || !strings.Contains(h.out.String(), "ssh-key create") {
 		t.Fatal("help")
 	}
@@ -322,7 +328,7 @@ func TestUsageAndHelp(t *testing.T) {
 func TestUsageErrorsSendNothing(t *testing.T) {
 	h := newHarness(t)
 	h.serve(t, replyFor)
-	for _, args := range [][]string{
+	h.usageErrors(t, [][]string{
 		{"bogus"},
 		{"--bogus", "status"},
 		{"ssh-key", "frobnicate"},
@@ -366,11 +372,7 @@ func TestUsageErrorsSendNothing(t *testing.T) {
 		{"log", "extra"},
 		{"log", "summary", "--follow"},
 		{"log", "summary", "--since", "soon"},
-	} {
-		if code := h.run(args...); code != control.ExitUsage {
-			t.Errorf("%v: exit %d, want 2 (stderr %q)", args, code, h.errb.String())
-		}
-	}
+	})
 	h.sentNothing(t, "usage errors")
 	// create takes no --gate; the error says so and points at its help.
 	h.run("ssh-key", "create", "work", "--gate", "dialog")
