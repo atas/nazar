@@ -155,11 +155,7 @@ func TestExitTokensFireOnce(t *testing.T) {
 	for tok := uint64(0); tok < 1000; tok++ {
 		cbridge.ProcessExited(tok)
 	}
-	select {
-	case <-fired:
-		t.Fatal("exit callback ran twice")
-	case <-time.After(100 * time.Millisecond):
-	}
+	testutil.NoRecv(t, fired, 100*time.Millisecond, "exit callback ran twice")
 }
 
 func TestNewRefusesBadTables(t *testing.T) {
@@ -339,11 +335,7 @@ func TestScreenLockTokens(t *testing.T) {
 	b.OnScreenLock(func() { fired <- struct{}{} })
 	cbridge.ScreenLocked(0)
 	cbridge.ScreenLocked(^uint64(0))
-	select {
-	case <-fired:
-		t.Fatal("a forged screen-lock token ran the callback")
-	case <-time.After(100 * time.Millisecond):
-	}
+	testutil.NoRecv(t, fired, 100*time.Millisecond, "a forged screen-lock token ran the callback")
 	for i := 0; i < 2; i++ {
 		h.F.LockScreen()
 		testutil.Recv(t, fired, 5*time.Second, fmt.Sprintf("lock %d: callback did not run", i+1))

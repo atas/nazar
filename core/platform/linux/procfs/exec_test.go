@@ -72,11 +72,7 @@ func nextExec(t *testing.T, ch chan platform.ProcessInfo) platform.ProcessInfo {
 
 func noExec(t *testing.T, ch chan platform.ProcessInfo, what string) {
 	t.Helper()
-	select {
-	case info := <-ch:
-		t.Fatalf("%s: unexpected exec event %q %q", what, info.Path, info.Args)
-	case <-time.After(200 * time.Millisecond):
-	}
+	testutil.NoRecv(t, ch, 200*time.Millisecond, what+": unexpected exec event")
 }
 
 // An exec of the same file again is an exec: the event carries the new

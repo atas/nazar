@@ -828,14 +828,10 @@ func eventExitOnce(t *testing.T, newEnv NewEnv) {
 	ref := env.Spawn()
 	fired := make(chan struct{}, 16)
 	env.P.OnProcessExit(ref, func() { fired <- struct{}{} })
-	select {
-	case <-fired:
-		t.Fatalf("exit callback for live %v ran before Exit", ref)
-	case <-time.After(50 * time.Millisecond):
-	}
+	testutil.NoRecv(t, fired, 50*time.Millisecond, fmt.Sprintf("exit callback for live %v ran before Exit", ref))
 	env.Exit(ref)
 	waitFired(t, fired, "exit callback after Exit")
-	notAgain(t, fired, "exit callback")
+	testutil.NoRecv(t, fired, 100*time.Millisecond, "exit callback ran twice")
 }
 
 func eventExitGonePromptly(t *testing.T, newEnv NewEnv) {
@@ -846,7 +842,7 @@ func eventExitGonePromptly(t *testing.T, newEnv NewEnv) {
 	fired := make(chan struct{}, 16)
 	env.P.OnProcessExit(ref, func() { fired <- struct{}{} })
 	waitFired(t, fired, "exit callback registered on an exited process")
-	notAgain(t, fired, "exit callback")
+	testutil.NoRecv(t, fired, 100*time.Millisecond, "exit callback ran twice")
 }
 
 func eventExitNeverExisted(t *testing.T, newEnv NewEnv) {
@@ -931,16 +927,6 @@ func wantRefused(t *testing.T, call string, out []byte, err, want error) {
 		t.Errorf("%s = %x, %v; want %v", call, out, err, want)
 	} else if err == nil || out != nil {
 		t.Errorf("%s = %x, %v; want an error and nothing with it", call, out, err)
-	}
-}
-
-// notAgain: nothing more arrives on ch for a moment.
-func notAgain(t *testing.T, ch <-chan struct{}, what string) {
-	t.Helper()
-	select {
-	case <-ch:
-		t.Fatalf("%s ran twice", what)
-	case <-time.After(100 * time.Millisecond):
 	}
 }
 
@@ -1032,11 +1018,7 @@ func (r *execRec) next(t *testing.T, what string) platform.ProcessInfo {
 
 func (r *execRec) none(t *testing.T, what string) {
 	t.Helper()
-	select {
-	case p := <-r.ch:
-		t.Fatalf("%s: unexpected exec event %v %q", what, p.Ref, p.Path)
-	case <-time.After(300 * time.Millisecond):
-	}
+	testutil.NoRecv(t, r.ch, 300*time.Millisecond, what+": unexpected exec event")
 }
 
 func needExecer(t *testing.T, newEnv NewEnv) (Env, Execer) {

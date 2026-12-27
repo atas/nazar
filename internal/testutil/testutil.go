@@ -160,6 +160,17 @@ func Recv[T any](t testing.TB, ch <-chan T, timeout time.Duration, msg string) T
 	}
 }
 
+// NoRecv fails the test with msg when a value arrives on ch, or ch is
+// closed, within wait.
+func NoRecv[T any](t testing.TB, ch <-chan T, wait time.Duration, msg string) {
+	t.Helper()
+	select {
+	case v := <-ch:
+		t.Fatalf("%s (received %+v)", msg, v)
+	case <-time.After(wait):
+	}
+}
+
 // SyncBuf is a bytes.Buffer that a writer on another goroutine (a command's
 // copy goroutine, a logger) and the test share.
 type SyncBuf struct {

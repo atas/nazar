@@ -234,11 +234,7 @@ func lockCounterBy(t *testing.T, s *session.Session) func(want int, within time.
 			}
 		}
 		// Make sure no extra run follows.
-		select {
-		case <-fired:
-			t.Fatalf("OnScreenLock ran more than %d times", want)
-		case <-time.After(quiet):
-		}
+		testutil.NoRecv(t, fired, quiet, fmt.Sprintf("OnScreenLock ran more than %d times", want))
 	}
 }
 
@@ -672,11 +668,7 @@ func TestOnScreenLockLooksUpOnSessionChangesOnly(t *testing.T) {
 	testutil.Recv(t, resolved, eventWait, "the display session was not looked up")
 
 	l.EmitUserInvalidated("IdleHint", "IdleSinceHint")
-	select {
-	case id := <-resolved:
-		t.Fatalf("an idle hint change made the session look up its display session again (found %q)", id)
-	case <-time.After(quiet):
-	}
+	testutil.NoRecv(t, resolved, quiet, "an idle hint change made the session look up its display session again")
 
 	l.EmitUserInvalidated("Sessions")
 	testutil.Recv(t, resolved, eventWait, "a change of the user's sessions did not make the session look up its display session again")
@@ -774,11 +766,7 @@ func TestCloseFromCallbackStopsTheRest(t *testing.T) {
 	found(fakelogind.GraphicalSession)
 	l.EmitLock()
 	testutil.Recv(t, first, eventWait, "the first callback did not run")
-	select {
-	case <-second:
-		t.Fatal("a callback ran after Close")
-	case <-time.After(quiet):
-	}
+	testutil.NoRecv(t, second, quiet, "a callback ran after Close")
 }
 
 // waitCalls waits until the fake notification server saw n Notify calls.
@@ -1014,11 +1002,7 @@ func TestCloseStopsEvents(t *testing.T) {
 	s.Close()
 	l.EmitLock()
 	l.SetLocked(true)
-	select {
-	case <-fired:
-		t.Fatal("OnScreenLock ran after Close")
-	case <-time.After(quiet):
-	}
+	testutil.NoRecv(t, fired, quiet, "OnScreenLock ran after Close")
 	// Close twice is fine, and the other methods still fail closed.
 	s.Close()
 	if _, err := s.Locked(); err == nil {

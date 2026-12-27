@@ -569,18 +569,10 @@ func TestExitOnce(t *testing.T) {
 		ref := fullRef(t, cmd.Process.Pid)
 		fired := make(chan struct{}, 16)
 		p.OnProcessExit(ref, func() { fired <- struct{}{} })
-		select {
-		case <-fired:
-			t.Fatalf("exit callback for live %v ran before it exited", ref)
-		case <-time.After(300 * time.Millisecond):
-		}
+		testutil.NoRecv(t, fired, 300*time.Millisecond, fmt.Sprintf("exit callback for live %v ran before it exited", ref))
 		cmd.Process.Kill()
 		waitFired(t, fired, "exit callback after kill")
-		select {
-		case <-fired:
-			t.Fatal("exit callback ran twice")
-		case <-time.After(300 * time.Millisecond):
-		}
+		testutil.NoRecv(t, fired, 300*time.Millisecond, "exit callback ran twice")
 		cmd.Wait()
 	})
 }
@@ -594,11 +586,7 @@ func TestExitGonePromptly(t *testing.T) {
 		fired := make(chan struct{}, 16)
 		p.OnProcessExit(ref, func() { fired <- struct{}{} })
 		waitFired(t, fired, "exit callback registered on an exited process")
-		select {
-		case <-fired:
-			t.Fatal("exit callback ran twice")
-		case <-time.After(300 * time.Millisecond):
-		}
+		testutil.NoRecv(t, fired, 300*time.Millisecond, "exit callback ran twice")
 	})
 }
 
@@ -1419,11 +1407,7 @@ func blockedWriter(t *testing.T, fifo string) (stillBlocked func(what string)) {
 	})
 	return func(what string) {
 		t.Helper()
-		select {
-		case err := <-opened:
-			t.Errorf("%s (%v)", what, err)
-		case <-time.After(200 * time.Millisecond):
-		}
+		testutil.NoRecv(t, opened, 200*time.Millisecond, what)
 	}
 }
 

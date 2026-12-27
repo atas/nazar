@@ -26,11 +26,7 @@ func TestExecFlushWaitsOnlyForEarlierExecs(t *testing.T) {
 	w.push(platform.ProcessInfo{Path: "/b"})
 	done := make(chan struct{})
 	go func() { w.wait(n); close(done) }()
-	select {
-	case <-done:
-		t.Fatal("wait returned before /a reached fn")
-	case <-time.After(50 * time.Millisecond):
-	}
+	testutil.NoRecv(t, done, 50*time.Millisecond, "wait returned before /a reached fn")
 	close(relA)
 	testutil.Recv(t, done, 5*time.Second, "wait waited for an exec queued after its mark")
 }

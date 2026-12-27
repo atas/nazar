@@ -86,11 +86,7 @@ func (w *launchWorld) calls() []string {
 
 func (w *launchWorld) stays(t *testing.T) {
 	t.Helper()
-	select {
-	case code := <-w.exited:
-		t.Fatalf("the agent left with status %d", code)
-	case <-time.After(150 * time.Millisecond):
-	}
+	testutil.NoRecv(t, w.exited, 150*time.Millisecond, "the agent left")
 }
 
 // An upgrade moves the link the agent was started through: the agent

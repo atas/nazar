@@ -220,11 +220,7 @@ func TestBlockingAnswer(t *testing.T) {
 	f.ScriptConfirm(Answer{Allow: true, Wait: release})
 	got := make(chan bool)
 	go func() { ok, _ := f.Confirm(platform.Prompt{}); got <- ok }()
-	select {
-	case <-got:
-		t.Fatal("answered before release")
-	case <-time.After(50 * time.Millisecond):
-	}
+	testutil.NoRecv(t, got, 50*time.Millisecond, "answered before release")
 	close(release)
 	if !<-got {
 		t.Fatal("want allow")

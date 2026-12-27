@@ -83,11 +83,7 @@ func TestExecEventsThroughTheCABI(t *testing.T) {
 	for tok := uint64(0); tok < 1000; tok++ {
 		cbridge.ProcessExecd(tok, []byte("{}")) // forged tokens run nothing
 	}
-	select {
-	case p := <-got:
-		t.Fatalf("event after cancel: %+v", p)
-	case <-time.After(100 * time.Millisecond):
-	}
+	testutil.NoRecv(t, got, 100*time.Millisecond, "event after cancel")
 	// Refs that name no single instance never reach C.
 	for _, bad := range []platform.ProcessRef{{}, {PID: ref.PID}, {PID: -1, Generation: 1}, {PID: 1 << 40, Generation: 1}} {
 		if _, err := x.OnProcessExec(bad, func(platform.ProcessInfo) {}); !errors.Is(err, platform.ErrNoProcess) {
