@@ -321,11 +321,7 @@ func TestPromptContent(t *testing.T) {
 	text := p.Title + "\n" + strings.Join(p.Lines, "\n")
 	// Spec 4.4's example dialog, line for line: the command is what the user
 	// ran (git), not the ssh that git started.
-	for _, want := range []string{`iTerm2 wants to use key "github"`, "login to github.com as git", "git push origin main    in ~/projects/foo", "chain: iTerm2 → bash → git → ssh", "Scope: this terminal session, for github.com only (expires in 8h0m0s)"} {
-		if !strings.Contains(text, want) {
-			t.Errorf("prompt missing %q:\n%s", want, text)
-		}
-	}
+	testutil.WantAll(t, "prompt", text, `iTerm2 wants to use key "github"`, "login to github.com as git", "git push origin main    in ~/projects/foo", "chain: iTerm2 → bash → git → ssh", "Scope: this terminal session, for github.com only (expires in 8h0m0s)")
 	// The command line is marked, so the dialog shows it as code.
 	if p.CommandLine < 1 || p.Lines[p.CommandLine-1] != "git push origin main    in ~/projects/foo" {
 		t.Errorf("CommandLine %d does not name the command in %q", p.CommandLine, p.Lines)
@@ -1185,11 +1181,7 @@ func TestPromptReasonAndUnknownHeader(t *testing.T) {
 	tab := e.f.ITermTab(platform.ProcessRef{}, fake.SSHProc("h"))
 	e.b.Handle(e.req("github", tab.Peer()))
 	p := e.f.Shown()[0].Prompt
-	for _, want := range []string{"github", "iTerm2", "github.com"} {
-		if !strings.Contains(p.Reason, want) {
-			t.Errorf("reason %q lacks %q", p.Reason, want)
-		}
-	}
+	testutil.WantAll(t, "reason", p.Reason, "github", "iTerm2", "github.com")
 	mux := e.f.Launch(platform.ProcessRef{}, fake.SSHProc("[mux]"))
 	e.b.Handle(e.req("unk", mux))
 	u := e.f.Shown()[1].Prompt

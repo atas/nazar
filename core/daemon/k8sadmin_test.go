@@ -168,13 +168,9 @@ func TestK8sCACreateSetsUpOnOnePrompt(t *testing.T) {
 	// The prompt shows everything that is made.
 	prompt := e.f.Shown()[len(e.f.Shown())-1].Prompt
 	text := prompt.Title + "\n" + strings.Join(prompt.Lines, "\n")
-	for _, want := range []string{`Set up Kubernetes context "hydra"?`, "Secure Enclave", "CN=dev-nazar (no groups", "https://hydra.example:16443",
-		"server CA: " + cluster.Fingerprint(e.pin.CASHA256), "the program that runs the plugin (kubectl, helm, k9s …) gets the credential",
-		`app:"com.googlecode.iterm2"`, `"/Users/dev/.kube/config"`} {
-		if !strings.Contains(text, want) {
-			t.Errorf("the prompt must show %q:\n%s", want, text)
-		}
-	}
+	testutil.WantAll(t, "the prompt", text, `Set up Kubernetes context "hydra"?`, "Secure Enclave", "CN=dev-nazar (no groups", "https://hydra.example:16443",
+		"server CA: "+cluster.Fingerprint(e.pin.CASHA256), "the program that runs the plugin (kubectl, helm, k9s …) gets the credential",
+		`app:"com.googlecode.iterm2"`, `"/Users/dev/.kube/config"`)
 	for _, never := range []string{"clients", "trust ", "apps.kubectl"} {
 		if strings.Contains(text, never) {
 			t.Errorf("no program is pinned: the prompt must not show %q:\n%s", never, text)

@@ -466,12 +466,8 @@ func TestAWSCACreate(t *testing.T) {
 		t.Fatalf("%+v", o)
 	}
 	text := testkit.PromptText(e.f.Shown()[len(e.f.Shown())-1].Prompt)
-	for _, want := range []string{`Set up AWS entry "dev"?`, "identity: CN=dev-nazar", "not connected yet",
-		"the program that runs credential_process (the AWS CLI, an SDK, terraform …) gets the credential when the rules allow whoever ran it"} {
-		if !strings.Contains(text, want) {
-			t.Errorf("prompt lacks %q:\n%s", want, text)
-		}
-	}
+	testutil.WantAll(t, "prompt", text, `Set up AWS entry "dev"?`, "identity: CN=dev-nazar", "not connected yet",
+		"the program that runs credential_process (the AWS CLI, an SDK, terraform …) gets the credential when the rules allow whoever ran it")
 	for _, never := range []string{"clients", "trust /", "cdhash", "apps.aws"} {
 		if strings.Contains(text, never) {
 			t.Errorf("no program is pinned: the prompt must not show %q:\n%s", never, text)

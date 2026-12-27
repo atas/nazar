@@ -6,6 +6,7 @@ import (
 
 	"github.com/atas/nazar/core/config"
 	"github.com/atas/nazar/core/platform/fake"
+	"github.com/atas/nazar/internal/testutil"
 )
 
 // K8s design 3, as built: a k8s context is classified like an ssh
@@ -122,11 +123,7 @@ func TestReaddedK8sContextIsStaged(t *testing.T) {
 		t.Fatalf("a context added back must be staged: %+v", r)
 	}
 	text := findingsText(r.Diff) + "\n" + strings.Join(r.Diff.Changes, "\n")
-	for _, want := range []string{"evil.example", "O=evil", "ttl_cert"} {
-		if !strings.Contains(text, want) {
-			t.Errorf("the prompt must show %q:\n%s", want, text)
-		}
-	}
+	testutil.WantAll(t, "the prompt", text, "evil.example", "O=evil", "ttl_cert")
 }
 
 // The clients: list is gone (k8s design 2.1, "no client list"): any

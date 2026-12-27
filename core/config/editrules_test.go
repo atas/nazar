@@ -5,6 +5,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/atas/nazar/internal/testutil"
 )
 
 // parsed parses an edit's output and fails on errors.
@@ -232,11 +234,7 @@ ssh_agent:
 		if err != nil {
 			t.Fatalf("%s: %v", name, err)
 		}
-		for _, c := range []string{"# who may sign", "# my terminal"} {
-			if !strings.Contains(string(out), c) {
-				t.Errorf("%s lost %q:\n%s", name, c, out)
-			}
-		}
+		testutil.WantAll(t, name, string(out), "# who may sign", "# my terminal")
 		if name != "remove" && !strings.Contains(string(out), "# me") {
 			t.Errorf("%s lost the rule's comment:\n%s", name, out)
 		}

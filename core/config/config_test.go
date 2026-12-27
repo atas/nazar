@@ -12,6 +12,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/atas/nazar/internal/testutil"
 )
 
 var env = Env{Home: "/Users/u"}
@@ -232,11 +234,7 @@ k8s:
   contexts: {}
 `)
 	text := probs.Error()
-	for _, want := range []string{"rules[2]", "can never match: rule 1"} {
-		if !strings.Contains(text, want) {
-			t.Errorf("warnings missing %q:\n%s", want, text)
-		}
-	}
+	testutil.WantAll(t, "warnings", text, "rules[2]", "can never match: rule 1")
 	if strings.Contains(text, "secrets section") {
 		t.Errorf("the secrets section is implemented now:\n%s", text)
 	}
@@ -397,11 +395,7 @@ func TestAllErrorsReported(t *testing.T) {
 	if n := len(errorsOf(probs)); n < 2 {
 		t.Fatalf("want at least 2 errors, got %d: %v", n, probs)
 	}
-	for _, want := range []string{"positive", "redacted or none"} {
-		if !strings.Contains(probs.Error(), want) {
-			t.Errorf("errors missing %q:\n%s", want, probs.Error())
-		}
-	}
+	testutil.WantAll(t, "errors", probs.Error(), "positive", "redacted or none")
 }
 
 // A repeated key must never silently override the first, at any depth: a
@@ -622,11 +616,7 @@ ssh_agent:
 	// Every refused matcher in a list is reported, so one fix doesn't reveal the next.
 	_, probs := Parse([]byte(rule("[applezsh, applesigned, iterm, {signed: {team: apple}}]", "none")), env)
 	text := probs.Error()
-	for _, want := range []string{"applezsh is refused", "applesigned is refused", `signed:"apple":"" is refused`} {
-		if !strings.Contains(text, want) {
-			t.Errorf("missing %q in:\n%s", want, text)
-		}
-	}
+	testutil.WantAll(t, "warnings", text, "applezsh is refused", "applesigned is refused", `signed:"apple":"" is refused`)
 	if strings.Contains(text, "iterm is refused") {
 		t.Errorf("iterm (app:) must not be refused:\n%s", text)
 	}

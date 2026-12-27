@@ -2,12 +2,12 @@ package config
 
 import (
 	"reflect"
-	"strings"
 	"testing"
 
 	yaml "go.yaml.in/yaml/v3"
 
 	"github.com/atas/nazar/core/yamlnode"
+	"github.com/atas/nazar/internal/testutil"
 )
 
 // apps: and to: take one shape: a list. One matcher on its own (a name, or
@@ -155,11 +155,7 @@ func TestMigrateKeepsTheMeaning(t *testing.T) {
 	if !reflect.DeepEqual(old, nw) {
 		t.Fatalf("the rewrite means something else:\nold %+v\nnew %+v", old, nw)
 	}
-	for _, c := range []string{"# my config", "# Claude Code"} {
-		if !strings.Contains(string(out), c) {
-			t.Errorf("comment %q lost:\n%s", c, out)
-		}
-	}
+	testutil.WantAll(t, "the edited config", string(out), "# my config", "# Claude Code")
 	// Deterministic: the same bytes always give the same rewrite (the
 	// approved config and a file equal to it end up equal).
 	again, _ := Migrate([]byte(legacyConfig), env)

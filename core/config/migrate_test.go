@@ -4,6 +4,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/atas/nazar/internal/testutil"
 )
 
 // One shape and one meaning per key: to: [any] (the same as no to:), a
@@ -111,11 +113,7 @@ func TestMigrateDropsWhatMeantNothing(t *testing.T) {
 			t.Errorf("%q is still there:\n%s", gone, out)
 		}
 	}
-	for _, kept := range []string{"# mine", "# my terminal", "scope: session\n        gate: dialog"} {
-		if !strings.Contains(string(out), kept) {
-			t.Errorf("%q lost:\n%s", kept, out)
-		}
-	}
+	testutil.WantAll(t, "the migrated config", string(out), "# mine", "# my terminal", "scope: session\n        gate: dialog")
 	old := legacyParse(t, strictForms)
 	if !sameMeaning(old, nw) {
 		t.Fatalf("the rewrite means something else:\nold %+v\nnew %+v", old, nw)

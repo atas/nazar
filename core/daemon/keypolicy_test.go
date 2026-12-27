@@ -11,6 +11,7 @@ import (
 	"github.com/atas/nazar/core/layout"
 	"github.com/atas/nazar/core/platform"
 	"github.com/atas/nazar/core/platform/fake"
+	"github.com/atas/nazar/internal/testutil"
 )
 
 // A key's Secure Enclave auth policy (user presence or not) is
@@ -337,11 +338,7 @@ ssh_agent:
 				t.Errorf("%s: key %s has user presence and a login gate with a remembered approval reaches it: want one advice, got %+v", where, name, a)
 				continue
 			}
-			for _, m := range must {
-				if !strings.Contains(a[0].Message, m) {
-					t.Errorf("%s: key %s: advice must contain %q: %q", where, name, m, a[0].Message)
-				}
-			}
+			testutil.WantAll(t, where+": key "+name+": advice", a[0].Message, must...)
 			if !strings.Contains(a[0].Message, "scope: use") {
 				t.Errorf("%s: key %s: advice must offer scope: use as the fix: %q", where, name, a[0].Message)
 			}

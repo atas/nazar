@@ -15,6 +15,7 @@ import (
 	"github.com/atas/nazar/core/platform/fake"
 	"github.com/atas/nazar/core/secrets"
 	"github.com/atas/nazar/core/trust"
+	"github.com/atas/nazar/internal/testutil"
 )
 
 // Secrets design 3.4, 7.1–7.3, 8: secret add, list and rm on the
@@ -114,11 +115,7 @@ func TestSecretAddWritesTheTerminalRuleOnOnePrompt(t *testing.T) {
 		t.Fatalf("rules %q", s.Rules)
 	}
 	cfg := e.readConfig(t)
-	for _, want := range []string{"secrets:", "GH_TOKEN:", "gate: block", "app: com.googlecode.iterm2", "scope: session", "gate: login", "expire: 8h"} {
-		if !strings.Contains(cfg, want) {
-			t.Errorf("config.yaml lacks %q:\n%s", want, cfg)
-		}
-	}
+	testutil.WantAll(t, "config.yaml", cfg, "secrets:", "GH_TOKEN:", "gate: block", "app: com.googlecode.iterm2", "scope: session", "gate: login", "expire: 8h")
 	if strings.Contains(cfg, "claude") {
 		t.Fatalf("the tool that ran add must get no rule:\n%s", cfg)
 	}

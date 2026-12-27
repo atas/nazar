@@ -13,6 +13,7 @@ import (
 	"github.com/atas/nazar/core/control"
 	"github.com/atas/nazar/core/platform"
 	"github.com/atas/nazar/core/platform/fake"
+	"github.com/atas/nazar/internal/testutil"
 )
 
 // Milestone 5: what the Nazar window needs from the CLI, on the daemon's
@@ -823,11 +824,7 @@ ssh_agent:
 		}
 		// One plain sentence: the chip asks on every use, so a looser rule
 		// needs another key.
-		for _, want := range []string{`SSH key "hydra" asks on every use (enforced by the chip); create another key for a looser rule`, "nothing was changed"} {
-			if !strings.Contains(p.Message, want) {
-				t.Errorf("%v: message %q lacks %q", args, p.Message, want)
-			}
-		}
+		testutil.WantAll(t, fmt.Sprintf("%v: message", args), p.Message, `SSH key "hydra" asks on every use (enforced by the chip); create another key for a looser rule`, "nothing was changed")
 		if e.readConfig(t) != before {
 			t.Fatalf("%v: config.yaml was written", args)
 		}

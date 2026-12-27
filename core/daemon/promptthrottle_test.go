@@ -328,11 +328,7 @@ func TestBlockWarningNamesTheCause(t *testing.T) {
 			e.wantLogins(t, before, "the blocked content must not prompt")
 			w := e.lastStagedWarning(t)
 			text := strings.Join(w.Lines, "\n")
-			for _, s := range c.must {
-				if !strings.Contains(text, s) {
-					t.Errorf("the warning must say %q, got:\n%s", s, text)
-				}
-			}
+			testutil.WantAll(t, "the warning", text, c.must...)
 			for _, s := range c.mustNot {
 				if strings.Contains(text, s) {
 					t.Errorf("the warning must not say %q, got:\n%s", s, text)

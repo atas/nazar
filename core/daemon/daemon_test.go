@@ -197,11 +197,7 @@ func TestCreateKeyWritesTheTerminalRule(t *testing.T) {
 		t.Fatalf("rules %q, want [%q, fallback: gate=block]", k.Rules, wantRule)
 	}
 	cfg := e.readConfig(t)
-	for _, want := range []string{"github:", "gate: block", "app: com.googlecode.iterm2", "scope: session", "gate: login", "expire: 8h"} {
-		if !strings.Contains(cfg, want) {
-			t.Errorf("config.yaml lacks %q:\n%s", want, cfg)
-		}
-	}
+	testutil.WantAll(t, "config.yaml", cfg, "github:", "gate: block", "app: com.googlecode.iterm2", "scope: session", "gate: login", "expire: 8h")
 	if strings.Contains(cfg, "claude") || strings.Contains(cfg, "Q6L2SF6YDW") {
 		t.Fatalf("the tool that ran create must get no rule:\n%s", cfg)
 	}
@@ -216,11 +212,7 @@ func TestCreateKeyWritesTheTerminalRule(t *testing.T) {
 		t.Fatalf("creating a key needs exactly one login prompt, got %+v", shown)
 	}
 	text := shown[0].Prompt.Title + "\n" + strings.Join(shown[0].Prompt.Lines, "\n")
-	for _, want := range []string{`Create SSH key "github"?`, "ssh:github", "com.googlecode.iterm2", "H7V7XYVQ7D", "/Applications/iTerm.app", "user presence: off"} {
-		if !strings.Contains(text, want) {
-			t.Errorf("the prompt must show %q:\n%s", want, text)
-		}
-	}
+	testutil.WantAll(t, "the prompt", text, `Create SSH key "github"?`, "ssh:github", "com.googlecode.iterm2", "H7V7XYVQ7D", "/Applications/iTerm.app", "user presence: off")
 	if strings.Contains(text, "enforced by the chip") || strings.Contains(text, "no rule yet") {
 		t.Errorf("prompt: %s", text)
 	}
