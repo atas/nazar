@@ -47,6 +47,17 @@ func authorityReturning[R any](calls *atomic.Int32, fn func() R) handler {
 	}}
 }
 
+// busRefusing is a private bus whose authority answers CheckAuthorization
+// with a D-Bus error, and returns the connection Check uses.
+func busRefusing(t *testing.T, errName, text string) *dbus.Conn {
+	t.Helper()
+	server, client := privateBus(t)
+	fakepolkitd.Serve(t, server, handler{"CheckAuthorization": func(polkit.Subject, string, map[string]string, uint32, string) (reply, *dbus.Error) {
+		return reply{}, dbus.NewError(errName, []any{text})
+	}})
+	return client
+}
+
 // serveLogindManager answers GetSession on server as logind: session c2 is
 // at sessionPath, any other is unknown.
 func serveLogindManager(t *testing.T, server *dbus.Conn) {
@@ -159,10 +170,7 @@ func TestAuthorityErrors(t *testing.T) {
 		{"any other", "org.freedesktop.DBus.Error.NoMemory", "out of memory"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			server, client := privateBus(t)
-			fakepolkitd.Serve(t, server, handler{"CheckAuthorization": func(polkit.Subject, string, map[string]string, uint32, string) (reply, *dbus.Error) {
-				return reply{}, dbus.NewError(tc.errName, []any{tc.text})
-			}})
+			client := busRefusing(t, tc.errName, tc.text)
 			wantFailsClosed(t, checkWith(client, ownProcessSubject()), tc.text)
 		})
 	}
@@ -171,19 +179,13 @@ func TestAuthorityErrors(t *testing.T) {
 // A user who is not an owner of the action is told the one command that
 // fixes it; the check still fails closed.
 func TestNotOwnerNamesInstall(t *testing.T) {
-	server, client := privateBus(t)
-	fakepolkitd.Serve(t, server, handler{"CheckAuthorization": func(polkit.Subject, string, map[string]string, uint32, string) (reply, *dbus.Error) {
-		return reply{}, dbus.NewError("org.freedesktop.PolicyKit1.Error.NotAuthorized", []any{"Only trusted callers (e.g. uid 0 or an action owner) can use CheckAuthorization() and pass details"})
-	}})
+	client := busRefusing(t, "org.freedesktop.PolicyKit1.Error.NotAuthorized", "Only trusted callers (e.g. uid 0 or an action owner) can use CheckAuthorization() and pass details")
 	wantFailsClosed(t, checkWith(client, ownProcessSubject()), `sudo "$(command -v nazar)" install --system`)
 }
 
 // Another NotAuthorized is not about ownership and names no fix.
 func TestOtherNotAuthorizedNamesNoFix(t *testing.T) {
-	server, client := privateBus(t)
-	fakepolkitd.Serve(t, server, handler{"CheckAuthorization": func(polkit.Subject, string, map[string]string, uint32, string) (reply, *dbus.Error) {
-		return reply{}, dbus.NewError("org.freedesktop.PolicyKit1.Error.NotAuthorized", []any{"Not authorized"})
-	}})
+	client := busRefusing(t, "org.freedesktop.PolicyKit1.Error.NotAuthorized", "Not authorized")
 	err := checkWith(client, ownProcessSubject())
 	wantFailsClosed(t, err, "Not authorized")
 	if strings.Contains(err.Error(), "install --system") {
@@ -192,10 +194,7 @@ func TestOtherNotAuthorizedNamesNoFix(t *testing.T) {
 }
 
 func TestCancelledByPolkitIsDenied(t *testing.T) {
-	server, client := privateBus(t)
-	fakepolkitd.Serve(t, server, handler{"CheckAuthorization": func(polkit.Subject, string, map[string]string, uint32, string) (reply, *dbus.Error) {
-		return reply{}, dbus.NewError("org.freedesktop.PolicyKit1.Error.Cancelled", []any{"Authentication dialog was dismissed by the user"})
-	}})
+	client := busRefusing(t, "org.freedesktop.PolicyKit1.Error.Cancelled", "Authentication dialog was dismissed by the user")
 	if err := checkWith(client, ownProcessSubject()); !errors.Is(err, platform.ErrDenied) {
 		t.Fatalf("Check = %v, want ErrDenied", err)
 	}
