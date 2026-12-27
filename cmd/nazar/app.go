@@ -302,6 +302,19 @@ var topCommands = map[string]func(*app, []string) int{
 	"uninstall":  (*app).uninstall,
 }
 
+// dispatch runs the subcommand args[0] names, on the arguments after it.
+// missing is the usage error without one; unknown is the format of the
+// usage error for a name subs lacks.
+func (a *app) dispatch(args []string, missing, unknown string, subs map[string]func([]string) int) int {
+	if len(args) == 0 {
+		return a.usageError("%s", missing)
+	}
+	if run, ok := subs[args[0]]; ok {
+		return run(args[1:])
+	}
+	return a.usageError(unknown, args[0])
+}
+
 // run executes one command line and returns the exit code.
 func (a *app) run(args []string) int {
 	a.suggest = nil

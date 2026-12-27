@@ -17,22 +17,17 @@ import (
 // secret is `nazar secret add|list|rm` (secrets design 7.1) and
 // `nazar secret rule add|set|remove`.
 func (a *app) secret(args []string) int {
-	if len(args) == 0 {
-		return a.usageError("secret needs a subcommand: add, list, rm, rule")
-	}
-	sub, args := args[0], args[1:]
-	switch sub {
-	case "add":
-		return a.secretAdd(args)
-	case "list":
-		return listCommand(a, "secret list", control.CmdSecretList, control.KindSecretList, args, a.printSecretList)
-	case "rm":
-		return nameCommand(a, "secret rm", control.CmdSecretDelete, control.KindSecret, args,
-			func(s control.Secret) { fmt.Fprintf(a.stdout, "deleted secret %s\n", term(s.Name)) })
-	case "rule":
-		return a.ruleEdit(secretTarget, args)
-	}
-	return a.usageError("unknown secret subcommand %q", sub)
+	return a.dispatch(args, "secret needs a subcommand: add, list, rm, rule", "unknown secret subcommand %q", map[string]func([]string) int{
+		"add": a.secretAdd,
+		"list": func(args []string) int {
+			return listCommand(a, "secret list", control.CmdSecretList, control.KindSecretList, args, a.printSecretList)
+		},
+		"rm": func(args []string) int {
+			return nameCommand(a, "secret rm", control.CmdSecretDelete, control.KindSecret, args,
+				func(s control.Secret) { fmt.Fprintf(a.stdout, "deleted secret %s\n", term(s.Name)) })
+		},
+		"rule": func(args []string) int { return a.ruleEdit(secretTarget, args) },
+	})
 }
 
 // secretAdd reads the value and sends it with the name; nazar-agent writes
