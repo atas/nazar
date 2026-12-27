@@ -12,14 +12,11 @@ public let apiVersion = "nazar/v1"
 public enum Kind {
     public static let sshKey = "SSHKey"
     public static let sshKeyList = "SSHKeyList"
-    public static let sshKeyRules = "SSHKeyRules"
     public static let approval = "Approval"
     public static let status = "Status"
     public static let configCheck = "ConfigCheck"
     public static let configDiff = "ConfigDiff"
-    public static let configEdit = "ConfigEdit"
     public static let appList = "AppList"
-    public static let revokeResult = "RevokeResult"
     public static let auditEvent = "AuditEvent"
     public static let secret = "Secret"
     public static let secretList = "SecretList"
@@ -184,21 +181,6 @@ public struct ConfigCheck: Decodable, Equatable, Sendable {
     public var staged: ConfigDiff?
 }
 
-public struct ConfigEdit: Decodable, Equatable, Sendable {
-    public var op: String
-    public var key: String
-    /// The secret a `secret rule` edit changed; `key` is then empty.
-    public var secret: String?
-    /// The context a `k8s rule` edit changed; `key` is then empty.
-    public var context: String?
-    public var path: String
-    public var hash: String
-    public var changed: Bool
-    public var applied: Bool
-    public var staged: ConfigDiff?
-    public var problems: [ConfigProblem]
-}
-
 public struct AppEntry: Decodable, Equatable, Sendable {
     public var name: String
     public var matcher: MatcherInfo
@@ -210,10 +192,6 @@ public struct AppList: Decodable, Equatable, Sendable {
     public var staged: Bool
     public var configHash: String
     public var items: [AppEntry]
-}
-
-public struct RevokeResult: Decodable, Equatable, Sendable {
-    public var revoked: Int
 }
 
 /// A secret as `nazar --json secret list` shows it: never a value (the

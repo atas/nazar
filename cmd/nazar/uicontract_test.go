@@ -249,7 +249,6 @@ func (w *uiWorld) keyFixtures(t *testing.T, fx map[string]string) {
 	w.afterCooldown()
 	w.mustCLI(t, 0, "ssh-key", "create", "prod", "--always-ask")
 	fx["ssh-key-list"] = w.mustCLI(t, 0, "ssh-key", "list")
-	fx["ssh-key-rules"] = w.mustCLI(t, 0, "ssh-key", "rules", "github")
 	fx["ssh-key-pubkey"] = w.mustCLI(t, 0, "ssh-key", "pubkey", "github")
 	fx["status"] = w.mustCLI(t, 0, "status")
 	// The client-side findings the CLI adds to the Status object
