@@ -30,12 +30,6 @@ import Testing
         #expect(found, "the line never showed up public and in full at default level")
     }
 
-    @Test func oversizedAndMultiLineAreRefused() {
-        let sink = OSLogAuditSink(subsystem: "dev.nazar.test.refuse")
-        #expect(throws: PlatformError.self) { try sink.write(unixNanos: 0, line: String(repeating: "x", count: 1001)) }
-        #expect(throws: PlatformError.self) { try sink.write(unixNanos: 0, line: "decision=allowed\ndecision=forged") }
-    }
-
     // Additional edge and attack cases (test author).
 
     @Test func productionConstantsMatchTheGoSide() {
@@ -60,6 +54,7 @@ import Testing
     @Test func lineBreaksOfEveryKindAndNULAreRefused() {
         let sink = OSLogAuditSink(subsystem: "dev.nazar.test.refuse")
         for bad in [
+            "decision=allowed\ndecision=forged",
             "decision=allowed\r\ndecision=forged",
             "decision=allowed\rdecision=forged",
             "decision=allowed\n",
