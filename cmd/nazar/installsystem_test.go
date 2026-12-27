@@ -578,9 +578,7 @@ func TestInstallSystemIsLinuxOnly(t *testing.T) {
 			}
 		}
 	}
-	if code := l.run("help"); code != 0 || !strings.Contains(l.out.String(), "--system") {
-		t.Fatalf("help: exit %d\n%s", code, l.out)
-	}
+	testutil.WantAll(t, "help", l.mustRun(t, "help"), "--system")
 }
 
 func TestRunSysCommandNeedsAbsolutePath(t *testing.T) {

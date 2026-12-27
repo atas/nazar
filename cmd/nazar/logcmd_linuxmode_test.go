@@ -71,9 +71,7 @@ func TestLinuxLogReadsFile(t *testing.T) {
 	if code := h.run("log", "--since", "1h"); code != 0 || strings.Contains(h.out.String(), "cached approval") || strings.Count(h.out.String(), "\n") != 2 {
 		t.Fatalf("--since 1h: exit %d\n%s", code, h.out)
 	}
-	if code := h.run("log", "--since", "7d"); code != 0 || !strings.Contains(h.out.String(), "ssh:ancient") {
-		t.Fatalf("--since 7d: exit %d\n%s", code, h.out)
-	}
+	testutil.WantAll(t, "log --since 7d", h.mustRun(t, "log", "--since", "7d"), "ssh:ancient")
 	if code := h.run("log", "--target", "hydra"); code != 0 || !strings.Contains(h.out.String(), "ssh:hydra") || strings.Contains(h.out.String(), "ssh:github") {
 		t.Fatalf("--target: exit %d\n%s", code, h.out)
 	}
@@ -99,12 +97,8 @@ func TestLinuxLogReadsFile(t *testing.T) {
 	}
 
 	// The summary, in both views.
-	if code := h.run("log", "summary"); code != 0 || !strings.Contains(h.out.String(), "TARGET") || !strings.Contains(h.out.String(), "ssh:github") || !strings.Contains(h.out.String(), "org.kde.konsole x1") {
-		t.Fatalf("summary: exit %d\n%s", code, h.out)
-	}
-	if code := h.run("--json", "log", "summary", "--since", "1h"); code != 0 || !strings.Contains(h.out.String(), `"target":"ssh:github","total":1`) || !strings.Contains(h.out.String(), `"python3":1`) {
-		t.Fatalf("summary --json: exit %d\n%s", code, h.out)
-	}
+	testutil.WantAll(t, "log summary", h.mustRun(t, "log", "summary"), "TARGET", "ssh:github", "org.kde.konsole x1")
+	testutil.WantAll(t, "log summary --json", h.mustRun(t, "--json", "log", "summary", "--since", "1h"), `"target":"ssh:github","total":1`, `"python3":1`)
 }
 
 // What the file sink writes is what `nazar log` reads.
@@ -176,9 +170,7 @@ func TestLinuxLogNoFile(t *testing.T) {
 	}
 	// Only .1 there, between a rotation and the next write.
 	testutil.WriteFile(t, h.a.system().AuditLog()+".1", logLine(time.Now(), "decision=allowed target=ssh:github"), 0o600)
-	if code := h.run("log"); code != 0 || !strings.Contains(h.out.String(), "ssh:github") {
-		t.Fatalf("only .1: exit %d %q", code, h.out)
-	}
+	testutil.WantAll(t, "log with only .1", h.mustRun(t, "log"), "ssh:github")
 }
 
 // Anything but a missing file is an error, not an empty log.
@@ -441,9 +433,7 @@ func TestMacLogNeverReadsTheFile(t *testing.T) {
 	if code := h.run("log"); code != 0 || !ran || h.out.Len() != 0 {
 		t.Fatalf("exit %d, ran %v, %q", code, ran, h.out)
 	}
-	if code := h.run("log", "--help"); code != 0 || !strings.Contains(h.out.String(), "Show nazar's entries in the macOS log") || !strings.Contains(h.out.String(), "entries written by nazar-agent itself are shown.") {
-		t.Fatalf("macOS help:\n%s", h.out)
-	}
+	testutil.WantAll(t, "macOS log --help", h.mustRun(t, "log", "--help"), "Show nazar's entries in the macOS log", "entries written by nazar-agent itself are shown.")
 }
 
 // On Linux the help says where the entries are, and promises no check of

@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/atas/nazar/core/control"
+	"github.com/atas/nazar/internal/testutil"
 )
 
 // `ssh-key create <name> --always-ask` sends the request argument
@@ -71,7 +72,5 @@ func TestKeyListMarksAlwaysAskKeys(t *testing.T) {
 			t.Errorf("only prod is marked: %q", line)
 		}
 	}
-	if code := h.run("ssh-key", "create", "prod", "--always-ask"); code != 0 || !strings.Contains(h.out.String(), "asks every time (chip)") {
-		t.Fatalf("create: %d %s %s", code, h.out, h.errb)
-	}
+	testutil.WantAll(t, "ssh-key create --always-ask", h.mustRun(t, "ssh-key", "create", "prod", "--always-ask"), "asks every time (chip)")
 }

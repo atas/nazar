@@ -215,9 +215,7 @@ func TestConfigEditIsLinuxOnly(t *testing.T) {
 	if !strings.Contains(h.out.String(), "  config edit") {
 		t.Fatalf("the Linux usage has no config edit:\n%s", h.out)
 	}
-	if code := h.run("config", "edit", "--help"); code != control.ExitOK || !strings.Contains(h.out.String(), "$VISUAL") {
-		t.Fatalf("config edit --help: exit %d\n%s%s", code, h.out, h.errb)
-	}
+	testutil.WantAll(t, "config edit --help", h.mustRun(t, "config", "edit", "--help"), "$VISUAL")
 	if got, _ := h.complete(t, "config", ""); !slices.Contains(got, "edit") {
 		t.Fatalf("Linux completion of config: %v", got)
 	}

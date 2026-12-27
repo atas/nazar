@@ -469,9 +469,7 @@ func TestInstallDefaultBinDirAndPathHint(t *testing.T) {
 	}
 	wantLinks(t, bin, h.app.CLI, "nazar", "nazar-sign-git", "git-credential-nazar")
 	h.env["PATH"] = "/usr/bin:/bin"
-	if code := h.run("install"); code != 0 || !strings.Contains(h.out.String(), "add "+bin+" to PATH") {
-		t.Fatalf("exit %d %q", code, h.out)
-	}
+	testutil.WantAll(t, "install", h.mustRun(t, "install"), "add "+bin+" to PATH")
 	h.mustRun(t, "uninstall")
 	wantNoLinks(t, bin, "nazar", "nazar-sign-git", "git-credential-nazar")
 }

@@ -675,9 +675,7 @@ func TestK8sForgetRemovesNazarsKubeconfigEntries(t *testing.T) {
 		!strings.Contains(w2.out.String(), "kubectl config delete-context hydra-nazar") {
 		t.Fatalf("%s\n%s", after, w2.out)
 	}
-	if code := w2.run("k8s", "forget", "hydra"); code != control.ExitOK || !strings.Contains(w2.out.String(), "kubectl config delete-context hydra") {
-		t.Fatalf("%s", w2.out)
-	}
+	testutil.WantAll(t, "k8s forget", w2.mustRun(t, "k8s", "forget", "hydra"), "kubectl config delete-context hydra")
 	if b, _ := os.ReadFile(w2.kc); !strings.Contains(string(b), "- name: hydra\n  context: {cluster: hydra-cluster, user: hydra-admin}") {
 		t.Fatal("the user's own context stays")
 	}

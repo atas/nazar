@@ -198,9 +198,7 @@ func TestAWSCACreateCLI(t *testing.T) {
 		t.Fatalf("%+v", r[len(r)-1])
 	}
 	whileLocked.Store(false)
-	if code := h.run("--json", "aws", "ca", "create", "dev", "--only-when-unlocked"); code != control.ExitOK || !strings.Contains(h.out.String(), `"certPEM":"-----BEGIN CERTIFICATE-----`) {
-		t.Fatalf("exit %d: %s %s", code, h.out, h.errb)
-	}
+	testutil.WantAll(t, "aws ca create --json", h.mustRun(t, "--json", "aws", "ca", "create", "dev", "--only-when-unlocked"), `"certPEM":"-----BEGIN CERTIFICATE-----`)
 	// A path with a space is quoted; one with a character AWS refuses is refused.
 	if got := credentialProcess("/Users/you/my bin/nazar", "dev"); got != `credential_process = "/Users/you/my bin/nazar" aws credential dev` {
 		t.Fatal(got)

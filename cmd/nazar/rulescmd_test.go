@@ -335,9 +335,7 @@ func TestRuleCommandsAgainstDaemon(t *testing.T) {
 		t.Fatalf("config.yaml:\n%s", b)
 	}
 	h.failsWith(t, control.ExitError, []string{"ssh-key", "rule", "remove", "github", "1", "--if-hash", hash})
-	if code := h.run("config", "apply"); code != 0 || !strings.Contains(h.out.String(), "nothing is staged") {
-		t.Fatalf("config apply with nothing staged: %d %s %s", code, h.out, h.errb)
-	}
+	testutil.WantAll(t, "config apply with nothing staged", h.mustRun(t, "config", "apply"), "nothing is staged")
 	h.mustRun(t, "ssh-key", "rule", "remove", "github", "1")
 	h.mustRun(t, "--json", "ssh-key", "rules", "github")
 	if rules, _ := jsonLines(t, h.out.String())[0]["rules"].([]any); len(rules) != 0 {
@@ -519,15 +517,11 @@ func TestEditHumanOutputAndRefusal(t *testing.T) {
 	applied := base
 	applied.Changed, applied.Applied = true, true
 	setReply(applied)
-	if code := h.run("ssh-key", "rule", "remove", "github", "1"); code != control.ExitOK || !strings.Contains(h.out.String(), "in force") {
-		t.Fatalf("applied: exit %d %q", code, h.out)
-	}
+	testutil.WantAll(t, "rule remove", h.mustRun(t, "ssh-key", "rule", "remove", "github", "1"), "in force")
 
 	same := base
 	setReply(same)
-	if code := h.run("ssh-key", "set", "hydra", "--gate", "block"); code != control.ExitOK || !strings.Contains(h.out.String(), "nothing changed") {
-		t.Fatalf("unchanged: exit %d %q", code, h.out)
-	}
+	testutil.WantAll(t, "ssh-key set", h.mustRun(t, "ssh-key", "set", "hydra", "--gate", "block"), "nothing changed")
 
 	staged := base
 	staged.Changed = true
@@ -626,9 +620,7 @@ func TestConfigApplyShowsAndBindsTheStagedChange(t *testing.T) {
 	// Nothing staged: no hash, "nothing is staged".
 	setStaged(nil)
 	before := len(h.requests())
-	if code := h.run("config", "apply"); code != 0 || !strings.Contains(h.out.String(), "nothing is staged") {
-		t.Fatalf("nothing staged: exit %d %s", code, h.out)
-	}
+	testutil.WantAll(t, "config apply with nothing staged", h.mustRun(t, "config", "apply"), "nothing is staged")
 	if r := h.requests()[before:]; len(r) != 2 || r[1].Command != control.CmdConfigApply || r[1].Args != nil {
 		t.Fatalf("nothing staged: requests %+v, want an apply without a hash", r)
 	}

@@ -164,9 +164,7 @@ func TestSecretListAndRm(t *testing.T) {
 	h.secretServer(t)
 	out := h.mustRun(t, "secret", "list")
 	testutil.WantAll(t, "list", out, "NAME", "CREATED", "RULES", "GH_TOKEN", "2026-10-18", "OLD", "broken", "fix: security delete-generic-password -s dev.nazar -a secret/OLD, then nazar secret add OLD")
-	if code := h.run("secret", "rm", "GH_TOKEN"); code != 0 || !strings.Contains(h.out.String(), "deleted secret GH_TOKEN") {
-		t.Fatalf("rm exit %d %q %s", code, h.out.String(), h.errb.String())
-	}
+	testutil.WantAll(t, "secret rm", h.mustRun(t, "secret", "rm", "GH_TOKEN"), "deleted secret GH_TOKEN")
 	if r := h.requests(); r[len(r)-1].Command != control.CmdSecretDelete || r[len(r)-1].Args["name"] != "GH_TOKEN" {
 		t.Fatalf("%+v", r[len(r)-1])
 	}

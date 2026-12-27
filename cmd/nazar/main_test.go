@@ -327,12 +327,8 @@ func replyFor(_ context.Context, req control.Request, out control.Emitter) {
 func TestUsageAndHelp(t *testing.T) {
 	h := newHarness(t)
 	h.usageErrors(t, [][]string{{}, {"bogus"}, {"ssh-key"}, {"ssh-key", "create"}, {"ssh-key", "create", "a", "b"}, {"revoke", "--nope"}, {"config"}, {"log", "--since", "forever"}})
-	if code := h.run("help"); code != 0 || !strings.Contains(h.out.String(), "ssh-key create") {
-		t.Fatal("help")
-	}
-	if code := h.run("--json", "version"); code != 0 || !strings.Contains(h.out.String(), `"apiVersion":"nazar/v1"`) {
-		t.Fatalf("version: %s", h.out)
-	}
+	testutil.WantAll(t, "help", h.mustRun(t, "help"), "ssh-key create")
+	testutil.WantAll(t, "version --json", h.mustRun(t, "--json", "version"), `"apiVersion":"nazar/v1"`)
 }
 
 // Usage errors are decided before anything is sent to nazar-agent.
@@ -456,9 +452,7 @@ func TestJSONObjectsCarryVersionAndKind(t *testing.T) {
 	if err := json.Unmarshal(h.out.Bytes(), &m); err != nil || m["apiVersion"] != "nazar/v1" || m["kind"] != "SSHKeyList" {
 		t.Fatalf("%s", h.out)
 	}
-	if code := h.run("ssh-key", "list"); code != 0 || !strings.Contains(h.out.String(), "github") {
-		t.Fatalf("human: %s", h.out)
-	}
+	testutil.WantAll(t, "ssh-key list", h.mustRun(t, "ssh-key", "list"), "github")
 }
 
 // Each CLI command sends the matching control command with its arguments,
@@ -550,9 +544,7 @@ func TestHumanOutput(t *testing.T) {
 	if code := h.run("ssh-key", "pubkey", "github"); code != 0 || strings.TrimSpace(h.out.String()) != "ecdsa-sha2-nistp256 AAAAE2VjZHNh github" {
 		t.Fatalf("pubkey prints the OpenSSH line only: %q", h.out)
 	}
-	if code := h.run("revoke", "--all"); code != 0 || !strings.Contains(h.out.String(), "2") {
-		t.Fatalf("revoke: %q", h.out)
-	}
+	testutil.WantAll(t, "revoke --all", h.mustRun(t, "revoke", "--all"), "2")
 }
 
 func TestRefusedAndStagedExitCodes(t *testing.T) {
@@ -618,9 +610,7 @@ func TestConfigCheck(t *testing.T) {
 		t.Fatalf("invalid file without the app: exit %d\n%s", code, h.out)
 	}
 	writeConfig(t, h, "apiVersion: nazar/v1\nkind: Config\n")
-	if code := h.run("config", "check"); code != 0 || !strings.Contains(h.out.String(), "isn't running") {
-		t.Fatalf("valid file without the app: exit %d\n%s", code, h.out)
-	}
+	testutil.WantAll(t, "config check without the app", h.mustRun(t, "config", "check"), "isn't running")
 	h.serve(t, func(_ context.Context, _ control.Request, out control.Emitter) {
 		out.Emit(control.ConfigCheck{TypeMeta: control.Meta(control.KindConfigCheck), Path: layout.ConfigFile(h.home),
 			Valid: true, Staged: &control.ConfigDiff{TypeMeta: control.Meta(control.KindConfigDiff), Loosens: true, Changes: []string{"ssh:github: added rule 1"}}})
