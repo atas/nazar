@@ -119,7 +119,7 @@ func (d *Daemon) k8sCACreate(args map[string]string, peer *caller.Chain, out con
 // config the window shows and edits (the staged change when there is one),
 // as for a key or a secret; a context with no entry there has no
 // policy: it is refused to every caller. setup is ca create's reply, whose
-// CA carries the certificate (caStatus.reply).
+// CA carries the certificate (caStatus).
 func (d *Daemon) k8sObj(name string, c *config.Config, setup bool) control.K8sContext {
 	o := control.K8sContext{TypeMeta: control.Meta(control.KindK8sContext), Name: name, Rules: []string{}, Warnings: []string{}}
 	if pol, warnings := d.shownPolicy(config.K8sEntry(name), (*config.Config).K8sNames); pol.Configured {
@@ -131,8 +131,8 @@ func (d *Daemon) k8sObj(name string, c *config.Config, setup bool) control.K8sCo
 		o.Cluster = &control.K8sCluster{Server: k.Cluster.Server, CASHA256: k.Cluster.CASHA256, TLSServerName: k.Cluster.TLSServerName, ProxyURL: k.Cluster.ProxyURL}
 		o.Rules = c.EntryPolicy(config.K8sEntry(name)).Lines()
 	}
-	st := d.caStatus(k8sKind, name, o.Configured)
-	o.CA, o.State, o.CABroken, o.UnusableReason, o.Remedy = st.reply(setup), st.state, st.broken, st.reason, st.remedy
+	st := d.caStatus(k8sKind, name, o.Configured, setup)
+	o.CA, o.State, o.CABroken, o.UnusableReason, o.Remedy = st.ca, st.state, st.broken, st.reason, st.remedy
 	return o
 }
 

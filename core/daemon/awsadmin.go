@@ -81,12 +81,12 @@ func (d *Daemon) awsObj(name string, c *config.Config, setup bool) control.AWSEn
 		o.TrustAnchorArn, o.ProfileArn, o.RoleArn, o.Region = e.TrustAnchorArn, e.ProfileArn, e.RoleArn, e.Region
 		o.Rules = c.EntryPolicy(config.AWSRef(name)).Lines()
 	}
-	st := d.caStatus(awsKind, name, o.Configured)
+	st := d.caStatus(awsKind, name, o.Configured, setup)
 	if st.state == control.CAStateOK && !e.Connected() {
 		// Configured and a CA, no ARNs yet.
 		st.state, st.remedy = control.AWSStateNotConnected, config.NotConnected(name)
 	}
-	o.CA, o.State, o.CABroken, o.UnusableReason, o.Remedy = st.reply(setup), st.state, st.broken, st.reason, st.remedy
+	o.CA, o.State, o.CABroken, o.UnusableReason, o.Remedy = st.ca, st.state, st.broken, st.reason, st.remedy
 	return o
 }
 

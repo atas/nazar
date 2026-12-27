@@ -317,43 +317,37 @@ func (d *Daemon) showCA(k *caKind, name string, out control.Emitter) error {
 }
 
 // caStatus is an entry's CA as stored, for a listing: the CA when it
-// reads (and its certificate), the state of the entry, and what fixes a
-// state that is not ok.
+// reads, the state of the entry, and what fixes a state that is not ok.
 type caStatus struct {
 	ca     *control.K8sCA
-	pem    string
 	state  string
 	broken bool
 	reason string
 	remedy string
 }
 
-// caStatus describes the CA of entry name, configured or not.
-func (d *Daemon) caStatus(k *caKind, name string, configured bool) caStatus {
+// caStatus describes the CA of entry name, configured or not. For ca
+// create's reply (setup) the CA carries the certificate, which the CLI
+// prints the steps on the other side with.
+func (d *Daemon) caStatus(k *caKind, name string, configured, setup bool) caStatus {
 	again := fmt.Sprintf("nazar %s forget %s, then nazar %s ca create %s", k.cli, name, k.cli, name)
 	ca, err := k.store(d).Get(name)
 	switch {
-	case err == nil && configured:
-		co := d.caObj(k, ca)
-		return caStatus{ca: &co, pem: string(ca.CertPEM()), state: control.CAStateOK}
 	case err == nil:
 		co := d.caObj(k, ca)
-		return caStatus{ca: &co, pem: string(ca.CertPEM()), state: control.CAStateNoEntry, remedy: again}
+		if setup {
+			co.CertPEM = string(ca.CertPEM())
+		}
+		if configured {
+			return caStatus{ca: &co, state: control.CAStateOK}
+		}
+		return caStatus{ca: &co, state: control.CAStateNoEntry, remedy: again}
 	case errors.Is(err, k.errs.NotFound) && configured:
 		return caStatus{state: control.CAStateNoCA, remedy: again}
 	case errors.Is(err, k.errs.NotFound):
 		return caStatus{state: control.CAStateAbsent}
 	}
 	return caStatus{state: control.CAStateCAUnusable, broken: true, reason: err.Error(), remedy: d.vault.fix(&k.item, name, errors.Is(err, k.errs.Broken))}
-}
-
-// reply is the CA for a reply; ca create's (setup) carries the certificate,
-// which the CLI prints the steps on the other side with.
-func (st caStatus) reply(setup bool) *control.K8sCA {
-	if setup && st.ca != nil {
-		st.ca.CertPEM = st.pem
-	}
-	return st.ca
 }
 
 // caNames lists every entry c configures and every CA record, sorted.
