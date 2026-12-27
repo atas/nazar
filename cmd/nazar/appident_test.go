@@ -228,9 +228,6 @@ func TestLocateAppRefusesIncompleteBundles(t *testing.T) {
 	h.a.plistProgram = func(string) (string, error) { return "", errors.New("no plist") }
 
 	noMain := filepath.Join(h.home, "NoMain.app", "Contents", "MacOS")
-	if err := os.MkdirAll(noMain, 0o755); err != nil {
-		t.Fatal(err)
-	}
 	testutil.Script(t, filepath.Join(noMain, cliExeName))
 	h.a.executable = func() (string, error) { return filepath.Join(noMain, cliExeName), nil }
 	if loc, err := h.a.locateApp(); err == nil {

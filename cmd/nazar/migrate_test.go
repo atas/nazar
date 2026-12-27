@@ -276,7 +276,6 @@ func TestLegacyLabelFollowsTheTestLabel(t *testing.T) {
 		t.Fatalf("legacy label under a test label: %q", l)
 	}
 	agents := filepath.Join(h.home, "Library", "LaunchAgents")
-	os.MkdirAll(agents, 0o755)
 	testutil.WriteFile(t, filepath.Join(agents, "dev.nazar.plist"), "<plist/>", 0o644)
 	h.mustRun(t, "install")
 	for _, c := range h.launchctl {
@@ -370,9 +369,6 @@ func TestInstallRefusalLeavesTheOldInstall(t *testing.T) {
 	h := newHarness(t)
 	legacy := oldInstall(t, h)
 	other := filepath.Join(h.home, "other")
-	if err := os.MkdirAll(other, 0o755); err != nil {
-		t.Fatal(err)
-	}
 	testutil.WriteFile(t, filepath.Join(other, "nazar"), "mine", 0o755)
 	if code := h.run("install", "--bin-dir", other); code != 1 {
 		t.Fatalf("exit %d %s", code, h.out)
@@ -441,9 +437,6 @@ func TestLegacyTestLabelIsMigrated(t *testing.T) {
 	h := newHarness(t)
 	h.env["NAZAR_LAUNCH_LABEL"] = "dev.nazar.test.m6b"
 	agents := filepath.Join(h.home, "Library", "LaunchAgents")
-	if err := os.MkdirAll(agents, 0o755); err != nil {
-		t.Fatal(err)
-	}
 	for _, n := range []string{"dev.nazar.plist", "dev.nazar.test.m6b.legacy.plist"} {
 		testutil.WriteFile(t, filepath.Join(agents, n), "<plist/>", 0o644)
 	}

@@ -23,15 +23,6 @@ func logLine(at time.Time, msg string) string {
 	return at.UTC().Format(time.RFC3339Nano) + " " + msg + "\n"
 }
 
-// writeAuditFile makes ~/.nazar/log/audit.log (or .1) with body.
-func writeAuditFile(t *testing.T, p, body string) {
-	t.Helper()
-	if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	testutil.WriteFile(t, p, body, 0o600)
-}
-
 // noMacLog fails the test if the Linux path reaches anything of the macOS
 // log: /usr/bin/log or the check of the sender's image.
 func noMacLog(t *testing.T, h *harness) {
@@ -55,10 +46,10 @@ func TestLinuxLogReadsFile(t *testing.T) {
 	p := h.a.system().AuditLog()
 	now := time.Now().Truncate(time.Second)
 	recent := now.Add(-10 * time.Minute)
-	writeAuditFile(t, p+".1",
+	testutil.WriteFile(t, p+".1",
 		logLine(now.Add(-48*time.Hour), "decision=allowed target=ssh:ancient app=com.old")+
-			logLine(now.Add(-2*time.Hour), `decision=allowed reason="cached approval" target=ssh:github app=org.kde.konsole`))
-	writeAuditFile(t, p,
+			logLine(now.Add(-2*time.Hour), `decision=allowed reason="cached approval" target=ssh:github app=org.kde.konsole`), 0o600)
+	testutil.WriteFile(t, p,
 		"not a line at all\n"+
 			"\n"+
 			logLine(recent, "garbage without fields")+
@@ -66,7 +57,7 @@ func TestLinuxLogReadsFile(t *testing.T) {
 			"2026-13-99T00:00:00Z decision=allowed target=ssh:badstamp\n"+
 			"decision=allowed target=ssh:nostamp\n"+
 			logLine(recent, `decision=blocked target=ssh:github chain="python3(9) > ssh(10)"`)+
-			logLine(recent.Add(time.Minute), "decision=approved target=ssh:hydra app=org.kde.konsole"))
+			logLine(recent.Add(time.Minute), "decision=approved target=ssh:hydra app=org.kde.konsole"), 0o600)
 
 	h.mustRun(t, "log")
 	stamp := func(at time.Time) string { return at.Local().Format("2006-01-02 15:04:05") }
@@ -141,7 +132,7 @@ func TestLinuxLogReadsWhatTheSinkWrites(t *testing.T) {
 func TestLinuxLogSkipsAnUnfinishedLine(t *testing.T) {
 	h := linuxHarness(t)
 	now := time.Now()
-	writeAuditFile(t, h.a.system().AuditLog(), logLine(now, "decision=blocked target=ssh:one")+strings.TrimSuffix(logLine(now, "decision=allowed target=ssh:tw"), "\n"))
+	testutil.WriteFile(t, h.a.system().AuditLog(), logLine(now, "decision=blocked target=ssh:one")+strings.TrimSuffix(logLine(now, "decision=allowed target=ssh:tw"), "\n"), 0o600)
 	if code := h.run("log"); code != 0 || strings.Contains(h.out.String(), "ssh:tw") || !strings.Contains(h.out.String(), "ssh:one") {
 		t.Fatalf("exit %d\n%s", code, h.out)
 	}
@@ -152,8 +143,8 @@ func TestLinuxLogRotationWhileReading(t *testing.T) {
 	h := linuxHarness(t)
 	p := h.a.system().AuditLog()
 	now := time.Now()
-	writeAuditFile(t, p+".1", logLine(now, "decision=allowed target=ssh:oldest"))
-	writeAuditFile(t, p, logLine(now, "decision=allowed target=ssh:middle"))
+	testutil.WriteFile(t, p+".1", logLine(now, "decision=allowed target=ssh:oldest"), 0o600)
+	testutil.WriteFile(t, p, logLine(now, "decision=allowed target=ssh:middle"), 0o600)
 	rotated := false
 	h.a.readAuditFile = func(path string, off int64) ([]byte, os.FileInfo, error) {
 		data, fi, err := readAuditFrom(path, off)
@@ -184,7 +175,7 @@ func TestLinuxLogNoFile(t *testing.T) {
 		t.Fatalf("summary: exit %d %q", code, h.out)
 	}
 	// Only .1 there, between a rotation and the next write.
-	writeAuditFile(t, h.a.system().AuditLog()+".1", logLine(time.Now(), "decision=allowed target=ssh:github"))
+	testutil.WriteFile(t, h.a.system().AuditLog()+".1", logLine(time.Now(), "decision=allowed target=ssh:github"), 0o600)
 	if code := h.run("log"); code != 0 || !strings.Contains(h.out.String(), "ssh:github") {
 		t.Fatalf("only .1: exit %d %q", code, h.out)
 	}
@@ -309,7 +300,7 @@ func TestLinuxLogFollow(t *testing.T) {
 	h := linuxHarness(t)
 	noMacLog(t, h)
 	p := h.a.system().AuditLog()
-	writeAuditFile(t, p, logLine(time.Now(), "decision=allowed target=ssh:before"))
+	testutil.WriteFile(t, p, logLine(time.Now(), "decision=allowed target=ssh:before"), 0o600)
 	f := follow(t, h)
 	s := &audit.FileSink{Path: p, MaxBytes: 600}
 	write := func(target string) {
@@ -406,13 +397,13 @@ func TestLinuxLogFollowFileCutOrRemoved(t *testing.T) {
 	h := linuxHarness(t)
 	p := h.a.system().AuditLog()
 	now := time.Now()
-	writeAuditFile(t, p, logLine(now, "decision=allowed target=ssh:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"))
+	testutil.WriteFile(t, p, logLine(now, "decision=allowed target=ssh:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"), 0o600)
 	f := follow(t, h)
 	// Cut shorter than where the poll was, in place.
 	testutil.WriteFile(t, p, logLine(now, "decision=allowed target=ssh:cut"), 0o600)
 	f.waitFor("ssh:cut")
 	// Removed, then made again. The .1 it did not come from is not printed.
-	writeAuditFile(t, p+".1", logLine(now, "decision=allowed target=ssh:stale"))
+	testutil.WriteFile(t, p+".1", logLine(now, "decision=allowed target=ssh:stale"), 0o600)
 	if err := os.Remove(p); err != nil {
 		t.Fatal(err)
 	}
@@ -444,7 +435,7 @@ func TestLinuxLogFollowReadError(t *testing.T) {
 func TestMacLogNeverReadsTheFile(t *testing.T) {
 	h := newHarness(t)
 	linuxSystemIn(h) // where Linux would read; a.linux stays false
-	writeAuditFile(t, h.a.system().AuditLog(), logLine(time.Now(), "decision=allowed target=ssh:file"))
+	testutil.WriteFile(t, h.a.system().AuditLog(), logLine(time.Now(), "decision=allowed target=ssh:file"), 0o600)
 	h.a.readAuditFile = func(string, int64) ([]byte, os.FileInfo, error) {
 		t.Error("macOS read the audit file")
 		return nil, nil, errors.New("no")

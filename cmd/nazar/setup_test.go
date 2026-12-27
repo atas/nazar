@@ -124,7 +124,7 @@ func TestStatusChecksTheClientSide(t *testing.T) {
 	sock := defaultSock(h)
 	h.serve(t, statusWith(sock))
 	sshDir := filepath.Join(h.home, ".ssh")
-	for _, d := range []string{filepath.Dir(sock), filepath.Join(sshDir, "conf.d"), filepath.Join(h.home, ".local", "bin")} {
+	for _, d := range []string{filepath.Dir(sock), filepath.Join(h.home, ".local", "bin")} {
 		if err := os.MkdirAll(d, 0o700); err != nil {
 			t.Fatal(err)
 		}
@@ -311,9 +311,6 @@ func TestStatusSetupBudgetIsSilence(t *testing.T) {
 	}
 
 	h.serve(t, statusWith(sock))
-	if err := os.MkdirAll(filepath.Join(h.home, ".ssh"), 0o700); err != nil {
-		t.Fatal(err)
-	}
 	testutil.WriteFile(t, filepath.Join(h.home, ".ssh", "config"), "Host one\nHost two\n", 0o600)
 	h.a.output = fakeOutput(t, map[string]string{
 		"/usr/bin/ssh -T -G -- one":        sshGText("one", "", "no", "false", "~/.ssh/id_ed25519"),
@@ -335,9 +332,6 @@ func TestStatusSSHChecksOnlyInTheAccountsHome(t *testing.T) {
 	h := newHarness(t)
 	sock := defaultSock(h)
 	h.serve(t, statusWith(sock))
-	if err := os.MkdirAll(filepath.Join(h.home, ".ssh"), 0o700); err != nil {
-		t.Fatal(err)
-	}
 	testutil.WriteFile(t, filepath.Join(h.home, ".ssh", "config"), "Host one\n", 0o600)
 	table := map[string]string{
 		"/usr/bin/ssh -T -G -- one":        sshGText("one", "", "no", "false", "~/.nazar/keys/one.pub"),
@@ -433,9 +427,6 @@ func TestStatusSetupEscapesHostileText(t *testing.T) {
 func TestSSHConfigHosts(t *testing.T) {
 	home := t.TempDir()
 	d := filepath.Join(home, ".ssh", "conf.d")
-	if err := os.MkdirAll(d, 0o700); err != nil {
-		t.Fatal(err)
-	}
 	cfg := filepath.Join(home, ".ssh", "config")
 	testutil.WriteFile(t, cfg, "# comment\nHost github.com GitHub.com gitlab.com\n  User git\nHost *.example.com !bastion ? \"a b\"\nHost \"quoted\"\nHost=eq\n\tHost my_server\nInclude conf.d/* ~/other missing-*\nMatch host nope\nHost -oProxyCommand=x --flag\n", 0o600)
 	testutil.WriteFile(t, filepath.Join(d, "a"), "Host a1 a2\nInclude config\n", 0o600) // a loop: bounded by depth
@@ -557,12 +548,10 @@ func TestStatusNamesTheOldLayout(t *testing.T) {
 	h := newHarness(t)
 	sock := defaultSock(h)
 	h.serve(t, statusWith(sock))
-	for _, d := range []string{filepath.Join(h.home, ".ssh"), filepath.Join(h.home, ".local", "bin"), filepath.Join(layout.OldConfigDir(h.home), "keys")} {
-		if err := os.MkdirAll(d, 0o700); err != nil {
-			t.Fatal(err)
-		}
-	}
 	link := filepath.Join(h.home, ".local", "bin", signGitName)
+	if err := os.MkdirAll(filepath.Dir(link), 0o700); err != nil {
+		t.Fatal(err)
+	}
 	testutil.Symlink(t, h.app.CLI, link)
 	sshConfig := "Host github.com work\n  IdentityAgent ~/.nazar/agent.sock\n  IdentityFile ~/.config/nazar/keys/github.pub\n  IdentitiesOnly yes\nHost plain\n"
 	testutil.WriteFile(t, filepath.Join(h.home, ".ssh", "config"), sshConfig, 0o600)

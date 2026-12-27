@@ -112,9 +112,6 @@ func lstatGone(t *testing.T, path, what string) {
 func fakeBundle(t *testing.T, dir string) appLocation {
 	t.Helper()
 	macos := filepath.Join(dir, "Nazar.app", "Contents", "MacOS")
-	if err := os.MkdirAll(macos, 0o755); err != nil {
-		t.Fatal(err)
-	}
 	for _, n := range []string{appExeName, cliExeName} {
 		testutil.Script(t, filepath.Join(macos, n))
 	}

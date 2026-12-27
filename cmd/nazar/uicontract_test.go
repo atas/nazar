@@ -172,7 +172,6 @@ func (w *uiWorld) addK8s(t *testing.T) {
 	}
 	b64 := base64.StdEncoding.EncodeToString(testutil.CertPEM(t, "cluster CA", nil, true))
 	kube := filepath.Join(w.h.home, ".kube", "config")
-	_ = os.MkdirAll(filepath.Dir(kube), 0o700)
 	testutil.WriteFile(t, kube, "apiVersion: v1\nkind: Config\nclusters:\n"+
 		"- name: hydra\n  cluster: {server: \"https://hydra.example:16443\", certificate-authority-data: "+b64+"}\n"+
 		"- name: loose\n  cluster: {server: \"https://loose.example\", certificate-authority-data: "+b64+"}\n", 0o600)

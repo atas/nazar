@@ -77,7 +77,6 @@ func TestInstallOnlyFromTheBundledCLI(t *testing.T) {
 func TestInstallNeverClobbersTheUsersFiles(t *testing.T) {
 	h := newHarness(t)
 	bin := filepath.Join(h.home, "bin")
-	os.MkdirAll(bin, 0o755)
 	mine := filepath.Join(bin, "nazar")
 	testutil.WriteFile(t, mine, "my script", 0o755)
 	if code := h.run("install", "--bin-dir", bin); code != 1 {
@@ -459,10 +458,8 @@ func TestInstallUsageErrors(t *testing.T) {
 func TestInstallRefusesEveryOtherExecutable(t *testing.T) {
 	h := newHarness(t)
 	noMain := filepath.Join(h.home, "Bare.app", "Contents", "MacOS")
-	os.MkdirAll(noMain, 0o755)
 	testutil.Script(t, filepath.Join(noMain, "nazar"))
 	notBundle := filepath.Join(h.home, "x", "Contents", "MacOS")
-	os.MkdirAll(notBundle, 0o755)
 	testutil.Script(t, filepath.Join(notBundle, "nazar"))
 	testutil.Script(t, filepath.Join(notBundle, appExeName))
 	for name, exe := range map[string]func() (string, error){
@@ -623,8 +620,6 @@ func TestUninstallKeepsKeysAndConfig(t *testing.T) {
 	bin := filepath.Join(h.home, "bin")
 	h.mustRun(t, "install", "--bin-dir", bin)
 	pub := filepath.Join(layout.KeysDir(h.home), "github.pub")
-	os.MkdirAll(layout.ConfigDir(h.home), 0o700)
-	os.MkdirAll(layout.KeysDir(h.home), 0o700)
 	testutil.WriteFile(t, layout.ConfigFile(h.home), "version: 1\n", 0o600)
 	testutil.WriteFile(t, pub, "ecdsa", 0o644)
 	h.mustRun(t, "uninstall", "--bin-dir", bin)
