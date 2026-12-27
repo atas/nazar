@@ -85,9 +85,7 @@ import Testing
         let s = try Sleeper()
         defer { s.kill() }
         let h = try CodeSigning.cdhash(path: "/bin/sleep")
-        let out = try tool("/usr/bin/codesign", ["-d", "-vvv", String(s.pid)])
-        let line = try #require(out.split(separator: "\n").first { $0.hasPrefix("CDHash=") })
-        #expect(h.map { String(format: "%02x", $0) }.joined() == line.dropFirst("CDHash=".count).lowercased())
+        #expect(h.map { String(format: "%02x", $0) }.joined() == (try codesignReport(String(s.pid))["CDHash"]))
         let running = try #require(CodeSigning.guest(pid: s.pid))
         #expect(CodeSigning.identity(of: running).cdhash == h)
     }
@@ -108,20 +106,6 @@ import Testing
 }
 
 // MARK: - Additional edge and attack cases
-
-/// `codesign -dvv path`: the values after `Key=` in its report, the
-/// independent reading the signature tests compare with.
-func codesignReport(_ path: String) throws -> [String: String] {
-    let text = try tool("/usr/bin/codesign", ["-dvv", path])
-    var out: [String: String] = [:]
-    for line in text.split(separator: "\n") {
-        guard let eq = line.firstIndex(of: "=") else { continue }
-        let key = String(line[..<eq])
-        let value = String(line[line.index(after: eq)...])
-        if key == "Authority" { out[key, default: ""] += value + "\n" } else { out[key] = value }
-    }
-    return out
-}
 
 /// The Go toolchain's gofmt: Developer ID code (not Apple's, not ad hoc)
 /// that every machine building nazar has. Go is a required toolchain, so a

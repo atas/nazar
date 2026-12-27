@@ -60,6 +60,20 @@ public func adHocSign(_ path: String, identifier: String) throws {
     try tool("/usr/bin/codesign", ["--force", "--sign", "-", "--identifier", identifier, path])
 }
 
+/// `codesign -dvvv` of a file or a running PID: the values after `Key=` in
+/// its report, the independent reading the signature tests compare with.
+public func codesignReport(_ target: String) throws -> [String: String] {
+    let text = try tool("/usr/bin/codesign", ["-dvvv", target])
+    var out: [String: String] = [:]
+    for line in text.split(separator: "\n") {
+        guard let eq = line.firstIndex(of: "=") else { continue }
+        let key = String(line[..<eq])
+        let value = String(line[line.index(after: eq)...])
+        if key == "Authority" { out[key, default: ""] += value + "\n" } else { out[key] = value }
+    }
+    return out
+}
+
 /// A value shared with other threads, read and changed under one lock:
 /// what a test's callbacks collect.
 public final class Box<T>: @unchecked Sendable {

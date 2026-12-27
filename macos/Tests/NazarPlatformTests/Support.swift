@@ -7,7 +7,7 @@ import Testing
 @_exported import NazarTestSupport
 
 // Helpers more than one suite of NazarPlatformTests uses; loadFactor,
-// tempDir, waitUntil, tool and adHocSign are NazarTestSupport's.
+// tempDir, waitUntil, tool, adHocSign and codesignReport are NazarTestSupport's.
 
 /// Copies the system tool at `system` (/usr/bin/true unless given) to
 /// `dir/name` and signs the copy ad hoc with `identifier` (never a real
