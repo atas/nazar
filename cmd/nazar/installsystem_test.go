@@ -171,12 +171,7 @@ func TestInstallSystemRecord(t *testing.T) {
 	if made := append(l.ran("useradd"), l.ran("groupadd")...); len(made) != 0 {
 		t.Fatalf("the upgrade made an account: %q", made)
 	}
-	ents, _ := os.ReadDir(l.lib())
-	var names []string
-	for _, e := range ents {
-		names = append(names, e.Name())
-	}
-	if !slices.Equal(names, []string{"install.json", "loaders", "nazar", "nazar-agent"}) {
+	if names := dirFiles(t, l.lib()); !slices.Equal(names, []string{"install.json", "loaders", "nazar", "nazar-agent"}) {
 		t.Fatalf("/usr/lib/nazar holds %q", names)
 	}
 }

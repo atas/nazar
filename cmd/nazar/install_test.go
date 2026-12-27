@@ -189,12 +189,7 @@ func TestInstallPlistIsTheWholeAgent(t *testing.T) {
 		t.Fatalf("plist mode: %v %v", fi, err)
 	}
 	// Written atomically: no temp file is left next to it.
-	ents, _ := os.ReadDir(dir)
-	if len(ents) != 1 {
-		var names []string
-		for _, e := range ents {
-			names = append(names, e.Name())
-		}
+	if names := dirFiles(t, dir); len(names) != 1 {
 		t.Fatalf("LaunchAgents holds %q, want only dev.nazar.agent.plist", names)
 	}
 }
