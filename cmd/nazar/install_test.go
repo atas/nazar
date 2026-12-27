@@ -136,10 +136,7 @@ func TestInstallUsesTheTestLabelAndRefusesBadOnes(t *testing.T) {
 	if !strings.HasSuffix(h.launchctl[1], "/Library/LaunchAgents/dev.nazar.test.x1.plist") || h.launchctl[0] != "bootout gui/501/dev.nazar.test.x1" {
 		t.Fatalf("launchctl %q", h.launchctl)
 	}
-	for _, bad := range []string{"dev.nazar</string><key>x", "../x", "a b", ""} {
-		if bad == "" {
-			continue // empty means the default label
-		}
+	for _, bad := range []string{"dev.nazar</string><key>x", "../x", "a b"} {
 		h.env["NAZAR_LAUNCH_LABEL"] = bad
 		if code := h.run("install"); code != 2 {
 			t.Errorf("label %q: exit %d", bad, code)
