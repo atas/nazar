@@ -697,6 +697,7 @@ final class PanelRecorder {
         #expect(text.contains("login to github.com") && text.contains("chain: iTerm2 → bash → git → ssh"))
         #expect(ViewText.buttons(p.panel.contentView!) == ["Deny", "Allow"])
         #expect(p.panel.title == "nazar 🧿")
+        #expect(pres.presented.isEmpty && pres.dismissed.isEmpty)
         p.show()
         #expect(pres.presented.count == 1 && pres.presented[0] === p.panel)
         p.update(remaining: 12.2, ignoredSynthetic: 2)
@@ -704,7 +705,7 @@ final class PanelRecorder {
         p.denyPressed()
         #expect(rec.denied == 1 && rec.clicks.isEmpty)
         p.close()
-        #expect(pres.dismissed.count == 1)
+        #expect(pres.dismissed.count == 1 && pres.dismissed[0] === p.panel)
         let known = panel()
         #expect(!ViewText.labels(known.panel.contentView!).contains { $0.contains("Unknown app") })
     }
@@ -840,15 +841,6 @@ final class PanelRecorder {
         p.update(remaining: 0.1, ignoredSynthetic: 1)
         #expect(ViewText.labels(p.panel.contentView!).contains(
             "Denied automatically in 1 s · ignored 1 click(s) that did not come from the mouse or trackpad"))
-    }
-
-    @Test func showAndCloseGoThroughThePresenter() {
-        let pres = RecordingPresenter()
-        let p = panel(presenter: pres)
-        #expect(pres.presented.isEmpty && pres.dismissed.isEmpty)
-        p.show()
-        p.close()
-        #expect(pres.presented.count == 1 && pres.dismissed.count == 1 && pres.dismissed[0] === p.panel)
     }
 
     /// An NSEvent made in this process (never posted, so synthetic) becomes
