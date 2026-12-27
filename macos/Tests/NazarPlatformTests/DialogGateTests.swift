@@ -30,6 +30,8 @@ final class FakeView: ConfirmView, @unchecked Sendable {
     let actions: ConfirmActions
     var shown = 0, closed = 0
     var lastIgnored = 0
+    /// The time left each update showed, in order.
+    var remaining: [TimeInterval] = []
     /// Every setAllowEnabled call, in order.
     var allowCalls: [Bool] = []
     /// System uptime of each setAllowEnabled(true).
@@ -37,7 +39,10 @@ final class FakeView: ConfirmView, @unchecked Sendable {
     init(_ actions: ConfirmActions) { self.actions = actions }
     var allowEnabled: Bool { allowCalls.last ?? false }
     func show() { shown += 1 }
-    func update(remaining: TimeInterval, ignoredSynthetic: Int) { lastIgnored = ignoredSynthetic }
+    func update(remaining: TimeInterval, ignoredSynthetic: Int) {
+        self.remaining.append(remaining)
+        lastIgnored = ignoredSynthetic
+    }
     func setAllowEnabled(_ enabled: Bool) {
         allowCalls.append(enabled)
         if enabled { enabledAt.append(uptime()) }
@@ -611,15 +616,15 @@ final class DialogHarness {
     /// The countdown the view shows is positive and never more than the
     /// prompt's timeout.
     @Test func remainingTimeShownIsWithinTheTimeout() {
-        let remaining = Box<[TimeInterval]>([])
-        let h = DialogHarness(q, makeView: { _, _ in RemainingView(remaining) })
+        let h = DialogHarness(q)
         let timeout = scaled(800)
         let (done, out) = h.answer(PromptSpec(title: "t", timeoutMillis: timeout))
         done.wait()
         #expect(out.value == .timedOut)
         q.sync {}
-        #expect(!remaining.value.isEmpty)
-        #expect(remaining.value.allSatisfy { $0 > 0 && $0 <= Double(timeout) / 1000 }, "remaining \(remaining.value)")
+        let remaining = h.views.value.flatMap(\.remaining)
+        #expect(!remaining.isEmpty)
+        #expect(remaining.allSatisfy { $0 > 0 && $0 <= Double(timeout) / 1000 }, "remaining \(remaining)")
     }
 }
 
@@ -667,15 +672,6 @@ final class CountingView: ConfirmView, @unchecked Sendable {
     func update(remaining: TimeInterval, ignoredSynthetic: Int) {}
     func setAllowEnabled(_ enabled: Bool) {}
     func close() { onClose() }
-}
-
-final class RemainingView: ConfirmView, @unchecked Sendable {
-    let out: Box<[TimeInterval]>
-    init(_ out: Box<[TimeInterval]>) { self.out = out }
-    func show() {}
-    func update(remaining: TimeInterval, ignoredSynthetic: Int) { out.value.append(remaining) }
-    func setAllowEnabled(_ enabled: Bool) {}
-    func close() {}
 }
 
 /// Records what a ConfirmPanel reports to its gate.
