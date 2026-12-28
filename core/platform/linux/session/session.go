@@ -67,6 +67,10 @@ const lockWindow = 3 * time.Second
 // not know the lock state, on top of trying when logind reports a change.
 const retryEvery = 30 * time.Second
 
+// ErrNoDesktop: logind answered, and the user has no graphical session, as
+// on a server. Every other failure to find the session is another error.
+var ErrNoDesktop = errors.New("no graphical session")
+
 // errNoConn is the answer when the session was made without a connection.
 var errNoConn = errors.New("no connection to logind")
 
@@ -183,7 +187,7 @@ func (s *Session) activeGraphical(ctx context.Context, user dbus.BusObject) (ses
 			return ref, nil
 		}
 	}
-	return sessionRef{}, fmt.Errorf("logind: user %d has no graphical session", s.uid)
+	return sessionRef{}, fmt.Errorf("logind: user %d has %w", s.uid, ErrNoDesktop)
 }
 
 // DisplaySession returns the id of the user's display session: logind's

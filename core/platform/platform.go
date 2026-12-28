@@ -199,6 +199,10 @@ type Prompt struct {
 	Unknown     bool          // show the prominent "Unknown app" header
 	Reason      string        // LocalAuthentication reason text
 	Timeout     time.Duration // the platform dismisses the prompt after this
+	// Caller is the process the prompt is for, zero when there is none (a
+	// change nazar noticed itself). Linux asks in its terminal when the
+	// user has no desktop; macOS does not use it.
+	Caller ProcessRef
 }
 
 // ProcessRef identifies one process instance. Generation distinguishes a

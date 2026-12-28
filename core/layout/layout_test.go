@@ -128,6 +128,7 @@ func TestSystemLayout(t *testing.T) {
 		s.AgentSocket():      "/run/nazar/1000/agent.sock",
 		s.ControlSocket():    "/run/nazar/1000/control.sock",
 		s.SessionSocket():    "/run/nazar/1000/session.sock",
+		s.TerminalSocket():   "/run/nazar/1000/terminal.sock",
 		s.KnownHosts():       "/run/nazar/1000/known_hosts",
 		s.Lib:                SystemLib,
 		s.LoaderDir():        "/usr/lib/nazar/loaders",

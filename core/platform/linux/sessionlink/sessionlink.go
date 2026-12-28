@@ -3,7 +3,9 @@
 // the user's desktop session. The helper runs as the user, inside it, and
 // does three things when the agent asks: it shows the Allow/Deny window of
 // the dialog gate, it shows the block warning, and it hands over the text
-// of ~/.ssh/known_hosts.
+// of ~/.ssh/known_hosts. The terminal helper, a second helper on a socket
+// and a Server of its own, needs no desktop: it readies the terminal of a
+// process for polkit's text agent, and hands over known_hosts too.
 //
 // The protocol is one JSON object per line over a Unix connection. The
 // agent sends requests:
@@ -11,10 +13,15 @@
 //	{"id":1,"op":"confirm","prompt":{"title":"…","lines":["…"],"timeout_ms":60000}}
 //	{"id":2,"op":"warn","warning":{"id":"…","title":"…","lines":["…"]}}
 //	{"id":3,"op":"known_hosts"}
+//	{"id":4,"op":"login","login":{"pid":321,"start":4567,"timeout_ms":60000}}
+//	{"id":5,"op":"login_done","login_id":4}
 //
 // The helper answers a confirm with {"id":1,"allow":true} or
 // {"id":1,"allow":false}, a known_hosts with {"id":3,"data":"<base64>"},
-// and either with {"id":1,"error":"…"}. A warn gets no answer.
+// and either with {"id":1,"error":"…"}. A login is answered with an allow
+// when polkit's agent is registered (it says nothing of the password, which
+// polkit alone judges), and a login_done when the terminal is given back.
+// A warn gets no answer.
 //
 // The agent's side, Server, fails closed. Confirm is true only for a
 // literal "allow":true, on a line no longer than the cap, for an id that
@@ -42,7 +49,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net"
+	"slices"
 	"sync"
 	"time"
 
@@ -67,19 +76,26 @@ const (
 	// writeWait bounds one write to the helper. A helper that does not
 	// read is dropped, so it stalls the agent once and not again.
 	writeWait = 2 * time.Second
+	// readyWait bounds registering polkit's text agent, doneWait giving
+	// the terminal back.
+	readyWait = 10 * time.Second
+	doneWait  = 5 * time.Second
 
 	opConfirm    = "confirm"
 	opWarn       = "warn"
 	opKnownHosts = "known_hosts"
+	opLogin      = "login"
+	opLoginDone  = "login_done"
 )
 
 var (
 	errNoHelper    = errors.New("no session helper is connected, so the dialog can't be shown (it starts with your desktop session: nazar-session.service)")
-	errHelperGone  = errors.New("the session helper went away before it answered")
-	errNoAnswer    = errors.New("the session helper did not answer in time")
+	errNoTerminal  = errors.New("no terminal helper is connected (systemctl --user start nazar-terminal.service)")
+	errHelperGone  = errors.New("nazar's helper went away before it answered")
+	errNoAnswer    = errors.New("nazar's helper did not answer in time")
 	errNoTimeout   = errors.New("sessionlink: the prompt has no timeout")
 	errLineTooLong = errors.New("sessionlink: a line is longer than the cap")
-	errBadAnswer   = errors.New("the session helper's answer is neither allow, deny nor an error")
+	errBadAnswer   = errors.New("the answer of nazar's helper is neither allow, deny nor an error")
 )
 
 // request is one line from the agent to the helper.
@@ -88,6 +104,16 @@ type request struct {
 	Op      string       `json:"op"`
 	Prompt  *wirePrompt  `json:"prompt,omitempty"`
 	Warning *wireWarning `json:"warning,omitempty"`
+	Login   *wireLogin   `json:"login,omitempty"`
+	LoginID uint64       `json:"login_id,omitempty"` // login_done: the id of its login
+}
+
+// wireLogin names the process whose terminal is asked in, and for how long
+// at most.
+type wireLogin struct {
+	PID       int    `json:"pid"`
+	Start     uint64 `json:"start"` // its platform.ProcessRef.Generation
+	TimeoutMS int64  `json:"timeout_ms"`
 }
 
 // wirePrompt is platform.Prompt on the link.
@@ -430,6 +456,11 @@ func (s *Server) roundTrip(op string, fill func(*request), d time.Duration) (ans
 	if err != nil {
 		return answer{}, err
 	}
+	return s.ask(h, id, op, fill, d)
+}
+
+// ask is roundTrip to the helper h, as request id.
+func (s *Server) ask(h *helper, id uint64, op string, fill func(*request), d time.Duration) (answer, error) {
 	line, err := encode(id, op, fill)
 	if err != nil {
 		return answer{}, err
@@ -483,9 +514,14 @@ func (s *Server) Confirm(prompt platform.Prompt) (bool, error) {
 	if err != nil {
 		return false, err
 	}
+	return a.allowed()
+}
+
+// allowed is the yes or no of an answer; anything else is an error.
+func (a answer) allowed() (bool, error) {
 	switch {
 	case a.Error != nil && a.Allow == nil && a.Data == nil:
-		return false, fmt.Errorf("session helper: %s", clip(*a.Error))
+		return false, errors.New(clip(*a.Error))
 	case a.Error != nil || a.Data != nil:
 		return false, errBadAnswer
 	case string(a.Allow) == "true":
@@ -494,6 +530,36 @@ func (s *Server) Confirm(prompt platform.Prompt) (bool, error) {
 		return false, nil
 	}
 	return false, errBadAnswer
+}
+
+// Login asks the terminal helper to register polkit's text agent for
+// caller, in caller's terminal. When it returns nil the agent is there, for
+// at most timeout, and done gives the terminal back; done returns once it
+// has, or a few seconds later.
+func (s *Server) Login(caller platform.ProcessRef, timeout time.Duration) (done func(), err error) {
+	h, id, err := s.next()
+	if err != nil {
+		return nil, errNoTerminal
+	}
+	end := func() {
+		if _, next, err := s.next(); err == nil {
+			s.ask(h, next, opLoginDone, func(m *request) { m.LoginID = id }, doneWait)
+		}
+	}
+	a, err := s.ask(h, id, opLogin, func(m *request) {
+		m.Login = &wireLogin{PID: caller.PID, Start: caller.Generation, TimeoutMS: timeout.Milliseconds()}
+	}, min(timeout, readyWait))
+	if err == nil {
+		var ready bool
+		if ready, err = a.allowed(); ready && err == nil {
+			return end, nil
+		}
+	}
+	end() // it may have come up after the wait
+	if err == nil {
+		err = errBadAnswer
+	}
+	return nil, err
 }
 
 // ShowWarning asks the helper to show the block warning. With no helper,
@@ -543,6 +609,10 @@ type Handlers struct {
 	Warn func(platform.Warning)
 	// KnownHosts reads the user's known_hosts file.
 	KnownHosts func() ([]byte, error)
+	// Login registers polkit's text agent for caller in its terminal
+	// (terminal.Open) and returns once it is there. It ends when ctx does;
+	// done is closed when the terminal is given back.
+	Login func(ctx context.Context, caller platform.ProcessRef) (done <-chan struct{}, err error)
 }
 
 // Run is the helper's side: it serves the agent's requests on conn until
@@ -558,7 +628,8 @@ func Run(ctx context.Context, conn net.Conn, h Handlers) error {
 	stop := context.AfterFunc(ctx, func() { conn.Close() })
 	defer stop()
 	defer conn.Close()
-	s := &served{h: h, out: lineWriter{conn: conn}}
+	s := &served{h: h, out: lineWriter{conn: conn}, logins: map[uint64]*login{}}
+	defer s.endLogins()
 	r := bufio.NewReaderSize(conn, 64<<10)
 	for {
 		line, err := readLine(r, func() int { return maxLine })
@@ -579,6 +650,10 @@ func Run(ctx context.Context, conn net.Conn, h Handlers) error {
 			s.warn(m)
 		case opKnownHosts:
 			s.knownHosts(m)
+		case opLogin:
+			s.login(m)
+		case opLoginDone:
+			s.loginDone(m)
 		default:
 			s.fail(m.ID, "unknown op "+clip(m.Op))
 		}
@@ -590,6 +665,72 @@ func Run(ctx context.Context, conn net.Conn, h Handlers) error {
 type served struct {
 	h   Handlers
 	out lineWriter
+
+	mu     sync.Mutex
+	logins map[uint64]*login // by the id of the request
+}
+
+// login is one terminal in use: end asks for it back, and over is closed
+// when it is.
+type login struct {
+	end  context.CancelFunc
+	over chan struct{}
+}
+
+// login readies the terminal on a goroutine of its own and answers when
+// polkit's agent is there.
+func (s *served) login(m request) {
+	if s.h.Login == nil || m.Login == nil {
+		s.fail(m.ID, "this helper can't ask in a terminal")
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), time.Duration(m.Login.TimeoutMS)*time.Millisecond)
+	l := &login{end: cancel, over: make(chan struct{})}
+	s.mu.Lock()
+	s.logins[m.ID] = l
+	s.mu.Unlock()
+	go func() {
+		defer func() {
+			cancel()
+			s.mu.Lock()
+			delete(s.logins, m.ID)
+			s.mu.Unlock()
+			close(l.over)
+		}()
+		done, err := s.h.Login(ctx, platform.ProcessRef{PID: m.Login.PID, Generation: m.Login.Start})
+		if err != nil {
+			s.fail(m.ID, err.Error())
+			return
+		}
+		s.reply(answer{ID: m.ID, Allow: boolJSON(true)})
+		<-done
+	}()
+}
+
+// loginDone ends the login the request names and answers when the terminal
+// is given back.
+func (s *served) loginDone(m request) {
+	s.mu.Lock()
+	l := s.logins[m.LoginID]
+	s.mu.Unlock()
+	go func() {
+		if l != nil {
+			l.end()
+			<-l.over
+		}
+		s.reply(answer{ID: m.ID, Allow: boolJSON(true)})
+	}()
+}
+
+// endLogins gives every terminal back when the link ends.
+func (s *served) endLogins() {
+	s.mu.Lock()
+	open := slices.Collect(maps.Values(s.logins))
+	s.mu.Unlock()
+	for _, l := range open {
+		l.end()
+		<-l.over
+	}
 }
 
 // reply sends one answer. A link that can't be written to is closed.

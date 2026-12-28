@@ -269,6 +269,7 @@ func (b *Broker) prompt(req Request, out policy.Outcome, timeout time.Duration) 
 		Unknown:     c.Unknown,
 		Reason:      clean(fmt.Sprintf("use %s for %s (%s)", req.noun(), clean(req.Summary, maxFolder), appName(c)), maxLine),
 		Timeout:     timeout,
+		Caller:      c.PeerRef(),
 	}
 }
 

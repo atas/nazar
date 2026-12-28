@@ -12,6 +12,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"math"
 	"os"
 	"sync"
@@ -23,6 +24,7 @@ import (
 
 	"github.com/atas/nazar/core/platform"
 	"github.com/atas/nazar/core/platform/fake"
+	"github.com/atas/nazar/core/platform/linux/session"
 	"github.com/atas/nazar/internal/linuxtest/container"
 	"github.com/atas/nazar/internal/linuxtest/swtpm"
 	"github.com/atas/nazar/internal/testutil"
@@ -364,6 +366,33 @@ func TestLockedRefusesWhenUnlockedKeys(t *testing.T) {
 	testutil.VerifyP256(t, pubWU, []byte("x"), sig)
 	if names, _ := e.vault.List(VaultPrefix); len(names) != 3 {
 		t.Fatalf("vault holds %d items, want the 3 keys", len(names))
+	}
+}
+
+// Where the user has no desktop there is no screen to be unlocked: a key
+// that asks on every use works, since its password is asked for anyway,
+// and one that relies on the lock alone stays refused.
+func TestNoDesktopAllowsOnlyKeysThatAsk(t *testing.T) {
+	e := start(t)
+	asks, pub := create(t, e.keys, platform.PurposeSign, platform.AuthUserPresence, platform.AccessWhenUnlocked)
+	unlocked, _ := create(t, e.keys, platform.PurposeSign, platform.AuthNone, platform.AccessWhenUnlocked)
+	e.seams.setLocked(false, fmt.Errorf("logind: user 1000 has %w", session.ErrNoDesktop))
+	if _, err := e.keys.Sign(asks, []byte("x"), 0); err == nil || errors.Is(err, platform.ErrLocked) {
+		t.Errorf("Sign with no approval = %v, want a refusal for the approval, not the lock", err)
+	}
+	e.seams.approve(7)
+	sig, err := e.keys.Sign(asks, []byte("x"), 7)
+	if err != nil {
+		t.Fatalf("Sign with an approval: %v", err)
+	}
+	testutil.VerifyP256(t, pub, []byte("x"), sig)
+	if _, err := e.keys.Sign(unlocked, []byte("x"), 0); !errors.Is(err, platform.ErrLocked) {
+		t.Errorf("Sign(only when unlocked) = %v, want ErrLocked", err)
+	}
+	// Any other failure to learn the lock state still refuses both.
+	e.seams.setLocked(false, errors.New("logind is gone"))
+	if _, err := e.keys.Sign(asks, []byte("x"), 7); !errors.Is(err, platform.ErrLocked) {
+		t.Errorf("Sign with logind gone = %v, want ErrLocked", err)
 	}
 }
 

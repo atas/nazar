@@ -35,6 +35,8 @@ const (
 	agentUnitFile        = "/etc/systemd/system/" + linuxfiles.AgentUnitName
 	sessionUnitFile      = "/etc/systemd/user/" + linuxfiles.SessionUnitName
 	sessionWantsLink     = "/etc/systemd/user/graphical-session.target.wants/" + linuxfiles.SessionUnitName
+	terminalUnitFile     = "/etc/systemd/user/" + linuxfiles.TerminalUnitName
+	terminalWantsLink    = "/etc/systemd/user/default.target.wants/" + linuxfiles.TerminalUnitName
 	sessionAutostartFile = "/etc/xdg/autostart/nazar-session.desktop"
 	systemBinDir         = "/usr/local/bin"
 	stateRoot            = "/var/lib/nazar"
@@ -214,17 +216,23 @@ func (a *app) sudoUser() (account, error) {
 
 // systemFiles are the files install --system writes outside the lib
 // folder, in the order it writes them; uninstall --system removes them, and
-// sessionWantsLink.
+// the wantsLinks.
 var systemFiles = []struct {
 	path string
 	data []byte
 }{
 	{agentUnitFile, linuxfiles.AgentUnit},
 	{sessionUnitFile, linuxfiles.SessionUnit},
+	{terminalUnitFile, linuxfiles.TerminalUnit},
 	{sessionAutostartFile, linuxfiles.SessionAutostart},
 	{policyFile, linuxfiles.Policy},
 	{udevRuleFile, linuxfiles.UdevRule},
 }
+
+// wantsLinks are the links that start the two helpers at login, each to its
+// unit: the terminal helper at every login, the session helper with a
+// desktop.
+var wantsLinks = []string{sessionWantsLink, terminalWantsLink}
 
 // uidRE is a uid in plain digits.
 var uidRE = regexp.MustCompile(`^[0-9]{1,10}$`)
@@ -276,9 +284,8 @@ type systemInstall struct {
 	// The programs, read once, so what is hashed is what is installed.
 	cli, agent []byte
 	sys        layout.System
-	// links are the links in /usr/local/bin, wants the session unit's.
+	// links are the links in /usr/local/bin.
 	links []string
-	wants string
 	mig   *migrationPlan
 
 	files    []string
@@ -351,9 +358,11 @@ func (in *systemInstall) check() (err error) {
 	if in.links, err = claimLinks(a.rooted(systemBinDir), isLinuxCLILink, "move it away"); err != nil {
 		return control.AsProblem(err) // said as it is, with no "install --system:" before it
 	}
-	in.wants = a.rooted(sessionWantsLink)
-	if fi, err := os.Lstat(in.wants); err == nil && fi.Mode()&fs.ModeSymlink == 0 {
-		return fmt.Errorf("%s exists and is not a link; move it away", in.wants)
+	for _, l := range wantsLinks {
+		l = a.rooted(l)
+		if fi, err := os.Lstat(l); err == nil && fi.Mode()&fs.ModeSymlink == 0 {
+			return fmt.Errorf("%s exists and is not a link; move it away", l)
+		}
 	}
 	in.mig, err = a.planMigration(in.who, in.sys)
 	return err
@@ -434,14 +443,17 @@ func (in *systemInstall) installUnits() error {
 		}
 		in.files = append(in.files, a.rooted(f.path))
 	}
-	if err := a.sysMkdirAll(filepath.Dir(in.wants)); err != nil {
-		return err
+	for _, l := range wantsLinks {
+		l = a.rooted(l)
+		if err := a.sysMkdirAll(filepath.Dir(l)); err != nil {
+			return err
+		}
+		os.Remove(l) // a link, or nothing: check saw to it
+		if err := os.Symlink("../"+filepath.Base(l), l); err != nil {
+			return err
+		}
+		in.files = append(in.files, l)
 	}
-	os.Remove(in.wants) // a link, or nothing: check saw to it
-	if err := os.Symlink("../"+linuxfiles.SessionUnitName, in.wants); err != nil {
-		return err
-	}
-	in.files = append(in.files, in.wants)
 	if err := a.ensureGroup("tss"); err != nil {
 		return err
 	}
@@ -584,8 +596,9 @@ func (a *app) uninstallSystem() int {
 	for _, f := range systemFiles {
 		files = append(files, a.rooted(f.path))
 	}
-	// The link is listed after the unit it points at, as it always was.
-	files = slices.Insert(files, 2, a.rooted(sessionWantsLink))
+	for _, l := range wantsLinks {
+		files = append(files, a.rooted(l))
+	}
 	for _, p := range files {
 		if err := removeIfPresent(p); err != nil {
 			return a.fail(err)

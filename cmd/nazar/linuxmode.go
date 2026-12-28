@@ -162,7 +162,7 @@ var linuxHelpOf = map[string]func(c *cobra.Command){
 	},
 	"nazar install": func(c *cobra.Command) {
 		c.Use = "install [--bin-dir DIR | --no-links | --system]"
-		c.Short = "Install nazar on this machine (with sudo and --system), then your links and session helper"
+		c.Short = "Install nazar on this machine (with sudo and --system), then your links and helpers"
 		c.Long = "Install has two parts. With sudo and --system it installs nazar on this machine: the programs in\n" +
 			"/usr/lib/nazar, the system user nazar that nazar-agent runs as, the systemd unit\n" +
 			"nazar-agent@<uid>.service, the polkit action and the udev rule that gives the TPM to the tss group.\n" +
@@ -171,9 +171,10 @@ var linuxHelpOf = map[string]func(c *cobra.Command){
 			"nazar user reads the vault and reaches the TPM.\n\n" +
 			"Then run it as yourself, with no sudo: it makes ~/.nazar (four links to your config, public keys,\n" +
 			"log and sockets), the links nazar, nazar-sign-git and git-credential-nazar in the bin folder, and\n" +
-			"starts nazar-session.service, the helper that shows nazar's dialogs in your session. Run it again\n" +
-			"to repair the setup. It never touches keys, config or shell startup files. The helper is started\n" +
-			"at login by graphical-session.target, or by the autostart entry\n" +
+			"starts nazar-terminal.service, the helper that asks for your password in the terminal when there is\n" +
+			"no desktop. With a desktop it also starts nazar-session.service, the helper that shows nazar's\n" +
+			"dialogs in your session. Run it again to repair the setup. It never touches keys, config or shell\n" +
+			"startup files. The session helper is started at login by graphical-session.target, or by the autostart entry\n" +
 			"/etc/xdg/autostart/nazar-session.desktop where the desktop does not activate that target; install\n" +
 			"warns then.\n\n" +
 			"After a move from the older per-user agent, every key is blocked until you run nazar config apply."
@@ -182,7 +183,7 @@ var linuxHelpOf = map[string]func(c *cobra.Command){
 	"nazar uninstall": func(c *cobra.Command) {
 		c.Use = "uninstall [--bin-dir DIR | --system]"
 		c.Short = "Remove your nazar links, or with sudo and --system nazar from this machine"
-		c.Long = "Stop nazar-session.service and remove the links in ~/.nazar and the links in the bin folder that\n" +
+		c.Long = "Stop nazar's two helpers and remove the links in ~/.nazar and the links in the bin folder that\n" +
 			"point at a nazar CLI. Your agent keeps running: it is the machine's.\n\n" +
 			"With sudo and --system it stops and disables every nazar-agent@<uid>.service and removes the\n" +
 			"programs, the systemd units, the polkit action and the udev rule, for every user of this machine.\n" +

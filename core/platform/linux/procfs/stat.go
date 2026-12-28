@@ -30,6 +30,9 @@ type Stat struct {
 // for a process started in the boot's first tick.
 func Generation(startTicks uint64) uint64 { return startTicks + 1 }
 
+// StartTicks is Generation undone, for a full ref.
+func StartTicks(ref platform.ProcessRef) uint64 { return ref.Generation - 1 }
+
 // ReadStat reads the identity of pid from /proc. A pid that is not
 // positive, or that no process holds, is platform.ErrNoProcess; a zombie
 // is still reported, with State 'Z' (Process maps it to ErrNoProcess). A

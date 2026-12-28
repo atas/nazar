@@ -10,6 +10,9 @@ import (
 	"sync"
 
 	"github.com/atas/nazar/core/platform"
+	"github.com/atas/nazar/core/platform/linux/polkit"
+	"github.com/atas/nazar/core/platform/linux/procfs"
+	"github.com/atas/nazar/core/platform/linux/session"
 )
 
 // approvals is the set of live approval refs the login gate issued
@@ -91,8 +94,8 @@ var errNoScreen = errors.New("linux: no screen; the dialog gate cannot be shown"
 
 // Authenticate is the login gate: the user authenticates to polkit
 // (their password, or a fingerprint where PAM has one), through the
-// desktop's own agent. policy is AuthNone or AuthUserPresence; anything
-// else is refused before polkit is asked. An authorized check issues a
+// desktop's own agent, or in the terminal where there is no desktop
+// (check). policy is AuthNone or AuthUserPresence; anything else is refused before polkit is asked. An authorized check issues a
 // live ref; a refusal, a cancelled prompt or the timeout is
 // platform.ErrDenied with the zero ref; every other outcome (no agent, no
 // session, polkit down) is an error with the zero ref.
@@ -103,13 +106,31 @@ func (p *Platform) Authenticate(policy platform.AuthPolicy, prompt platform.Prom
 	if p.auth == nil {
 		return 0, errNoPolkit
 	}
-	if err := p.auth.Check(prompt); err != nil {
+	if err := p.check(prompt); err != nil {
 		if errors.Is(err, platform.ErrDenied) {
 			return 0, platform.ErrDenied
 		}
 		return 0, err
 	}
 	return p.approvals.issue()
+}
+
+// check asks polkit about the user's desktop session, or, when logind says
+// there is none, in the terminal of the process the prompt is for.
+func (p *Platform) check(prompt platform.Prompt) error {
+	err := p.auth.Check(prompt)
+	if !errors.Is(err, session.ErrNoDesktop) || p.terminal == nil {
+		return err
+	}
+	if !prompt.Caller.IsFull() {
+		return errors.New("there is no desktop session, and no terminal to ask for your password in")
+	}
+	done, err := p.terminal.Login(prompt.Caller, prompt.Timeout)
+	if err != nil {
+		return fmt.Errorf("there is no desktop session, and nazar can't ask for your password in the terminal: %w", err)
+	}
+	defer done()
+	return p.auth.CheckSubject(polkit.ProcessSubject(prompt.Caller.PID, procfs.StartTicks(prompt.Caller), p.uid), prompt)
 }
 
 // Confirm is the dialog gate: the desktop's zenity or kdialog, run in the

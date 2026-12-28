@@ -179,7 +179,7 @@ func (w *world) wantNoRunSocketLeft() {
 		t.Fatalf("ls %s as nazar: exit %d\n%s", w.sys.Run, code, ls)
 	}
 	for _, n := range strings.Fields(ls) {
-		if n != "agent.sock" && n != "control.sock" && n != "session.sock" && n != "known_hosts" {
+		if n != "agent.sock" && n != "control.sock" && n != "session.sock" && n != "terminal.sock" && n != "known_hosts" {
 			t.Errorf("run socket left: %s", n)
 		}
 	}

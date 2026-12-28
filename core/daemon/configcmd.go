@@ -244,7 +244,7 @@ func (d *Daemon) configRead(args map[string]string, out control.Emitter) error {
 // still has the hash the edit started from (base). It applies nothing and
 // does not tell the poller: the next Reload finds the file changed, as
 // after an edit made by hand, so a tightening applies at once and a
-// loosening is staged and waits for the user's approval. The reply is the
+// loosening is staged and waits for its `config apply` (editHold). The reply is the
 // new hash.
 func (d *Daemon) configWrite(args map[string]string, peer *caller.Chain, out control.Emitter) error {
 	for k := range args {
@@ -283,5 +283,7 @@ func (d *Daemon) configWrite(args map[string]string, peer *caller.Chain, out con
 		return err
 	}
 	d.logOp("config", audit.Allowed, "config.yaml written (nazar config edit); not applied by the write", peer)
+	// The CLI sends this change's apply next, as after config.edit.
+	d.hold = editHold{hash: contentHash(data), until: d.o.Now().Add(editHoldFor)}
 	return out.Emit(control.ConfigFile{TypeMeta: control.Meta(control.KindConfigFile), Hash: contentHash(data)})
 }

@@ -25,7 +25,8 @@ import (
 //     of the person who ran sudo, migrates an old ~/.nazar and starts that
 //     person's agent. It is also the upgrade.
 //   - `nazar install`, as yourself, makes the ~/.nazar links and the links
-//     in the bin folder and starts the session helper.
+//     in the bin folder and starts the helpers: the terminal helper, and
+//     the session helper when there is a desktop.
 //
 // This file has no _linux suffix on purpose: everything it touches outside
 // the home and the system root (a.sysRoot) goes through seams, so its tests
@@ -35,8 +36,9 @@ import (
 const (
 	// agentUser is the system user, and group, the agent runs as.
 	agentUser = "nazar"
-	// sessionService is the session helper's user unit.
-	sessionService = linuxfiles.SessionUnitName
+	// sessionService and terminalService are the helpers' user units.
+	sessionService  = linuxfiles.SessionUnitName
+	terminalService = linuxfiles.TerminalUnitName
 	// oldAgentService is the user unit of the per-user agent, which design
 	// 15 removed. `nazar install` stops and removes it.
 	oldAgentService = "nazar-agent.service"
@@ -63,10 +65,12 @@ func runSystemctl(args ...string) error {
 // LinuxInstallation is install's and uninstall's --json reply on Linux.
 type LinuxInstallation struct {
 	control.TypeMeta
-	// Unit is the session helper's user unit, Agent the system unit that
+	// Unit is the session helper's user unit, "" when there is no desktop
+	// for it, Terminal the terminal helper's, and Agent the system unit that
 	// serves this user.
-	Unit  string `json:"unit"`
-	Agent string `json:"agent"`
+	Unit     string `json:"unit,omitempty"`
+	Terminal string `json:"terminal"`
+	Agent    string `json:"agent"`
 	// Root is ~/.nazar, the folder of the four links.
 	Root  string   `json:"root"`
 	Links []string `json:"links"`
@@ -148,16 +152,25 @@ func (a *app) installLinux(args []string) int {
 	if err := relink(opts.binDir, links, filepath.Join(sys.Lib, cliExeName)); err != nil {
 		return a.fail(err)
 	}
-	for _, call := range [][]string{{"daemon-reload"}, {"start", sessionService}} {
+	// The dialogs and notifications are for a desktop. On a server there is
+	// none, and nothing else needs it.
+	target := a.systemctl("is-active", graphicalTarget) == nil
+	calls := [][]string{{"daemon-reload"}, {"start", terminalService}}
+	unit := ""
+	if target || a.getenv("DISPLAY") != "" || a.getenv("WAYLAND_DISPLAY") != "" {
+		unit = sessionService
+		calls = append(calls, []string{"start", unit})
+	}
+	for _, call := range calls {
 		if err := a.systemctl(call...); err != nil {
-			return a.errorf("install: the links are made but %s is not started: %v", sessionService, err)
+			return a.errorf("install: the links are made but nazar's helpers are not started: %v", err)
 		}
 	}
 	agent := agentInstance(a.uid())
 	if err := a.waitForAgent(); err != nil {
 		return a.errorf("install: nazar-agent did not answer in %v: %v; see its log: journalctl -u %s", agentAnswerWait, err, agent)
 	}
-	out := LinuxInstallation{TypeMeta: control.Meta("Installation"), Unit: sessionService, Agent: agent, Root: root, Links: links, Moved: moved,
+	out := LinuxInstallation{TypeMeta: control.Meta("Installation"), Unit: unit, Terminal: terminalService, Agent: agent, Root: root, Links: links, Moved: moved,
 		PathHint: a.pathHint(opts.binDir, opts.noLinks)}
 	// The helper's unit is wanted by graphical-session.target, which the
 	// desktop activates at login (GNOME and KDE do; Xfce, MATE, sway, i3
@@ -166,7 +179,7 @@ func (a *app) installLinux(args []string) int {
 	// window managers run no autostart entries. This install started the
 	// helper itself, so everything looks fine until the next login: where
 	// the target is not active in this session, install says so.
-	if a.systemctl("is-active", graphicalTarget) != nil {
+	if unit != "" && !target {
 		out.Warning = noGraphicalTargetWarning
 	}
 	return a.emit(out, func() { a.printLinuxInstallation(out) })
@@ -331,7 +344,11 @@ func linkHome(root, moved string, sys layout.System) error {
 // printLinuxInstallation is the human view of `nazar install`.
 func (a *app) printLinuxInstallation(out LinuxInstallation) {
 	fmt.Fprintf(a.stdout, "installed\n  agent %s (a system service, running as the %s user)\n", term(out.Agent), agentUser)
-	fmt.Fprintf(a.stdout, "  session helper %s (it shows nazar's dialogs in your session)\n", term(out.Unit))
+	if out.Unit != "" {
+		fmt.Fprintf(a.stdout, "  session helper %s (it shows nazar's dialogs in your session)\n", term(out.Unit))
+	} else {
+		fmt.Fprintln(a.stdout, "  no desktop: gate login asks for your password in the terminal; gate dialog needs a desktop")
+	}
 	fmt.Fprintf(a.stdout, "  %s, with links to your config, public keys, log and sockets\n", term(out.Root))
 	if out.Moved != "" {
 		fmt.Fprintf(a.stdout, "  the old install's folder is now %s; it still holds the old vault, so delete it once this setup works: rm -rf %s\n", term(out.Moved), term(out.Moved))
@@ -394,8 +411,10 @@ func (a *app) uninstallLinux(args []string) int {
 	if err := a.checkUserRun("uninstall"); err != nil {
 		return a.fail(err)
 	}
-	if err := stopUnit(a.rooted(sessionUnitFile), func() error { return a.systemctl("stop", sessionService) }); err != nil {
-		return a.errorf("uninstall: can't stop %s, so nothing was removed: %v", sessionService, err)
+	for _, u := range []struct{ name, file string }{{sessionService, sessionUnitFile}, {terminalService, terminalUnitFile}} {
+		if err := stopUnit(a.rooted(u.file), func() error { return a.systemctl("stop", u.name) }); err != nil {
+			return a.errorf("uninstall: can't stop %s, so nothing was removed: %v", u.name, err)
+		}
 	}
 	root := layout.Root(a.home())
 	for _, n := range homeLinks {
@@ -413,9 +432,9 @@ func (a *app) uninstallLinux(args []string) int {
 		}
 	}
 	agent := agentInstance(a.uid())
-	out := LinuxInstallation{TypeMeta: control.Meta("Installation"), Unit: sessionService, Agent: agent, Root: root, Links: removed, Kept: kept, Uninstalled: true}
+	out := LinuxInstallation{TypeMeta: control.Meta("Installation"), Unit: sessionService, Terminal: terminalService, Agent: agent, Root: root, Links: removed, Kept: kept, Uninstalled: true}
 	return a.emit(out, func() {
-		fmt.Fprintf(a.stdout, "removed your links and stopped %s\n", term(sessionService))
+		fmt.Fprintf(a.stdout, "removed your links and stopped %s and %s\n", term(sessionService), term(terminalService))
 		fmt.Fprintf(a.stdout, "  kept %s\n", term(strings.Join(kept, ", ")))
 		fmt.Fprintf(a.stdout, "  %s still runs; it is the machine's to remove: sudo nazar uninstall --system\n", term(agent))
 	})

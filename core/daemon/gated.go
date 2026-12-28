@@ -144,6 +144,7 @@ func (g gatedOp) show(cl *loginClaim, prompt platform.Prompt) (string, error) {
 			cl.close() // a refusal, or a panic under the prompt
 		}
 	}()
+	prompt.Caller = g.peer.PeerRef()
 	dec, reason := g.d.broker.Login(prompt)
 	if dec != audit.Approved {
 		g.log(dec, reason)

@@ -1,0 +1,358 @@
+//go:build linux
+
+// Package terminal asks for the user's password in the terminal a process
+// runs in, for a user with no desktop session: a server, reached over ssh.
+//
+// The asking is polkit's own. pkttyagent, polkit's text agent, is
+// registered for the process and shows the prompt, reads the password and
+// has PAM judge it; polkitd gives nazar-agent the answer. This package only
+// connects pkttyagent to the terminal. pkttyagent wants a terminal of its
+// own, and this one belongs to the shell in it, so it gets a pseudo-terminal
+// and what is shown and typed is carried between the two, as script(1)
+// does. The password passes through this process, which runs as the user,
+// as it does through any program they type it to (THREAT-MODEL 7.18).
+package terminal
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"syscall"
+	"time"
+
+	"golang.org/x/sys/unix"
+
+	"github.com/atas/nazar/core/platform"
+	"github.com/atas/nazar/core/platform/linux/procfs"
+)
+
+const pkttyagent = "/usr/bin/pkttyagent"
+
+var (
+	errNoTerminal = errors.New("the program that asked has no terminal")
+	errBackground = errors.New("the program that asked runs in the background of its terminal")
+	errElsewhere  = errors.New("the program that asked runs in a container or another sandbox")
+)
+
+// Prompter asks in terminals, in one at a time.
+type Prompter struct {
+	turn chan struct{} // holds one token while no terminal is in use
+}
+
+// New makes a Prompter.
+func New() *Prompter {
+	p := &Prompter{turn: make(chan struct{}, 1)}
+	p.turn <- struct{}{}
+	return p
+}
+
+// Login registers pkttyagent for caller in caller's terminal and returns
+// once polkit knows it. It ends when ctx does, when caller exits (Ctrl-C
+// reaches caller, not this process) or when pkttyagent ends. done is closed
+// when it has ended and the terminal is as it was. Another prompt in a
+// terminal is waited for.
+func (p *Prompter) Login(ctx context.Context, caller platform.ProcessRef) (done <-chan struct{}, err error) {
+	select {
+	case <-p.turn:
+	case <-ctx.Done():
+		return nil, errors.New("another password prompt is open")
+	}
+	release := func() { p.turn <- struct{}{} }
+	s, err := open(caller)
+	if err != nil {
+		release()
+		return nil, err
+	}
+	over := make(chan struct{})
+	ready := make(chan error, 1)
+	go func() {
+		defer close(over)
+		defer release()
+		s.run(ctx, caller, ready)
+	}()
+	if err := <-ready; err != nil {
+		<-over
+		return nil, err
+	}
+	return over, nil
+}
+
+// session is one use of a terminal.
+type session struct {
+	tty    *os.File
+	pidfd  *os.File // the caller: readable when it has exited
+	before *unix.Termios
+}
+
+// open opens caller's terminal, and refuses one nobody could answer in.
+func open(caller platform.ProcessRef) (*session, error) {
+	fd, err := unix.PidfdOpen(caller.PID, 0)
+	if err != nil {
+		return nil, platform.ErrNoProcess
+	}
+	// Non-blocking, so that the runtime polls it.
+	unix.SetNonblock(fd, true)
+	s := &session{pidfd: os.NewFile(uintptr(fd), "pidfd")}
+	// Read with the pidfd open: a match says the pidfd is caller's too.
+	dev, err := controlling(caller)
+	if err == nil {
+		s.tty, err = openDevice(dev)
+	}
+	if err == nil {
+		err = control(s.tty, func(fd int) (err error) {
+			s.before, err = unix.IoctlGetTermios(fd, unix.TCGETS)
+			return err
+		})
+	}
+	if err != nil {
+		s.close()
+		return nil, err
+	}
+	return s, nil
+}
+
+func (s *session) close() {
+	s.pidfd.Close()
+	if s.tty != nil {
+		s.tty.Close()
+	}
+}
+
+// controlling is the device number of the terminal caller runs in, in the
+// foreground: in the background the shell reads the same keys, and part of
+// the password would be a command.
+func controlling(caller platform.ProcessRef) (uint64, error) {
+	data, err := os.ReadFile(procfs.Path(caller.PID, "stat"))
+	if err != nil {
+		return 0, platform.ErrNoProcess
+	}
+	f, err := procfs.StatFields(data)
+	if err != nil || len(f) < 20 {
+		return 0, errors.New("malformed /proc stat")
+	}
+	// pgrp(5), tty_nr(7), tpgid(8), starttime(22); field n is f[n-3].
+	pgrp, tty, foreground := string(f[2]), string(f[4]), string(f[5])
+	if string(f[19]) != strconv.FormatUint(procfs.StartTicks(caller), 10) {
+		return 0, platform.ErrNoProcess
+	}
+	dev, err := strconv.ParseInt(tty, 10, 32)
+	switch {
+	case err != nil:
+		return 0, fmt.Errorf("malformed /proc stat: %w", err)
+	case dev == 0:
+		return 0, errNoTerminal
+	case pgrp != foreground:
+		return 0, errBackground
+	}
+	// The same number is another terminal in a container's /dev/pts.
+	theirs, err := os.Readlink(procfs.Path(caller.PID, "ns/mnt"))
+	if err != nil {
+		return 0, fmt.Errorf("can't tell where the program that asked runs: %w", err)
+	}
+	if ours, err := os.Readlink("/proc/self/ns/mnt"); err != nil || ours != theirs {
+		return 0, errElsewhere
+	}
+	return uint64(uint32(dev)), nil
+}
+
+// openDevice opens the terminal with device number dev, never as this
+// process's own.
+func openDevice(dev uint64) (*os.File, error) {
+	path, err := devicePath(dev)
+	if err != nil {
+		return nil, err
+	}
+	tty, err := os.OpenFile(path, os.O_RDWR|unix.O_NOCTTY|unix.O_NONBLOCK|unix.O_NOFOLLOW, 0)
+	if err != nil {
+		return nil, err
+	}
+	var st unix.Stat_t
+	err = control(tty, func(fd int) error { return unix.Fstat(fd, &st) })
+	if err == nil && (st.Mode&unix.S_IFMT != unix.S_IFCHR || unix.Major(uint64(st.Rdev)) != unix.Major(dev) || unix.Minor(uint64(st.Rdev)) != unix.Minor(dev)) {
+		err = fmt.Errorf("%s is not the terminal of the program that asked", path)
+	}
+	if err != nil {
+		tty.Close()
+		return nil, err
+	}
+	return tty, nil
+}
+
+// devicePath is /dev/pts/N for a pseudo-terminal, and what the kernel calls
+// the device for any other (the console, a serial line).
+func devicePath(dev uint64) (string, error) {
+	major, minor := unix.Major(dev), unix.Minor(dev)
+	// The pseudo-terminals' majors, 256 terminals each.
+	if major >= 136 && major <= 143 {
+		return fmt.Sprintf("/dev/pts/%d", (major-136)<<8|minor), nil
+	}
+	data, err := os.ReadFile(fmt.Sprintf("/sys/dev/char/%d:%d/uevent", major, minor))
+	if err != nil {
+		return "", errNoTerminal
+	}
+	for _, line := range strings.Split(string(data), "\n") {
+		if name, ok := strings.CutPrefix(line, "DEVNAME="); ok && filepath.IsLocal(name) {
+			return filepath.Join("/dev", name), nil
+		}
+	}
+	return "", errNoTerminal
+}
+
+// run runs pkttyagent on a pseudo-terminal joined to the terminal until ctx
+// ends, the caller exits or pkttyagent does, then puts the terminal back.
+// ready gets nil once polkit knows the agent, or why it never will.
+func (s *session) run(ctx context.Context, caller platform.ProcessRef, ready chan<- error) {
+	defer s.close()
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+
+	master, slave, err := openPTY()
+	if err != nil {
+		ready <- err
+		return
+	}
+	defer master.Close()
+	cmd := exec.Command(pkttyagent, "--notify-fd", "3", "--process", fmt.Sprintf("%d,%d", caller.PID, procfs.StartTicks(caller)))
+	cmd.Env = []string{"PATH=/usr/bin:/bin", "LANG=" + os.Getenv("LANG")}
+	cmd.Stdin, cmd.Stdout, cmd.Stderr = slave, slave, slave
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true, Setctty: true}
+	registered, notify, err := os.Pipe()
+	if err != nil {
+		slave.Close()
+		ready <- err
+		return
+	}
+	defer registered.Close()
+	cmd.ExtraFiles = []*os.File{notify}
+	err = cmd.Start()
+	slave.Close()
+	notify.Close()
+	if err != nil {
+		ready <- fmt.Errorf("polkit's text agent: %w", err)
+		return
+	}
+	exited := make(chan struct{})
+	go func() { cmd.Wait(); close(exited) }()
+
+	// What is typed goes to pkttyagent alone. What was typed before the
+	// prompt, or is left over after it, goes nowhere (TCSETSF): it is no
+	// password, and no command.
+	quiet := *s.before
+	quiet.Lflag &^= unix.ECHO | unix.ICANON
+	quiet.Cc[unix.VMIN], quiet.Cc[unix.VTIME] = 1, 0
+	quiet.Cc[unix.VSUSP] = 0 // no Ctrl-Z: the shell would read the same keys
+	err = s.set(&quiet)
+	defer s.set(s.before)
+	if err != nil {
+		cancel()
+	}
+
+	shown, typed := make(chan struct{}), make(chan struct{})
+	go func() { io.Copy(s.tty, master); close(shown) }()
+	go func() { io.Copy(master, s.tty); cancel(); close(typed) }() // ends early when the terminal goes away
+	go func() { s.waitCaller(); cancel() }()
+	go func() {
+		// pkttyagent closes the pipe when it is registered, and so does its
+		// end. After the latter polkit finds no agent and refuses.
+		io.Copy(io.Discard, registered)
+		select {
+		case <-exited:
+			ready <- errors.New("polkit's text agent did not start")
+		default:
+			ready <- err
+		}
+	}()
+
+	select {
+	case <-ctx.Done():
+	case <-exited:
+	}
+	cmd.Process.Kill()
+	<-exited
+	// The last of what it showed, and no more of what is typed. The write
+	// is bounded too: a terminal stopped with Ctrl-S takes none.
+	soon := time.Now().Add(time.Second)
+	master.SetReadDeadline(soon)
+	s.tty.SetWriteDeadline(soon)
+	<-shown
+	s.tty.SetReadDeadline(time.Now())
+	<-typed
+}
+
+// waitCaller returns when the caller has exited, or the session is closed.
+func (s *session) waitCaller() {
+	c, err := s.pidfd.SyscallConn()
+	if err != nil {
+		return
+	}
+	c.Read(func(fd uintptr) bool {
+		p := []unix.PollFd{{Fd: int32(fd), Events: unix.POLLIN}}
+		n, err := unix.Poll(p, 0)
+		return err != nil || n > 0
+	})
+}
+
+// set gives the terminal the settings t and drops what was typed and not
+// read.
+func (s *session) set(t *unix.Termios) error {
+	return control(s.tty, func(fd int) error { return unix.IoctlSetTermios(fd, unix.TCSETSF, t) })
+}
+
+// openPTY opens a pseudo-terminal that neither echoes nor changes what
+// passes through.
+func openPTY() (master, slave *os.File, err error) {
+	master, err = os.OpenFile("/dev/ptmx", os.O_RDWR|unix.O_NOCTTY|unix.O_NONBLOCK, 0)
+	if err != nil {
+		return nil, nil, err
+	}
+	var n int
+	err = control(master, func(fd int) (err error) {
+		if err := unix.IoctlSetPointerInt(fd, unix.TIOCSPTLCK, 0); err != nil {
+			return err
+		}
+		n, err = unix.IoctlGetInt(fd, unix.TIOCGPTN)
+		return err
+	})
+	if err == nil {
+		slave, err = os.OpenFile(fmt.Sprintf("/dev/pts/%d", n), os.O_RDWR|unix.O_NOCTTY, 0)
+	}
+	if err == nil {
+		err = control(slave, func(fd int) error {
+			t, err := unix.IoctlGetTermios(fd, unix.TCGETS)
+			if err != nil {
+				return err
+			}
+			t.Lflag &^= unix.ECHO
+			t.Oflag &^= unix.OPOST
+			return unix.IoctlSetTermios(fd, unix.TCSETS, t)
+		})
+	}
+	if err != nil {
+		master.Close()
+		if slave != nil {
+			slave.Close()
+		}
+		return nil, nil, err
+	}
+	return master, slave, nil
+}
+
+// control runs fn on f's descriptor and leaves f non-blocking, which
+// (*os.File).Fd may not.
+func control(f *os.File, fn func(fd int) error) error {
+	c, err := f.SyscallConn()
+	if err != nil {
+		return err
+	}
+	var ferr error
+	if err := c.Control(func(fd uintptr) { ferr = fn(int(fd)) }); err != nil {
+		return err
+	}
+	return ferr
+}

@@ -112,7 +112,8 @@ func SessionSubject(sessionID string) Subject {
 	}}
 }
 
-// ProcessSubject is one process (tests, and pkttyagent-style agents):
+// ProcessSubject is one process, which an agent such as pkttyagent is
+// registered for (the terminal prompt, and tests):
 // pid, its start ticks from /proc/<pid>/stat and its uid, which polkit
 // checks against /proc.
 func ProcessSubject(pid int, startTicks uint64, uid int) Subject {
@@ -294,6 +295,18 @@ func (a *Authority) sessionUID(id string) (int, error) {
 	return int(owner.UID), nil
 }
 
+// startable refuses a check that must not reach polkit: one nothing would
+// end, or one asked as root.
+func startable(p platform.Prompt) error {
+	if p.Timeout <= 0 {
+		return errNoTimeout
+	}
+	if realUID, uid := processUIDs(); realUID == 0 || uid == 0 {
+		return errRoot
+	}
+	return nil
+}
+
 // authorization is CheckAuthorization's reply, (bba{ss}).
 type authorization struct {
 	IsAuthorized bool
@@ -311,15 +324,20 @@ type authorization struct {
 // returns within p.Timeout plus cancelGrace and logindTimeout, whatever
 // polkit and logind do.
 func (a *Authority) Check(p platform.Prompt) error {
-	if p.Timeout <= 0 {
-		return errNoTimeout
-	}
-	if realUID, uid := processUIDs(); realUID == 0 || uid == 0 {
-		return errRoot
+	if err := startable(p); err != nil {
+		return err
 	}
 	subject, err := a.subject()
 	if err != nil {
 		return fmt.Errorf("polkit: subject: %w", err)
+	}
+	return a.CheckSubject(subject, p)
+}
+
+// CheckSubject is Check about this subject.
+func (a *Authority) CheckSubject(subject Subject, p platform.Prompt) error {
+	if err := startable(p); err != nil {
+		return err
 	}
 	if err := a.requireUser(subject); err != nil {
 		return fmt.Errorf("polkit: subject: %w", err)

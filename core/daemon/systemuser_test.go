@@ -90,8 +90,19 @@ func TestConfigWriteLooseningIsStagedUntilApproved(t *testing.T) {
 		p, ok := e.d.stager.Pending()
 		return ok && string(p.Config.Raw) == rules
 	})
-	// The background prompt was denied: nothing is in force.
-	waitFor(t, func() bool { return len(e.configAudit(t, audit.Denied)) == 1 })
+	// The CLI's apply asks, never the background prompt: that one has no
+	// terminal to ask in where there is no desktop.
+	settle()
+	if n := e.logins(); n != 0 {
+		t.Fatalf("%d prompts before the apply", n)
+	}
+	// Denied: nothing is in force.
+	if _, p := e.applyHash(t, f.Hash); p == nil || p.Code != control.CodeRefused {
+		t.Fatalf("denied apply: %+v", p)
+	}
+	if n := len(e.configAudit(t, audit.Denied)); n != 1 {
+		t.Fatalf("%d denied lines", n)
+	}
 	if c := e.d.stager.Active(); len(c.SSHAgent.Keys) != 0 || string(c.Raw) == rules {
 		t.Fatalf("a loosening written with config.write is in force: %q", c.Raw)
 	}

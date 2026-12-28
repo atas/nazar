@@ -109,7 +109,7 @@ func TestLinuxInstallRefusesWithoutTheSystemPart(t *testing.T) {
 func TestLinuxInstallSystemctlOrder(t *testing.T) {
 	l := newInstalledLinux(t)
 	l.mustRun(t, "install")
-	want := []string{"disable --now nazar-agent.service", "daemon-reload", "start nazar-session.service", "is-active graphical-session.target"}
+	want := []string{"disable --now nazar-agent.service", "is-active graphical-session.target", "daemon-reload", "start nazar-terminal.service", "start nazar-session.service"}
 	if strings.Join(l.systemctl, "|") != strings.Join(want, "|") {
 		t.Fatalf("systemctl --user %q, want %q", l.systemctl, want)
 	}
@@ -136,6 +136,7 @@ func TestLinuxInstallSystemctlOrder(t *testing.T) {
 func TestLinuxInstallWarnsWithoutGraphicalSessionTarget(t *testing.T) {
 	l := newInstalledLinux(t)
 	l.failOnCall = "is-active graphical-session.target"
+	l.env["WAYLAND_DISPLAY"] = "wayland-0"
 	l.mustRun(t, "install")
 	const want = "  warning: graphical-session.target is not active in this session, so at your next login only the autostart entry /etc/xdg/autostart/nazar-session.desktop starts nazar-session.service, which shows nazar's dialogs: Xfce, MATE, Cinnamon and i3 with dex run it; sway, Hyprland and other window managers don't, so add this to their startup commands as one command, which starts the helper only once systemd has the display: sh -c 'dbus-update-activation-environment --systemd WAYLAND_DISPLAY && systemctl --user start nazar-session.service'\n"
 	if !strings.Contains(l.out.String(), want) {
@@ -146,10 +147,33 @@ func TestLinuxInstallWarnsWithoutGraphicalSessionTarget(t *testing.T) {
 	}
 	l = newInstalledLinux(t)
 	l.failOnCall = "is-active graphical-session.target"
+	l.env["DISPLAY"] = ":0"
 	l.mustRun(t, "--json", "install")
 	out := decodeOut[LinuxInstallation](t, l.harness)
 	if out.Warning != strings.TrimSuffix(strings.TrimPrefix(want, "  warning: "), "\n") {
 		t.Fatalf("warning field %q", out.Warning)
+	}
+}
+
+// On a server there is no desktop: the session helper is not started, the
+// terminal helper is, and nothing is wrong, so nothing warns.
+func TestLinuxInstallWithoutADesktop(t *testing.T) {
+	l := newInstalledLinux(t)
+	l.failOnCall = "is-active graphical-session.target"
+	l.mustRun(t, "install")
+	if slices.Contains(l.systemctl, "start nazar-session.service") || !slices.Contains(l.systemctl, "start nazar-terminal.service") {
+		t.Fatalf("systemctl --user %q", l.systemctl)
+	}
+	out := l.out.String()
+	testutil.WantAll(t, "output", out, "installed\n", "  no desktop: gate login asks for your password in the terminal; gate dialog needs a desktop\n")
+	if strings.Contains(out, "warning") || strings.Contains(out, "nazar-session") {
+		t.Fatalf("install on a server speaks of the desktop's helper:\n%s", out)
+	}
+	l = newInstalledLinux(t)
+	l.failOnCall = "is-active graphical-session.target"
+	l.mustRun(t, "--json", "install")
+	if inst := decodeOut[LinuxInstallation](t, l.harness); inst.Unit != "" || inst.Terminal != "nazar-terminal.service" || inst.Warning != "" {
+		t.Fatalf("%s", l.out)
 	}
 }
 
@@ -426,7 +450,7 @@ func TestLinuxUninstall(t *testing.T) {
 	testutil.Symlink(t, l.cli, mine)
 	l.systemctl = nil
 	l.mustRun(t, "--json", "uninstall")
-	if want := "stop nazar-session.service"; strings.Join(l.systemctl, "|") != want {
+	if want := "stop nazar-session.service|stop nazar-terminal.service"; strings.Join(l.systemctl, "|") != want {
 		t.Fatalf("systemctl --user %q, want %q", l.systemctl, want)
 	}
 	if len(l.sysctl) != 0 || len(l.sys) != 0 {

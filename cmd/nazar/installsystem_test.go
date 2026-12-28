@@ -26,6 +26,7 @@ func TestInstallSystemWritesFiles(t *testing.T) {
 		testRuleRel:      "70-nazar-tpm.rules",
 		testAgentUnitRel: "nazar-agent@.service",
 		testSessionRel:   "nazar-session.service",
+		testTerminalRel:  "nazar-terminal.service",
 		testAutostartRel: "nazar-session.desktop",
 	} {
 		got, err := os.ReadFile(l.sysPath(rel))
@@ -37,9 +38,11 @@ func TestInstallSystemWritesFiles(t *testing.T) {
 		}
 		l.wantEntry(l.sysPath(rel), 0o644, "0:0")
 	}
-	wantLinks(t, l.sysPath(filepath.Dir(testWantsRel)), "../nazar-session.service", "nazar-session.service")
-	if _, err := os.Stat(l.sysPath(testWantsRel)); err != nil {
-		t.Errorf("the wants link leads nowhere: %v", err)
+	for _, rel := range []string{testWantsRel, testTermWantsRel} {
+		wantLinks(t, l.sysPath(filepath.Dir(rel)), "../"+filepath.Base(rel), filepath.Base(rel))
+		if _, err := os.Stat(l.sysPath(rel)); err != nil {
+			t.Errorf("the wants link leads nowhere: %v", err)
+		}
 	}
 	// The programs: the bytes of this CLI and of the agent next to it.
 	for name, src := range map[string]string{"nazar": l.cli, "nazar-agent": l.agent} {
@@ -109,7 +112,7 @@ func TestInstallSystemWritesFiles(t *testing.T) {
 	}
 	out := decodeOut[SystemInstallation](t, l.harness)
 	if out.Kind != "SystemInstallation" || out.Lib != l.lib() || out.State != l.state() || out.Unit != l.unit() ||
-		len(out.Files) != 6 || len(out.Links) != 3 || out.Migration != nil || out.Next != "next, as yourself: nazar install" || out.Uninstalled {
+		len(out.Files) != 8 || len(out.Links) != 3 || out.Migration != nil || out.Next != "next, as yourself: nazar install" || out.Uninstalled {
 		t.Fatalf("%s", l.out)
 	}
 	if rec, err := peertrust.Read(l.a.recordDir()); err != nil || rec.AgentUID != 120 {
@@ -516,7 +519,7 @@ func TestUninstallSystem(t *testing.T) {
 	if !slices.Equal(l.sysctl, want) {
 		t.Fatalf("systemctl %q, want %q", l.sysctl, want)
 	}
-	for _, rel := range []string{testPolicyRel, testRuleRel, testAgentUnitRel, testSessionRel, testWantsRel, testAutostartRel, "usr/lib/nazar", "usr/local/bin/nazar", "usr/local/bin/git-credential-nazar"} {
+	for _, rel := range []string{testPolicyRel, testRuleRel, testAgentUnitRel, testSessionRel, testWantsRel, testTerminalRel, testTermWantsRel, testAutostartRel, "usr/lib/nazar", "usr/local/bin/nazar", "usr/local/bin/git-credential-nazar"} {
 		l.gone(t, l.sysPath(rel))
 	}
 	wantLinks(t, l.sysPath("usr/local/bin"), "/opt/other/nazar", "nazar-sign-git")
@@ -539,7 +542,7 @@ func TestUninstallSystem(t *testing.T) {
 	l.sysctlFail = "disable --now nazar-agent@" + other + ".service"
 	l.mustRun(t, "--json", "uninstall", "--system")
 	out := decodeOut[SystemInstallation](t, l.harness)
-	if !out.Uninstalled || out.Kind != "SystemInstallation" || len(out.Kept) != 3 || len(out.Files) != 6 || out.Lib != l.lib() {
+	if !out.Uninstalled || out.Kind != "SystemInstallation" || len(out.Kept) != 3 || len(out.Files) != 8 || out.Lib != l.lib() {
 		t.Fatalf("%s", l.out)
 	}
 }

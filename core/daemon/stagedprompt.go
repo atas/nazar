@@ -21,10 +21,11 @@ import (
 const editHoldFor = 30 * time.Second
 
 // editHoldWhy is the warning's reason for a content staged during a hold.
-const editHoldWhy = "it changed while a change made with nazar (`nazar ssh-key rule`, `nazar ssh-key set` or the Nazar window) was waiting for approval, so nazar did not ask about it, and does not ask about it on its own later."
+const editHoldWhy = "it changed while a change made with nazar (`nazar ssh-key rule`, `nazar ssh-key set`, `nazar config edit` or the Nazar window) was waiting for approval, so nazar did not ask about it, and does not ask about it on its own later."
 
 // editHold is the hold on the background prompt from the moment
-// config.edit stages a loosening (hash, the edit's content) until the
+// config.edit stages a loosening, or config.write writes the file (hash,
+// the edit's content), until the
 // `config apply` of that change has been handled or until passes.
 // A process watching config.yaml sees the edit land before the edit's
 // reply reaches the CLI; a rewrite it makes then, prompted for in the
@@ -177,6 +178,7 @@ func (d *Daemon) approveStagedShown(cl *loginClaim, hash string, peer *caller.Ch
 			Title:  "Allow this change to nazar's config?",
 			Lines:  p.Diff.PromptLines(),
 			Reason: "approve a change to " + layout.ConfigFileTilde,
+			Caller: peer.PeerRef(),
 		})
 		return dec == audit.Approved, nil
 	})

@@ -158,13 +158,15 @@ func (s System) AuditLog() string { return filepath.Join(s.State, "log", "audit.
 // removes the marker.
 func (s System) Migrated() string { return filepath.Join(s.State, "migrated-v1") }
 
-// AgentSocket, ControlSocket and SessionSocket are the three sockets.
-func (s System) AgentSocket() string   { return filepath.Join(s.Run, "agent.sock") }
-func (s System) ControlSocket() string { return filepath.Join(s.Run, "control.sock") }
-func (s System) SessionSocket() string { return filepath.Join(s.Run, "session.sock") }
+// AgentSocket and ControlSocket serve ssh and the CLI, SessionSocket the
+// session helper and TerminalSocket the terminal helper.
+func (s System) AgentSocket() string    { return filepath.Join(s.Run, "agent.sock") }
+func (s System) ControlSocket() string  { return filepath.Join(s.Run, "control.sock") }
+func (s System) SessionSocket() string  { return filepath.Join(s.Run, "session.sock") }
+func (s System) TerminalSocket() string { return filepath.Join(s.Run, "terminal.sock") }
 
 // KnownHosts is the agent's copy of the user's ~/.ssh/known_hosts, which
-// the session helper hands over.
+// a helper hands over.
 func (s System) KnownHosts() string { return filepath.Join(s.Run, "known_hosts") }
 
 // LoaderDir holds nazar run's loaders. Install writes them, root owns them.

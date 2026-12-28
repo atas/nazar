@@ -20,6 +20,7 @@ package linux
 import (
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/godbus/dbus/v5"
 	"github.com/google/go-tpm/tpm2/transport"
@@ -62,6 +63,10 @@ type Options struct {
 	// helper (sessionlink.Server). nil: Confirm is an error and warnings
 	// are dropped.
 	Screen Screen
+	// Terminal readies the caller's terminal for the login gate of a user
+	// with no desktop session: the link to the terminal helper. nil: the
+	// login gate needs a desktop.
+	Terminal Terminal
 	// DataDirs are the data dirs whose applications folders hold the
 	// desktop entries. nil: desktop.DefaultDataDirs(), the system's only,
 	// where an entry counts only when root alone can write it. Set (tests
@@ -84,6 +89,13 @@ type Screen interface {
 	ShowWarning(platform.Warning)
 }
 
+// Terminal is what the login gate needs where there is no desktop. Login
+// has polkit's text agent registered for caller, in the terminal caller
+// runs in, when it returns; done takes it away and gives the terminal back.
+type Terminal interface {
+	Login(caller platform.ProcessRef, timeout time.Duration) (done func(), err error)
+}
+
 // Platform is platform.Platform on Linux. Every method may be called from
 // any goroutine.
 type Platform struct {
@@ -95,12 +107,15 @@ type Platform struct {
 
 	auth      *polkit.Authority // nil: no connection to polkit
 	screen    Screen            // nil: no dialog gate, no warnings
+	terminal  Terminal          // nil: no login gate without a desktop
+	uid       int
 	session   *session.Session
 	approvals approvals
 }
 
 var (
 	_ Screen             = (*sessionlink.Server)(nil)
+	_ Terminal           = (*sessionlink.Server)(nil)
 	_ platform.Platform  = (*Platform)(nil)
 	_ platform.Describer = (*Platform)(nil)
 	_ platform.Exec      = (*Platform)(nil)
@@ -120,9 +135,11 @@ func New(o Options) (*Platform, error) {
 		return nil, errors.New("linux: New needs a connection to logind: without one no screen lock can be seen")
 	}
 	p := &Platform{
-		screen:  o.Screen,
-		Procs:   procfs.NewFor(o.UID),
-		session: session.New(o.Logind, o.UID),
+		screen:   o.Screen,
+		terminal: o.Terminal,
+		uid:      o.UID,
+		Procs:    procfs.NewFor(o.UID),
+		session:  session.New(o.Logind, o.UID),
 	}
 	dataDirs := o.DataDirs
 	if dataDirs == nil {

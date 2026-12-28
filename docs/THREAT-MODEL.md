@@ -1134,7 +1134,9 @@ What stays, for code running as you:
   `dialog` rule only what you would store in a file of your own.
 - **The session helper is yours.** The program that shows the dialog and the block warning runs as
   you, and a user unit of your own under `~/.config/systemd/user` takes the place of the system's.
-  The helper is trusted with nothing but yes or no to a `dialog` (7.4).
+  The helper is trusted with nothing but yes or no to a `dialog` (7.4). The terminal helper is yours
+  in the same way. It decides nothing, but the password you type in a terminal passes through it
+  (7.18).
 - **The CLI you type is yours.** `nazar` on your `PATH` may be a link or a file in your home or in
   a Homebrew prefix you own. The agent takes a control connection only from a process whose image
   has the recorded hash, but 7.7 gets code past that check.
@@ -1174,7 +1176,9 @@ The agent reads it on the system bus for the user it serves.
   switched to another VT or another user's session): switched away is not locked.
 - No graphical session (a tty or ssh login only) counts as locked. So does a desktop started from a
   console login (`startx`, or a compositor run from a tty), because logind keeps the tty session's
-  type for it; the error then says you have no graphical session.
+  type for it; the error then says you have no graphical session. The exception is an
+  `--always-ask` key, which has no screen to wait for there: its password is asked for on every use,
+  in the terminal, and that is the whole check.
 - Lock events come from the same place (logind's `Lock` signal and `LockedHint`), and an unknown
   state counts as locked there too: when logind leaves the bus, the display session goes away or a
   lookup fails, the agent treats it as a lock once, so approvals that end at lock end.
@@ -1337,8 +1341,8 @@ documentation, except where a section says it was run.
 **No test runs systemd.** The container has none. So these have never run: the unit
 `nazar-agent@.service` and its instance name (`%i`), `User=`, `SupplementaryGroups=tss`, the
 ambient capability and the bounding set, `RuntimeDirectory=nazar/%i` and its mode, `Restart=`; the
-user unit `nazar-session.service`, its `Restart=`, its link
-under `graphical-session.target.wants` and the autostart entry; `systemctl enable --now`,
+user units `nazar-session.service` and `nazar-terminal.service`, their `Restart=`, their links
+under `graphical-session.target.wants` and `default.target.wants`, and the autostart entry; `systemctl enable --now`,
 `try-restart` and `daemon-reload` as install calls them; `useradd`, `groupadd`, `gpasswd` and
 `udevadm` as install calls them. The tests check the text of the unit files and the commands
 install would run, through seams. In the container a root-owned launcher
@@ -1595,7 +1599,20 @@ the polkit action.
 What helps: fprintd, where the machine has a fingerprint reader (the prompt then asks for a touch,
 and a fake window gains nothing); a sudo password that is not the login password (`sudo` with a
 separate PAM stack, or an admin account other than your own); and reading the prompt before
-typing, as the macOS model asks of the `dialog` gate. None of this was run against a real desktop:
+typing, as the macOS model asks of the `dialog` gate.
+
+**In a terminal it is no better.** With no desktop session, `login` asks in the terminal of the
+program that wants the key. The prompt is polkit's own text agent, `pkttyagent`, run by nazar's
+terminal helper (`nazar-agent terminal`, a process of yours) on a pseudo-terminal joined to yours.
+The helper passes the password on to `pkttyagent`, and PAM judges it; nazar-agent sees polkit's
+answer, never the password. Any program running as you can print the same lines, read the terminal
+under the prompt, or trace or replace the helper. It is as `sudo` is on that machine: a program of
+yours that can put itself in front of your shell gets the password you type there. The helper asks
+only in the foreground of the caller's own terminal, never in a container's, turns echo off, and
+drops what was typed before and after the prompt. Verified in the test container with the real
+polkitd and `pkttyagent` (`TestServerAsksInTheTerminal`). Not run: a real logind or ssh login (7.6).
+
+None of this was run against a real desktop:
 the test agent (`internal/linuxtest/polkitagent`) registers as an unprivileged user for one subject
 in the container, and replacing a real session's agent was not tried.
 
@@ -1625,7 +1642,7 @@ What that costs:
   any other open. So a bug that let an attacker run code in the agent would still be a route to
   root. Before this change such a bug gave the attacker your account, which they had already.
 - **The agent talks to code it does not trust.** It reads requests from any program of yours on
-  three sockets, text from the session helper, and `/proc` files whose content other processes
+  four sockets, text from the two helpers, and `/proc` files whose content other processes
   choose (command lines, environments). All of that is parsed by a process with the capability,
   the vault and the TPM.
 - **One account for every user.** Each person has their own agent process, and all of them run as
