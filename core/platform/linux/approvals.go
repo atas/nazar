@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"sync"
+	"time"
 
 	"github.com/atas/nazar/core/platform"
 	"github.com/atas/nazar/core/platform/linux/polkit"
@@ -125,13 +126,26 @@ func (p *Platform) check(prompt platform.Prompt) error {
 	if !prompt.Caller.IsFull() {
 		return errors.New("there is no desktop session, and no terminal to ask for your password in")
 	}
-	done, err := p.terminal.Login(prompt.Caller, prompt.Timeout)
+	// The terminal is given back before the caller hears of a timeout, or
+	// its shell would find it with echo off.
+	timedOut := time.After(prompt.Timeout + time.Second)
+	asked := time.Now()
+	limit := prompt.Timeout - min(terminalBack, prompt.Timeout/4)
+	done, err := p.terminal.Login(prompt.Caller, limit)
 	if err != nil {
 		return fmt.Errorf("there is no desktop session, and nazar can't ask for your password in the terminal: %w", err)
 	}
-	defer done()
-	return p.auth.CheckSubject(polkit.ProcessSubject(prompt.Caller.PID, procfs.StartTicks(prompt.Caller), p.uid), prompt)
+	err = p.auth.CheckSubject(polkit.ProcessSubject(prompt.Caller.PID, procfs.StartTicks(prompt.Caller), p.uid), prompt)
+	done()
+	if err != nil && time.Since(asked) >= limit {
+		<-timedOut // no answer is a timeout, which the core calls at prompt.Timeout
+	}
+	return err
 }
+
+// terminalBack is how long before the prompt's timeout the terminal is
+// given back.
+const terminalBack = 2 * time.Second
 
 // Confirm is the dialog gate: the desktop's zenity or kdialog, run in the
 // user's session by the Screen (the session helper). With no Screen it is

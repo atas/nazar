@@ -61,6 +61,17 @@ func TestLoginRefusesWhereNobodyCanAnswer(t *testing.T) {
 	}
 	t.Cleanup(func() { syscall.Kill(background, syscall.SIGKILL) })
 
+	// A program that reads each key as it is typed: vim, or an ssh login.
+	_, tty3 := pty.Open(t)
+	raw := pty.Termios(t, tty3)
+	raw.Lflag &^= unix.ICANON | unix.ECHO
+	if err := unix.IoctlSetTermios(int(tty3.Fd()), unix.TCSETS, raw); err != nil {
+		t.Fatal(err)
+	}
+	inRaw := sleep(&syscall.SysProcAttr{Setsid: true, Setctty: true})
+	inRaw.Stdin = tty3
+	reading := testutil.StartKilled(t, inRaw).Process.Pid
+
 	stale := ref(t, foreground)
 	stale.Generation++
 	for name, c := range map[string]struct {
@@ -69,6 +80,7 @@ func TestLoginRefusesWhereNobodyCanAnswer(t *testing.T) {
 	}{
 		"no terminal":       {ref(t, none), errNoTerminal},
 		"in the background": {ref(t, background), errBackground},
+		"keys being read":   {ref(t, reading), errReading},
 		"another start":     {stale, platform.ErrNoProcess},
 		"no such process":   {platform.ProcessRef{PID: 1 << 22, Generation: 2}, platform.ErrNoProcess},
 	} {

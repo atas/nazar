@@ -275,6 +275,9 @@ func (d *Daemon) configWrite(args map[string]string, peer *caller.Chain, out con
 	if contentHash(cur) != base {
 		return control.NewProblem(control.CodeError, "config.yaml changed since the edit started; nothing was written")
 	}
+	if err := d.noOpenEdit(); err != nil {
+		return err
+	}
 	if data == nil {
 		data = []byte{} // an empty file, not a missing one
 	}
@@ -283,7 +286,9 @@ func (d *Daemon) configWrite(args map[string]string, peer *caller.Chain, out con
 		return err
 	}
 	d.logOp("config", audit.Allowed, "config.yaml written (nazar config edit); not applied by the write", peer)
-	// The CLI sends this change's apply next, as after config.edit.
-	d.hold = editHold{hash: contentHash(data), until: d.o.Now().Add(editHoldFor)}
+	if pv, err := d.stager.Preview(data); err == nil && pv.Diff.Loosens() {
+		// The CLI sends this change's apply next, as after config.edit.
+		d.hold = editHold{hash: contentHash(data), until: d.o.Now().Add(editHoldFor)}
+	}
 	return out.Emit(control.ConfigFile{TypeMeta: control.Meta(control.KindConfigFile), Hash: contentHash(data)})
 }

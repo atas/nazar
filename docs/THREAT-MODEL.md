@@ -1609,7 +1609,11 @@ answer, never the password. Any program running as you can print the same lines,
 under the prompt, or trace or replace the helper. It is as `sudo` is on that machine: a program of
 yours that can put itself in front of your shell gets the password you type there. The helper asks
 only in the foreground of the caller's own terminal, never in a container's, turns echo off, and
-drops what was typed before and after the prompt. Verified in the test container with the real
+drops what was typed before and after the prompt. It refuses a terminal whose keys are read one by
+one (a full-screen program, an ssh login), and nazar never asks there for a forwarded agent's
+request: that ssh sends what you type to the other machine. A program that reads whole lines from
+the same terminal at that moment (`cat | git push`) is not noticed and can take part of the
+password. Verified in the test container with the real
 polkitd and `pkttyagent` (`TestServerAsksInTheTerminal`). Not run: a real logind or ssh login (7.6).
 
 None of this was run against a real desktop:

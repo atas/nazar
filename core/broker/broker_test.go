@@ -1206,11 +1206,19 @@ func TestForwardedLoginIsOneShot(t *testing.T) {
 	if len(e.cache.List()) != 0 || e.f.LiveApprovals() != 0 {
 		t.Fatal("a forwarded approval must not be remembered or kept")
 	}
+	// Its ssh sends what is typed here to the other machine, so no prompt
+	// may ask for the password in its terminal.
+	if c := e.f.Shown()[0].Prompt.Caller; c != (platform.ProcessRef{}) {
+		t.Fatalf("a forwarded prompt names the caller %+v", c)
+	}
 	if f := testkit.LastAudit(t, e.sink); f["scope"] != "use" {
 		t.Fatalf("forwarded audit scope %q, want use", f["scope"])
 	}
 	if r := e.b.Handle(e.req("github", tab.Peer())); r.Decision != audit.Approved {
 		t.Fatalf("a local request after a forwarded one asks for itself: %+v", r)
+	}
+	if c := e.f.Shown()[1].Prompt.Caller; c != tab.Peer() {
+		t.Fatalf("a local prompt names the caller %+v, want %+v", c, tab.Peer())
 	}
 	if e.f.CountShown(fake.KindAuthenticate) != 2 {
 		t.Fatal("want two login prompts")

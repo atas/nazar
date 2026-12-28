@@ -129,16 +129,17 @@ var helpers = map[string]helper{
 func sessionHandlers(home string) (sessionlink.Handlers, func()) {
 	p := openHelperParts()
 	notifier := session.NewNotifier(p.Notify)
-	return sessionlink.Handlers{
-			Confirm:    func(prompt platform.Prompt) (bool, error) { return p.Dialog().Confirm(prompt) },
-			Warn:       notifier.ShowWarning,
-			KnownHosts: func() ([]byte, error) { return readKnownHosts(home) },
-		}, func() {
-			notifier.Close()
-			if p.Notify != nil {
-				p.Notify.Close()
-			}
+	stop := func() {
+		notifier.Close()
+		if p.Notify != nil {
+			p.Notify.Close()
 		}
+	}
+	return sessionlink.Handlers{
+		Confirm:    func(prompt platform.Prompt) (bool, error) { return p.Dialog().Confirm(prompt) },
+		Warn:       notifier.ShowWarning,
+		KnownHosts: func() ([]byte, error) { return readKnownHosts(home) },
+	}, stop
 }
 
 func terminalHandlers(home string) (sessionlink.Handlers, func()) {

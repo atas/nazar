@@ -32,11 +32,16 @@ import (
 	"github.com/atas/nazar/core/platform/linux/procfs"
 )
 
-const pkttyagent = "/usr/bin/pkttyagent"
+const (
+	pkttyagent = "/usr/bin/pkttyagent"
+	// readyWait bounds registering pkttyagent with polkit.
+	readyWait = 10 * time.Second
+)
 
 var (
 	errNoTerminal = errors.New("the program that asked has no terminal")
 	errBackground = errors.New("the program that asked runs in the background of its terminal")
+	errReading    = errors.New("another program is reading the keys typed in its terminal")
 	errElsewhere  = errors.New("the program that asked runs in a container or another sandbox")
 )
 
@@ -69,14 +74,22 @@ func (p *Prompter) Login(ctx context.Context, caller platform.ProcessRef) (done 
 		release()
 		return nil, err
 	}
+	ctx, cancel := context.WithCancel(ctx)
 	over := make(chan struct{})
 	ready := make(chan error, 1)
 	go func() {
 		defer close(over)
 		defer release()
+		defer cancel()
 		s.run(ctx, caller, ready)
 	}()
-	if err := <-ready; err != nil {
+	select {
+	case err = <-ready:
+	case <-time.After(readyWait):
+		err = errors.New("polkit's text agent did not start in time")
+	}
+	if err != nil {
+		cancel()
 		<-over
 		return nil, err
 	}
@@ -109,6 +122,11 @@ func open(caller platform.ProcessRef) (*session, error) {
 			s.before, err = unix.IoctlGetTermios(fd, unix.TCGETS)
 			return err
 		})
+	}
+	if err == nil && s.before.Lflag&unix.ICANON == 0 {
+		// A full-screen program, or an ssh login that sends each key to the
+		// other machine: it would take part of the password.
+		err = errReading
 	}
 	if err != nil {
 		s.close()
@@ -247,9 +265,7 @@ func (s *session) run(ctx context.Context, caller platform.ProcessRef, ready cha
 	quiet.Lflag &^= unix.ECHO | unix.ICANON
 	quiet.Cc[unix.VMIN], quiet.Cc[unix.VTIME] = 1, 0
 	quiet.Cc[unix.VSUSP] = 0 // no Ctrl-Z: the shell would read the same keys
-	err = s.set(&quiet)
-	defer s.set(s.before)
-	if err != nil {
+	if err = s.set(&quiet); err != nil {
 		cancel()
 	}
 
@@ -273,16 +289,20 @@ func (s *session) run(ctx context.Context, caller platform.ProcessRef, ready cha
 	case <-ctx.Done():
 	case <-exited:
 	}
+	// The terminal first, and at once: after Ctrl-C the shell is already
+	// taking it back.
+	s.tty.SetReadDeadline(time.Now())
+	master.SetWriteDeadline(time.Now())
+	<-typed
+	s.restore(&quiet)
 	cmd.Process.Kill()
 	<-exited
-	// The last of what it showed, and no more of what is typed. The write
-	// is bounded too: a terminal stopped with Ctrl-S takes none.
+	// The last of what it showed. The write is bounded too: a terminal
+	// stopped with Ctrl-S takes none.
 	soon := time.Now().Add(time.Second)
 	master.SetReadDeadline(soon)
 	s.tty.SetWriteDeadline(soon)
 	<-shown
-	s.tty.SetReadDeadline(time.Now())
-	<-typed
 }
 
 // waitCaller returns when the caller has exited, or the session is closed.
@@ -302,6 +322,18 @@ func (s *session) waitCaller() {
 // read.
 func (s *session) set(t *unix.Termios) error {
 	return control(s.tty, func(fd int) error { return unix.IoctlSetTermios(fd, unix.TCSETSF, t) })
+}
+
+// restore gives the terminal the settings it had, unless they are no longer
+// quiet, the prompt's: then a shell has set its own.
+func (s *session) restore(quiet *unix.Termios) {
+	control(s.tty, func(fd int) error {
+		now, err := unix.IoctlGetTermios(fd, unix.TCGETS)
+		if err != nil || *now != *quiet {
+			return err
+		}
+		return unix.IoctlSetTermios(fd, unix.TCSETSF, s.before)
+	})
 }
 
 // openPTY opens a pseudo-terminal that neither echoes nor changes what

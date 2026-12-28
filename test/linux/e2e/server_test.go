@@ -3,6 +3,7 @@
 package e2e
 
 import (
+	"fmt"
 	"io"
 	"os"
 	"os/exec"
@@ -177,6 +178,45 @@ func TestServerAsksInTheTerminal(t *testing.T) {
 		x.keys.WriteString("half\x03")
 		if out, code := x.ended(); code == 0 || strings.Contains(out, "logged-in") || strings.Contains(out, "half") {
 			t.Fatalf("ssh: exit %d\n%s", code, out)
+		}
+	})
+	t.Run("Ctrl-C under a shell", func(t *testing.T) {
+		// The shell takes the terminal back as ssh dies: what it edits its
+		// line with, and what the next command gets, are as they were.
+		x := w.inTerminal([]string{"PS1=ready> ", "TERM=dumb"}, "/bin/bash", "--norc", "--noprofile", "-i")
+		says := func(want string) {
+			t.Helper()
+			testutil.WaitFor(t, 30*time.Second, want, func() bool { return strings.Contains(x.screen.String(), want) })
+		}
+		for i := range 5 {
+			at := strings.Count(x.screen.String(), "Password:")
+			x.keys.WriteString(shellQuote(append([]string{sshPath}, args...)) + "\r")
+			testutil.WaitFor(t, 30*time.Second, "the prompt", func() bool { return strings.Count(x.screen.String(), "Password:") > at })
+			x.keys.WriteString("\x03")
+			testutil.WaitFor(t, 30*time.Second, "the shell", func() bool {
+				return *pty.Termios(t, x.tty) != x.before && pty.Termios(t, x.tty).Cc[unix.VSUSP] != 0 // readline's own
+			})
+			x.keys.WriteString(fmt.Sprintf("echo typed; stty -a | tr ';' '\\n' | grep -c -w -- '-echo\\|-icanon'; echo end-%d-$((1+1))\r", i))
+			says(fmt.Sprintf("end-%d-2", i))
+		}
+		if out := x.screen.String(); strings.Count(out, "typed\r\n0\r\n") != 5 {
+			t.Fatalf("a command after Ctrl-C found the terminal changed:\n%s", out)
+		}
+	})
+	t.Run("two at once", func(t *testing.T) {
+		// The second waits for the first, for as long as it takes.
+		first := w.inTerminal(nil, sshPath, args...)
+		first.asked()
+		second := w.inTerminal(nil, sshPath, args...)
+		time.Sleep(11 * time.Second)
+		if second.proc.Gone() || strings.Contains(second.screen.String(), "Password:") {
+			t.Fatalf("the second did not wait:\n%s", second.screen.String())
+		}
+		for _, x := range []*termRun{first, second} {
+			x.answer(container.TestPassword)
+			if out, code := x.ended(); code != 0 || !strings.Contains(out, "logged-in") {
+				t.Fatalf("ssh: exit %d\n%s\n%s", code, out, w.log())
+			}
 		}
 	})
 	t.Run("no terminal", func(t *testing.T) {

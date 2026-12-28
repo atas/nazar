@@ -619,8 +619,11 @@ write (the file changed meanwhile), the message names where your edit is kept.
 - `gate: none` asks nothing and needs nobody logged in, so timers and services can use it.
 - `gate: login` asks for your password in the terminal of the program that wants the key, `ssh` and
   `git` included. A wrong password is a refusal: run the command again. A program with no terminal
-  (a timer, an editor's git) fails with an error.
+  (a timer, an editor's git) fails with an error, and so does one started by a full-screen program
+  that is reading the keys (lazygit, vim).
 - `gate: dialog` fails with an error, and there are no notifications: `nazar log` has the refusals.
+- A forwarded agent (`ssh -A` from the server) does not work, whatever the gate: nazar always asks
+  for a request from another machine, and that ssh would send your password there.
 
 nazar cannot tell which app an ssh login comes from. So `ssh-key create` writes no rule for the
 terminal you type it in, and `scope: session` asks every time. Give the key a rule that names the
@@ -647,7 +650,8 @@ Allow:
   session: nazar-session.service)`: start it with `systemctl --user start nazar-session.service`
 - `no terminal helper is connected`: start it with `systemctl --user start nazar-terminal.service`
 - `the program that asked has no terminal`, `… runs in the background of its terminal`, `… runs in a
-  container or another sandbox`: there is no desktop, and nowhere to ask
+  container or another sandbox`, `another program is reading the keys typed in its terminal`: there
+  is no desktop, and nowhere safe to ask
 - `nazar's helper went away before it answered`, `nazar's helper did not answer in time`
 - `no dialog program: install zenity or kdialog`, `no graphical session for the dialog`
 

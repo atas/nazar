@@ -76,10 +76,8 @@ const (
 	// writeWait bounds one write to the helper. A helper that does not
 	// read is dropped, so it stalls the agent once and not again.
 	writeWait = 2 * time.Second
-	// readyWait bounds registering polkit's text agent, doneWait giving
-	// the terminal back.
-	readyWait = 10 * time.Second
-	doneWait  = 5 * time.Second
+	// doneWait bounds giving the terminal back.
+	doneWait = 5 * time.Second
 
 	opConfirm    = "confirm"
 	opWarn       = "warn"
@@ -534,7 +532,7 @@ func (a answer) allowed() (bool, error) {
 
 // Login asks the terminal helper to register polkit's text agent for
 // caller, in caller's terminal. When it returns nil the agent is there, for
-// at most timeout, and done gives the terminal back; done returns once it
+// at most timeout, a wait for another terminal's prompt included, and done gives the terminal back; done returns once it
 // has, or a few seconds later.
 func (s *Server) Login(caller platform.ProcessRef, timeout time.Duration) (done func(), err error) {
 	h, id, err := s.next()
@@ -548,7 +546,7 @@ func (s *Server) Login(caller platform.ProcessRef, timeout time.Duration) (done 
 	}
 	a, err := s.ask(h, id, opLogin, func(m *request) {
 		m.Login = &wireLogin{PID: caller.PID, Start: caller.Generation, TimeoutMS: timeout.Milliseconds()}
-	}, min(timeout, readyWait))
+	}, timeout)
 	if err == nil {
 		var ready bool
 		if ready, err = a.allowed(); ready && err == nil {

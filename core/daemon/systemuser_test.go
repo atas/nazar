@@ -128,6 +128,43 @@ func TestConfigWriteLooseningIsStagedUntilApproved(t *testing.T) {
 	waitFor(t, func() bool { return string(e.d.stager.Active().Raw) == rules })
 }
 
+// While a change waits for its apply, no other write may take its place in
+// the prompt the user is about to see.
+func TestConfigWriteLeavesAWaitingChangeAlone(t *testing.T) {
+	e := startConfigOverControl(t)
+	e.asCLI(fake.NazarCLIProc("config", "edit"))
+	e.f.SetDefaults(fake.Answer{Allow: true}, fake.Answer{})
+	mine, p := e.configWrite(t, rules, "missing")
+	if p != nil {
+		t.Fatal(p)
+	}
+	evil := strings.Replace(rules, "gate: dialog", "gate: login", 1) + "# not mine\n"
+	if _, p := e.configWrite(t, evil, mine.Hash); p == nil || !strings.Contains(p.Message, "waiting for approval") {
+		t.Fatalf("a write over a waiting change: %+v", p)
+	}
+	if got := e.readConfig(t); got != rules {
+		t.Fatalf("the file holds %q", got)
+	}
+	if _, p := e.applyHash(t, mine.Hash); p != nil {
+		t.Fatalf("the waiting change's apply: %+v", p)
+	}
+}
+
+// An edit that needs no approval has no apply to come, so it holds nothing.
+func TestConfigWriteHoldsOnlyALoosening(t *testing.T) {
+	e := startConfigOverControl(t)
+	e.approved(t, rules)
+	e.asCLI(fake.NazarCLIProc("config", "edit"))
+	base := contentHash([]byte(rules))
+	for _, data := range []string{rules + "# a comment\n", "not: [valid", tighter} {
+		f, p := e.configWrite(t, data, base)
+		if p != nil {
+			t.Fatalf("%q: %+v", data, p)
+		}
+		base = f.Hash
+	}
+}
+
 // A tightening sent with config.write is in force at the next look at the
 // file, with no prompt.
 func TestConfigWriteTighteningApplies(t *testing.T) {
@@ -282,7 +319,7 @@ func TestConfigFileMode(t *testing.T) {
 	old := syscall.Umask(0o077)
 	defer syscall.Umask(old)
 	e := startWith(t, func(f *fake.Fake, o *Options) {
-		o.ConfigOverControl, o.VerifyCLI, o.ConfigFileMode = true, genuineCLI(f), 0o640
+		o.ConfigOverControl, o.VerifyCLI, o.ConfigFileMode, o.Now = true, genuineCLI(f), 0o640, f.Now
 	})
 	e.asCLI(fake.NazarCLIProc("config", "edit"))
 	mode := func(e *env) fs.FileMode {
@@ -302,6 +339,7 @@ func TestConfigFileMode(t *testing.T) {
 	if err := os.Chmod(layout.ConfigFile(e.home), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	e.f.Advance(editHoldFor) // the first write waits for its apply until then
 	if _, p := e.configWrite(t, tighter, contentHash([]byte(rules))); p != nil {
 		t.Fatal(p)
 	}
@@ -320,6 +358,7 @@ func TestConfigFileMode(t *testing.T) {
 	if err := os.Chmod(layout.ConfigFile(d.home), 0o644); err != nil {
 		t.Fatal(err)
 	}
+	d.f.Advance(editHoldFor)
 	if _, p := d.configWrite(t, tighter, contentHash([]byte(rules))); p != nil {
 		t.Fatal(p)
 	}

@@ -1974,8 +1974,9 @@ below is the full list.
     that asked, and the prompt is in its terminal. The agent asks the terminal helper to register
     polkit's text agent, `pkttyagent`, for that process, asks polkit once it is there, and has the
     terminal given back before it signs. The helper reads the terminal from the process's
-    `/proc` stat and refuses one with no terminal, in the background, or in another mount
-    namespace. `pkttyagent` needs a controlling terminal, so it gets a pseudo-terminal and the
+    `/proc` stat and refuses one with no terminal, in the background, in another mount
+    namespace, or whose keys another program is reading (no line mode). A forwarded request has no
+    process to ask in front of. A second prompt waits for the first. `pkttyagent` needs a controlling terminal, so it gets a pseudo-terminal and the
     helper carries the bytes (`core/platform/linux/terminal`). Ctrl-C reaches the program that
     asked; its exit ends the prompt. A prompt with no process behind it (a change nazar noticed
     itself) is an error there.
