@@ -491,9 +491,11 @@ Everything in this guide applies, except what this section changes. Where the gu
 Enclave, read the TPM; Touch ID, your password; the Mac being locked, the screen.
 
 **Install.** You need a systemd distribution (Ubuntu, Fedora, Debian, Arch), amd64 or arm64, with a
-TPM 2.0 at `/dev/tpmrm0` and polkit. A desktop is optional: see On a server. With one, you need its
-polkit agent (desktops ship one), and zenity or kdialog for `dialog`; without them those gates fail
-with an error (see Gates). Kubernetes and AWS credentials need Linux 5.14 or later.
+TPM 2.0 at `/dev/tpmrm0` and polkit. Your account needs a password: creating a key and loosening a
+rule ask for it, whatever the gate. Cloud images often have accounts with none;
+`sudo passwd <your user name>` sets one. A desktop is optional: see On a server. With one, you need
+its polkit agent (desktops ship one), and zenity or kdialog for `dialog`; without them those gates
+fail with an error (see Gates). Kubernetes and AWS credentials need Linux 5.14 or later.
 
 ```bash
 brew install atas/tap/nazar-linux
@@ -542,13 +544,14 @@ line has run for this version it refuses, changes nothing and prints the line. R
 repair the setup.
 
 **Upgrade.** Upgrade the package (`brew upgrade`, or install.sh again), then run the sudo line
-again. Nothing else. Until then every command says `this nazar is not the nazar that nazar install
-recorded (it was upgraded or replaced); run sudo … install --system`. If you did not upgrade, find
-out what replaced the file first: the line installs whatever is there now, as root. Keys, secrets
-and config stay, and so do kubectl and the AWS CLI: `k8s ca create` and `aws ca create` name the
-`nazar` you ran them by (the link, `~/.local/bin/nazar` or `$(brew --prefix)/bin/nazar`), which the
-upgrade moves to the new version, never the file under `~/.local/lib/nazar/<version>` or the
-Cellar, which it removes.
+again. Coming from 0.1.12 or older, also run `nazar install` once (from Homebrew with `--no-links`):
+it starts the new terminal helper, which otherwise starts at your next login. Until the sudo line
+has run, every command says `this nazar is not the nazar that nazar install recorded (it was upgraded
+or replaced); run sudo … install --system`. If you did not upgrade, find out what replaced the file
+first: the line installs whatever is there now, as root. Keys, secrets and config stay, and so do
+kubectl and the AWS CLI: `k8s ca create` and `aws ca create` name the `nazar` you ran them by (the
+link, `~/.local/bin/nazar` or `$(brew --prefix)/bin/nazar`), which the upgrade moves to the new
+version, never the file under `~/.local/lib/nazar/<version>` or the Cellar, which it removes.
 
 **Uninstall.** `nazar uninstall` stops the two helpers and removes your links, in `~/.nazar` and
 in the bin folder. Your agent keeps running and your keys stay.
@@ -614,13 +617,17 @@ and quit. A change that tightens access applies at once. One that loosens access
 command asks for your password and waits for it. It needs a terminal. When the agent refuses the
 write (the file changed meanwhile), the message names where your edit is kept.
 
-**On a server.** With no desktop session, over ssh for example, everything works but `dialog`:
+**On a server.** With no desktop session, over ssh for example, everything works but `dialog`. While
+you are logged in to a desktop on that machine, nazar asks there, for your ssh logins too.
 
+- Your account needs a password (`sudo passwd <your user name>` sets one), also when every rule is
+  `gate: none`: creating the key and loosening its rule ask for it.
 - `gate: none` asks nothing and needs nobody logged in, so timers and services can use it.
 - `gate: login` asks for your password in the terminal of the program that wants the key, `ssh` and
   `git` included. A wrong password is a refusal: run the command again. A program with no terminal
   (a timer, an editor's git) fails with an error, and so does one started by a full-screen program
-  that is reading the keys (lazygit, vim).
+  that is reading the keys (lazygit, vim). A job that a script starts with `&` is in the background
+  and is refused too: run such jobs one after another, or use `gate: none`.
 - `gate: dialog` fails with an error, and there are no notifications: `nazar log` has the refusals.
 - A forwarded agent (`ssh -A` from the server) does not work, whatever the gate: nazar always asks
   for a request from another machine, and that ssh would send your password there.

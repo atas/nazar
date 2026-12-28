@@ -12,7 +12,7 @@ import (
 // ConfigApplyCooldown is how long the daemon refuses to open another
 // login prompt of its own (`nazar config apply`, `ssh-key create`,
 // `ssh-key delete`, `trust`, and the background config prompt) after one
-// ended denied, timed out or failed, so neither the control socket nor the
+// that was shown ended denied, timed out or failed, so neither the control socket nor the
 // config file can drive a prompt loop.
 const ConfigApplyCooldown = 60 * time.Second
 
@@ -228,7 +228,7 @@ func (l *loginClaim) release() {
 func (l *loginClaim) close() { l.end(false) }
 
 // release ends a claim whose prompt was never shown after all (the staged
-// change moved on first): the vault goes back to the memory state.
+// change moved on first, or there was nowhere to ask): the vault goes back to the memory state.
 func (c *loginPrompts) release(now time.Time) {
 	c.mu.Lock()
 	defer c.mu.Unlock()

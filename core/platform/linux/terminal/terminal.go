@@ -36,6 +36,9 @@ const (
 	pkttyagent = "/usr/bin/pkttyagent"
 	// readyWait bounds registering pkttyagent with polkit.
 	readyWait = 10 * time.Second
+	// lookEvery is how often an open prompt looks whether its caller is
+	// still in the foreground.
+	lookEvery = 100 * time.Millisecond
 )
 
 var (
@@ -59,7 +62,8 @@ func New() *Prompter {
 
 // Login registers pkttyagent for caller in caller's terminal and returns
 // once polkit knows it. It ends when ctx does, when caller exits (Ctrl-C
-// reaches caller, not this process) or when pkttyagent ends. done is closed
+// reaches caller, not this process) or leaves the foreground, or when
+// pkttyagent ends. done is closed
 // when it has ended and the terminal is as it was. Another prompt in a
 // terminal is waited for.
 func (p *Prompter) Login(ctx context.Context, caller platform.ProcessRef) (done <-chan struct{}, err error) {
@@ -128,6 +132,9 @@ func open(caller platform.ProcessRef) (*session, error) {
 		// other machine: it would take part of the password.
 		err = errReading
 	}
+	if err == nil && sendsKeysOn(caller.PID, s.tty.Name()) {
+		err = errReading
+	}
 	if err != nil {
 		s.close()
 		return nil, err
@@ -142,9 +149,38 @@ func (s *session) close() {
 	}
 }
 
+// sendsKeysOn reports whether pid is an ssh that is past its own login and
+// sends the keys typed in tty to the other machine. nazar asks there for
+// nobody: the request is a forwarded agent's, from an ssh too old to say so
+// (before 8.9). An ssh closes what it inherits above fd 2 when it starts,
+// and holds copies of its terminal there once its session is open. Other
+// programs may hold such a copy and read nothing.
+func sendsKeysOn(pid int, tty string) bool {
+	comm, err := os.ReadFile(procfs.Path(pid, "comm"))
+	if err == nil && string(comm) != "ssh\n" {
+		return false
+	}
+	dir := procfs.Path(pid, "fd")
+	fds, err := os.ReadDir(dir)
+	if err != nil {
+		return true
+	}
+	for _, fd := range fds {
+		if n, err := strconv.Atoi(fd.Name()); err != nil || n <= 2 {
+			continue
+		}
+		if to, err := os.Readlink(filepath.Join(dir, fd.Name())); err == nil && (to == tty || to == "/dev/tty") {
+			return true
+		}
+	}
+	return false
+}
+
 // controlling is the device number of the terminal caller runs in, in the
 // foreground: in the background the shell reads the same keys, and part of
-// the password would be a command.
+// the password would be a command. A job a script starts with & is in the
+// foreground for the kernel, as the script is, but starts with SIGINT
+// ignored: Ctrl-C could not end its prompt, and the script goes on under it.
 func controlling(caller platform.ProcessRef) (uint64, error) {
 	data, err := os.ReadFile(procfs.Path(caller.PID, "stat"))
 	if err != nil {
@@ -166,6 +202,12 @@ func controlling(caller platform.ProcessRef) (uint64, error) {
 	case dev == 0:
 		return 0, errNoTerminal
 	case pgrp != foreground:
+		return 0, errBackground
+	}
+	switch ignores, err := procfs.IgnoresInterrupt(caller.PID); {
+	case err != nil:
+		return 0, err
+	case ignores:
 		return 0, errBackground
 	}
 	// The same number is another terminal in a container's /dev/pts.
@@ -223,7 +265,7 @@ func devicePath(dev uint64) (string, error) {
 }
 
 // run runs pkttyagent on a pseudo-terminal joined to the terminal until ctx
-// ends, the caller exits or pkttyagent does, then puts the terminal back.
+// ends, the caller exits or leaves the foreground, or pkttyagent exits, then puts the terminal back.
 // ready gets nil once polkit knows the agent, or why it never will.
 func (s *session) run(ctx context.Context, caller platform.ProcessRef, ready chan<- error) {
 	defer s.close()
@@ -273,6 +315,7 @@ func (s *session) run(ctx context.Context, caller platform.ProcessRef, ready cha
 	go func() { io.Copy(s.tty, master); close(shown) }()
 	go func() { io.Copy(master, s.tty); cancel(); close(typed) }() // ends early when the terminal goes away
 	go func() { s.waitCaller(); cancel() }()
+	go func() { stillControlling(ctx, caller); cancel() }()
 	go func() {
 		// pkttyagent closes the pipe when it is registered, and so does its
 		// end. After the latter polkit finds no agent and refuses.
@@ -316,6 +359,24 @@ func (s *session) waitCaller() {
 		n, err := unix.Poll(p, 0)
 		return err != nil || n > 0
 	})
+}
+
+// stillControlling returns when caller is no longer in the foreground of
+// its terminal (its parent exited, and the shell took the terminal back), or
+// ctx ends.
+func stillControlling(ctx context.Context, caller platform.ProcessRef) {
+	t := time.NewTicker(lookEvery)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+			if _, err := controlling(caller); err != nil {
+				return
+			}
+		}
+	}
 }
 
 // set gives the terminal the settings t and drops what was typed and not

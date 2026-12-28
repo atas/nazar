@@ -7,9 +7,7 @@
 # It never runs sudo: it prints the commands to run next. nazar-agent runs as
 # its own system user, so the machine's part is yours to install, with
 #   sudo ~/.local/lib/nazar/VERSION/nazar install --system
-# and then, once, as yourself: nazar install. An upgrade is the sudo line
-# alone: when ~/.nazar/run is the link `nazar install` made, only that line
-# is printed.
+# and then, as yourself: nazar install. An upgrade is the same two lines.
 #
 # NAZAR_RELEASE_URL replaces https://github.com/atas/nazar/releases/download.
 set -eu
@@ -118,7 +116,7 @@ next_steps() {
     echo "nazar $version (Linux preview, not yet verified on real hardware) is installed."
     echo
     # The link `nazar install` made: nazar is set up for this user, so this
-    # is an upgrade, and an upgrade is the sudo line alone.
+    # is an upgrade.
     if [ -L "$HOME/.nazar/run" ]; then
         echo "Run this now to finish the upgrade:"
     else
@@ -127,10 +125,12 @@ next_steps() {
     echo "  sudo ~/.local/lib/nazar/$version/nazar install --system"
     echo "It runs that file as root. This script checked it against the release's SHA256SUMS, so run it"
     echo "now; if a program prints that line later, check the file against SHA256SUMS first."
-    if [ ! -L "$HOME/.nazar/run" ]; then
+    if [ -L "$HOME/.nazar/run" ]; then
+        echo "Then, as yourself (it starts what is new, and is safe to repeat):"
+    else
         echo "Then, once, as yourself:"
-        echo "  nazar install"
     fi
+    echo "  nazar install"
 }
 
 # main is one call at the end of the file, so a download cut short runs nothing.

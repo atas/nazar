@@ -1609,12 +1609,17 @@ answer, never the password. Any program running as you can print the same lines,
 under the prompt, or trace or replace the helper. It is as `sudo` is on that machine: a program of
 yours that can put itself in front of your shell gets the password you type there. The helper asks
 only in the foreground of the caller's own terminal, never in a container's, turns echo off, and
-drops what was typed before and after the prompt. It refuses a terminal whose keys are read one by
-one (a full-screen program, an ssh login), and nazar never asks there for a forwarded agent's
-request: that ssh sends what you type to the other machine. A program that reads whole lines from
-the same terminal at that moment (`cat | git push`) is not noticed and can take part of the
-password. Verified in the test container with the real
-polkitd and `pkttyagent` (`TestServerAsksInTheTerminal`). Not run: a real logind or ssh login (7.6).
+drops what was typed before and after the prompt. A job that a script starts with `&` counts as in
+the background (it ignores Ctrl-C's signal), and a prompt whose program leaves the foreground ends
+within about 100 ms; what is typed in that moment can still reach the shell. It refuses a terminal
+whose keys are read one by one (a full-screen program, an ssh login), and nazar never asks there for
+a forwarded agent's request: that ssh sends what you type to the other machine. A client before
+OpenSSH 8.9 does not say that it forwards (4.7); the helper knows an ssh whose session is open by
+the copies of the terminal it holds above descriptor 2, and refuses it (tested with a current ssh,
+not with one that old). A program that reads whole lines from the same terminal at that moment
+(`cat | git push`) is not noticed and can take part of the password. Verified in the test container with
+the real polkitd and `pkttyagent` (`TestServerAsksInTheTerminal`). Not run: a real logind or ssh
+login (7.6).
 
 None of this was run against a real desktop:
 the test agent (`internal/linuxtest/polkitagent`) registers as an unprivileged user for one subject

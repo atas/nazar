@@ -1973,13 +1973,16 @@ below is the full list.
   - Where logind says the user has no graphical session (and only then), the subject is the process
     that asked, and the prompt is in its terminal. The agent asks the terminal helper to register
     polkit's text agent, `pkttyagent`, for that process, asks polkit once it is there, and has the
-    terminal given back before it signs. The helper reads the terminal from the process's
-    `/proc` stat and refuses one with no terminal, in the background, in another mount
-    namespace, or whose keys another program is reading (no line mode). A forwarded request has no
-    process to ask in front of. A second prompt waits for the first. `pkttyagent` needs a controlling terminal, so it gets a pseudo-terminal and the
-    helper carries the bytes (`core/platform/linux/terminal`). Ctrl-C reaches the program that
-    asked; its exit ends the prompt. A prompt with no process behind it (a change nazar noticed
-    itself) is an error there.
+    terminal given back before it signs. The helper reads the terminal from the process's `/proc`
+    stat and refuses one with no terminal, in the background, in another mount namespace, or whose
+    keys another program is reading (no line mode, or an ssh with a session open). A process that
+    ignores SIGINT is a script's `&` job and counts as in the background. A forwarded request has no
+    process to ask in front of. A second prompt waits for the first. `pkttyagent` needs a
+    controlling terminal, so it gets a pseudo-terminal and the helper carries the bytes
+    (`core/platform/linux/terminal`). Ctrl-C reaches the program that asked; its exit ends the
+    prompt, and so does losing the foreground. A login gate that fails before anything is shown
+    starts no cooldown. A prompt with no process behind it (a change nazar noticed itself) is an
+    error there.
 - **The lock state** comes from logind on the system bus, for the served uid, as before.
 - **`dialog` and the block warning** need your session. The session helper does both. It runs as
   you, connects to `session.sock`, and does three things when the agent asks: show an Allow/Deny
@@ -2051,7 +2054,8 @@ below is the full list.
   `--bin-dir` (to `/usr/lib/nazar/nazar`; `--no-links` under Homebrew), starts
   `nazar-terminal.service`, and `nazar-session.service` where there is a desktop, and waits for the agent to answer. It refuses, and prints the sudo
   line, when the system part is missing or older than this CLI.
-- **Upgrade** is the sudo line again. Nothing per user changes.
+- **Upgrade** is the sudo line again. Nothing per user changes, but for new helpers: coming from
+  0.1.12 or older, `nazar install` starts the terminal helper, or the next login does.
 - As built:
   - `install --system` must come through sudo from a person's account: it takes the person from
     `SUDO_UID` and `SUDO_USER`, checks them against the user database, and refuses root's own
@@ -2060,8 +2064,8 @@ below is the full list.
     stopped.
   - `nazar install` refuses as root. It also stops the old per-user unit
     (`systemctl --user disable --now nazar-agent.service`) before it removes it.
-  - `install.sh` prints the sudo line and then `nazar install`. When `~/.nazar/run` is already
-    the link `nazar install` made, it prints the sudo line alone.
+  - `install.sh` prints the sudo line and then `nazar install`, for an upgrade too: it is safe
+    to repeat, and starts a helper that is new.
 - **`nazar uninstall`** stops the helpers and removes the links it made.
   **`sudo <nazar> uninstall --system`** stops and disables every instance and removes everything
   install wrote for the machine. It keeps `/var/lib/nazar`, the `nazar` user and the `tss` group,

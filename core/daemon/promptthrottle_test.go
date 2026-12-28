@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/atas/nazar/core/audit"
 	"github.com/atas/nazar/core/configstage"
 	"github.com/atas/nazar/core/control"
 	"github.com/atas/nazar/core/platform"
@@ -158,6 +159,53 @@ func TestReleaseEndsTheClaim(t *testing.T) {
 	if c.open || c.suppressed || !c.until.IsZero() {
 		t.Fatalf("release leaves the memory state alone: open=%v suppressed=%v until=%v", c.open, c.suppressed, c.until)
 	}
+}
+
+// A login gate that failed with nothing on the screen (a server with no
+// terminal to ask in) is nobody's refusal: the command may be run again at
+// once. After a denial it may not.
+func TestPromptThatWasNotShownStartsNoCooldown(t *testing.T) {
+	notShown := fake.Answer{Err: platform.NotShown(errors.New("the program that asked has no terminal"))}
+	t.Run("ssh-key create", func(t *testing.T) {
+		e := startWith(t, withClock)
+		e.f.ScriptAuth(notShown, fake.Answer{Allow: true}, fake.Answer{})
+		if _, p := e.sshKeyCreate(t, "github"); p == nil || p.ExitCode() != control.ExitRefused || !strings.Contains(p.Message, "has no terminal") {
+			t.Fatalf("a prompt that was not shown: %+v", p)
+		}
+		if _, p := e.sshKeyCreate(t, "github"); p != nil {
+			t.Fatalf("the command run again: %+v", p)
+		}
+		if _, p := e.sshKeyCreate(t, "second"); p == nil {
+			t.Fatal("the denied prompt made a key")
+		}
+		if _, p := e.sshKeyCreate(t, "second"); p == nil || !fullCooldown.MatchString(p.Message) {
+			t.Fatalf("after a denial: want the cooldown, got %+v", p)
+		}
+		e.wantLogins(t, 3, "no prompt during the cooldown")
+	})
+	t.Run("a staged change", func(t *testing.T) {
+		// The background prompt can't be shown: the content is reported once
+		// and not asked about again, and config apply asks at once.
+		e := startWith(t, withClock)
+		e.f.ScriptAuth(notShown, notShown, notShown, fake.Answer{Allow: true})
+		e.stage(t, rules, false)
+		waitFor(t, func() bool { return len(e.contentBlocked(t)) == 1 })
+		settle()
+		e.wantLogins(t, 1, "a content is asked about once")
+		testutil.WantAll(t, "the warning", strings.Join(e.lastStagedWarning(t).Lines, "\n"), "nazar could not ask for your approval: the program that asked has no terminal.")
+		if n := len(e.configAudit(t, audit.Error)); n != 1 {
+			t.Fatalf("%d error lines for the prompt that was not shown", n)
+		}
+		// Nobody refused, so the automatic prompts are still on.
+		e.stage(t, rev(rules, 1), false)
+		waitFor(t, func() bool { return len(e.contentBlocked(t)) == 2 })
+		e.wantLogins(t, 2, "another content is asked about")
+		if _, p := e.apply(t); p == nil || p.ExitCode() != control.ExitRefused {
+			t.Fatalf("config apply that could not ask: %+v", p)
+		}
+		e.mustApply(t)
+		e.wantLogins(t, 4, "config apply asks at once")
+	})
 }
 
 // The record a relaunch inherits is capped at one cooldown from now. A

@@ -347,7 +347,7 @@ func (a *app) printLinuxInstallation(out LinuxInstallation) {
 	if out.Unit != "" {
 		fmt.Fprintf(a.stdout, "  session helper %s (it shows nazar's dialogs in your session)\n", term(out.Unit))
 	} else {
-		fmt.Fprintln(a.stdout, "  no desktop: gate login asks for your password in the terminal; gate dialog needs a desktop")
+		fmt.Fprintln(a.stdout, "  no desktop: gate login asks for your password in the terminal (your account needs one); gate dialog needs a desktop")
 	}
 	fmt.Fprintf(a.stdout, "  %s, with links to your config, public keys, log and sockets\n", term(out.Root))
 	if out.Moved != "" {

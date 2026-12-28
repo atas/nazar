@@ -8,6 +8,8 @@
 Description=nazar session helper (dialogs and notifications in your session)
 PartOf=graphical-session.target
 After=graphical-session.target
+# nazar serves people, and the helper refuses root.
+ConditionUser=!root
 
 [Service]
 ExecStart=/usr/lib/nazar/nazar-agent session

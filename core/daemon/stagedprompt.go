@@ -159,11 +159,16 @@ func (d *Daemon) warnStaged(why string) {
 // cooldown, and the background prompt reports the content blocked with
 // editHoldWhy instead of forgetting it.
 //
+// A login gate that failed with nothing shown (platform.ErrNotShown: no
+// desktop, and no terminal to ask in) is no refusal: no cooldown, and the
+// automatic prompts stay on. The content stays seen, so that it is not
+// asked about over and over, and the background prompt reports it blocked.
+//
 // It also reports whether the prompt was shown: an apply that showed
 // nothing has not handled the change.
 func (d *Daemon) approveStagedShown(cl *loginClaim, hash string, peer *caller.Chain, auto bool) (bool, bool, error) {
 	defer cl.close()
-	shown := false
+	asked, shown := false, false
 	var dec audit.Decision
 	var reason string
 	ok, err := d.stager.Approve(hash, func(p configstage.Pending) (bool, error) {
@@ -173,8 +178,8 @@ func (d *Daemon) approveStagedShown(cl *loginClaim, hash string, peer *caller.Ch
 		if held != "" && held != p.Config.Hash {
 			return false, errHeld
 		}
-		shown = true
-		dec, reason = d.broker.Login(platform.Prompt{
+		asked = true
+		dec, reason, shown = d.broker.Login(platform.Prompt{
 			Title:  "Allow this change to nazar's config?",
 			Lines:  p.Diff.PromptLines(),
 			Reason: "approve a change to " + layout.ConfigFileTilde,
@@ -182,7 +187,7 @@ func (d *Daemon) approveStagedShown(cl *loginClaim, hash string, peer *caller.Ch
 		})
 		return dec == audit.Approved, nil
 	})
-	if !shown {
+	if !asked {
 		cl.release()
 		switch {
 		case auto && errors.Is(err, errHeld):
@@ -199,7 +204,11 @@ func (d *Daemon) approveStagedShown(cl *loginClaim, hash string, peer *caller.Ch
 	if !applied {
 		d.prompts.see(hash)
 	}
-	cl.end(applied)
+	if shown {
+		cl.end(applied)
+	} else {
+		cl.release()
+	}
 	switch {
 	case applied:
 		d.logOp("config", audit.Approved, "config change: "+reason, peer)
@@ -210,5 +219,8 @@ func (d *Daemon) approveStagedShown(cl *loginClaim, hash string, peer *caller.Ch
 	default:
 		d.logOp("config", dec, "config change: "+reason, peer)
 	}
-	return ok, true, err
+	if auto && !shown {
+		d.warnStaged("nazar could not ask for your approval: " + reason + ".")
+	}
+	return ok, shown, err
 }

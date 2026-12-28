@@ -165,7 +165,7 @@ func TestLinuxInstallWithoutADesktop(t *testing.T) {
 		t.Fatalf("systemctl --user %q", l.systemctl)
 	}
 	out := l.out.String()
-	testutil.WantAll(t, "output", out, "installed\n", "  no desktop: gate login asks for your password in the terminal; gate dialog needs a desktop\n")
+	testutil.WantAll(t, "output", out, "installed\n", "  no desktop: gate login asks for your password in the terminal (your account needs one); gate dialog needs a desktop\n")
 	if strings.Contains(out, "warning") || strings.Contains(out, "nazar-session") {
 		t.Fatalf("install on a server speaks of the desktop's helper:\n%s", out)
 	}

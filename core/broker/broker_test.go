@@ -357,10 +357,10 @@ func TestSignFailureIsAnError(t *testing.T) {
 func TestLoginForControlActions(t *testing.T) {
 	e := newEnv(t)
 	e.f.ScriptAuth(fake.Answer{Allow: true}, fake.Answer{Allow: false})
-	if d, _ := e.b.Login(platform.Prompt{Title: "Trust /opt/homebrew/bin/kubectl?"}); d != audit.Approved {
+	if d, _, _ := e.b.Login(platform.Prompt{Title: "Trust /opt/homebrew/bin/kubectl?"}); d != audit.Approved {
 		t.Fatalf("got %v", d)
 	}
-	if d, r := e.b.Login(platform.Prompt{Title: "again"}); d != audit.Denied || r != "user denied" {
+	if d, r, _ := e.b.Login(platform.Prompt{Title: "again"}); d != audit.Denied || r != "user denied" {
 		t.Fatalf("got %v %v", d, r)
 	}
 	if e.f.LiveApprovals() != 0 {
@@ -383,7 +383,7 @@ func TestLoginSanitizesPromptText(t *testing.T) {
 		Lines:  lines,
 		Reason: "apply config\n‮ok",
 	}
-	if d, _ := e.b.Login(in); d != audit.Approved {
+	if d, _, _ := e.b.Login(in); d != audit.Approved {
 		t.Fatalf("got %v", d)
 	}
 	shown := e.f.Shown()
@@ -409,7 +409,7 @@ func TestLoginSanitizesPromptText(t *testing.T) {
 	}
 	// A title longer than the line budget is cut, not shown in full.
 	e.f.ScriptAuth(fake.Answer{Allow: true})
-	if d, _ := e.b.Login(platform.Prompt{Title: strings.Repeat("x", 2*maxLine)}); d != audit.Approved {
+	if d, _, _ := e.b.Login(platform.Prompt{Title: strings.Repeat("x", 2*maxLine)}); d != audit.Approved {
 		t.Fatalf("got %v", d)
 	}
 	if long := e.f.Shown()[1].Prompt.Title; len([]rune(long)) > maxLine+1 {
@@ -1244,12 +1244,12 @@ func TestLoginTimeoutAndErrors(t *testing.T) {
 	e := newEnv(t)
 	release := make(chan struct{})
 	e.f.ScriptAuth(fake.Answer{Allow: true, Wait: release}, fake.Answer{Err: errors.New("biometry lockout")})
-	if d, _ := e.b.Login(platform.Prompt{Title: "Apply config?"}); d != audit.Timeout {
+	if d, _, _ := e.b.Login(platform.Prompt{Title: "Apply config?"}); d != audit.Timeout {
 		t.Fatalf("got %v, want timeout", d)
 	}
 	close(release)
 	testutil.WaitFor(t, 10*time.Second, "late control approval not released", func() bool { return e.f.LiveApprovals() == 0 && len(e.f.Released()) == 1 })
-	if d, r := e.b.Login(platform.Prompt{Title: "x", Timeout: 150 * time.Millisecond}); d != audit.Error || !strings.Contains(r, "biometry lockout") {
+	if d, r, _ := e.b.Login(platform.Prompt{Title: "x", Timeout: 150 * time.Millisecond}); d != audit.Error || !strings.Contains(r, "biometry lockout") {
 		t.Fatalf("got %v %q", d, r)
 	}
 	if got := e.f.Shown()[1].Prompt.Timeout; got != 150*time.Millisecond {
@@ -1687,7 +1687,7 @@ func TestLoginWithoutApprovalFailsClosed(t *testing.T) {
 		t.Fatalf("one-shot login without an approval: %+v (Do ran %d times)", r, one.calls.Load())
 	}
 
-	if d, reason := e.b.Login(platform.Prompt{Title: "Apply config?"}); d != audit.Error || !strings.Contains(reason, "no approval") {
+	if d, reason, _ := e.b.Login(platform.Prompt{Title: "Apply config?"}); d != audit.Error || !strings.Contains(reason, "no approval") {
 		t.Fatalf("Login() without an approval: %v %q", d, reason)
 	}
 }

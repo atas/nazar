@@ -16,6 +16,9 @@ import (
 	"golang.org/x/sys/unix"
 
 	"github.com/atas/nazar/core/control"
+	"github.com/atas/nazar/core/platform"
+	"github.com/atas/nazar/core/platform/linux/procfs"
+	asker "github.com/atas/nazar/core/platform/linux/terminal"
 	"github.com/atas/nazar/internal/linuxtest/container"
 	"github.com/atas/nazar/internal/linuxtest/fakelogind"
 	"github.com/atas/nazar/internal/linuxtest/pty"
@@ -219,6 +222,50 @@ func TestServerAsksInTheTerminal(t *testing.T) {
 			}
 		}
 	})
+	t.Run("started with & by a script", func(t *testing.T) {
+		// The script goes on reading the terminal: no prompt, and the line
+		// typed for it is its own.
+		x := w.inTerminal(nil, "/bin/bash", "-c", shellQuote(append([]string{sshPath}, args...))+` & wait $!; echo "ssh ended"; read -r line; echo "read:$line"`)
+		testutil.WaitFor(t, 30*time.Second, "ssh to end", func() bool { return strings.Contains(x.screen.String(), "ssh ended") })
+		x.keys.WriteString("a whole line\r")
+		if out, _ := x.ended(); strings.Contains(out, "Password:") || strings.Contains(out, "logged-in") || !strings.Contains(out, "read:a whole line") {
+			t.Fatalf("the script's terminal:\n%s", out)
+		}
+		w.wantLog(nil, "runs in the background of its terminal")
+	})
+	t.Run("the script ends under the prompt", func(t *testing.T) {
+		// The shell takes the terminal, and ssh is left in the background:
+		// the prompt goes at once. This ssh has SIGINT as it was, so it was
+		// in the foreground when the prompt came up.
+		x := w.inTerminal([]string{"PS1=ready> ", "TERM=dumb"}, "/bin/bash", "--norc", "--noprofile", "-i")
+		end := filepath.Join(w.home, "script-ends")
+		script := "env --default-signal=INT " + shellQuote(append([]string{sshPath}, args...)) + " & until [ -e " + end + " ]; do sleep 0.05; done"
+		x.keys.WriteString(shellQuote([]string{"/bin/bash", "-c", script}) + "\r")
+		x.asked()
+		if len(textAgents(t)) != 1 {
+			t.Fatalf("polkit's text agents at the prompt: %v", textAgents(t))
+		}
+		testutil.WriteFile(t, end, "", 0o600)
+		testutil.WaitFor(t, 3*time.Second, "the prompt to go", func() bool { return len(textAgents(t)) == 0 })
+		x.keys.WriteString("echo typed-$((1+1))\r")
+		testutil.WaitFor(t, 10*time.Second, "the shell to run the next line", func() bool { return strings.Contains(x.screen.String(), "typed-2") })
+	})
+	t.Run("an ssh with a session", func(t *testing.T) {
+		// What an ssh too old to say that it forwards the agent looks like: it
+		// sends the keys to the other machine, though the terminal reads lines.
+		x := w.inTerminal(nil, sshPath, append(args[:len(args)-1:len(args)-1], "echo open; sleep 60")...)
+		x.answer(container.TestPassword)
+		testutil.WaitFor(t, 30*time.Second, "the session", func() bool { return strings.Contains(x.screen.String(), "open") })
+		pid := x.proc.Cmd.Process.Pid
+		st, err := procfs.ReadStat(pid)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = asker.New().Login(t.Context(), platform.ProcessRef{PID: pid, Generation: procfs.Generation(st.StartTicks)})
+		if err == nil || !strings.Contains(err.Error(), "another program is reading the keys") {
+			t.Fatalf("a prompt in the terminal of an open ssh session: %v", err)
+		}
+	})
 	t.Run("no terminal", func(t *testing.T) {
 		if out, code := w.ssh(s, pub, "echo logged-in"); code == 0 {
 			t.Fatalf("ssh with no terminal logged in:\n%s", out)
@@ -227,8 +274,24 @@ func TestServerAsksInTheTerminal(t *testing.T) {
 	})
 }
 
+// textAgents are the running pkttyagent processes.
+func textAgents(t *testing.T) (pids []int) {
+	t.Helper()
+	all, err := procfs.PIDs()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, pid := range all {
+		if comm, err := os.ReadFile(procfs.Path(pid, "comm")); err == nil && string(comm) == "pkttyagent\n" {
+			pids = append(pids, pid)
+		}
+	}
+	return pids
+}
+
 // Without the terminal helper the login gate says what to start, and a
-// rule with no gate needs nothing at all.
+// rule with no gate needs nothing at all. Once the helper is there the same
+// command asks at once: nobody refused anything.
 func TestServerWithoutAnyHelper(t *testing.T) {
 	w := newWorld(t, onServer)
 	helper := w.startTerminalHelper()
@@ -241,6 +304,11 @@ func TestServerWithoutAnyHelper(t *testing.T) {
 	if out, code := x.ended(); code == control.ExitOK || !strings.Contains(out, "systemctl --user start nazar-terminal.service") {
 		t.Fatalf("create with no helper: exit %d\n%s", code, out)
 	}
+	w.startTerminalHelper()
+	if out, code := w.nazar("ssh-key", "create", "second"); code == control.ExitOK || !strings.Contains(out, "has no terminal") {
+		t.Fatalf("create with no terminal: exit %d\n%s", code, out)
+	}
+	w.approved(nil, "ssh-key", "create", "second")
 }
 
 // A key made with --always-ask is usable where there is no screen to lock:

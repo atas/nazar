@@ -135,8 +135,10 @@ func (g gatedOp) ask(prompt platform.Prompt) (*loginClaim, string, error) {
 
 // show shows the login prompt that cl claimed. A prompt that was not
 // approved is audited with its decision, ends the claim as not applied and
-// is exit 3, spelling refusal and the reason. On approval nothing is
-// audited yet and the claim stays open.
+// is exit 3, spelling refusal and the reason. One that could not be shown
+// at all is the same, with no cooldown: the user refused nothing, and may
+// run the command again once they did what the reason says. On approval
+// nothing is audited yet and the claim stays open.
 func (g gatedOp) show(cl *loginClaim, prompt platform.Prompt) (string, error) {
 	approved := false
 	defer func() {
@@ -145,7 +147,10 @@ func (g gatedOp) show(cl *loginClaim, prompt platform.Prompt) (string, error) {
 		}
 	}()
 	prompt.Caller = g.peer.PeerRef()
-	dec, reason := g.d.broker.Login(prompt)
+	dec, reason, shown := g.d.broker.Login(prompt)
+	if !shown {
+		cl.release()
+	}
 	if dec != audit.Approved {
 		g.log(dec, reason)
 		return "", control.NewProblem(control.CodeRefused, "%s: %s", g.refusal, reason)

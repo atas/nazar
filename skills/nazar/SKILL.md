@@ -116,8 +116,10 @@ every rule here applies. What differs:
   that wants the key, and `dialog` is an error. That prompt is the user's too: never type a password
   into it, pipe one to it or give the program a terminal of your own to get it. `the program that
   asked has no terminal` is what you get when you run it: ask the user to run the command in their
-  terminal. `no terminal helper is connected` is setup, theirs to start
-  (`systemctl --user start nazar-terminal.service`). Suggest `--gate login`, not `dialog`, there.
+  terminal. `the program that asked runs in the background of its terminal` is what a job that a
+  script starts with `&` gets: the user runs it in the foreground. `no terminal helper is
+  connected` is setup, theirs to start (`systemctl --user start nazar-terminal.service`). Suggest
+  `--gate login`, not `dialog`, there.
 - Only the `nazar` user can read the vault (`/var/lib/nazar/<uid>/vault`) and reach `/dev/tpmrm0`;
   you can't, and every key and secret goes through the agent and its rules. Never try another way
   in. Never touch `/var/lib/nazar`, `/run/nazar` or `/usr/lib/nazar`, the units
@@ -170,7 +172,7 @@ Walk the user through these; they run the commands that prompt and make the edit
    its keys don't carry over to the Homebrew one or back
    ([guide, Quick start](https://github.com/atas/nazar/blob/main/docs/GUIDE.md#quick-start)).
 
-   On Linux (a systemd desktop with a TPM 2.0; the user runs these, and need not log out):
+   On Linux (a systemd machine, desktop or server, with a TPM 2.0; the user runs these, and need not log out):
    ```bash
    brew install atas/tap/nazar-linux             # or the release's install.sh, which prints the next lines
    sudo "$(command -v nazar)" install --system   # once per user, and again after every upgrade

@@ -115,15 +115,16 @@ same "installs again: exit 0" 0 "$rc"
 check "installing again replaces the folder" test ! -e "$dest/stale"
 same "nazar still runs" "nazar $V (Linux preview)" "$(HOME="$H" "$H/.local/bin/nazar" version)"
 
-# An upgrade is the sudo line alone. ~/.nazar/run is the link `nazar install`
-# made, so nazar is set up for this user already: the `nazar install` line is
-# not printed again. The link is never followed or changed.
+# ~/.nazar/run is the link `nazar install` made, so this is an upgrade. Both
+# lines are printed: a new version may bring a helper that `nazar install`
+# starts. The link is never followed or changed.
 new_home
 mkdir "$H/.nazar"
 ln -s /run/nazar/nobody "$H/.nazar/run"
 go_inst "$V"
 same "an upgrade: exit 0" 0 "$rc"
-same "an upgrade prints the sudo line alone" "$cmd1" "$(grep -E '^  (sudo|nazar) ' <<<"$out")"
+same "an upgrade prints both lines" "$cmd1
+$cmd2" "$(grep -E '^  (sudo|nazar) ' <<<"$out")"
 says "an upgrade says so" 'finish the upgrade'
 says "an upgrade says to check the file before a later sudo line" 'check the file against SHA256SUMS first'
 says_not "an upgrade does not say to log out" 'log out'

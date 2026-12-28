@@ -5,6 +5,8 @@
 # nazar-session.service gives.
 [Unit]
 Description=nazar terminal helper (asks for your password where there is no desktop)
+# nazar serves people, and the helper refuses root.
+ConditionUser=!root
 
 [Service]
 ExecStart=/usr/lib/nazar/nazar-agent terminal
