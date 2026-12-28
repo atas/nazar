@@ -255,6 +255,9 @@ check_not "the tap is pushed whatever Linux did" grep -qE '^ +if:' <<<"$upd"
 check "the run fails when Linux built and was not published" grep -qF "if: needs.linux.result == 'success' && steps.publish-linux.outcome != 'success'" <<<"$say"
 check "the notes name the Linux files" grep -qF 'Linux (preview, not yet verified on real hardware): nazar-$V-linux-amd64.tar.gz, nazar-$V-linux-arm64.tar.gz, SHA256SUMS, install.sh' <<<"$pub"
 check "the Linux publish checks each download" grep -qF 'releases/download/v$V/' <<<"$pub"
+# GitHub can answer 404 for a file it has just taken, which ended a release halfway.
+same "both publish steps try a download again" 2 "$(grep -cF 'curl -fsSL --retry 10 --retry-delay 5 --retry-all-errors ' "$wf")"
+same "no download is tried only once" "" "$(grep -F 'curl ' "$wf" | grep -vF -- '--retry-all-errors' || true)"
 check "the Linux publish renders the formula last" bash -c 'tail -1 <<<"$1" | grep -qF "scripts/release-linux.sh formula"' _ "$pub"
 # The macOS image has shasum; sha256sum is not promised there.
 check_not "the macOS job uses shasum, as Publish does" grep -qF 'sha256sum' <<<"$macos"

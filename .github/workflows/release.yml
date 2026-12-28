@@ -133,8 +133,9 @@ jobs:
                   git push origin "v$V"
                   gh release create "v$V" --verify-tag --title "v$V" --generate-notes \
                       "build/release/nazar-$V.zip" "build/release/nazar-ui-$V.zip"
+                  # A file just published can be a 404 for a moment.
                   for z in "nazar-$V.zip" "nazar-ui-$V.zip"; do
-                      got=$(curl -fsSL "https://github.com/$GITHUB_REPOSITORY/releases/download/v$V/$z" | shasum -a 256 | cut -d' ' -f1)
+                      got=$(curl -fsSL --retry 10 --retry-delay 5 --retry-all-errors "https://github.com/$GITHUB_REPOSITORY/releases/download/v$V/$z" | shasum -a 256 | cut -d' ' -f1)
                       want=$(shasum -a 256 "build/release/$z" | cut -d' ' -f1)
                       [ "$got" = "$want" ] || { echo "$z: downloaded $got, built $want" >&2; exit 1; }
                   done
@@ -167,7 +168,7 @@ jobs:
                   gh release upload "v$V" --repo "$GITHUB_REPOSITORY" \
                       "$dir/$amd" "$dir/$arm" "$dir/SHA256SUMS" "$dir/install.sh"
                   for f in "$amd" "$arm" install.sh; do
-                      got=$(curl -fsSL "https://github.com/$GITHUB_REPOSITORY/releases/download/v$V/$f" | shasum -a 256 | cut -d' ' -f1)
+                      got=$(curl -fsSL --retry 10 --retry-delay 5 --retry-all-errors "https://github.com/$GITHUB_REPOSITORY/releases/download/v$V/$f" | shasum -a 256 | cut -d' ' -f1)
                       want=$(awk -v f="$f" '$2 == f { print $1 }' "$dir/SHA256SUMS")
                       [ -n "$want" ] && [ "$got" = "$want" ] || { echo "$f: downloaded $got, SHA256SUMS says $want" >&2; exit 1; }
                   done
