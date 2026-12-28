@@ -116,18 +116,32 @@ func TestLoginRefusesWhereNobodyCanAnswer(t *testing.T) {
 	if err := unix.Stat(tty.Name(), &st); err != nil || uint64(st.Rdev) != dev {
 		t.Errorf("device %d, want %d (%v)", dev, st.Rdev, err)
 	}
+	// After su the terminal is still the first user's, and closed to this one.
+	if err := os.Chmod(tty.Name(), 0); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := openDevice(dev); !errors.Is(err, errOthers) {
+		t.Errorf("a terminal this user can't open: %v, want %v", err, errOthers)
+	}
 }
 
-// An ssh that holds its terminal above fd 2 has a session open and sends
-// the keys on. One that is still logging in is asked for, and so is any
-// other program with such a descriptor.
-func TestOpenRefusesAnSSHWithASession(t *testing.T) {
+// fakeSSH is sleep under the name ssh.
+func fakeSSH(t *testing.T) string {
+	t.Helper()
 	sleep, err := os.ReadFile("/bin/sleep")
 	if err != nil {
 		t.Fatal(err)
 	}
 	ssh := filepath.Join(t.TempDir(), "ssh")
 	testutil.WriteFile(t, ssh, string(sleep), 0o755)
+	return ssh
+}
+
+// An ssh that holds its terminal above fd 2 has a session open and sends
+// the keys on. One that is still logging in is asked for, and so is any
+// other program with such a descriptor.
+func TestOpenRefusesAnSSHWithASession(t *testing.T) {
+	ssh := fakeSSH(t)
 	for name, c := range map[string]struct {
 		program string
 		copies  bool
@@ -151,5 +165,66 @@ func TestOpenRefusesAnSSHWithASession(t *testing.T) {
 		if s != nil {
 			s.close()
 		}
+	}
+}
+
+// Another ssh in the same job whose standard input is the terminal takes
+// part of what is typed: no prompt, and an open one ends. With another
+// standard input it reads no key, and other programs are not looked at.
+func TestAnotherSSHInTheJob(t *testing.T) {
+	ssh := fakeSSH(t)
+	for name, c := range map[string]struct {
+		program, stdin string
+		want           error
+	}{
+		"ssh on the terminal":         {ssh, "/dev/tty", errReading},
+		"ssh on the terminal by name": {ssh, "$(readlink /proc/self/fd/3)", errReading},
+		"ssh on /dev/null":            {ssh, "/dev/null", nil},
+		"another program":             {"/bin/sleep", "/dev/tty", nil},
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, tty := pty.Open(t)
+			start := filepath.Join(t.TempDir(), "start")
+			// The shell becomes the ssh that asks, and the other one starts
+			// next to it when the test says so.
+			sh := exec.Command("/bin/bash", "-c", `(until [ -e "$2" ]; do /bin/sleep 0.02; done; exec "$1" 61 <`+c.stdin+`) & exec "$0" 60`, ssh, c.program, start)
+			sh.Stdin, sh.Stdout, sh.Stderr = tty, tty, tty
+			sh.ExtraFiles = []*os.File{tty}
+			sh.SysProcAttr = &syscall.SysProcAttr{Setsid: true, Setctty: true}
+			pid := testutil.StartKilled(t, sh).Process.Pid
+			job := func(program, arg string) bool {
+				pids, err := procfs.PIDs()
+				if err != nil {
+					t.Fatal(err)
+				}
+				for _, p := range pids {
+					if pgrp, err := unix.Getpgid(p); err != nil || pgrp != pid {
+						continue
+					}
+					if args, err := os.ReadFile(procfs.Path(p, "cmdline")); err == nil && string(args) == program+"\x00"+arg+"\x00" {
+						return true
+					}
+				}
+				return false
+			}
+			testutil.WaitFor(t, 10*time.Second, "the ssh that asks", func() bool { return job(ssh, "60") })
+			caller := ref(t, pid)
+			if anotherSSH(pid, tty.Name()) {
+				t.Fatal("another ssh, before there is one")
+			}
+			ended := make(chan struct{})
+			go func() { stillAlone(t.Context(), caller, tty.Name()); close(ended) }()
+			testutil.NoRecv(t, ended, 3*lookEvery, "an open prompt ended with the ssh alone")
+			testutil.WriteFile(t, start, "", 0o600)
+			testutil.WaitFor(t, 10*time.Second, "the other program", func() bool { return job(c.program, "61") })
+			if c.want != nil {
+				testutil.Recv(t, ended, 5*time.Second, "an open prompt did not end")
+			} else {
+				testutil.NoRecv(t, ended, 3*lookEvery, "an open prompt ended")
+			}
+			if got := anotherSSH(pid, tty.Name()); got != (c.want != nil) {
+				t.Fatalf("anotherSSH = %v, want %v", got, c.want != nil)
+			}
+		})
 	}
 }

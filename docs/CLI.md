@@ -620,6 +620,9 @@ write (the file changed meanwhile), the message names where your edit is kept.
 **On a server.** With no desktop session, over ssh for example, everything works but `dialog`. While
 you are logged in to a desktop on that machine, nazar asks there, for your ssh logins too.
 
+- Log in to the account itself (`ssh deploy@host`). After `su` or `sudo -i` the terminal is another
+  user's, so nazar cannot ask for the password there, and `nazar install` may not reach the account's
+  user services.
 - Your account needs a password (`sudo passwd <your user name>` sets one), also when every rule is
   `gate: none`: creating the key and loosening its rule ask for it.
 - `gate: none` asks nothing and needs nobody logged in, so timers and services can use it.
@@ -629,7 +632,9 @@ you are logged in to a desktop on that machine, nazar asks there, for your ssh l
   `rule add`, `config apply`), nazar can ask again only after 60 seconds. A program with no terminal
   (a timer, an editor's git) fails with an error, and so does one started by a full-screen program
   that is reading the keys (lazygit, vim). A job that a script starts with `&` is in the background
-  and is refused too: run such jobs one after another, or use `gate: none`.
+  and is refused too: run such jobs one after another, or use `gate: none`. In
+  `ssh a cmd | ssh b cmd` the first ssh reads your keys and would send b's password to a, so the
+  second one is refused: write `ssh a cmd </dev/null | ssh b cmd` (`ssh -n` is not enough).
 - `gate: dialog` fails with an error, and there are no notifications: `nazar log` has the refusals.
 - A forwarded agent (`ssh -A` from the server) does not work, whatever the gate: nazar always asks
   for a request from another machine, and that ssh would send your password there.
@@ -661,6 +666,7 @@ Allow:
 - `the program that asked has no terminal`, `… runs in the background of its terminal`, `… runs in a
   container or another sandbox`, `another program is reading the keys typed in its terminal`: there
   is no desktop, and nowhere safe to ask
+- `the terminal belongs to another user (after su or sudo): log in to this account directly`
 - `nazar's helper went away before it answered`, `nazar's helper did not answer in time`
 - `no dialog program: install zenity or kdialog`, `no graphical session for the dialog`
 
@@ -847,5 +853,5 @@ result (for SSH keys, the process on the agent socket, normally `/usr/bin/ssh`).
 | 1 | error | read the message |
 | 2 | usage | check the command; a change that loosens access, refused because `--allow-loosen-access` was not given, prints what it would loosen and the command to run |
 | 3 | refused | a rule or a person said no; don't retry |
-| 4 | staged | the change is in config.yaml but its prompt could not be shown (another prompt open, the cooldown after a denied one, or on a server no terminal to ask in; the message says which): run `nazar config apply` |
+| 4 | staged | the change is in config.yaml but its prompt could not be shown (another prompt open, the cooldown after a denied one, no polkit agent on the desktop, or on a server no terminal to ask in; the message says which): run `nazar config apply` |
 | 5 | nazar-agent not running | `nazar install` (on Linux, see the agent's log: `journalctl -u nazar-agent@<uid>.service`) |

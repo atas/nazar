@@ -153,9 +153,11 @@ Enclave, and nazar-agent runs as its own system user, `nazar`. What differs is t
   into it, pipe one to it or give the program a terminal of your own to get it. `the program that
   asked has no terminal` is what you get when you run it: ask the user to run the command in their
   terminal. `the program that asked runs in the background of its terminal` is what a job that a
-  script starts with `&` gets: the user runs it in the foreground. `no terminal helper is
-  connected` is setup, theirs to start (`systemctl --user start nazar-terminal.service`). Suggest
-  `--gate login`, not `dialog`, there.
+  script starts with `&` gets: the user runs it in the foreground. `another program is reading the
+  keys typed in its terminal` for the second ssh of `ssh a … | ssh b …`: the user gives the first one
+  `</dev/null`. `the terminal belongs to another user` is setup: the user logs in to that account
+  directly, not with su or sudo. `no terminal helper is connected` is setup, theirs to start
+  (`systemctl --user start nazar-terminal.service`). Suggest `--gate login`, not `dialog`, there.
 - Only the `nazar` user can read the vault (`/var/lib/nazar/<uid>/vault`) and reach `/dev/tpmrm0`;
   you can't, and every key and secret goes through the agent and its rules. Never try another way
   in. Never touch `/var/lib/nazar`, `/run/nazar` or `/usr/lib/nazar`, the units

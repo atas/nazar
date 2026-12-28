@@ -87,7 +87,7 @@ func (a *approvals) release(ref platform.ApprovalRef) {
 
 // errNoPolkit: the Platform was made without a system bus connection, so
 // the login gate has nobody to ask; it fails closed.
-var errNoPolkit = errors.New("linux: no connection to the system bus; the login gate cannot ask polkit")
+var errNoPolkit = platform.NotShown(errors.New("linux: no connection to the system bus; the login gate cannot ask polkit"))
 
 // errNoScreen: the Platform was made without a Screen, so nothing can
 // show the dialog gate's window.
@@ -117,8 +117,8 @@ func (p *Platform) Authenticate(policy platform.AuthPolicy, prompt platform.Prom
 }
 
 // check asks polkit about the user's desktop session, or, when logind says
-// there is none, in the terminal of the process the prompt is for. No
-// terminal to ask in is platform.ErrNotShown.
+// there is none, in the terminal of the process the prompt is for. A
+// failure before the prompt, in either place, is platform.ErrNotShown.
 func (p *Platform) check(prompt platform.Prompt) error {
 	err := p.auth.Check(prompt)
 	if !errors.Is(err, session.ErrNoDesktop) || p.terminal == nil {

@@ -1975,16 +1975,19 @@ below is the full list.
     polkit's text agent, `pkttyagent`, for that process, asks polkit once it is there, and has the
     terminal given back before it signs. The helper reads the terminal from the process's `/proc`
     stat and refuses one with no terminal, in the background, in another mount namespace, or whose
-    keys another program is reading (no line mode, or an ssh with a session open). A process that
-    ignores both SIGINT and SIGQUIT is a script's `&` job and counts as in the background (the ssh
-    of `sftp` ignores SIGINT alone, and is asked for). A forwarded request has no process to ask in
+    keys another program is reading: no line mode, an ssh with a session open, or another ssh in the
+    same foreground job with the terminal as its standard input (`ssh a cmd | ssh b cmd`; not one the
+    caller runs under, as with `ProxyJump`). A process that ignores both SIGINT and
+    SIGQUIT is a script's `&` job and counts as in the background (the ssh of `sftp` ignores SIGINT
+    alone, and is asked for). A forwarded request has no process to ask in
     front of. A second prompt waits for the first. `pkttyagent` needs a controlling terminal, so it
     gets a pseudo-terminal and the helper carries the bytes (`core/platform/linux/terminal`). While
     it is open the keys send no signal: at Ctrl-C or Ctrl-\\ the helper gives the terminal back
     first and then signals the foreground process group, or a shell could take over the prompt's
-    settings. The exit of the program that asked ends the prompt, and so does losing the foreground.
-    A login gate that fails before anything is shown starts no cooldown. A prompt with no process
-    behind it (a change nazar noticed itself) is an error there.
+    settings. The exit of the program that asked ends the prompt, and so does losing the foreground
+    or another ssh that starts to read the keys. A login gate that fails before anything is shown,
+    there or on a desktop with no polkit agent, is no refusal: a config change stays staged (exit
+    4), with no cooldown. A prompt with no process behind it (a change nazar noticed itself) is an error there.
 - **The lock state** comes from logind on the system bus, for the served uid, as before.
 - **`dialog` and the block warning** need your session. The session helper does both. It runs as
   you, connects to `session.sock`, and does three things when the agent asks: show an Allow/Deny

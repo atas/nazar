@@ -84,15 +84,15 @@ const (
 // errNoAgent: polkit says the subject could authenticate but nobody can
 // ask it, because no polkit authentication agent is registered for its
 // session (no graphical session, or a desktop without one).
-var errNoAgent = errors.New("no polkit authentication agent for this session")
+var errNoAgent = platform.NotShown(errors.New("no polkit authentication agent for this session"))
 
 // errNoTimeout: nothing would end a check that polkit never answers. The
 // broker always sets a timeout.
-var errNoTimeout = errors.New("polkit: the prompt has no timeout")
+var errNoTimeout = platform.NotShown(errors.New("polkit: the prompt has no timeout"))
 
 // errRoot: polkit approves root for every action without asking, so a nil
 // from Check would not mean that anyone authenticated.
-var errRoot = errors.New("polkit: running as root, which polkit approves without asking")
+var errRoot = platform.NotShown(errors.New("polkit: running as root, which polkit approves without asking"))
 
 // processUIDs is this process's real and effective uid; a variable for the
 // tests.
@@ -320,8 +320,8 @@ type authorization struct {
 // check is cancelled at polkit, which closes the agent's prompt). Any
 // other outcome is an error: no agent to ask, no subject, polkit down, no
 // timeout, running as root, a subject that is root or not the Authority's
-// user. Check
-// returns within p.Timeout plus cancelGrace and logindTimeout, whatever
+// user. One that is certain to come before a prompt is
+// platform.ErrNotShown. Check returns within p.Timeout plus cancelGrace and logindTimeout, whatever
 // polkit and logind do.
 func (a *Authority) Check(p platform.Prompt) error {
 	if err := startable(p); err != nil {
@@ -329,7 +329,7 @@ func (a *Authority) Check(p platform.Prompt) error {
 	}
 	subject, err := a.subject()
 	if err != nil {
-		return fmt.Errorf("polkit: subject: %w", err)
+		return platform.NotShown(fmt.Errorf("polkit: subject: %w", err))
 	}
 	return a.CheckSubject(subject, p)
 }
@@ -340,7 +340,7 @@ func (a *Authority) CheckSubject(subject Subject, p platform.Prompt) error {
 		return err
 	}
 	if err := a.requireUser(subject); err != nil {
-		return fmt.Errorf("polkit: subject: %w", err)
+		return platform.NotShown(fmt.Errorf("polkit: subject: %w", err))
 	}
 	// Unique per connection, which is what polkit keys cancellations by.
 	cancellationID := fmt.Sprintf("nazar-%d-%d", os.Getpid(), a.serial.Add(1))
@@ -386,7 +386,7 @@ func result(call *dbus.Call) error {
 			// polkitd takes the prompt text only from an owner of the
 			// action, and this user is not one: the policy file names
 			// whoever ran install --system.
-			return fmt.Errorf("polkit: CheckAuthorization: this user does not own nazar's polkit action; run once: sudo \"$(command -v nazar)\" install --system (%w)", call.Err)
+			return platform.NotShown(fmt.Errorf("polkit: CheckAuthorization: this user does not own nazar's polkit action; run once: sudo \"$(command -v nazar)\" install --system (%w)", call.Err))
 		}
 		return fmt.Errorf("polkit: CheckAuthorization: %w", call.Err)
 	}

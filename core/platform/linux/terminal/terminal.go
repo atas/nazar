@@ -18,6 +18,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -37,7 +38,7 @@ const (
 	// readyWait bounds registering pkttyagent with polkit.
 	readyWait = 10 * time.Second
 	// lookEvery is how often an open prompt looks whether its caller is
-	// still in the foreground.
+	// still in the foreground, with no other ssh reading the keys.
 	lookEvery = 100 * time.Millisecond
 )
 
@@ -46,6 +47,7 @@ var (
 	errBackground = errors.New("the program that asked runs in the background of its terminal")
 	errReading    = errors.New("another program is reading the keys typed in its terminal")
 	errElsewhere  = errors.New("the program that asked runs in a container or another sandbox")
+	errOthers     = errors.New("the terminal belongs to another user (after su or sudo): log in to this account directly")
 )
 
 // Prompter asks in terminals, in one at a time.
@@ -62,7 +64,8 @@ func New() *Prompter {
 
 // Login registers pkttyagent for caller in caller's terminal and returns
 // once polkit knows it. It ends when ctx does, at Ctrl-C, when caller exits
-// or leaves the foreground, or when pkttyagent ends. done is closed when it
+// or leaves the foreground, when another ssh reads the keys, or when
+// pkttyagent ends. done is closed when it
 // has ended and the terminal is as it was. Another prompt in a terminal is
 // waited for.
 func (p *Prompter) Login(ctx context.Context, caller platform.ProcessRef) (done <-chan struct{}, err error) {
@@ -131,7 +134,7 @@ func open(caller platform.ProcessRef) (*session, error) {
 		// other machine: it would take part of the password.
 		err = errReading
 	}
-	if err == nil && sendsKeysOn(caller.PID, s.tty.Name()) {
+	if err == nil && (sendsKeysOn(caller.PID, s.tty.Name()) || anotherSSH(caller.PID, s.tty.Name())) {
 		err = errReading
 	}
 	if err != nil {
@@ -155,8 +158,7 @@ func (s *session) close() {
 // and holds copies of its terminal there once its session is open. Other
 // programs may hold such a copy and read nothing.
 func sendsKeysOn(pid int, tty string) bool {
-	comm, err := os.ReadFile(procfs.Path(pid, "comm"))
-	if err == nil && string(comm) != "ssh\n" {
+	if ssh, err := isSSH(pid); err == nil && !ssh {
 		return false
 	}
 	dir := procfs.Path(pid, "fd")
@@ -168,12 +170,77 @@ func sendsKeysOn(pid int, tty string) bool {
 		if n, err := strconv.Atoi(fd.Name()); err != nil || n <= 2 {
 			continue
 		}
-		if to, err := os.Readlink(filepath.Join(dir, fd.Name())); err == nil && (to == tty || to == "/dev/tty") {
+		if to, err := os.Readlink(filepath.Join(dir, fd.Name())); err == nil && isTerminal(to, tty) {
 			return true
 		}
 	}
 	return false
 }
+
+// anotherSSH reports whether an ssh besides pid, in the same foreground job,
+// has tty as its standard input: a in `ssh a cmd | ssh b cmd`. It reads the
+// keys once it is logged in and sends them to the other machine, so b's
+// password would go to a. Whether its session is open yet makes no
+// difference, so that the answer is the same every time. An ssh that pid
+// runs under (ProxyJump, ProxyCommand) waits for pid and reads nothing.
+func anotherSSH(pid int, tty string) bool {
+	job, err := unix.Getpgid(pid)
+	if err != nil {
+		return true
+	}
+	pids, err := procfs.PIDs()
+	if err != nil {
+		return true
+	}
+	for _, other := range pids {
+		if pgrp, err := unix.Getpgid(other); err != nil || pgrp != job || other == pid {
+			continue
+		}
+		if ssh, err := isSSH(other); err != nil || !ssh {
+			continue
+		}
+		if readsTerminal(other, tty) && !runsUnder(pid, other) {
+			return true
+		}
+	}
+	return false
+}
+
+// readsTerminal reports whether pid's standard input is tty. That of
+// another user's process (sudo ssh) can't be read, and counts as tty. This
+// user's can't either while the process exits.
+func readsTerminal(pid int, tty string) bool {
+	to, err := os.Readlink(procfs.Path(pid, "fd/0"))
+	if errors.Is(err, fs.ErrPermission) {
+		st, err := procfs.ReadStat(pid)
+		return err == nil && st.EUID != os.Getuid()
+	}
+	return err == nil && isTerminal(to, tty)
+}
+
+// runsUnder reports whether ancestor is a parent of pid, or a parent's
+// parent.
+func runsUnder(pid, ancestor int) bool {
+	for pid > 1 {
+		st, err := procfs.ReadStat(pid)
+		if err != nil {
+			return false
+		}
+		if pid = st.PPID; pid == ancestor {
+			return true
+		}
+	}
+	return false
+}
+
+func isSSH(pid int) (bool, error) {
+	comm, err := os.ReadFile(procfs.Path(pid, "comm"))
+	return string(comm) == "ssh\n", err
+}
+
+// isTerminal reports whether link, a descriptor's in /proc, is tty, the
+// terminal of the process that holds it.
+func isTerminal(link, tty string) bool { return link == tty || link == "/dev/tty" }
 
 // controlling is the device number of the terminal caller runs in, in the
 // foreground: in the background the shell reads the same keys, and part of
@@ -228,6 +295,9 @@ func openDevice(dev uint64) (*os.File, error) {
 		return nil, err
 	}
 	tty, err := os.OpenFile(path, os.O_RDWR|unix.O_NOCTTY|unix.O_NONBLOCK|unix.O_NOFOLLOW, 0)
+	if errors.Is(err, fs.ErrPermission) {
+		return nil, errOthers
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -264,8 +334,8 @@ func devicePath(dev uint64) (string, error) {
 }
 
 // run runs pkttyagent on a pseudo-terminal joined to the terminal until ctx
-// ends, Ctrl-C is typed, the caller exits or leaves the foreground, or
-// pkttyagent exits, then puts the terminal back. ready gets nil once polkit
+// ends, Ctrl-C is typed, the caller exits or leaves the foreground, another
+// ssh reads the keys, or pkttyagent exits, then puts the terminal back. ready gets nil once polkit
 // knows the agent, or why it never will.
 func (s *session) run(ctx context.Context, caller platform.ProcessRef, ready chan<- error) {
 	defer s.close()
@@ -317,7 +387,7 @@ func (s *session) run(ctx context.Context, caller platform.ProcessRef, ready cha
 	go func() { io.Copy(s.tty, master); close(shown) }()
 	go func() { typed <- s.typing(master); cancel() }() // ends early when the terminal goes away
 	go func() { s.waitCaller(); cancel() }()
-	go func() { stillControlling(ctx, caller); cancel() }()
+	go func() { stillAlone(ctx, caller, s.tty.Name()); cancel() }()
 	go func() {
 		// pkttyagent closes the pipe when it is registered, and so does its
 		// end. After the latter polkit finds no agent and refuses.
@@ -403,10 +473,10 @@ func (s *session) waitCaller() {
 	})
 }
 
-// stillControlling returns when caller is no longer in the foreground of
-// its terminal (its parent exited, and the shell took the terminal back), or
-// ctx ends.
-func stillControlling(ctx context.Context, caller platform.ProcessRef) {
+// stillAlone returns when caller is no longer in the foreground of its
+// terminal tty (its parent exited, and the shell took the terminal back),
+// when another ssh has come to read the keys, or when ctx ends.
+func stillAlone(ctx context.Context, caller platform.ProcessRef, tty string) {
 	t := time.NewTicker(lookEvery)
 	defer t.Stop()
 	for {
@@ -414,7 +484,7 @@ func stillControlling(ctx context.Context, caller platform.ProcessRef) {
 		case <-ctx.Done():
 			return
 		case <-t.C:
-			if _, err := controlling(caller); err != nil {
+			if _, err := controlling(caller); err != nil || anotherSSH(caller.PID, tty) {
 				return
 			}
 		}

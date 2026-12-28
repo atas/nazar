@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"testing"
@@ -78,14 +79,20 @@ func (w *world) inTerminal(extra []string, name string, args ...string) *termRun
 	return x
 }
 
-// asked waits for the nth password prompt on the screen.
+// asked waits for the first password prompt on the screen.
 func (x *termRun) asked() {
 	x.t.Helper()
-	testutil.WaitFor(x.t, 30*time.Second, "the password prompt", func() bool {
+	x.askedTimes(1)
+}
+
+// askedTimes waits for the nth.
+func (x *termRun) askedTimes(n int) {
+	x.t.Helper()
+	testutil.WaitFor(x.t, 30*time.Second, fmt.Sprintf("password prompt %d", n), func() bool {
 		if x.proc.Gone() {
-			x.t.Fatalf("the program ended before the prompt:\n%s", x.screen.String())
+			x.t.Fatalf("the program ended before prompt %d:\n%s", n, x.screen.String())
 		}
-		return strings.Contains(x.screen.String(), "Password:")
+		return strings.Count(x.screen.String(), "Password:") >= n
 	})
 }
 
@@ -93,6 +100,9 @@ func (x *termRun) asked() {
 func (x *termRun) answer(password string) {
 	x.t.Helper()
 	x.asked()
+	// pkttyagent drops what is typed in the moment between showing the
+	// prompt and turning echo off. No person is that fast.
+	time.Sleep(100 * time.Millisecond)
 	x.password = password
 	if _, err := x.keys.WriteString(password + "\r"); err != nil {
 		x.t.Fatal(err)
@@ -302,6 +312,55 @@ func TestServerAsksInTheTerminal(t *testing.T) {
 		if err == nil || !strings.Contains(err.Error(), "another program is reading the keys") {
 			t.Fatalf("a prompt in the terminal of an open ssh session: %v", err)
 		}
+	})
+	// Without -n: these have the terminal as their standard input, as the
+	// ones a person types do.
+	typed := slices.Clip(slices.DeleteFunc(slices.Clone(args[:len(args)-1]), func(a string) bool { return a == "-n" }))
+	twoPrompts := func(x *termRun) {
+		t.Helper()
+		for n := range 2 {
+			x.askedTimes(n + 1)
+			x.answer(container.TestPassword)
+		}
+		if out, code := x.ended(); code != 0 || !strings.Contains(out, "logged-in") {
+			t.Fatalf("ssh: exit %d\n%s\n%s", code, out, w.log())
+		}
+	}
+	t.Run("ssh piped into ssh", func(t *testing.T) {
+		// The first ssh is logged in and reads the terminal: a password typed
+		// for the second would go to the first one's host.
+		got := filepath.Join(t.TempDir(), "got")
+		first := shellQuote(append([]string{sshPath}, append(typed, "echo first-in; timeout 5 cat >"+got)...))
+		second := shellQuote(append([]string{sshPath}, append(typed, "cat; echo second-in")...))
+		x := w.inTerminal(nil, "/bin/bash", "-c", first+" | { until [ -e "+got+" ]; do sleep 0.05; done; "+second+"; }")
+		x.answer(container.TestPassword)
+		testutil.WaitFor(t, 30*time.Second, "the first ssh to log in", func() bool { _, err := os.Stat(got); return err == nil })
+		testutil.Poll(3*time.Second, 50*time.Millisecond, func() bool { return strings.Count(x.screen.String(), "Password:") > 1 || x.proc.Gone() })
+		if strings.Count(x.screen.String(), "Password:") > 1 {
+			x.answer(container.TestPassword)
+		}
+		out, code := x.ended()
+		if code == 0 || strings.Count(out, "Password:") != 1 || strings.Contains(out, "second-in") {
+			t.Errorf("exit %d\n%s", code, out)
+		}
+		if sent := w.read(got); sent != "" {
+			t.Errorf("the first host got %q", sent)
+		}
+		w.wantLog([]string{"--decision", "error"}, "another program is reading the keys")
+	})
+	t.Run("ssh </dev/null piped into ssh", func(t *testing.T) {
+		first := shellQuote(append([]string{sshPath}, append(typed, "echo logged-in")...))
+		second := shellQuote(append([]string{sshPath}, append(typed, "cat")...))
+		twoPrompts(w.inTerminal(nil, "/bin/bash", "-c", first+" </dev/null | "+second))
+	})
+	t.Run("ProxyJump", func(t *testing.T) {
+		// The ssh that waits for the jump has the terminal too, and reads
+		// nothing yet. -J hands the jump's ssh the config file alone.
+		config := filepath.Join(w.home, "jump-config")
+		testutil.WriteFile(t, config, fmt.Sprintf("Host *\nPort %d\nIdentityFile %s\nIdentityAgent %s\nIdentitiesOnly yes\nUserKnownHostsFile %s\nStrictHostKeyChecking yes\n",
+			s.Port, pub, w.sys.AgentSocket(), w.kh), 0o600)
+		host := testutil.CurrentUser(t) + "@127.0.0.1"
+		twoPrompts(w.inTerminal(nil, sshPath, "-F", config, "-J", host, host, "echo logged-in"))
 	})
 	t.Run("no terminal", func(t *testing.T) {
 		if out, code := w.ssh(s, pub, "echo logged-in"); code == 0 {

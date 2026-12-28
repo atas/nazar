@@ -1616,8 +1616,13 @@ shell. It refuses a terminal whose keys are read one by one (a full-screen progr
 and nazar never asks there for a forwarded agent's request: that ssh sends what you type to the
 other machine. A client before OpenSSH 8.9 does not say that it forwards (4.7); the helper knows an
 ssh whose session is open by the copies of the terminal it holds above descriptor 2, and refuses it
-(tested with a current ssh, not with one that old). A program that reads whole lines from the same
-terminal at that moment (`cat | git push`) is not noticed and can take part of the password.
+(tested with a current ssh, not with one that old). It also refuses while another ssh of the same
+job has the terminal as its standard input, logged in or not: in `ssh a cmd | ssh b cmd` the first
+one would send most of b's password to a. An ssh that the caller runs under (`ProxyJump`,
+`ProxyCommand`) waits for it and is let through. An ssh that joins the job under an open prompt ends
+the prompt within about 100 ms, and what is typed in that moment can still reach its host. Only a
+program named `ssh` is looked for. Any other program that reads the same terminal at that moment
+(`cat | git push`) is not noticed and can take part of the password.
 Verified in the test container with the real polkitd and `pkttyagent`
 (`TestServerAsksInTheTerminal`). Not run: a real logind or ssh login (7.6).
 

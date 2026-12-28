@@ -161,7 +161,7 @@ func (d *Daemon) warnStaged(why string) {
 // editHoldWhy instead of forgetting it.
 //
 // A login gate that failed with nothing shown (platform.ErrNotShown: no
-// desktop, and no terminal to ask in) is no refusal: no cooldown, and the
+// terminal to ask in, or a desktop with no polkit agent) is no refusal: no cooldown, and the
 // automatic prompts stay on. The content stays seen, so that it is not
 // asked about over and over, and the background prompt reports it blocked.
 //
