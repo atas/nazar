@@ -28,6 +28,10 @@ import (
 const runsEnv = "NAZAR_TEST_RUNS_SLEEP"
 
 func TestMain(m *testing.M) {
+	if filepath.Base(os.Args[0]) == "ssh" { // fakeSSH
+		time.Sleep(time.Minute)
+		return
+	}
 	if os.Getenv(runsEnv) == "" {
 		os.Exit(m.Run())
 	}
@@ -163,15 +167,18 @@ func TestLoginRefusesWhereNobodyCanAnswer(t *testing.T) {
 	}
 }
 
-// fakeSSH is sleep under the name ssh.
+// fakeSSH is a program named ssh that only waits: this binary, by another
+// name. A copy of sleep would not do: Ubuntu's looks at its own name.
 func fakeSSH(t *testing.T) string {
 	t.Helper()
-	sleep, err := os.ReadFile("/bin/sleep")
+	self, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
 	}
 	ssh := filepath.Join(t.TempDir(), "ssh")
-	testutil.WriteFile(t, ssh, string(sleep), 0o755)
+	if err := os.Symlink(self, ssh); err != nil {
+		t.Fatal(err)
+	}
 	return ssh
 }
 
