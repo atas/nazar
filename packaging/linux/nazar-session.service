@@ -8,11 +8,15 @@
 Description=nazar session helper (dialogs and notifications in your session)
 PartOf=graphical-session.target
 After=graphical-session.target
+# nazar serves people, and the helper refuses root.
+ConditionUser=!root
 
 [Service]
 ExecStart=/usr/lib/nazar/nazar-agent session
 Restart=on-failure
 RestartSec=2
+# systemd could not run the program: nazar was uninstalled.
+RestartPreventExitStatus=203
 
 [Install]
 WantedBy=graphical-session.target

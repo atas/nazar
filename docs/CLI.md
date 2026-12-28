@@ -491,9 +491,11 @@ Everything in this guide applies, except what this section changes. Where the gu
 Enclave, read the TPM; Touch ID, your password; the Mac being locked, the screen.
 
 **Install.** You need a systemd distribution (Ubuntu, Fedora, Debian, Arch), amd64 or arm64, with a
-TPM 2.0 at `/dev/tpmrm0` and polkit. A desktop is optional: see On a server. With one, you need its
-polkit agent (desktops ship one), and zenity or kdialog for `dialog`; without them those gates fail
-with an error (see Gates). Kubernetes and AWS credentials need Linux 5.14 or later.
+TPM 2.0 at `/dev/tpmrm0` and polkit. Your account needs a password: creating a key and loosening a
+rule ask for it, whatever the gate. Cloud images often have accounts with none;
+`sudo passwd <your user name>` sets one. A desktop is optional: see On a server. With one, you need
+its polkit agent (desktops ship one), and zenity or kdialog for `dialog`; without them those gates
+fail with an error (see Gates). Kubernetes and AWS credentials need Linux 5.14 or later.
 
 ```bash
 brew install atas/tap/nazar-linux
@@ -532,7 +534,8 @@ You do not log out: install adds you to no group.
 The `sudo` line runs a file you own as root, so run it right after an install or upgrade you
 checked (install.sh checks the tarball against `SHA256SUMS`; `sha256sum` the file yourself before
 running a line a program prints later, or run a root-owned copy). Each person who uses nazar on the
-machine runs it once from their own account.
+machine runs it once from their own account. For an account that may not use sudo, an administrator
+runs it: see On a server.
 
 **What `nazar install` does.** As yourself, with no sudo: it makes `~/.nazar` (four links, see
 Where the files are), the links in the bin folder (`~/.local/bin`, or none with `--no-links`),
@@ -542,13 +545,14 @@ line has run for this version it refuses, changes nothing and prints the line. R
 repair the setup.
 
 **Upgrade.** Upgrade the package (`brew upgrade`, or install.sh again), then run the sudo line
-again. Nothing else. Until then every command says `this nazar is not the nazar that nazar install
-recorded (it was upgraded or replaced); run sudo … install --system`. If you did not upgrade, find
-out what replaced the file first: the line installs whatever is there now, as root. Keys, secrets
-and config stay, and so do kubectl and the AWS CLI: `k8s ca create` and `aws ca create` name the
-`nazar` you ran them by (the link, `~/.local/bin/nazar` or `$(brew --prefix)/bin/nazar`), which the
-upgrade moves to the new version, never the file under `~/.local/lib/nazar/<version>` or the
-Cellar, which it removes.
+again. Coming from 0.1.12 or older, also run `nazar install` once (from Homebrew with `--no-links`):
+it starts the new terminal helper, which otherwise starts at your next login. Until the sudo line
+has run, every command says `this nazar is not the nazar that nazar install recorded (it was upgraded
+or replaced); run sudo … install --system`. If you did not upgrade, find out what replaced the file
+first: the line installs whatever is there now, as root. Keys, secrets and config stay, and so do
+kubectl and the AWS CLI: `k8s ca create` and `aws ca create` name the `nazar` you ran them by (the
+link, `~/.local/bin/nazar` or `$(brew --prefix)/bin/nazar`), which the upgrade moves to the new
+version, never the file under `~/.local/lib/nazar/<version>` or the Cellar, which it removes.
 
 **Uninstall.** `nazar uninstall` stops the two helpers and removes your links, in `~/.nazar` and
 in the bin folder. Your agent keeps running and your keys stay.
@@ -614,13 +618,41 @@ and quit. A change that tightens access applies at once. One that loosens access
 command asks for your password and waits for it. It needs a terminal. When the agent refuses the
 write (the file changed meanwhile), the message names where your edit is kept.
 
-**On a server.** With no desktop session, over ssh for example, everything works but `dialog`:
+**On a server.** With no desktop session, over ssh for example, everything works but `dialog`. While
+you are logged in to a desktop on that machine, nazar asks there, for your ssh logins too.
 
-- `gate: none` asks nothing and needs nobody logged in, so timers and services can use it.
+- Log in to the account itself (`ssh deploy@host`). After `su` or `sudo -i` the terminal is another
+  user's, so nazar cannot ask for the password there, and `nazar install` may not reach the account's
+  user services.
+- An account that may not use sudo (`deploy`, `git`, `ci`) is set up by an administrator who has run
+  `install --system` for themselves. They run the installed copy, which is root's, never one in that
+  account's home, and name the account:
+
+  ```bash
+  sudo env SUDO_USER=deploy SUDO_UID="$(id -u deploy)" /usr/local/bin/nazar install --system
+  ```
+
+  Then log in as `deploy` and run `/usr/local/bin/nazar install --no-links`. After an upgrade the
+  administrator's own sudo line is enough for every account.
+- Your account needs a password (`sudo passwd <your user name>` sets one), also when every rule is
+  `gate: none`: creating the key and loosening its rule ask for it.
+- `gate: none` asks nothing and needs nobody logged in, so timers and services can use it. For an SSH
+  key the rule can name any program outside `/bin`, `/sbin` and `/usr` (`/usr/local` is fine), or
+  `any`. For a secret, Kubernetes or AWS entry `any` is refused, so the rule must name such a program,
+  for example `path:/usr/local/bin/mytool`. A script does not count: it runs as its interpreter
+  (`/usr/bin/bash`), so a rule that names the script never matches, and a timer's shell script cannot
+  read a secret.
 - `gate: login` asks for your password in the terminal of the program that wants the key, `ssh` and
-  `git` included. A wrong password is a refusal: run the command again. A program with no terminal
+  `git` included. A wrong password is a refusal: run the command again. After a wrong password at
+  one of nazar's own commands that change what is allowed (`ssh-key create`, `secret add`,
+  `rule add`, `config apply`), nazar can ask again only after 60 seconds. A program with no terminal
   (a timer, an editor's git) fails with an error, and so does one started by a full-screen program
-  that is reading the keys (lazygit, vim).
+  that is reading the keys (lazygit, vim). A job that a script starts with `&` is in the background
+  and is refused too: run such jobs one after another, or use `gate: none`. In
+  `ssh a cmd | ssh b cmd` the first ssh reads your keys and would send b's password to a, so the
+  second one is refused: write `ssh a cmd </dev/null | ssh b cmd` (`ssh -n` is not enough). When a
+  wrapper such as `timeout 20 ssh host` ends the prompt, the shell can, rarely, keep the prompt's
+  settings and show nothing you type: run `stty sane`.
 - `gate: dialog` fails with an error, and there are no notifications: `nazar log` has the refusals.
 - A forwarded agent (`ssh -A` from the server) does not work, whatever the gate: nazar always asks
   for a request from another machine, and that ssh would send your password there.
@@ -631,9 +663,13 @@ program, or one for every program:
 
 ```bash
 nazar ssh-key create deploy
+# then one of these two, not both:
 nazar ssh-key rule add deploy --apps path:/usr/bin/ssh --gate login --allow-loosen-access   # asks each time
 nazar ssh-key rule add deploy --apps any --gate none --allow-loosen-access                  # never asks
 ```
+
+The first rule that matches wins, and `rule add` adds at the end. To change the key from `login` to
+`none`, remove the login rule first (`nazar ssh-key rule remove deploy 1`), then add the other.
 
 **Gates.** `login` is your password at the system's own prompt (polkit; a fingerprint where fprintd
 is set up), every time nazar asks. The agent asks polkit, for your desktop session, or in the
@@ -652,6 +688,7 @@ Allow:
 - `the program that asked has no terminal`, `… runs in the background of its terminal`, `… runs in a
   container or another sandbox`, `another program is reading the keys typed in its terminal`: there
   is no desktop, and nowhere safe to ask
+- `the terminal belongs to another user (after su or sudo): log in to this account directly`
 - `nazar's helper went away before it answered`, `nazar's helper did not answer in time`
 - `no dialog program: install zenity or kdialog`, `no graphical session for the dialog`
 
@@ -838,5 +875,5 @@ result (for SSH keys, the process on the agent socket, normally `/usr/bin/ssh`).
 | 1 | error | read the message |
 | 2 | usage | check the command; a change that loosens access, refused because `--allow-loosen-access` was not given, prints what it would loosen and the command to run |
 | 3 | refused | a rule or a person said no; don't retry |
-| 4 | staged | the change is in config.yaml but its prompt could not be shown (another prompt open, or the cooldown after a denied one): run `nazar config apply` |
+| 4 | staged | the change is in config.yaml but its prompt could not be shown (another prompt open, the cooldown after a denied one, no polkit agent on the desktop, or on a server no terminal to ask in; the message says which): run `nazar config apply` |
 | 5 | nazar-agent not running | `nazar install` (on Linux, see the agent's log: `journalctl -u nazar-agent@<uid>.service`) |

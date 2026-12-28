@@ -145,9 +145,11 @@ func TestSessionUnit(t *testing.T) {
 		"Unit.Description=nazar session helper (dialogs and notifications in your session)",
 		"Unit.PartOf=graphical-session.target",
 		"Unit.After=graphical-session.target",
+		"Unit.ConditionUser=!root", // it exits 1 for root, and would be started again without end
 		"Service.ExecStart=/usr/lib/nazar/nazar-agent session",
 		"Service.Restart=on-failure",
 		"Service.RestartSec=2",
+		"Service.RestartPreventExitStatus=203", // after an uninstall the program is gone
 		"Install.WantedBy=graphical-session.target",
 	}
 	if got := unitKeys(t, SessionUnit); !slices.Equal(got, want) {
@@ -166,9 +168,11 @@ func TestSessionUnit(t *testing.T) {
 func TestTerminalUnit(t *testing.T) {
 	want := []string{
 		"Unit.Description=nazar terminal helper (asks for your password where there is no desktop)",
+		"Unit.ConditionUser=!root",
 		"Service.ExecStart=/usr/lib/nazar/nazar-agent terminal",
 		"Service.Restart=on-failure",
 		"Service.RestartSec=2",
+		"Service.RestartPreventExitStatus=203", // after an uninstall the program is gone
 		"Service.LimitCORE=0",
 		"Install.WantedBy=default.target",
 	}

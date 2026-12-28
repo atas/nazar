@@ -1609,12 +1609,25 @@ answer, never the password. Any program running as you can print the same lines,
 under the prompt, or trace or replace the helper. It is as `sudo` is on that machine: a program of
 yours that can put itself in front of your shell gets the password you type there. The helper asks
 only in the foreground of the caller's own terminal, never in a container's, turns echo off, and
-drops what was typed before and after the prompt. It refuses a terminal whose keys are read one by
-one (a full-screen program, an ssh login), and nazar never asks there for a forwarded agent's
-request: that ssh sends what you type to the other machine. A program that reads whole lines from
-the same terminal at that moment (`cat | git push`) is not noticed and can take part of the
-password. Verified in the test container with the real
-polkitd and `pkttyagent` (`TestServerAsksInTheTerminal`). Not run: a real logind or ssh login (7.6).
+drops what was typed before and after the prompt. A job that a script starts with `&` counts as in
+the background. The helper knows it by the signals of Ctrl-C and Ctrl-\\: the shell has the job
+ignore both, and a Go program (nazar, kubectl, and what they run) still ignores the first. A program
+that sets both signals back to their default, as `nazar run` does for the program it runs, is not
+known as such a job, and a script that reads the terminal meanwhile can take part of the password. A
+prompt whose program leaves the foreground ends within about 100 ms; what is typed in that moment
+can still reach the shell. It refuses a terminal whose keys are read one by one (a full-screen program, an ssh login),
+and nazar never asks there for a forwarded agent's request: that ssh sends what you type to the
+other machine. A client before OpenSSH 8.9 does not say that it forwards (4.7); the helper knows an
+ssh whose session is open by the copies of the terminal it holds above descriptor 2, and refuses it
+(tested with a current ssh, not with one that old). It also refuses while another ssh of the same
+job has the terminal as its standard input, logged in or not: in `ssh a cmd | ssh b cmd` the first
+one would send most of b's password to a. An ssh that the caller runs under (`ProxyJump`,
+`ProxyCommand`) waits for it and is let through. An ssh that joins the job under an open prompt ends
+the prompt within about 100 ms, and what is typed in that moment can still reach its host. Only a
+program named `ssh` is looked for. Any other program that reads the same terminal at that moment
+(`cat | git push`) is not noticed and can take part of the password.
+Verified in the test container with the real polkitd and `pkttyagent`
+(`TestServerAsksInTheTerminal`). Not run: a real logind or ssh login (7.6).
 
 None of this was run against a real desktop:
 the test agent (`internal/linuxtest/polkitagent`) registers as an unprivileged user for one subject

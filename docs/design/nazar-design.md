@@ -1113,8 +1113,8 @@ nazar help [<command>]              # also <command> --help / -h: usage, flags w
     with what it would loosen and the command to run);
   - `3` refused because the gate wasn't passed (denied, timed out or blocked);
   - `4` the config change is staged and waiting for approval: its prompt could not be shown
-    (another prompt open, the cooldown), or a command was refused because config.yaml has a
-    change waiting; `nazar config apply` asks;
+    (another prompt open, the cooldown, no terminal on a server), or a command was refused because
+    config.yaml has a change waiting; `nazar config apply` asks;
   - `5` the agent (nazar-agent) isn't running.
 - **Never prompts in the terminal.** With `--json` (or `--yes`) a command never asks a question
   on stdin. Human approval always happens through nazar's own gate on the screen, so agents
@@ -1872,7 +1872,7 @@ below is the full list.
   `WantedBy=multi-user.target`.
 - The helper's unit: `ExecStart=/usr/lib/nazar/nazar-agent session`,
   `PartOf=` and `After=graphical-session.target`, `Restart=on-failure`, `RestartSec=2`,
-  `WantedBy=graphical-session.target`. With no state folder `/var/lib/nazar/<uid>` nazar is not
+  `RestartPreventExitStatus=203`, `WantedBy=graphical-session.target`. With no state folder `/var/lib/nazar/<uid>` nazar is not
   set up for this user, and the helper ends with exit 0. With one and no session socket it waits
   and tries again every half second, for as long as it takes. A lost link is exit 1, so the unit
   starts it again, and the new helper waits for the agent.
@@ -1881,6 +1881,10 @@ below is the full list.
     helper's restart comes before the socket. systemd does not start a unit again when its
     condition fails, or when it ends with exit 0. Either would leave the session with no helper
     until the next login.
+  - 203 is systemd's exit code for a program it could not run. After `uninstall --system` the
+    program is gone and a user manager still has the unit, so without it systemd would try again
+    every 2 s until that user logs out. An upgrade replaces the program by rename, so it is never
+    missing then.
 - The terminal helper's unit is the same with `ExecStart=/usr/lib/nazar/nazar-agent terminal`,
   `LimitCORE=0`, `WantedBy=default.target` and nothing of the desktop's. The desktop is optional:
   the session helper is the only part that needs one, and the only thing lost without it is
@@ -1973,13 +1977,23 @@ below is the full list.
   - Where logind says the user has no graphical session (and only then), the subject is the process
     that asked, and the prompt is in its terminal. The agent asks the terminal helper to register
     polkit's text agent, `pkttyagent`, for that process, asks polkit once it is there, and has the
-    terminal given back before it signs. The helper reads the terminal from the process's
-    `/proc` stat and refuses one with no terminal, in the background, in another mount
-    namespace, or whose keys another program is reading (no line mode). A forwarded request has no
-    process to ask in front of. A second prompt waits for the first. `pkttyagent` needs a controlling terminal, so it gets a pseudo-terminal and the
-    helper carries the bytes (`core/platform/linux/terminal`). Ctrl-C reaches the program that
-    asked; its exit ends the prompt. A prompt with no process behind it (a change nazar noticed
-    itself) is an error there.
+    terminal given back before it signs. The helper reads the terminal from the process's `/proc`
+    stat and refuses one with no terminal, in the background, in another mount namespace, or whose
+    keys another program is reading: no line mode, an ssh with a session open, or another ssh in the
+    same foreground job with the terminal as its standard input (`ssh a cmd | ssh b cmd`; not one the
+    caller runs under, as with `ProxyJump`). A script's `&` job counts as in the
+    background: a process that ignores SIGINT, and ignores or catches SIGQUIT (a Go program, nazar
+    included, catches it whatever the shell set). A process that ignores SIGINT alone is asked for,
+    as the ssh of `sftp` is, unless a program above it in the same job is a Go program started with
+    `&`. A forwarded request has no process to ask in
+    front of. A second prompt waits for the first. `pkttyagent` needs a controlling terminal, so it
+    gets a pseudo-terminal and the helper carries the bytes (`core/platform/linux/terminal`). While
+    it is open the keys send no signal: at Ctrl-C or Ctrl-\\ the helper gives the terminal back
+    first and then signals the foreground process group, or a shell could take over the prompt's
+    settings. The exit of the program that asked ends the prompt, and so does losing the foreground
+    or another ssh that starts to read the keys. A login gate that fails before anything is shown,
+    there or on a desktop with no polkit agent, is no refusal: a config change stays staged (exit
+    4), with no cooldown. A prompt with no process behind it (a change nazar noticed itself) is an error there.
 - **The lock state** comes from logind on the system bus, for the served uid, as before.
 - **`dialog` and the block warning** need your session. The session helper does both. It runs as
   you, connects to `session.sock`, and does three things when the agent asks: show an Allow/Deny
@@ -2051,17 +2065,20 @@ below is the full list.
   `--bin-dir` (to `/usr/lib/nazar/nazar`; `--no-links` under Homebrew), starts
   `nazar-terminal.service`, and `nazar-session.service` where there is a desktop, and waits for the agent to answer. It refuses, and prints the sudo
   line, when the system part is missing or older than this CLI.
-- **Upgrade** is the sudo line again. Nothing per user changes.
+- **Upgrade** is the sudo line again. Nothing per user changes, but for new helpers: coming from
+  0.1.12 or older, `nazar install` starts the terminal helper, or the next login does.
 - As built:
   - `install --system` must come through sudo from a person's account: it takes the person from
     `SUDO_UID` and `SUDO_USER`, checks them against the user database, and refuses root's own
-    shell and the `nazar` account. Every check runs before the first write.
+    shell and the `nazar` account. Every check runs before the first write. For an account without
+    sudo rights an administrator sets the two variables (`sudo env SUDO_USER=… SUDO_UID=…`) and
+    runs the installed, root-owned program.
   - It restarts the other instances with `systemctl try-restart`, so one that is stopped stays
     stopped.
   - `nazar install` refuses as root. It also stops the old per-user unit
     (`systemctl --user disable --now nazar-agent.service`) before it removes it.
-  - `install.sh` prints the sudo line and then `nazar install`. When `~/.nazar/run` is already
-    the link `nazar install` made, it prints the sudo line alone.
+  - `install.sh` prints the sudo line and then `nazar install`, for an upgrade too: it is safe
+    to repeat, and starts a helper that is new.
 - **`nazar uninstall`** stops the helpers and removes the links it made.
   **`sudo <nazar> uninstall --system`** stops and disables every instance and removes everything
   install wrote for the machine. It keeps `/var/lib/nazar`, the `nazar` user and the `tss` group,

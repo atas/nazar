@@ -257,7 +257,7 @@ func (a *app) checkMachineInstall(cli string, sys layout.System) error {
 		return control.NewProblem(control.CodeError, "install: the nazar installed on this machine is not this one (an upgrade?); run: sudo %s install --system", cli)
 	}
 	if fi, err := os.Stat(filepath.Dir(sys.ConfigFile())); err != nil || !fi.IsDir() {
-		return control.NewProblem(control.CodeError, "install: nazar is not set up for you on this machine yet; run: sudo %s install --system", cli)
+		return control.NewProblem(control.CodeError, "install: nazar is not set up for you on this machine yet; run: sudo %s install --system; without sudo rights, ask an administrator (docs/CLI.md, On a server)", cli)
 	}
 	return nil
 }
@@ -347,7 +347,7 @@ func (a *app) printLinuxInstallation(out LinuxInstallation) {
 	if out.Unit != "" {
 		fmt.Fprintf(a.stdout, "  session helper %s (it shows nazar's dialogs in your session)\n", term(out.Unit))
 	} else {
-		fmt.Fprintln(a.stdout, "  no desktop: gate login asks for your password in the terminal; gate dialog needs a desktop")
+		fmt.Fprintln(a.stdout, "  no desktop: gate login asks for your password in the terminal (your account needs one); gate dialog needs a desktop")
 	}
 	fmt.Fprintf(a.stdout, "  %s, with links to your config, public keys, log and sockets\n", term(out.Root))
 	if out.Moved != "" {

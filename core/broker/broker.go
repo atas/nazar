@@ -196,6 +196,7 @@ type gateResult struct {
 	decision audit.Decision
 	reason   string
 	cached   bool // found in the cache while waiting in line
+	unshown  bool // failed before anything was in front of the user (platform.ErrNotShown)
 }
 
 // New returns a Broker over o.
@@ -573,7 +574,7 @@ func classify(ok bool, ref platform.ApprovalRef, err error) gateResult {
 	case err == nil || errors.Is(err, platform.ErrDenied):
 		return gateResult{decision: audit.Denied, reason: "user denied"}
 	default:
-		return gateResult{decision: audit.Error, reason: err.Error()}
+		return gateResult{decision: audit.Error, reason: err.Error(), unshown: errors.Is(err, platform.ErrNotShown)}
 	}
 }
 
@@ -681,13 +682,15 @@ func (b *Broker) watch(out policy.Outcome) {
 // Login runs the login gate for an action outside the key pipeline: config
 // approval, key creation and deletion, `nazar trust --app` (spec 4.8, 6). The
 // approval is released at once. prompt.Timeout defaults to GateTimeout().
+// shown is false when the gate failed with nothing in front of the user
+// (platform.ErrNotShown): nobody refused.
 //
 // The prompt text is cleaned here, not left to callers: the config-change
 // dialog shows a rule that malware may have written into config.yaml (spec
 // 4.8, section 8), so matcher values in it are attacker-chosen. Every line
 // gets the same treatment as a key prompt, and the caller's slice is copied
 // rather than rewritten.
-func (b *Broker) Login(prompt platform.Prompt) (audit.Decision, string) {
+func (b *Broker) Login(prompt platform.Prompt) (dec audit.Decision, reason string, shown bool) {
 	if prompt.Timeout <= 0 {
 		prompt.Timeout = b.GateTimeout()
 	}
@@ -697,9 +700,9 @@ func (b *Broker) Login(prompt platform.Prompt) (audit.Decision, string) {
 	g := b.runGate(config.GateLogin, prompt)
 	b.release(g.ref)
 	if g.ok {
-		return audit.Approved, "approved"
+		return audit.Approved, "approved", true
 	}
-	return g.decision, g.reason
+	return g.decision, g.reason, !g.unshown
 }
 
 // GateTimeout is the current prompt timeout (defaults.timeout, or the

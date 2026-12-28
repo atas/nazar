@@ -167,7 +167,7 @@ func TestSubjectErrorFailsClosed(t *testing.T) {
 	boom := errors.New("no session")
 	auth := polkit.New(conn, os.Getuid(), func() (polkit.Subject, error) { return polkit.Subject{}, boom })
 	err := auth.Check(prompt(5 * time.Second))
-	if !errors.Is(err, boom) {
-		t.Fatalf("Check = %v, want the subject's error", err)
+	if !errors.Is(err, boom) || !errors.Is(err, platform.ErrNotShown) {
+		t.Fatalf("Check = %v, want the subject's error, as one with nothing shown", err)
 	}
 }

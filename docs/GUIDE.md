@@ -615,10 +615,11 @@ not yet.
 
 ## Linux (preview)
 
-The same `nazar` CLI and agent run on Linux desktops (systemd, amd64 and arm64), with keys in the TPM,
-`login` as your password at the system's polkit prompt (a fingerprint where fprintd is set up) and
-`dialog` as a zenity or kdialog window. It is a preview: tested in containers with a software TPM, not
-yet on real hardware or under a real systemd.
+The same `nazar` CLI and agent run on Linux desktops and servers (systemd, amd64 and arm64), with
+keys in the TPM, `login` as your password at the system's polkit prompt (a fingerprint where fprintd
+is set up), or in the terminal where there is no desktop, and `dialog`, on a desktop only, as a
+zenity or kdialog window. It is a preview: tested in containers with a software TPM, not yet on real
+hardware or under a real systemd.
 
 nazar-agent runs as its own system user, `nazar`. Only that user can read the vault and reach the
 TPM, so a program running as you has to go through the agent. It is still weaker than macOS. Such a

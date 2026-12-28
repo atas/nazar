@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"testing"
@@ -16,6 +17,9 @@ import (
 	"golang.org/x/sys/unix"
 
 	"github.com/atas/nazar/core/control"
+	"github.com/atas/nazar/core/platform"
+	"github.com/atas/nazar/core/platform/linux/procfs"
+	asker "github.com/atas/nazar/core/platform/linux/terminal"
 	"github.com/atas/nazar/internal/linuxtest/container"
 	"github.com/atas/nazar/internal/linuxtest/fakelogind"
 	"github.com/atas/nazar/internal/linuxtest/pty"
@@ -75,14 +79,20 @@ func (w *world) inTerminal(extra []string, name string, args ...string) *termRun
 	return x
 }
 
-// asked waits for the nth password prompt on the screen.
+// asked waits for the first password prompt on the screen.
 func (x *termRun) asked() {
 	x.t.Helper()
-	testutil.WaitFor(x.t, 30*time.Second, "the password prompt", func() bool {
+	x.askedTimes(1)
+}
+
+// askedTimes waits for the nth.
+func (x *termRun) askedTimes(n int) {
+	x.t.Helper()
+	testutil.WaitFor(x.t, 30*time.Second, fmt.Sprintf("password prompt %d", n), func() bool {
 		if x.proc.Gone() {
-			x.t.Fatalf("the program ended before the prompt:\n%s", x.screen.String())
+			x.t.Fatalf("the program ended before prompt %d:\n%s", n, x.screen.String())
 		}
-		return strings.Contains(x.screen.String(), "Password:")
+		return strings.Count(x.screen.String(), "Password:") >= n
 	})
 }
 
@@ -90,6 +100,9 @@ func (x *termRun) asked() {
 func (x *termRun) answer(password string) {
 	x.t.Helper()
 	x.asked()
+	// pkttyagent drops what is typed in the moment between showing the
+	// prompt and turning echo off. No person is that fast.
+	time.Sleep(100 * time.Millisecond)
 	x.password = password
 	if _, err := x.keys.WriteString(password + "\r"); err != nil {
 		x.t.Fatal(err)
@@ -172,35 +185,72 @@ func TestServerAsksInTheTerminal(t *testing.T) {
 		}
 		w.wantLog([]string{"--decision", "denied"}, "github")
 	})
-	t.Run("Ctrl-C", func(t *testing.T) {
-		x := w.inTerminal(nil, sshPath, args...)
-		x.asked()
-		x.keys.WriteString("half\x03")
-		if out, code := x.ended(); code == 0 || strings.Contains(out, "logged-in") || strings.Contains(out, "half") {
-			t.Fatalf("ssh: exit %d\n%s", code, out)
-		}
-	})
+	for name, key := range map[string]struct {
+		typed  string
+		signal syscall.Signal
+	}{"Ctrl-C": {"\x03", syscall.SIGINT}, "Ctrl-\\": {"\x1c", syscall.SIGQUIT}} {
+		t.Run(name, func(t *testing.T) {
+			x := w.inTerminal(nil, sshPath, args...)
+			x.asked()
+			x.keys.WriteString("half" + key.typed)
+			if out, code := x.ended(); code == 0 || strings.Contains(out, "logged-in") || strings.Contains(out, "half") {
+				t.Fatalf("ssh: exit %d\n%s", code, out)
+			}
+			if got := x.proc.Cmd.ProcessState.Sys().(syscall.WaitStatus).Signal(); got != key.signal {
+				t.Fatalf("ssh ended by %v, want %v", got, key.signal)
+			}
+		})
+	}
 	t.Run("Ctrl-C under a shell", func(t *testing.T) {
 		// The shell takes the terminal back as ssh dies: what it edits its
-		// line with, and what the next command gets, are as they were.
+		// line with, and what the next command gets, are as they were. In
+		// V=$(…) the shell gets the signal too, and does not wait for ssh to
+		// end: for the last five ssh outlives it.
 		x := w.inTerminal([]string{"PS1=ready> ", "TERM=dumb"}, "/bin/bash", "--norc", "--noprofile", "-i")
-		says := func(want string) {
-			t.Helper()
-			testutil.WaitFor(t, 30*time.Second, want, func() bool { return strings.Contains(x.screen.String(), want) })
-		}
-		for i := range 5 {
+		ssh := shellQuote(append([]string{sshPath}, args...))
+		const tries = 15
+		for i := range tries {
+			line := ssh
+			switch {
+			case i >= 10:
+				line = "V=$(env --ignore-signal=INT " + ssh + " 2>/dev/null)"
+			case i >= 5:
+				line = "V=$(" + ssh + ")"
+			}
 			at := strings.Count(x.screen.String(), "Password:")
-			x.keys.WriteString(shellQuote(append([]string{sshPath}, args...)) + "\r")
+			x.keys.WriteString(line + "\r")
 			testutil.WaitFor(t, 30*time.Second, "the prompt", func() bool { return strings.Count(x.screen.String(), "Password:") > at })
 			x.keys.WriteString("\x03")
 			testutil.WaitFor(t, 30*time.Second, "the shell", func() bool {
-				return *pty.Termios(t, x.tty) != x.before && pty.Termios(t, x.tty).Cc[unix.VSUSP] != 0 // readline's own
+				now := pty.Termios(t, x.tty)
+				return *now != x.before && now.Lflag&unix.ISIG != 0 && now.Cc[unix.VSUSP] != 0 // readline's own
 			})
 			x.keys.WriteString(fmt.Sprintf("echo typed; stty -a | tr ';' '\\n' | grep -c -w -- '-echo\\|-icanon'; echo end-%d-$((1+1))\r", i))
-			says(fmt.Sprintf("end-%d-2", i))
+			end := fmt.Sprintf("end-%d-2", i)
+			testutil.WaitFor(t, 30*time.Second, end, func() bool { return strings.Contains(x.screen.String(), end) })
 		}
-		if out := x.screen.String(); strings.Count(out, "typed\r\n0\r\n") != 5 {
+		if out := x.screen.String(); strings.Count(out, "typed\r\n0\r\n") != tries {
 			t.Fatalf("a command after Ctrl-C found the terminal changed:\n%s", out)
+		}
+	})
+	t.Run("sftp", func(t *testing.T) {
+		// Its ssh ignores Ctrl-C's signal, and sftp ends it: that is no job in
+		// the background.
+		sftp := []string{"-s", "/usr/lib/openssh/sftp-server", "-F", "/dev/null", "-i", pub, "-P", fmt.Sprint(s.Port),
+			"-o", "IdentityAgent=" + w.sys.AgentSocket(), "-o", "IdentitiesOnly=yes", "-o", "UserKnownHostsFile=" + w.kh,
+			"-o", "StrictHostKeyChecking=yes", testutil.CurrentUser(t) + "@127.0.0.1"}
+		x := w.inTerminal([]string{"TERM=dumb"}, "/usr/bin/sftp", sftp...)
+		x.answer(container.TestPassword)
+		testutil.WaitFor(t, 30*time.Second, "sftp to log in", func() bool { return strings.Contains(x.screen.String(), "sftp> ") })
+		x.keys.WriteString("bye\r")
+		if out, code := x.ended(); code != 0 {
+			t.Fatalf("sftp: exit %d\n%s\n%s", code, out, w.log())
+		}
+		x = w.inTerminal([]string{"TERM=dumb"}, "/usr/bin/sftp", sftp...)
+		x.asked()
+		x.keys.WriteString("\x03")
+		if out, code := x.ended(); code == 0 || strings.Contains(out, "sftp> ") {
+			t.Fatalf("sftp after Ctrl-C: exit %d\n%s", code, out)
 		}
 	})
 	t.Run("two at once", func(t *testing.T) {
@@ -219,6 +269,99 @@ func TestServerAsksInTheTerminal(t *testing.T) {
 			}
 		}
 	})
+	t.Run("started with & by a script", func(t *testing.T) {
+		// The script goes on reading the terminal: no prompt, and the line
+		// typed for it is its own.
+		x := w.inTerminal(nil, "/bin/bash", "-c", shellQuote(append([]string{sshPath}, args...))+` & wait $!; echo "ssh ended"; read -r line; echo "read:$line"`)
+		testutil.WaitFor(t, 30*time.Second, "ssh to end", func() bool { return strings.Contains(x.screen.String(), "ssh ended") })
+		x.keys.WriteString("a whole line\r")
+		if out, _ := x.ended(); strings.Contains(out, "Password:") || strings.Contains(out, "logged-in") || !strings.Contains(out, "read:a whole line") {
+			t.Fatalf("the script's terminal:\n%s", out)
+		}
+		w.wantLog(nil, "runs in the background of its terminal")
+	})
+	t.Run("the script ends under the prompt", func(t *testing.T) {
+		// The shell takes the terminal, and ssh is left in the background:
+		// the prompt goes at once. This ssh has SIGINT as it was, so it was
+		// in the foreground when the prompt came up.
+		x := w.inTerminal([]string{"PS1=ready> ", "TERM=dumb"}, "/bin/bash", "--norc", "--noprofile", "-i")
+		end := filepath.Join(w.home, "script-ends")
+		script := "env --default-signal=INT " + shellQuote(append([]string{sshPath}, args...)) + " & until [ -e " + end + " ]; do sleep 0.05; done"
+		x.keys.WriteString(shellQuote([]string{"/bin/bash", "-c", script}) + "\r")
+		x.asked()
+		if len(textAgents(t)) != 1 {
+			t.Fatalf("polkit's text agents at the prompt: %v", textAgents(t))
+		}
+		testutil.WriteFile(t, end, "", 0o600)
+		testutil.WaitFor(t, 3*time.Second, "the prompt to go", func() bool { return len(textAgents(t)) == 0 })
+		x.keys.WriteString("echo typed-$((1+1))\r")
+		testutil.WaitFor(t, 10*time.Second, "the shell to run the next line", func() bool { return strings.Contains(x.screen.String(), "typed-2") })
+	})
+	t.Run("an ssh with a session", func(t *testing.T) {
+		// What an ssh too old to say that it forwards the agent looks like: it
+		// sends the keys to the other machine, though the terminal reads lines.
+		x := w.inTerminal(nil, sshPath, append(args[:len(args)-1:len(args)-1], "echo open; sleep 60")...)
+		x.answer(container.TestPassword)
+		testutil.WaitFor(t, 30*time.Second, "the session", func() bool { return strings.Contains(x.screen.String(), "open") })
+		pid := x.proc.Cmd.Process.Pid
+		st, err := procfs.ReadStat(pid)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = asker.New().Login(t.Context(), platform.ProcessRef{PID: pid, Generation: procfs.Generation(st.StartTicks)})
+		if err == nil || !strings.Contains(err.Error(), "another program is reading the keys") {
+			t.Fatalf("a prompt in the terminal of an open ssh session: %v", err)
+		}
+	})
+	// Without -n: these have the terminal as their standard input, as the
+	// ones a person types do.
+	typed := slices.Clip(slices.DeleteFunc(slices.Clone(args[:len(args)-1]), func(a string) bool { return a == "-n" }))
+	twoPrompts := func(x *termRun) {
+		t.Helper()
+		for n := range 2 {
+			x.askedTimes(n + 1)
+			x.answer(container.TestPassword)
+		}
+		if out, code := x.ended(); code != 0 || !strings.Contains(out, "logged-in") {
+			t.Fatalf("ssh: exit %d\n%s\n%s", code, out, w.log())
+		}
+	}
+	t.Run("ssh piped into ssh", func(t *testing.T) {
+		// The first ssh is logged in and reads the terminal: a password typed
+		// for the second would go to the first one's host.
+		got := filepath.Join(t.TempDir(), "got")
+		first := shellQuote(append([]string{sshPath}, append(typed, "echo first-in; timeout 5 cat >"+got)...))
+		second := shellQuote(append([]string{sshPath}, append(typed, "cat; echo second-in")...))
+		x := w.inTerminal(nil, "/bin/bash", "-c", first+" | { until [ -e "+got+" ]; do sleep 0.05; done; "+second+"; }")
+		x.answer(container.TestPassword)
+		testutil.WaitFor(t, 30*time.Second, "the first ssh to log in", func() bool { _, err := os.Stat(got); return err == nil })
+		testutil.Poll(3*time.Second, 50*time.Millisecond, func() bool { return strings.Count(x.screen.String(), "Password:") > 1 || x.proc.Gone() })
+		if strings.Count(x.screen.String(), "Password:") > 1 {
+			x.answer(container.TestPassword)
+		}
+		out, code := x.ended()
+		if code == 0 || strings.Count(out, "Password:") != 1 || strings.Contains(out, "second-in") {
+			t.Errorf("exit %d\n%s", code, out)
+		}
+		if sent := w.read(got); sent != "" {
+			t.Errorf("the first host got %q", sent)
+		}
+		w.wantLog([]string{"--decision", "error"}, "another program is reading the keys")
+	})
+	t.Run("ssh </dev/null piped into ssh", func(t *testing.T) {
+		first := shellQuote(append([]string{sshPath}, append(typed, "echo logged-in")...))
+		second := shellQuote(append([]string{sshPath}, append(typed, "cat")...))
+		twoPrompts(w.inTerminal(nil, "/bin/bash", "-c", first+" </dev/null | "+second))
+	})
+	t.Run("ProxyJump", func(t *testing.T) {
+		// The ssh that waits for the jump has the terminal too, and reads
+		// nothing yet. -J hands the jump's ssh the config file alone.
+		config := filepath.Join(w.home, "jump-config")
+		testutil.WriteFile(t, config, fmt.Sprintf("Host *\nPort %d\nIdentityFile %s\nIdentityAgent %s\nIdentitiesOnly yes\nUserKnownHostsFile %s\nStrictHostKeyChecking yes\n",
+			s.Port, pub, w.sys.AgentSocket(), w.kh), 0o600)
+		host := testutil.CurrentUser(t) + "@127.0.0.1"
+		twoPrompts(w.inTerminal(nil, sshPath, "-F", config, "-J", host, host, "echo logged-in"))
+	})
 	t.Run("no terminal", func(t *testing.T) {
 		if out, code := w.ssh(s, pub, "echo logged-in"); code == 0 {
 			t.Fatalf("ssh with no terminal logged in:\n%s", out)
@@ -227,20 +370,91 @@ func TestServerAsksInTheTerminal(t *testing.T) {
 	})
 }
 
+// nazar itself is asked for as ssh is: in the foreground, and not as a job
+// a script starts with &. It is a Go program, which has the signals of such
+// a job in its own way.
+func TestServerGet(t *testing.T) {
+	const value = "nazar-e2e-value-51d0"
+	w := newWorld(t, onServer)
+	w.startTerminalHelper()
+	nazar := filepath.Join(bin, "nazar")
+	add := w.inTerminal(nil, "/bin/bash", "-c", "printf %s "+value+" | "+nazar+" secret add API")
+	add.answer(container.TestPassword)
+	if out, code := add.ended(); code != 0 {
+		t.Fatalf("secret add: exit %d\n%s", code, out)
+	}
+	w.serverConfig("apiVersion: nazar/v1\nkind: Config\nsecrets:\n  API:\n    deliver: [stdout]\n    rules:\n      - apps: [any]\n        gate: login\n        scope: use\n")
+	if out := w.approved(nil, "get", "API"); !strings.Contains(out, value) {
+		t.Fatalf("nazar get in the foreground:\n%s", out)
+	}
+	x := w.inTerminal(nil, "/bin/bash", "-c", nazar+` get API & wait $!; echo "get ended"; read -r line; echo "read:$line"`)
+	testutil.WaitFor(t, 30*time.Second, "nazar get to end", func() bool {
+		out := x.screen.String()
+		return strings.Contains(out, "get ended") || strings.Contains(out, "Password:")
+	})
+	x.keys.WriteString("a whole line\r")
+	if out, _ := x.ended(); strings.Contains(out, "Password:") || strings.Contains(out, value) || !strings.Contains(out, "read:a whole line") {
+		t.Fatalf("the script's terminal:\n%s", out)
+	}
+	w.wantLog(nil, "runs in the background of its terminal")
+}
+
+// textAgents are the running pkttyagent processes.
+func textAgents(t *testing.T) (pids []int) {
+	t.Helper()
+	all, err := procfs.PIDs()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, pid := range all {
+		if comm, err := os.ReadFile(procfs.Path(pid, "comm")); err == nil && string(comm) == "pkttyagent\n" {
+			pids = append(pids, pid)
+		}
+	}
+	return pids
+}
+
 // Without the terminal helper the login gate says what to start, and a
-// rule with no gate needs nothing at all.
+// rule with no gate needs nothing at all. Once the helper is there the same
+// command asks at once: nobody refused anything.
 func TestServerWithoutAnyHelper(t *testing.T) {
 	w := newWorld(t, onServer)
 	helper := w.startTerminalHelper()
 	pub := w.serverKey()
 	s := w.startSSHD(pub)
 	w.approved(nil, "ssh-key", "rule", "add", "github", "--apps", "any", "--gate", "none", "--allow-loosen-access")
+	w.approved(nil, "ssh-key", "create", "other")
 	helper.Stop(os.Kill, 0)
 	w.wantLogin(s, pub)
+	const start = "systemctl --user start nazar-terminal.service"
 	x := w.inTerminal(nil, filepath.Join(bin, "nazar"), "ssh-key", "create", "second")
-	if out, code := x.ended(); code == control.ExitOK || !strings.Contains(out, "systemctl --user start nazar-terminal.service") {
+	if out, code := x.ended(); code != control.ExitError || !strings.Contains(out, start) {
 		t.Fatalf("create with no helper: exit %d\n%s", code, out)
 	}
+	// A change to the rules stays staged (exit 4), and nobody denied it.
+	notAsked := func(when, out string, code int, why string) {
+		t.Helper()
+		if code != control.ExitStaged || !strings.Contains(out, why) || strings.Contains(out, "denied") {
+			t.Fatalf("%s: exit %d, want %d and %q\n%s", when, code, control.ExitStaged, why, out)
+		}
+	}
+	loosen := []string{"ssh-key", "rule", "add", "other", "--apps", "path:/usr/local/bin/one", "--gate", "none", "--allow-loosen-access"}
+	out, code := w.inTerminal(nil, filepath.Join(bin, "nazar"), loosen...).ended()
+	notAsked("rule add with no helper", out, code, start)
+	out, code = w.inTerminal(nil, filepath.Join(bin, "nazar"), "config", "apply").ended()
+	notAsked("config apply with no helper", out, code, start)
+	w.startTerminalHelper()
+	out, code = w.nazar("config", "apply")
+	notAsked("config apply with no terminal", out, code, "has no terminal")
+	w.approved(nil, "config", "apply")
+	loosen[5] = "path:/usr/local/bin/two"
+	out, code = w.nazar(loosen...)
+	notAsked("rule add with no terminal", out, code, "has no terminal")
+	w.approved(nil, "config", "apply")
+	if out, code := w.nazar("ssh-key", "create", "second"); code != control.ExitError || !strings.Contains(out, "has no terminal") {
+		t.Fatalf("create with no terminal: exit %d\n%s", code, out)
+	}
+	w.approved(nil, "ssh-key", "create", "second")
 }
 
 // A key made with --always-ask is usable where there is no screen to lock:

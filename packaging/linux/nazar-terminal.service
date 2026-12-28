@@ -5,11 +5,15 @@
 # nazar-session.service gives.
 [Unit]
 Description=nazar terminal helper (asks for your password where there is no desktop)
+# nazar serves people, and the helper refuses root.
+ConditionUser=!root
 
 [Service]
 ExecStart=/usr/lib/nazar/nazar-agent terminal
 Restart=on-failure
 RestartSec=2
+# systemd could not run the program: nazar was uninstalled.
+RestartPreventExitStatus=203
 LimitCORE=0
 
 [Install]

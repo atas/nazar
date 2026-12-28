@@ -329,6 +329,27 @@ type sshResult struct {
 	code int
 }
 
+// TestDesktopWithNoPolkitAgent: a desktop where no polkit agent runs can
+// show no login prompt. Nobody refused: the change stays staged (exit 4),
+// the reason is shown, and the next command asks at once.
+func TestDesktopWithNoPolkitAgent(t *testing.T) {
+	w := newWorld(t)
+	w.createKey("github")
+	w.stopAgent()
+	// No agent is registered for the test itself.
+	w.agentEnv = append(w.agentEnv, "NAZAR_TEST_POLKIT_PID="+strconv.Itoa(os.Getpid()))
+	w.startAgent()
+	for _, args := range [][]string{
+		{"ssh-key", "rule", "add", "github", "--apps", "path:" + sshPath, "--gate", "login", "--allow-loosen-access"},
+		{"config", "apply"},
+	} {
+		out, code := w.nazar(args...)
+		if code != control.ExitStaged || !strings.Contains(out, "no polkit authentication agent") || strings.Contains(out, "denied") {
+			t.Fatalf("nazar %v: exit %d, want %d and the reason\n%s", args, code, control.ExitStaged, out)
+		}
+	}
+}
+
 // TestDialogNeedsTheHelper: with no session helper the dialog gate can't
 // be shown, and that is an error, never a signature and never the user's
 // refusal: no window, the queued Allow untouched, the login refused. Once

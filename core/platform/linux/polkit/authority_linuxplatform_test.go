@@ -130,7 +130,7 @@ func TestAuthorityReplies(t *testing.T) {
 		{"authorized", reply{IsAuthorized: true}, func(e error) bool { return e == nil }},
 		{"refused", reply{}, func(e error) bool { return errors.Is(e, platform.ErrDenied) }},
 		{"no agent", reply{IsChallenge: true}, func(e error) bool {
-			return e != nil && !errors.Is(e, platform.ErrDenied) && strings.Contains(e.Error(), "no polkit authentication agent")
+			return e != nil && !errors.Is(e, platform.ErrDenied) && errors.Is(e, platform.ErrNotShown) && strings.Contains(e.Error(), "no polkit authentication agent")
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -172,7 +172,13 @@ func TestAuthorityErrors(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			client := busRefusing(t, tc.errName, tc.text)
-			wantFailsClosed(t, checkWith(client, ownProcessSubject()), tc.text)
+			err := checkWith(client, ownProcessSubject())
+			wantFailsClosed(t, err, tc.text)
+			// polkitd refuses a user who is not an owner before it asks. After
+			// any other error nobody knows whether it asked.
+			if got, want := errors.Is(err, platform.ErrNotShown), tc.name == "not an owner"; got != want {
+				t.Fatalf("Check = %v, not shown %v, want %v", err, got, want)
+			}
 		})
 	}
 }
@@ -308,6 +314,9 @@ func TestSessionSubject(t *testing.T) {
 				}
 			} else {
 				wantFailsClosed(t, err, tc.text)
+				if !errors.Is(err, platform.ErrNotShown) {
+					t.Fatalf("Check = %v, want ErrNotShown: polkit was not asked", err)
+				}
 			}
 			if calls.Load() != tc.asked {
 				t.Fatalf("polkit was asked %d times, want %d", calls.Load(), tc.asked)

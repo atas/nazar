@@ -235,6 +235,77 @@ func statusFields(status []byte, prefix string) ([][]byte, error) {
 	return nil, fmt.Errorf("procfs: no %s line in status", prefix)
 }
 
+// The signals of Ctrl-C and Ctrl-\, as bits of a signal mask in
+// /proc/<pid>/status.
+const (
+	sigINT  = 1 << (unix.SIGINT - 1)
+	sigQUIT = 1 << (unix.SIGQUIT - 1)
+)
+
+// StartedInBackground reports whether pid is a job, or part of one, that a
+// shell without job control started with &. The shell has such a job ignore
+// SIGINT and SIGQUIT. A Go program keeps ignoring SIGINT and catches SIGQUIT,
+// and what it runs then ignores SIGINT alone. So does the ssh of a foreground
+// sftp, so for that the programs above it are looked at: one of the same job
+// that has the signals as a Go program started with & does. One that ignores
+// both says nothing there: system() in C, Perl and Python does that while it
+// waits for a foreground program.
+func StartedInBackground(pid int) (bool, error) {
+	ignored, caught, err := signals(pid)
+	if err != nil || ignored&sigINT == 0 {
+		return false, err
+	}
+	if (ignored|caught)&sigQUIT != 0 {
+		return true, nil
+	}
+	job, err := unix.Getpgid(pid)
+	if err != nil {
+		return false, noProcess(err)
+	}
+	for {
+		st, err := ReadStat(pid)
+		if err != nil {
+			return false, nil
+		}
+		pid = st.PPID
+		if pgrp, err := unix.Getpgid(pid); pid <= 1 || err != nil || pgrp != job {
+			return false, nil
+		}
+		ignored, caught, err := signals(pid)
+		if err != nil {
+			return false, nil
+		}
+		if ignored&sigINT != 0 && caught&sigQUIT != 0 {
+			return true, nil
+		}
+	}
+}
+
+// signals are the masks of the signals pid ignores and catches, from one
+// read.
+func signals(pid int) (ignored, caught uint64, err error) {
+	status, err := os.ReadFile(Path(pid, "status"))
+	if err != nil {
+		return 0, 0, noProcess(err)
+	}
+	if ignored, err = parseMask(status, "SigIgn:"); err == nil {
+		caught, err = parseMask(status, "SigCgt:")
+	}
+	return ignored, caught, err
+}
+
+// parseMask takes the signal mask on the status line with the given prefix.
+func parseMask(status []byte, prefix string) (uint64, error) {
+	f, err := statusFields(status, prefix)
+	if err != nil {
+		return 0, err
+	}
+	if len(f) < 1 {
+		return 0, fmt.Errorf("procfs: short %s line in status", prefix)
+	}
+	return strconv.ParseUint(string(f[0]), 16, 64)
+}
+
 // clockTicks is the kernel's USER_HZ, in which /proc reports times: 100 on
 // every Linux architecture Go runs on.
 const clockTicks = 100

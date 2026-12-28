@@ -36,6 +36,19 @@ type lockedError string
 func (e lockedError) Error() string        { return string(e) }
 func (e lockedError) Is(target error) bool { return target == ErrLocked }
 
+// ErrNotShown: Authenticate failed before anything was put in front of the
+// user, so nobody refused.
+var ErrNotShown = errors.New("platform: the prompt was not shown")
+
+// NotShown is err, by its own message, for which errors.Is(…, ErrNotShown)
+// holds.
+func NotShown(err error) error { return notShownError{err} }
+
+type notShownError struct{ error }
+
+func (e notShownError) Unwrap() error        { return e.error }
+func (e notShownError) Is(target error) bool { return target == ErrNotShown }
+
 // NotFoundError is ErrNotFound with the reason, when the platform knows
 // one and the user needs it: an app whose entry exists but whose program
 // cannot be matched to any process (on Linux a desktop entry that runs a

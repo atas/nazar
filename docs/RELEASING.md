@@ -206,7 +206,7 @@ with the released CLI (spec 12).
    # ssh to the host again: the dialog gate, a real zenity or kdialog window from the session helper; Allow, then Deny
    # lock the screen, then from a terminal: ssh again  → the log says the screen is locked (nazar log --since 5m)
    # unlock; a session-scope approval made before the lock must ask again
-   # switch to a tty (Ctrl-Alt-F3), ssh there: the login gate asks in that terminal; a dialog rule is an error, no hang
+   # log out of the desktop, log in on a tty (Ctrl-Alt-F3), ssh there: the login gate asks in that terminal; a dialog rule is an error, no hang
    # run a blocked program (no rule): a desktop notification with the suggested rule
    nazar config edit                             # your editor; add a comment, save: no prompt, the file changed
    ```
@@ -235,7 +235,9 @@ with the released CLI (spec 12).
    nazar ssh-key create probe                    # your password, asked in this terminal
    nazar ssh-key rule add probe --apps path:/usr/bin/ssh --gate login --allow-loosen-access
    # ssh to a host with the key: the password in this terminal, then a shell. Wrong password: refused
-   # Ctrl-C at the prompt: back at the shell, echo on
+   # Ctrl-C at the prompt: back at the shell, echo on; the same in V=$(ssh …)
+   # sftp to the host: the password, then "sftp>"
+   nazar ssh-key rule remove probe 1             # the first match wins, so take the login rule away
    nazar ssh-key rule add probe --apps any --gate none --allow-loosen-access
    # log out everywhere; a systemd timer with User=<you> uses the key
    ```

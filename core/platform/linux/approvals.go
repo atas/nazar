@@ -87,7 +87,7 @@ func (a *approvals) release(ref platform.ApprovalRef) {
 
 // errNoPolkit: the Platform was made without a system bus connection, so
 // the login gate has nobody to ask; it fails closed.
-var errNoPolkit = errors.New("linux: no connection to the system bus; the login gate cannot ask polkit")
+var errNoPolkit = platform.NotShown(errors.New("linux: no connection to the system bus; the login gate cannot ask polkit"))
 
 // errNoScreen: the Platform was made without a Screen, so nothing can
 // show the dialog gate's window.
@@ -117,14 +117,15 @@ func (p *Platform) Authenticate(policy platform.AuthPolicy, prompt platform.Prom
 }
 
 // check asks polkit about the user's desktop session, or, when logind says
-// there is none, in the terminal of the process the prompt is for.
+// there is none, in the terminal of the process the prompt is for. A
+// failure before the prompt, in either place, is platform.ErrNotShown.
 func (p *Platform) check(prompt platform.Prompt) error {
 	err := p.auth.Check(prompt)
 	if !errors.Is(err, session.ErrNoDesktop) || p.terminal == nil {
 		return err
 	}
 	if !prompt.Caller.IsFull() {
-		return errors.New("there is no desktop session, and no terminal to ask for your password in")
+		return platform.NotShown(errors.New("there is no desktop session, and no terminal to ask for your password in"))
 	}
 	// The terminal is given back before the caller hears of a timeout, or
 	// its shell would find it with echo off.
@@ -133,7 +134,7 @@ func (p *Platform) check(prompt platform.Prompt) error {
 	limit := prompt.Timeout - min(terminalBack, prompt.Timeout/4)
 	done, err := p.terminal.Login(prompt.Caller, limit)
 	if err != nil {
-		return fmt.Errorf("there is no desktop session, and nazar can't ask for your password in the terminal: %w", err)
+		return platform.NotShown(fmt.Errorf("there is no desktop session, and nazar can't ask for your password in the terminal: %w", err))
 	}
 	err = p.auth.CheckSubject(polkit.ProcessSubject(prompt.Caller.PID, procfs.StartTicks(prompt.Caller), p.uid), prompt)
 	done()
