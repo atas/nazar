@@ -162,21 +162,21 @@ func TestReleaseEndsTheClaim(t *testing.T) {
 }
 
 // A login gate that failed with nothing on the screen (a server with no
-// terminal to ask in) is nobody's refusal: the command may be run again at
-// once. After a denial it may not.
+// terminal to ask in) is nobody's refusal: it is an error, and the command
+// may be run again at once. After a denial it may not.
 func TestPromptThatWasNotShownStartsNoCooldown(t *testing.T) {
 	notShown := fake.Answer{Err: platform.NotShown(errors.New("the program that asked has no terminal"))}
 	t.Run("ssh-key create", func(t *testing.T) {
 		e := startWith(t, withClock)
 		e.f.ScriptAuth(notShown, fake.Answer{Allow: true}, fake.Answer{})
-		if _, p := e.sshKeyCreate(t, "github"); p == nil || p.ExitCode() != control.ExitRefused || !strings.Contains(p.Message, "has no terminal") {
+		if _, p := e.sshKeyCreate(t, "github"); p == nil || p.ExitCode() != control.ExitError || !strings.Contains(p.Message, "has no terminal") {
 			t.Fatalf("a prompt that was not shown: %+v", p)
 		}
 		if _, p := e.sshKeyCreate(t, "github"); p != nil {
 			t.Fatalf("the command run again: %+v", p)
 		}
-		if _, p := e.sshKeyCreate(t, "second"); p == nil {
-			t.Fatal("the denied prompt made a key")
+		if _, p := e.sshKeyCreate(t, "second"); p == nil || p.ExitCode() != control.ExitRefused {
+			t.Fatalf("a denied prompt: want exit %d, got %+v", control.ExitRefused, p)
 		}
 		if _, p := e.sshKeyCreate(t, "second"); p == nil || !fullCooldown.MatchString(p.Message) {
 			t.Fatalf("after a denial: want the cooldown, got %+v", p)

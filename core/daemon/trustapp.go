@@ -124,7 +124,7 @@ func (d *Daemon) trustProblem(bundleID string, err error) error {
 	var notFound *platform.NotFoundError
 	switch {
 	case errors.As(err, &refused):
-		return refused // the throttle or the user refused the prompt
+		return refused // the throttle or the user refused the prompt, or it could not be shown
 	case errors.As(err, &notFound):
 		// The platform says why no process can match this id (Linux: a
 		// desktop entry that runs a launcher or a script); the reason's

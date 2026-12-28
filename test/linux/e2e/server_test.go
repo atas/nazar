@@ -428,7 +428,7 @@ func TestServerWithoutAnyHelper(t *testing.T) {
 	w.wantLogin(s, pub)
 	const start = "systemctl --user start nazar-terminal.service"
 	x := w.inTerminal(nil, filepath.Join(bin, "nazar"), "ssh-key", "create", "second")
-	if out, code := x.ended(); code == control.ExitOK || !strings.Contains(out, start) {
+	if out, code := x.ended(); code != control.ExitError || !strings.Contains(out, start) {
 		t.Fatalf("create with no helper: exit %d\n%s", code, out)
 	}
 	// A change to the rules stays staged (exit 4), and nobody denied it.
@@ -451,7 +451,7 @@ func TestServerWithoutAnyHelper(t *testing.T) {
 	out, code = w.nazar(loosen...)
 	notAsked("rule add with no terminal", out, code, "has no terminal")
 	w.approved(nil, "config", "apply")
-	if out, code := w.nazar("ssh-key", "create", "second"); code == control.ExitOK || !strings.Contains(out, "has no terminal") {
+	if out, code := w.nazar("ssh-key", "create", "second"); code != control.ExitError || !strings.Contains(out, "has no terminal") {
 		t.Fatalf("create with no terminal: exit %d\n%s", code, out)
 	}
 	w.approved(nil, "ssh-key", "create", "second")
