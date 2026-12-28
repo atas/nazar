@@ -563,10 +563,16 @@ func checkLooseningEdit(w *world, s *sshd, pub string) {
 	loose := "apiVersion: nazar/v1\nkind: Config\nssh_agent:\n  keys:\n    github:\n      rules:\n        - apps: [any]\n          gate: none\n"
 	active := w.configCheck().ActiveHash
 	prompts := w.loginPrompts()
-	out, code := w.editConfig(loose)
-	if code != control.ExitStaged || !strings.Contains(out, "staged") {
-		t.Fatalf("config edit of a loosening: exit %d, want %d (staged)\n%s", code, control.ExitStaged, out)
+	type result struct {
+		out  string
+		code int
 	}
+	edited := make(chan result, 1)
+	go func() {
+		out, code := w.editConfig(loose)
+		edited <- result{out, code}
+	}()
+	w.waitFor("the edit's prompt", func() bool { return w.loginPrompts() > prompts })
 	if got := w.read(w.sys.ConfigFile()); got != loose {
 		t.Fatalf("config.yaml after the edit:\n%s", got)
 	}
@@ -577,12 +583,15 @@ func checkLooseningEdit(w *world, s *sshd, pub string) {
 		t.Fatalf("after a loosening edit: staged %v, active %s (was %s)", c.Staged, c.ActiveHash, active)
 	}
 	w.wantRefused(s, pub)
-	// The user approves it at the prompt the agent opened for the change.
+	// The user approves it at the prompt the edit waits for.
 	w.q.Push(true)
-	w.waitFor("the approved change in force", func() bool {
-		c := w.configCheck()
-		return c.Staged == nil && c.ActiveHash != active
-	})
+	r := testutil.Recv(t, edited, 30*time.Second, "config edit did not return after the approval")
+	if r.code != control.ExitOK || !strings.Contains(r.out, "staged") || !strings.Contains(r.out, "approved; the change is in force") {
+		t.Fatalf("config edit of a loosening: exit %d\n%s", r.code, r.out)
+	}
+	if c := w.configCheck(); c.Staged != nil || c.ActiveHash == active {
+		t.Fatalf("after the approval: staged %v, active %s (was %s)", c.Staged, c.ActiveHash, active)
+	}
 	w.wantLoginPrompts(prompts, 1)
 	w.wantLogin(s, pub)
 }

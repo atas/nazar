@@ -40,8 +40,8 @@ func (a *app) config(args []string) int {
 // command asks the agent for the file, runs your editor on a private copy,
 // and sends the copy back when it changed, with the hash of what it read:
 // the agent writes nothing when the file changed in between. A write is a
-// hand edit. A tightening applies at once and a loosening is staged, so
-// the command ends with what `nazar config check` prints.
+// hand edit. A tightening applies at once; a loosening is staged and its
+// approval asked for, after what `nazar config check` prints.
 //
 // The copy is 0600 in $XDG_RUNTIME_DIR, or in the system temp folder
 // without one, and is removed. It stays only when the agent refused the
@@ -79,7 +79,13 @@ func (a *app) configEditor() int {
 		p := control.AsProblem(err)
 		return a.fail(control.NewProblem(p.Code, "%s; your edit is kept in %s", p.Message, tmp))
 	}
-	return a.configCheck()
+	rc := a.configCheck()
+	if rc != control.ExitStaged {
+		return rc
+	}
+	// Ask from here, where the user is: with no desktop the prompt needs
+	// this terminal.
+	return a.approveEdit(written.Hash)
 }
 
 // privateCopy writes data to a new file only this user can read, in

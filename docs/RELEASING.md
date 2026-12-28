@@ -174,11 +174,11 @@ with the released CLI (spec 12).
 
    ```bash
    stat -c '%U:%G %a %n' /run/nazar/$U /run/nazar/$U/*.sock
-   # nazar:nazar 711 for the folder (RuntimeDirectory), 666 for agent.sock, control.sock, session.sock
+   # nazar:nazar 711 for the folder (RuntimeDirectory), 666 for agent.sock, control.sock, session.sock, terminal.sock
    stat -c '%U:%G %a %n' /var/lib/nazar /var/lib/nazar/$U /var/lib/nazar/$U/*
    # root:root 755; nazar:<your group> 750; config, keys, log nazar:<your group> 2750; vault nazar:nazar 700
    stat -c '%U:%G %a %n' /usr/lib/nazar /usr/lib/nazar/* /etc/systemd/system/nazar-agent@.service \
-       /etc/systemd/user/nazar-session.service /usr/share/polkit-1/actions/dev.nazar.authenticate.policy
+       /etc/systemd/user/nazar-session.service /etc/systemd/user/nazar-terminal.service /usr/share/polkit-1/actions/dev.nazar.authenticate.policy
    # all root:root, nothing writable by group or others
    ls -l /dev/tpmrm0                             # group tss, mode 0660
    ```
@@ -206,7 +206,7 @@ with the released CLI (spec 12).
    # ssh to the host again: the dialog gate, a real zenity or kdialog window from the session helper; Allow, then Deny
    # lock the screen, then from a terminal: ssh again  → the log says the screen is locked (nazar log --since 5m)
    # unlock; a session-scope approval made before the lock must ask again
-   # switch to a tty (Ctrl-Alt-F3), ssh there: an error, no graphical session, no hang
+   # switch to a tty (Ctrl-Alt-F3), ssh there: the login gate asks in that terminal; a dialog rule is an error, no hang
    # run a blocked program (no rule): a desktop notification with the suggested rule
    nazar config edit                             # your editor; add a comment, save: no prompt, the file changed
    ```
@@ -225,6 +225,19 @@ with the released CLI (spec 12).
    sudo systemctl kill -s KILL "nazar-agent@$U.service"  # a crash: systemd starts the agent again after 2 s
    sleep 10; systemctl --user status nazar-session.service  # active, a new process
    journalctl -u "nazar-agent@$U.service" -n 20  # one more "session: a helper connected"; ssh with the dialog rule shows the dialog
+   ```
+
+   **A server.** On a machine with no desktop, over ssh:
+
+   ```bash
+   nazar install                                 # "no desktop: …", no warning
+   systemctl --user status nazar-terminal.service  # active; log out, log in: active again
+   nazar ssh-key create probe                    # your password, asked in this terminal
+   nazar ssh-key rule add probe --apps path:/usr/bin/ssh --gate login --allow-loosen-access
+   # ssh to a host with the key: the password in this terminal, then a shell. Wrong password: refused
+   # Ctrl-C at the prompt: back at the shell, echo on
+   nazar ssh-key rule add probe --apps any --gate none --allow-loosen-access
+   # log out everywhere; a systemd timer with User=<you> uses the key
    ```
 
    **`nazar run`.** With a secret and a rule for it: a program in `/usr/bin` gets the value; one

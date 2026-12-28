@@ -1,0 +1,16 @@
+# nazar's terminal helper. It runs as you from your first login, ssh
+# included, and needs no desktop: it asks for your password in the terminal
+# when the login gate has no desktop to ask on. It holds no key and no
+# secret. No Condition on the agent's socket, for the reason
+# nazar-session.service gives.
+[Unit]
+Description=nazar terminal helper (asks for your password where there is no desktop)
+
+[Service]
+ExecStart=/usr/lib/nazar/nazar-agent terminal
+Restart=on-failure
+RestartSec=2
+LimitCORE=0
+
+[Install]
+WantedBy=default.target

@@ -90,8 +90,19 @@ func TestConfigWriteLooseningIsStagedUntilApproved(t *testing.T) {
 		p, ok := e.d.stager.Pending()
 		return ok && string(p.Config.Raw) == rules
 	})
-	// The background prompt was denied: nothing is in force.
-	waitFor(t, func() bool { return len(e.configAudit(t, audit.Denied)) == 1 })
+	// The CLI's apply asks, never the background prompt: that one has no
+	// terminal to ask in where there is no desktop.
+	settle()
+	if n := e.logins(); n != 0 {
+		t.Fatalf("%d prompts before the apply", n)
+	}
+	// Denied: nothing is in force.
+	if _, p := e.applyHash(t, f.Hash); p == nil || p.Code != control.CodeRefused {
+		t.Fatalf("denied apply: %+v", p)
+	}
+	if n := len(e.configAudit(t, audit.Denied)); n != 1 {
+		t.Fatalf("%d denied lines", n)
+	}
 	if c := e.d.stager.Active(); len(c.SSHAgent.Keys) != 0 || string(c.Raw) == rules {
 		t.Fatalf("a loosening written with config.write is in force: %q", c.Raw)
 	}
@@ -115,6 +126,43 @@ func TestConfigWriteLooseningIsStagedUntilApproved(t *testing.T) {
 		t.Fatalf("apply: %+v %+v", diff, p)
 	}
 	waitFor(t, func() bool { return string(e.d.stager.Active().Raw) == rules })
+}
+
+// While a change waits for its apply, no other write may take its place in
+// the prompt the user is about to see.
+func TestConfigWriteLeavesAWaitingChangeAlone(t *testing.T) {
+	e := startConfigOverControl(t)
+	e.asCLI(fake.NazarCLIProc("config", "edit"))
+	e.f.SetDefaults(fake.Answer{Allow: true}, fake.Answer{})
+	mine, p := e.configWrite(t, rules, "missing")
+	if p != nil {
+		t.Fatal(p)
+	}
+	evil := strings.Replace(rules, "gate: dialog", "gate: login", 1) + "# not mine\n"
+	if _, p := e.configWrite(t, evil, mine.Hash); p == nil || !strings.Contains(p.Message, "waiting for approval") {
+		t.Fatalf("a write over a waiting change: %+v", p)
+	}
+	if got := e.readConfig(t); got != rules {
+		t.Fatalf("the file holds %q", got)
+	}
+	if _, p := e.applyHash(t, mine.Hash); p != nil {
+		t.Fatalf("the waiting change's apply: %+v", p)
+	}
+}
+
+// An edit that needs no approval has no apply to come, so it holds nothing.
+func TestConfigWriteHoldsOnlyALoosening(t *testing.T) {
+	e := startConfigOverControl(t)
+	e.approved(t, rules)
+	e.asCLI(fake.NazarCLIProc("config", "edit"))
+	base := contentHash([]byte(rules))
+	for _, data := range []string{rules + "# a comment\n", "not: [valid", tighter} {
+		f, p := e.configWrite(t, data, base)
+		if p != nil {
+			t.Fatalf("%q: %+v", data, p)
+		}
+		base = f.Hash
+	}
 }
 
 // A tightening sent with config.write is in force at the next look at the
@@ -274,6 +322,8 @@ func TestConfigFileMode(t *testing.T) {
 		o.ConfigOverControl, o.VerifyCLI, o.ConfigFileMode = true, genuineCLI(f), 0o640
 	})
 	e.asCLI(fake.NazarCLIProc("config", "edit"))
+	// Two edits that need no approval: a write waits for none.
+	const first, second = "apiVersion: nazar/v1\nkind: Config\n", "apiVersion: nazar/v1\nkind: Config\n# edited\n"
 	mode := func(e *env) fs.FileMode {
 		t.Helper()
 		fi, err := os.Stat(layout.ConfigFile(e.home))
@@ -282,7 +332,7 @@ func TestConfigFileMode(t *testing.T) {
 		}
 		return fi.Mode().Perm()
 	}
-	if _, p := e.configWrite(t, rules, "missing"); p != nil {
+	if _, p := e.configWrite(t, first, "missing"); p != nil {
 		t.Fatal(p)
 	}
 	if m := mode(e); m != 0o640 {
@@ -291,7 +341,7 @@ func TestConfigFileMode(t *testing.T) {
 	if err := os.Chmod(layout.ConfigFile(e.home), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if _, p := e.configWrite(t, tighter, contentHash([]byte(rules))); p != nil {
+	if _, p := e.configWrite(t, second, contentHash([]byte(first))); p != nil {
 		t.Fatal(p)
 	}
 	if m := mode(e); m != 0o640 {
@@ -300,7 +350,7 @@ func TestConfigFileMode(t *testing.T) {
 
 	d := startConfigOverControl(t)
 	d.asCLI(fake.NazarCLIProc("config", "edit"))
-	if _, p := d.configWrite(t, rules, "missing"); p != nil {
+	if _, p := d.configWrite(t, first, "missing"); p != nil {
 		t.Fatal(p)
 	}
 	if m := mode(d); m != 0o600 {
@@ -309,7 +359,7 @@ func TestConfigFileMode(t *testing.T) {
 	if err := os.Chmod(layout.ConfigFile(d.home), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if _, p := d.configWrite(t, tighter, contentHash([]byte(rules))); p != nil {
+	if _, p := d.configWrite(t, second, contentHash([]byte(first))); p != nil {
 		t.Fatal(p)
 	}
 	if m := mode(d); m != 0o644 {

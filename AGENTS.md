@@ -148,14 +148,20 @@ Enclave, and nazar-agent runs as its own system user, `nazar`. What differs is t
   the dialog` and `no session helper is connected, so the dialog can't be shown …` are errors, not
   refusals: tell the user, don't retry. The helper is the user's to start
   (`systemctl --user start nazar-session.service`).
+- With no desktop (a server, over ssh) `login` asks for the password in the terminal of the program
+  that wants the key, and `dialog` is an error. That prompt is the user's too: never type a password
+  into it, pipe one to it or give the program a terminal of your own to get it. `the program that
+  asked has no terminal` is what you get when you run it: ask the user to run the command in their
+  terminal. `no terminal helper is connected` is setup, theirs to start
+  (`systemctl --user start nazar-terminal.service`). Suggest `--gate login`, not `dialog`, there.
 - Only the `nazar` user can read the vault (`/var/lib/nazar/<uid>/vault`) and reach `/dev/tpmrm0`;
   you can't, and every key and secret goes through the agent and its rules. Never try another way
   in. Never touch `/var/lib/nazar`, `/run/nazar` or `/usr/lib/nazar`, the units
-  `nazar-agent@<uid>.service` and `nazar-session.service`, or the session helper (don't start, stop,
-  replace or trace it, and don't put a unit of that name in `~/.config/systemd/user`). Never answer
-  or script a `dialog` window (no xdotool, no input tools, no display of your own): it is the
-  user's click. Never set the session's `LockedHint`, raise a polkit prompt, or show a window that
-  asks for the user's password.
+  `nazar-agent@<uid>.service`, `nazar-session.service` and `nazar-terminal.service`, or the two
+  helpers (don't start, stop, replace or trace them, and don't put a unit of that name in
+  `~/.config/systemd/user`). Never answer or script a `dialog` window (no xdotool, no input tools,
+  no display of your own): it is the user's click. Never set the session's `LockedHint`, raise a
+  polkit prompt, or show a window that asks for the user's password.
 - `config.yaml` is the agent's file: `~/.nazar/config/config.yaml` can be read and not written.
   Never run `nazar config edit` (it is a hand edit, for the user at their terminal); use the rule
   commands as this file says, or print the change for the user.
@@ -234,9 +240,9 @@ says where Linux is weaker.
   the LaunchAgents `dev.nazar` / `dev.nazar.agent`.
 - Sign builds ad hoc (`codesign -s -`) only.
 - On a Linux machine, tests and agents never touch `/dev/tpm*`, the host's polkit, its system or
-  session bus, the system units `nazar-agent@*.service`, the user unit `nazar-session.service` (or
-  an older install's `nazar-agent.service`), `/var/lib/nazar`, `/run/nazar`, `/usr/lib/nazar` or
-  `~/.nazar`, never run `nazar install` or `sudo nazar install --system` there, and never run zenity
-  or kdialog or show a notification on a real desktop. All of that goes through seams and the
-  container.
+  session bus, the system units `nazar-agent@*.service`, the user units `nazar-session.service` and
+  `nazar-terminal.service` (or an older install's `nazar-agent.service`), `/var/lib/nazar`,
+  `/run/nazar`, `/usr/lib/nazar` or `~/.nazar`, never run `nazar install` or
+  `sudo nazar install --system` there, and never run zenity or kdialog or show a notification on a
+  real desktop. All of that goes through seams and the container.
 - Never weaken or skip a test to make it pass; a security fix comes with a test that fails without it.

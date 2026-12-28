@@ -126,6 +126,18 @@ func (d *Daemon) editable(e config.Entry, data []byte, args map[string]string) e
 	if e.IsAWS() && d.stager.Active().AWS[e.Name] == nil {
 		return control.NewProblem(control.CodeError, "there is no aws entry %s in config.yaml; nazar aws ca create %s sets one up", e.Name, e.Name)
 	}
+	if err := d.noOpenEdit(); err != nil {
+		return err
+	}
+	if want, ok := args["ifHash"]; ok && want != contentHash(data) {
+		return control.NewProblem(control.CodeError, "config.yaml changed since it was read; read it again (`%s`)", e.ListCommand())
+	}
+	return nil
+}
+
+// noOpenEdit refuses an edit while another one waits for its approval or a
+// login prompt is claimed or open. The caller holds reloadMu.
+func (d *Daemon) noOpenEdit() error {
 	if h := d.heldLocked(); h != "" {
 		// The file was put back to the approved config after an edit's
 		// loosening was staged, and that edit's apply has not come yet:
@@ -140,9 +152,6 @@ func (d *Daemon) editable(e config.Entry, data []byte, args map[string]string) e
 	// this makes that read authoritative). Lock order reloadMu → prompts.mu.
 	if d.prompts.isOpen() {
 		return control.NewProblem(control.CodeError, "an approval prompt is open; answer it first, then edit again; nothing was changed")
-	}
-	if want, ok := args["ifHash"]; ok && want != contentHash(data) {
-		return control.NewProblem(control.CodeError, "config.yaml changed since it was read; read it again (`%s`)", e.ListCommand())
 	}
 	return nil
 }

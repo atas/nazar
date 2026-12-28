@@ -119,6 +119,15 @@ func (c *Chain) Peer() (platform.ProcessInfo, bool) {
 	return c.Procs[0], true
 }
 
+// PeerRef names the process connected to the socket; zero when there is no
+// chain or no process in it.
+func (c *Chain) PeerRef() platform.ProcessRef {
+	if c == nil || len(c.Procs) == 0 {
+		return platform.ProcessRef{}
+	}
+	return c.Procs[0].Ref
+}
+
 // Parent is the chain seen from the peer's parent: the same chain without
 // its peer (secrets design 5.2: for the helper and stdout methods the
 // receiver is the parent of the nazar CLI that asked). It is for matching

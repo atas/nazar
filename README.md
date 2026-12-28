@@ -61,7 +61,7 @@ answer a `dialog`, so only `gate: login` (your password) holds against it, and w
 machine can use every key unless the disk is encrypted
 ([threat model](docs/THREAT-MODEL.md#7-linux-preview)).
 
-A systemd desktop with a TPM 2.0, amd64 or arm64, and full-disk encryption:
+A systemd machine, desktop or server, with a TPM 2.0, amd64 or arm64, and full-disk encryption:
 
 ```bash
 brew install atas/tap/nazar-linux
@@ -78,8 +78,9 @@ later. Coming from 0.1.6: [four more steps](docs/CLI.md#linux).
 
 Set up as below, except:
 
-- `login` is your password through the system prompt (fingerprint where fprintd is set up)
-- `dialog` is a zenity or kdialog window
+- `login` is your password through the system prompt (fingerprint where fprintd is set up), or in
+  the terminal on a server
+- `dialog` is a zenity or kdialog window, and needs a desktop
 - you can't save `config.yaml` from an editor: use the nazar commands or `nazar config edit`
 - rules use `path:` and `app:` (`signed:` is macOS only)
 - `nazar run` does not work from inside a container, Snap or other sandbox

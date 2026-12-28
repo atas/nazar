@@ -262,6 +262,12 @@ func (b *Broker) prompt(req Request, out policy.Outcome, timeout time.Duration) 
 		lines = append([]string{"Unknown app: nazar could not tell which app started this."}, lines...)
 		command++
 	}
+	caller := c.PeerRef()
+	if req.Forwarded {
+		// The ssh here is a login to another machine and sends what is typed
+		// in its terminal there: no place for a password.
+		caller = platform.ProcessRef{}
+	}
 	return platform.Prompt{
 		Title:       clean(fmt.Sprintf("%s wants to use %s", appName(c), req.noun()), maxLine),
 		Lines:       cleanLines(lines),
@@ -269,6 +275,7 @@ func (b *Broker) prompt(req Request, out policy.Outcome, timeout time.Duration) 
 		Unknown:     c.Unknown,
 		Reason:      clean(fmt.Sprintf("use %s for %s (%s)", req.noun(), clean(req.Summary, maxFolder), appName(c)), maxLine),
 		Timeout:     timeout,
+		Caller:      caller,
 	}
 }
 

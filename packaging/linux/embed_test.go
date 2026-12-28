@@ -161,6 +161,22 @@ func TestSessionUnit(t *testing.T) {
 	}
 }
 
+// The terminal helper is wanted by default.target, which the user's first
+// login reaches, over ssh too. Nothing in its unit is a desktop's.
+func TestTerminalUnit(t *testing.T) {
+	want := []string{
+		"Unit.Description=nazar terminal helper (asks for your password where there is no desktop)",
+		"Service.ExecStart=/usr/lib/nazar/nazar-agent terminal",
+		"Service.Restart=on-failure",
+		"Service.RestartSec=2",
+		"Service.LimitCORE=0",
+		"Install.WantedBy=default.target",
+	}
+	if got := unitKeys(t, TerminalUnit); !slices.Equal(got, want) {
+		t.Fatalf("the terminal helper's unit:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+}
+
 // The autostart entry names systemctl by its absolute path, never a PATH
 // lookup, and starts the helper's unit, so the helper runs as it does where
 // the target starts it.
@@ -224,6 +240,7 @@ func TestEmbeddedFilesAreTheFiles(t *testing.T) {
 		"70-nazar-tpm.rules":            UdevRule,
 		AgentUnitName:                   AgentUnit,
 		SessionUnitName:                 SessionUnit,
+		TerminalUnitName:                TerminalUnit,
 		"nazar-session.desktop":         SessionAutostart,
 	} {
 		b, err := os.ReadFile(name)

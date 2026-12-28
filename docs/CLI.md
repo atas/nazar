@@ -490,11 +490,10 @@ it.
 Everything in this guide applies, except what this section changes. Where the guide says the Secure
 Enclave, read the TPM; Touch ID, your password; the Mac being locked, the screen.
 
-**Install.** You need a desktop session on a systemd distribution (Ubuntu, Fedora, Debian, Arch),
-amd64 or arm64, with a TPM 2.0 at `/dev/tpmrm0`, polkit with a polkit agent (desktops ship one), and
-zenity or kdialog for `dialog`. Kubernetes and AWS credentials need Linux 5.14 or later. Without a
-polkit agent or a dialog program the agent still starts, and those gates fail with an error (see
-Gates). Servers and CI machines with no desktop session are not covered yet.
+**Install.** You need a systemd distribution (Ubuntu, Fedora, Debian, Arch), amd64 or arm64, with a
+TPM 2.0 at `/dev/tpmrm0` and polkit. A desktop is optional: see On a server. With one, you need its
+polkit agent (desktops ship one), and zenity or kdialog for `dialog`; without them those gates fail
+with an error (see Gates). Kubernetes and AWS credentials need Linux 5.14 or later.
 
 ```bash
 brew install atas/tap/nazar-linux
@@ -520,8 +519,8 @@ You do not log out: install adds you to no group.
 - copies itself and the `nazar-agent` next to it to `/usr/lib/nazar`, with `nazar run`'s loaders
   and a record of both programs' hashes, and links `nazar`, `nazar-sign-git` and
   `git-credential-nazar` in `/usr/local/bin`;
-- writes the agent's unit `nazar-agent@.service`, the session helper's user unit
-  `nazar-session.service` and its autostart entry, the polkit action `dev.nazar.authenticate`
+- writes the agent's unit `nazar-agent@.service`, the helpers' user units
+  `nazar-terminal.service` and `nazar-session.service` (with an autostart entry), the polkit action `dev.nazar.authenticate`
   (its only owner is the `nazar` user) and the udev rule that gives `/dev/tpmrm0` to the group
   `tss`; it makes that group when missing and puts nobody in it, and warns, naming them, when
   other people are in it already (any program of theirs can reach the TPM, clearing it included);
@@ -537,7 +536,8 @@ machine runs it once from their own account.
 
 **What `nazar install` does.** As yourself, with no sudo: it makes `~/.nazar` (four links, see
 Where the files are), the links in the bin folder (`~/.local/bin`, or none with `--no-links`),
-starts the session helper `nazar-session.service` and waits for the agent to answer. Until the sudo
+starts the terminal helper `nazar-terminal.service` and, when there is a desktop, the session helper
+`nazar-session.service`, and waits for the agent to answer. Until the sudo
 line has run for this version it refuses, changes nothing and prints the line. Run it again to
 repair the setup.
 
@@ -550,7 +550,7 @@ and config stay, and so do kubectl and the AWS CLI: `k8s ca create` and `aws ca 
 upgrade moves to the new version, never the file under `~/.local/lib/nazar/<version>` or the
 Cellar, which it removes.
 
-**Uninstall.** `nazar uninstall` stops the session helper and removes your links, in `~/.nazar` and
+**Uninstall.** `nazar uninstall` stops the two helpers and removes your links, in `~/.nazar` and
 in the bin folder. Your agent keeps running and your keys stay.
 `sudo "$(command -v nazar)" uninstall --system` stops every user's agent and removes the programs,
 the units, the polkit action and the udev rule, for every user of the machine. It keeps
@@ -610,12 +610,34 @@ nazar config edit
 ```
 
 It opens a private copy in `$VISUAL`, `$EDITOR` or `vi`, and hands it to the agent when you save
-and quit. A change that tightens access applies at once. One that loosens access is staged and
-asks for your password, as any hand edit does. It needs a terminal. When the agent refuses the
+and quit. A change that tightens access applies at once. One that loosens access is staged, and the
+command asks for your password and waits for it. It needs a terminal. When the agent refuses the
 write (the file changed meanwhile), the message names where your edit is kept.
 
+**On a server.** With no desktop session, over ssh for example, everything works but `dialog`:
+
+- `gate: none` asks nothing and needs nobody logged in, so timers and services can use it.
+- `gate: login` asks for your password in the terminal of the program that wants the key, `ssh` and
+  `git` included. A wrong password is a refusal: run the command again. A program with no terminal
+  (a timer, an editor's git) fails with an error, and so does one started by a full-screen program
+  that is reading the keys (lazygit, vim).
+- `gate: dialog` fails with an error, and there are no notifications: `nazar log` has the refusals.
+- A forwarded agent (`ssh -A` from the server) does not work, whatever the gate: nazar always asks
+  for a request from another machine, and that ssh would send your password there.
+
+nazar cannot tell which app an ssh login comes from. So `ssh-key create` writes no rule for the
+terminal you type it in, and `scope: session` asks every time. Give the key a rule that names the
+program, or one for every program:
+
+```bash
+nazar ssh-key create deploy
+nazar ssh-key rule add deploy --apps path:/usr/bin/ssh --gate login --allow-loosen-access   # asks each time
+nazar ssh-key rule add deploy --apps any --gate none --allow-loosen-access                  # never asks
+```
+
 **Gates.** `login` is your password at the system's own prompt (polkit; a fingerprint where fprintd
-is set up), every time nazar asks. The agent asks polkit, for your desktop session. `dialog` is a
+is set up), every time nazar asks. The agent asks polkit, for your desktop session, or in the
+terminal when you have none. `dialog` is a
 zenity or kdialog window, shown by the session helper, a small program that runs as you in your
 desktop session. It has none of the macOS dialog's protections, and a program running as you can
 answer it
@@ -626,7 +648,11 @@ Allow:
 - `no polkit authentication agent for this session`
 - `no session helper is connected, so the dialog can't be shown (it starts with your desktop
   session: nazar-session.service)`: start it with `systemctl --user start nazar-session.service`
-- `the session helper went away before it answered`, `the session helper did not answer in time`
+- `no terminal helper is connected`: start it with `systemctl --user start nazar-terminal.service`
+- `the program that asked has no terminal`, `… runs in the background of its terminal`, `… runs in a
+  container or another sandbox`, `another program is reading the keys typed in its terminal`: there
+  is no desktop, and nowhere safe to ask
+- `nazar's helper went away before it answered`, `nazar's helper did not answer in time`
 - `no dialog program: install zenity or kdialog`, `no graphical session for the dialog`
 
 The warning for a blocked caller is a desktop notification, with the suggested rule in its text.
@@ -645,8 +671,8 @@ the helper can start before systemd has `WAYLAND_DISPLAY`. It keeps the environm
 with, and `dialog` then has no screen to draw on until you restart it
 (`systemctl --user restart nazar-session.service`).
 
-**The agent's log** is `journalctl -u nazar-agent@<uid>.service` (your uid: `id -u`). The helper's
-is `journalctl --user -u nazar-session.service`.
+**The agent's log** is `journalctl -u nazar-agent@<uid>.service` (your uid: `id -u`). The helpers'
+are `journalctl --user -u nazar-session.service` and `-u nazar-terminal.service`.
 
 **Who asks: `app:` and `path:`.** `signed:` and `app:` with `team:` are macOS only: `nazar config
 check` refuses them.
@@ -700,7 +726,8 @@ says `asks every time (nazar)`, a looser rule is refused with `asks on every use
 nazar)`, and a key used while locked fails with `the screen is locked; github signs only while it's
 unlocked`. The lock state is what your lock screen tells logind. GNOME and KDE tell it; many
 standalone lockers (swaylock, i3lock, slock) do not, and with those a locked screen counts as
-unlocked. No graphical session counts as locked.
+unlocked. No graphical session counts as locked, so on a server an `--only-when-unlocked` key never
+signs; an `--always-ask` key does, since it asks for your password anyway.
 
 **The hidden prompt** of `secret add` works as on macOS: one line with echo off, at most about
 1000 bytes, and the terminal restored when it ends, Ctrl-C included. nazar 0.1.5 had none and

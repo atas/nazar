@@ -38,6 +38,7 @@ import (
 	"github.com/atas/nazar/core/platform/linux/dialog"
 	"github.com/atas/nazar/core/platform/linux/session"
 	"github.com/atas/nazar/core/platform/linux/sessionlink"
+	"github.com/atas/nazar/core/platform/linux/terminal"
 	"github.com/atas/nazar/core/ssh/knownhosts"
 	"github.com/atas/nazar/core/unixsock"
 )
@@ -78,7 +79,7 @@ func readKnownHosts(home string) ([]byte, error) {
 // socket that is not there yet.
 var socketWait = 500 * time.Millisecond
 
-// dialSession connects to the agent's session socket. With no state folder
+// dialAgent connects to socket, one of the agent's two for helpers. With no state folder
 // nazar is not set up for this user, and the answer is nil with no error.
 // With one, the agent is this user's and a missing socket means it is not
 // up yet: at boot, or between a crash and its unit starting it again. The
@@ -86,12 +87,12 @@ var socketWait = 500 * time.Millisecond
 // the helper waits for it, as long as it takes, and ends only with ctx.
 // Giving up here would leave the session with no helper until the next
 // login: the dialog gate fails and block warnings are dropped.
-func dialSession(ctx context.Context, sys layout.System) (*net.UnixConn, error) {
+func dialAgent(ctx context.Context, sys layout.System, socket string) (*net.UnixConn, error) {
 	for {
 		if _, err := os.Stat(sys.State); errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENOTDIR) {
 			return nil, nil
 		}
-		c, err := net.DialUnix("unix", nil, &net.UnixAddr{Name: sys.SessionSocket(), Net: "unix"})
+		c, err := net.DialUnix("unix", nil, &net.UnixAddr{Name: socket, Net: "unix"})
 		if err == nil {
 			return c, nil
 		}
@@ -108,13 +109,53 @@ func dialSession(ctx context.Context, sys layout.System) (*net.UnixConn, error) 
 	}
 }
 
-// sessionMain is `nazar-agent session`. With no state folder nazar is not
+// helper is one of the two programs that serve the agent as the user: name
+// is what its errors call it, socket where the agent listens for it, and
+// handlers what it does (stop ends what they use).
+type helper struct {
+	name     string
+	socket   func(layout.System) string
+	handlers func(home string) (h sessionlink.Handlers, stop func())
+}
+
+// helpers are the helpers by nazar-agent's argument. The session helper
+// needs a desktop and is the only part of nazar that does. The terminal
+// helper runs wherever the user is logged in (core/platform/linux/terminal).
+var helpers = map[string]helper{
+	"session":  {"session helper", layout.System.SessionSocket, sessionHandlers},
+	"terminal": {"terminal helper", layout.System.TerminalSocket, terminalHandlers},
+}
+
+func sessionHandlers(home string) (sessionlink.Handlers, func()) {
+	p := openHelperParts()
+	notifier := session.NewNotifier(p.Notify)
+	stop := func() {
+		notifier.Close()
+		if p.Notify != nil {
+			p.Notify.Close()
+		}
+	}
+	return sessionlink.Handlers{
+		Confirm:    func(prompt platform.Prompt) (bool, error) { return p.Dialog().Confirm(prompt) },
+		Warn:       notifier.ShowWarning,
+		KnownHosts: func() ([]byte, error) { return readKnownHosts(home) },
+	}, stop
+}
+
+func terminalHandlers(home string) (sessionlink.Handlers, func()) {
+	return sessionlink.Handlers{
+		Login:      terminal.New().Login,
+		KnownHosts: func() ([]byte, error) { return readKnownHosts(home) },
+	}, func() {}
+}
+
+// helperMain is `nazar-agent session` or `nazar-agent terminal`. With no state folder nazar is not
 // set up for this user, and the helper ends quietly with exit 0. With no
-// session socket yet it waits for the agent. A listener that is not the
+// socket yet it waits for the agent. A listener that is not the
 // nazar user's agent gets nothing. Once the link is up the helper serves
 // until it is lost, which is exit 1 so that its unit starts it again, or
 // until SIGTERM, which is exit 0.
-func sessionMain(stderr io.Writer) int {
+func helperMain(h helper, stderr io.Writer) int {
 	fail := func(err error) int {
 		fmt.Fprintln(stderr, "nazar-agent:", err)
 		return 1
@@ -130,7 +171,7 @@ func sessionMain(stderr io.Writer) int {
 	sys := systemFor(uid)
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
 	defer stop()
-	c, err := dialSession(ctx, sys)
+	c, err := dialAgent(ctx, sys, h.socket(sys))
 	if ctx.Err() != nil {
 		if c != nil {
 			c.Close()
@@ -138,7 +179,7 @@ func sessionMain(stderr io.Writer) int {
 		return 0
 	}
 	if err != nil {
-		return fail(fmt.Errorf("session helper: %v", err))
+		return fail(fmt.Errorf("%s: %v", h.name, err))
 	}
 	if c == nil {
 		return 0
@@ -147,23 +188,13 @@ func sessionMain(stderr io.Writer) int {
 	// Before a byte is sent or read: the listener is the nazar user's.
 	record := trustDir(sys)
 	if err := unixsock.WithFD(c, func(fd int) error { return peertrust.CheckAgent(fd, record, uid) }); err != nil {
-		return fail(fmt.Errorf("session helper: %v", err))
+		return fail(fmt.Errorf("%s: %v", h.name, err))
 	}
-	p := openHelperParts()
-	if p.Notify != nil {
-		defer p.Notify.Close()
-	}
-	notifier := session.NewNotifier(p.Notify)
-	defer notifier.Close()
-	err = sessionlink.Run(ctx, c, sessionlink.Handlers{
-		Confirm: func(prompt platform.Prompt) (bool, error) {
-			return p.Dialog().Confirm(prompt)
-		},
-		Warn:       notifier.ShowWarning,
-		KnownHosts: func() ([]byte, error) { return readKnownHosts(home) },
-	})
+	handlers, stopHandlers := h.handlers(home)
+	defer stopHandlers()
+	err = sessionlink.Run(ctx, c, handlers)
 	if ctx.Err() != nil {
 		return 0
 	}
-	return fail(fmt.Errorf("session helper: the link to nazar-agent was lost: %v", err))
+	return fail(fmt.Errorf("%s: the link to nazar-agent was lost: %v", h.name, err))
 }

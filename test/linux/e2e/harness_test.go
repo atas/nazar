@@ -292,6 +292,9 @@ type world struct {
 	// noHelper is set by a setup function for a world with no session
 	// helper: the user is not logged in to a desktop.
 	noHelper bool
+	// server is set by a setup function for a machine with no desktop
+	// (onServer): polkit is asked about what logind says.
+	server bool
 }
 
 // noHelper is a setup function for newWorld.
@@ -330,7 +333,9 @@ func newWorld(t *testing.T, setup ...func(w *world)) *world {
 	for _, f := range setup {
 		f(w)
 	}
-	w.startSessionProcess()
+	if !w.server {
+		w.startSessionProcess()
+	}
 	w.startAgent()
 	if !w.noHelper {
 		w.startHelper()
@@ -405,12 +410,16 @@ func (w *world) folders() []string {
 // agentCommand is the agent as the nazar user, with every outside thing
 // named for it.
 func (w *world) agentCommand() *exec.Cmd {
+	subject := strconv.Itoa(w.sessionPID)
+	if w.server {
+		subject = "logind"
+	}
 	args := append([]string{"-n", asAgentPath,
 		"PATH=/usr/bin:/bin", "LANG=C.UTF-8",
 		"NAZAR_TEST_HOME=" + w.home,
 		"NAZAR_TEST_SWTPM=" + w.tpm,
 		"NAZAR_TEST_LOGIND_BUS=" + w.bus,
-		"NAZAR_TEST_POLKIT_PID=" + strconv.Itoa(w.sessionPID),
+		"NAZAR_TEST_POLKIT_PID=" + subject,
 		"NAZAR_TEST_APPS=" + filepath.Join(w.home, ".local", "share"),
 	}, w.folders()...)
 	args = append(args, w.agentEnv...)
@@ -448,7 +457,7 @@ func (w *world) startAgent() {
 	w.waitForSockets()
 }
 
-// waitForSockets waits until the agent has made its three sockets.
+// waitForSockets waits until the agent has made its four sockets.
 func (w *world) waitForSockets() {
 	w.t.Helper()
 	p := w.agent
@@ -456,7 +465,7 @@ func (w *world) waitForSockets() {
 		if p.Gone() {
 			w.t.Fatalf("nazar-agent exited: %v\n%s", p.Cmd.ProcessState, w.read(w.agentLog))
 		}
-		for _, p := range []string{w.sys.ControlSocket(), w.sys.AgentSocket(), w.sys.SessionSocket()} {
+		for _, p := range []string{w.sys.ControlSocket(), w.sys.AgentSocket(), w.sys.SessionSocket(), w.sys.TerminalSocket()} {
 			if _, err := os.Stat(p); err != nil {
 				return false
 			}
@@ -507,16 +516,22 @@ func (w *world) helperConnections() int {
 // to take it.
 func (w *world) spawnHelper() {
 	w.t.Helper()
-	h := exec.Command(filepath.Join(bin, "nazar-agent"), "session")
+	w.helper = w.spawn("session", w.helperLog)
+}
+
+// spawn starts one of nazar-agent's two helpers as the test user.
+func (w *world) spawn(name, log string) *testutil.Proc {
+	w.t.Helper()
+	h := exec.Command(filepath.Join(bin, "nazar-agent"), name)
 	h.Env = append([]string{
 		"HOME=" + w.home, "PATH=/usr/bin:/bin", "LANG=C.UTF-8", "DISPLAY=:0",
 		"NAZAR_TEST_HOME=" + w.home,
 		"NAZAR_TEST_SESSION_BUS=" + w.bus,
 		"NAZAR_TEST_DIALOG=" + filepath.Join(w.home, "dialog"),
 	}, w.folders()...)
-	p := testutil.StartLogged(w.t, h, w.helperLog)
-	w.helper = p
+	p := testutil.StartLogged(w.t, h, log)
 	w.t.Cleanup(func() { p.Stop(os.Kill, 0) })
+	return p
 }
 
 // connect opens one connection to the private bus, closed at cleanup.

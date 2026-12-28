@@ -44,7 +44,7 @@ const (
 	envLib     = "NAZAR_TEST_LIB"         // the lib folder, in place of /usr/lib/nazar
 	envSwtpm   = "NAZAR_TEST_SWTPM"       // the swtpm command socket
 	envLogind  = "NAZAR_TEST_LOGIND_BUS"  // the bus address logind is on
-	envSubject = "NAZAR_TEST_POLKIT_PID"  // the polkit subject: a process of the served user
+	envSubject = "NAZAR_TEST_POLKIT_PID"  // the polkit subject: a process of the served user, or subjectLogind
 	envApps    = "NAZAR_TEST_APPS"        // one more data dir for desktop entries
 	envSession = "NAZAR_TEST_SESSION_BUS" // helper: the bus the notification server is on
 	envDialog  = "NAZAR_TEST_DIALOG"      // helper: the dialog program, run as zenity
@@ -53,6 +53,10 @@ const (
 	// the daemon's AWS client is AWS itself, as in the release build.
 	envAWSEndpoint = "NAZAR_TEST_AWS_ENDPOINT"
 	envAWSRoots    = "NAZAR_TEST_AWS_ROOTS"
+
+	// subjectLogind as envSubject: the user's session as logind has it, as
+	// in the release build.
+	subjectLogind = "logind"
 )
 
 func init() {
@@ -101,16 +105,18 @@ func openAgentParts(sys layout.System, uid int) (parts, error) {
 	if p.Polkit, err = dbus.ConnectSystemBus(); err != nil {
 		return fail(fmt.Errorf("can't reach the system bus, where polkit is: %v", err))
 	}
-	pid, err := strconv.Atoi(os.Getenv(envSubject))
-	if err != nil || pid <= 0 {
-		return fail(errors.New(envSubject + " is not a pid (nazartest build)"))
+	if v := os.Getenv(envSubject); v != subjectLogind {
+		pid, err := strconv.Atoi(v)
+		if err != nil || pid <= 0 {
+			return fail(errors.New(envSubject + " is not a pid (nazartest build)"))
+		}
+		st, err := procfs.ReadStat(pid)
+		if err != nil {
+			return fail(fmt.Errorf("reading the polkit subject's start time: %v", err))
+		}
+		subject := polkit.ProcessSubject(pid, st.StartTicks, uid)
+		p.Subject = func() (polkit.Subject, error) { return subject, nil }
 	}
-	st, err := procfs.ReadStat(pid)
-	if err != nil {
-		return fail(fmt.Errorf("reading the polkit subject's start time: %v", err))
-	}
-	subject := polkit.ProcessSubject(pid, st.StartTicks, uid)
-	p.Subject = func() (polkit.Subject, error) { return subject, nil }
 	if apps := os.Getenv(envApps); apps != "" {
 		// The test's desktop entries are in a folder of its own: it can't
 		// write the system's. The release build reads only the system's

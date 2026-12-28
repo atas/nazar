@@ -26,6 +26,8 @@ const (
 	testRuleRel      = "etc/udev/rules.d/70-nazar-tpm.rules"
 	testAgentUnitRel = "etc/systemd/system/nazar-agent@.service"
 	testSessionRel   = "etc/systemd/user/nazar-session.service"
+	testTerminalRel  = "etc/systemd/user/nazar-terminal.service"
+	testTermWantsRel = "etc/systemd/user/default.target.wants/nazar-terminal.service"
 	testWantsRel     = "etc/systemd/user/graphical-session.target.wants/nazar-session.service"
 	testAutostartRel = "etc/xdg/autostart/nazar-session.desktop"
 
@@ -116,7 +118,7 @@ func (l *linuxInstall) fakeSystemctl(args ...string) error {
 	if call == l.failOnCall {
 		return errors.New("systemctl --user " + call + ": exit status 1: boom")
 	}
-	if call == "start nazar-session.service" && !l.noAgent && !l.agentUp {
+	if call == "start nazar-terminal.service" && !l.noAgent && !l.agentUp {
 		l.agentUp = true
 		l.startAgent()
 	}

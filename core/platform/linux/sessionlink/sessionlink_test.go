@@ -687,6 +687,66 @@ func TestRunServesTheAgent(t *testing.T) {
 	}
 }
 
+// A login is answered once polkit's agent is there, and done gives the
+// terminal back before it returns.
+func TestLogin(t *testing.T) {
+	w := newWorld(t)
+	caller := platform.ProcessRef{PID: 321, Generation: 4567}
+	if _, err := w.s.Login(caller, time.Second); err == nil || !strings.Contains(err.Error(), "nazar-terminal.service") {
+		t.Fatalf("Login with no helper: %v", err)
+	}
+	var open, refuse atomic.Bool
+	conn := testutil.Dial(t, w.path)
+	ran := make(chan error, 1)
+	go func() {
+		ran <- Run(context.Background(), conn, Handlers{Login: func(ctx context.Context, c platform.ProcessRef) (<-chan struct{}, error) {
+			if c != caller {
+				t.Errorf("caller %+v, want %+v", c, caller)
+			}
+			if refuse.Load() {
+				return nil, errors.New("it has no terminal")
+			}
+			open.Store(true)
+			over := make(chan struct{})
+			go func() {
+				<-ctx.Done()
+				time.Sleep(20 * time.Millisecond) // the terminal is put back
+				open.Store(false)
+				close(over)
+			}()
+			return over, nil
+		}})
+	}()
+	w.waitConnected()
+	done, err := w.s.Login(caller, 5*time.Second)
+	if err != nil || !open.Load() {
+		t.Fatalf("Login: %v, open %v", err, open.Load())
+	}
+	done()
+	if open.Load() {
+		t.Fatal("done returned with the terminal in use")
+	}
+	// It ends by itself at its timeout.
+	if _, err := w.s.Login(caller, 50*time.Millisecond); err != nil {
+		t.Fatal(err)
+	}
+	testutil.WaitFor(t, 5*time.Second, "the login to time out", func() bool { return !open.Load() })
+	refuse.Store(true)
+	if _, err := w.s.Login(caller, time.Second); err == nil || err.Error() != "it has no terminal" {
+		t.Fatalf("a refused Login: %v", err)
+	}
+	// The link ends with a terminal in use: Run gives it back first.
+	refuse.Store(false)
+	if _, err := w.s.Login(caller, 5*time.Second); err != nil {
+		t.Fatal(err)
+	}
+	conn.Close()
+	testutil.Recv(t, ran, 5*time.Second, "Run did not return")
+	if open.Load() {
+		t.Fatal("Run returned with the terminal in use")
+	}
+}
+
 // Run with a handler missing answers with an error, so the agent's side
 // fails closed; an op it does not know is an error too.
 func TestRunWithoutHandlers(t *testing.T) {

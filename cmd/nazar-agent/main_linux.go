@@ -78,11 +78,11 @@ const tpmDevice = "/dev/tpmrm0"
 // processes.
 const capSysPtrace = 19
 
-const usageLine = "usage: nazar-agent <uid> (the system agent, started by nazar-agent@<uid>.service) or nazar-agent session (the session helper)"
+const usageLine = "usage: nazar-agent <uid> (the system agent, started by nazar-agent@<uid>.service), nazar-agent session (the session helper) or nazar-agent terminal (the terminal helper)"
 
 var (
 	errRoot       = errors.New("refusing to run as root: the agent runs as the nazar system user (sudo nazar install --system sets up nazar-agent@<uid>.service)")
-	errHelperRoot = errors.New("refusing to run the session helper as root: it runs as the user whose desktop session it is in")
+	errHelperRoot = errors.New("refusing to run a helper as root: it runs as the user it helps")
 )
 
 // The start checks' view of the process and the machine. Variables for the
@@ -208,8 +208,10 @@ func agentMain(args []string, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "nazar-agent:", err)
 		return 1
 	}
-	if len(args) == 1 && args[0] == "session" {
-		return sessionMain(stderr)
+	if len(args) == 1 {
+		if h, ok := helpers[args[0]]; ok {
+			return helperMain(h, stderr)
+		}
 	}
 	if len(args) != 1 {
 		return fail(errors.New(usageLine))
@@ -365,11 +367,17 @@ func run(ctx context.Context, home string, uid int, sys layout.System, p parts, 
 	record := trustDir(sys)
 	procs := procfs.NewFor(uid)
 
-	screen, stopHelper, err := serveHelper(sys, peertrust.HelperVerifier(record, procs, uid, logf), logf)
+	verify := peertrust.HelperVerifier(record, procs, uid, logf)
+	screen, stopScreen, err := serveHelper(sys.SessionSocket(), "session", verify, logf)
 	if err != nil {
 		return err
 	}
-	defer stopHelper()
+	defer stopScreen()
+	term, stopTerm, err := serveHelper(sys.TerminalSocket(), "terminal", verify, logf)
+	if err != nil {
+		return err
+	}
+	defer stopTerm()
 
 	plat, err := linux.New(linux.Options{
 		TPM:      p.TPM,
@@ -378,6 +386,7 @@ func run(ctx context.Context, home string, uid int, sys layout.System, p parts, 
 		Logind:   p.Logind,
 		Subject:  p.Subject,
 		Screen:   screen,
+		Terminal: term,
 		DataDirs: p.DataDirs,
 		UID:      uid,
 	})
@@ -393,7 +402,12 @@ func run(ctx context.Context, home string, uid int, sys layout.System, p parts, 
 	o := daemonOptions(home, uid, sys, logf)
 	o.Platform, o.Vault, o.Exec, o.AWS = plat, v, plat, p.AWS
 	o.VerifyCLI = peertrust.CLIVerifier(record, procs, uid, logf)
-	o.KnownHostsPath = knownHostsCopy(sys, screen.KnownHosts, logf)
+	o.KnownHostsPath = knownHostsCopy(sys, func() ([]byte, bool) {
+		if data, ok := term.KnownHosts(); ok {
+			return data, true
+		}
+		return screen.KnownHosts()
+	}, logf)
 	d, err := daemon.New(o)
 	if err != nil {
 		return err
@@ -406,25 +420,25 @@ func run(ctx context.Context, home string, uid int, sys layout.System, p parts, 
 	return d.Run(ctx)
 }
 
-// serveHelper listens on the session helper's socket and serves it until
-// stop. A helper is taken only when check passes it: only from the served
+// serveHelper listens on the socket of the helper called name and serves it
+// until stop. A helper is taken only when check passes it: only from the served
 // user and only when it runs the recorded nazar-agent.
-func serveHelper(sys layout.System, check func(*net.UnixConn) error, logf func(string, ...any)) (screen *sessionlink.Server, stop func(), err error) {
-	screen = sessionlink.NewServer(func(c *net.UnixConn) error {
+func serveHelper(socket, name string, check func(*net.UnixConn) error, logf func(string, ...any)) (s *sessionlink.Server, stop func(), err error) {
+	s = sessionlink.NewServer(func(c *net.UnixConn) error {
 		err := check(c)
 		if err == nil {
-			logf("session: a helper connected")
+			logf("%s: a helper connected", name)
 		}
 		return err
 	})
-	sl, err := unixsock.ListenShared(sys.SessionSocket())
+	sl, err := unixsock.ListenShared(socket)
 	if err != nil {
 		return nil, nil, err
 	}
-	go screen.Serve(sl)
-	return screen, func() {
+	go s.Serve(sl)
+	return s, func() {
 		sl.Close()
-		screen.Close()
+		s.Close()
 	}, nil
 }
 

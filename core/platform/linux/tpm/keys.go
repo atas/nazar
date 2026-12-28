@@ -31,6 +31,7 @@ import (
 	"github.com/google/go-tpm/tpm2/transport"
 
 	"github.com/atas/nazar/core/platform"
+	"github.com/atas/nazar/core/platform/linux/session"
 )
 
 // VaultPrefix starts the name of every vault item this package writes:
@@ -105,11 +106,18 @@ func (k *Keys) Close() error {
 // checkLocked refuses a when-unlocked key while the screen is locked, or
 // when nobody can say: the locked error is worded for Linux, never the
 // bare Mac one, and errors.Is(err, platform.ErrLocked) holds.
-func (k *Keys) checkLocked(access platform.Access) error {
+//
+// A key that asks on every use has no such check where there is no screen
+// at all (session.ErrNoDesktop, a server): each use needs a password typed
+// for it, and use checks that approval.
+func (k *Keys) checkLocked(auth platform.AuthPolicy, access platform.Access) error {
 	if access != platform.AccessWhenUnlocked {
 		return nil
 	}
 	locked, err := k.locked()
+	if auth == platform.AuthUserPresence && errors.Is(err, session.ErrNoDesktop) {
+		return nil
+	}
 	if err != nil {
 		return platform.Locked(fmt.Sprintf("tpm: the screen's lock state is unknown (%v); a key that works only while it's unlocked is refused", err))
 	}
@@ -136,7 +144,7 @@ func (k *Keys) CreateKey(purpose platform.Purpose, auth platform.AuthPolicy, acc
 	if !access.Fits(auth) {
 		return nil, nil, fmt.Errorf("tpm: access %v for auth %v", access, auth)
 	}
-	if err := k.checkLocked(access); err != nil {
+	if err := k.checkLocked(auth, access); err != nil {
 		return nil, nil, err
 	}
 
@@ -216,7 +224,7 @@ func (k *Keys) use(handle []byte, purpose platform.Purpose, approval platform.Ap
 	if b.purpose != purpose {
 		return fmt.Errorf("tpm: key was created for %v, not %v", b.purpose, purpose)
 	}
-	if err := k.checkLocked(b.access); err != nil {
+	if err := k.checkLocked(b.auth, b.access); err != nil {
 		return err
 	}
 	if b.auth == platform.AuthUserPresence && !k.approved(approval) {

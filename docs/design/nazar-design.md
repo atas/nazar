@@ -1855,6 +1855,7 @@ below is the full list.
 |---|---|---|
 | `nazar-agent <uid>`, one per human user | `nazar` (system user, group `nazar`, extra group `tss`), with `CAP_SYS_PTRACE` and no other capability | the system unit `nazar-agent@<uid>.service`, at boot |
 | `nazar-agent session`, the session helper | you | the user unit `nazar-session.service`, at desktop login |
+| `nazar-agent terminal`, the terminal helper | you | the user unit `nazar-terminal.service`, at your first login, ssh included |
 | `nazar` (the CLI) | you | you |
 
 - One agent process serves one uid. The core stays single-user: "the user" is the served uid, not
@@ -1880,6 +1881,10 @@ below is the full list.
     helper's restart comes before the socket. systemd does not start a unit again when its
     condition fails, or when it ends with exit 0. Either would leave the session with no helper
     until the next login.
+- The terminal helper's unit is the same with `ExecStart=/usr/lib/nazar/nazar-agent terminal`,
+  `LimitCORE=0`, `WantedBy=default.target` and nothing of the desktop's. The desktop is optional:
+  the session helper is the only part that needs one, and the only thing lost without it is
+  `dialog` and the notifications.
 - The unit sets no option that gives the service its own mount namespace (`ProtectSystem`,
   `ProtectHome`, `PrivateTmp`, `PrivateDevices`, `ReadOnlyPaths` and the like). `nazar run`
   compares a receiver's mount namespace and root with the agent's, and watches the agent's
@@ -1895,6 +1900,7 @@ below is the full list.
 | `/usr/local/bin/nazar`, `nazar-sign-git`, `git-credential-nazar` | root, links | to `/usr/lib/nazar/nazar` |
 | `/etc/systemd/system/nazar-agent@.service` | root, 0644 | the agent's unit |
 | `/etc/systemd/user/nazar-session.service` and its link in `graphical-session.target.wants/` | root | the helper's unit, for every user |
+| `/etc/systemd/user/nazar-terminal.service` and its link in `default.target.wants/` | root | the terminal helper's unit, for every user |
 | `/etc/xdg/autostart/nazar-session.desktop` | root, 0644 | starts the helper's unit where the desktop does not start the target |
 | `/usr/share/polkit-1/actions/dev.nazar.authenticate.policy` | root, 0644 | the action; its only owner is `unix-user:nazar` |
 | `/etc/udev/rules.d/70-nazar-tpm.rules` | root, 0644 | `/dev/tpmrm0` to group `tss`, as before |
@@ -1904,7 +1910,7 @@ below is the full list.
 | `…/config/` | `nazar:<your group>`, 2750, `config.yaml` 0640 | the config file |
 | `…/keys/` | `nazar:<your group>`, 2750, files 0644 | public keys and CA certificates |
 | `…/log/` | `nazar:<your group>`, 2750, `audit.log` 0640 | the audit log |
-| `/run/nazar/<uid>/` | `nazar:nazar`, 0711 | `agent.sock`, `control.sock`, `session.sock`, the run sockets (all 0666), `known_hosts` (0600) |
+| `/run/nazar/<uid>/` | `nazar:nazar`, 0711 | `agent.sock`, `control.sock`, `session.sock`, `terminal.sock`, the run sockets (all 0666), `known_hosts` (0600) |
 | `~/.nazar/` | you, 0700 | four links: `config`, `keys`, `log` to the folders above, `run` to `/run/nazar/<uid>` |
 
 - `<your group>` is your primary group. The setgid bit gives new files that group, so you can
@@ -1923,7 +1929,7 @@ below is the full list.
 
 ### 15.3 The sockets and who a caller is
 
-- The three sockets are open to every local user (0666 in a 0711 folder): file modes can't name one
+- The four sockets are open to every local user (0666 in a 0711 folder): file modes can't name one
   uid. The agent reads the peer's uid from the kernel (`SO_PEERCRED`) on accept and closes any
   connection whose uid is not the served uid, before it reads a byte.
 - A caller is then identified as before: the peer's pid (pidfd from Linux 6.5), its chain from
@@ -1964,6 +1970,16 @@ below is the full list.
   session, from logind. The agent refuses a subject that is not the served uid's. No user owns the
   action any more, so a program running as you can no longer raise a prompt that looks like
   nazar's through polkit (7.12).
+  - Where logind says the user has no graphical session (and only then), the subject is the process
+    that asked, and the prompt is in its terminal. The agent asks the terminal helper to register
+    polkit's text agent, `pkttyagent`, for that process, asks polkit once it is there, and has the
+    terminal given back before it signs. The helper reads the terminal from the process's
+    `/proc` stat and refuses one with no terminal, in the background, in another mount
+    namespace, or whose keys another program is reading (no line mode). A forwarded request has no
+    process to ask in front of. A second prompt waits for the first. `pkttyagent` needs a controlling terminal, so it gets a pseudo-terminal and the
+    helper carries the bytes (`core/platform/linux/terminal`). Ctrl-C reaches the program that
+    asked; its exit ends the prompt. A prompt with no process behind it (a change nazar noticed
+    itself) is an error there.
 - **The lock state** comes from logind on the system bus, for the served uid, as before.
 - **`dialog` and the block warning** need your session. The session helper does both. It runs as
   you, connects to `session.sock`, and does three things when the agent asks: show an Allow/Deny
@@ -1977,6 +1993,8 @@ below is the full list.
   - No helper, a helper that goes away, or no answer in time: `dialog` fails with an error, never
     Allow. A warning is dropped. `known_hosts` is then unknown and the prompt names the host key's
     fingerprint.
+  - The terminal helper speaks the same protocol on `terminal.sock`, a second socket because a new
+    helper replaces the old one. It answers `login`, `login_done` and `known_hosts`.
   - The helper is not trusted for anything else. It gets prompt text and returns yes or no. It has
     no key, no secret and no vault access.
   - It runs as you, so a program running as you can drive it, start it against a display of its
@@ -2011,7 +2029,9 @@ below is the full list.
   file you can't write. macOS has no such command and is unchanged.
 - As built: it needs a terminal. The copy is 0600 in `$XDG_RUNTIME_DIR` (the system temp folder
   without one) and is removed. When the agent refuses the write, the copy stays and the message
-  names it. The command ends with what `nazar config check` prints.
+  names it. The command prints what `nazar config check` prints, and for a loosening it then sends
+  its `config.apply`, so the prompt has the command's terminal. The write holds the background
+  prompt for it, as `config.edit` does.
 
 ### 15.7 Install, upgrade, uninstall
 
@@ -2020,7 +2040,7 @@ below is the full list.
      `/var/lib/nazar`); refuses when `nazar` is a person's account;
   2. copies itself and the `nazar-agent` next to it to `/usr/lib/nazar`, writes the loaders and
      `install.json`, and makes the three links in `/usr/local/bin`;
-  3. writes the two units, the autostart entry, the polkit action and the udev rule; makes the
+  3. writes the three units, the autostart entry, the polkit action and the udev rule; makes the
      `tss` group when missing; reloads udev;
   4. makes `/var/lib/nazar/<uid>` for the user who ran sudo (`SUDO_UID`), with the owners above;
   5. migrates that user's `~/.nazar` when it is the old kind (15.8);
@@ -2029,7 +2049,7 @@ below is the full list.
 - **`nazar install`**, as yourself, once: removes the old user unit and autostart entry, moves an
   old `~/.nazar` to `~/.nazar.v1`, makes `~/.nazar` and its four links, makes the links in
   `--bin-dir` (to `/usr/lib/nazar/nazar`; `--no-links` under Homebrew), starts
-  `nazar-session.service`, and waits for the agent to answer. It refuses, and prints the sudo
+  `nazar-terminal.service`, and `nazar-session.service` where there is a desktop, and waits for the agent to answer. It refuses, and prints the sudo
   line, when the system part is missing or older than this CLI.
 - **Upgrade** is the sudo line again. Nothing per user changes.
 - As built:
@@ -2042,7 +2062,7 @@ below is the full list.
     (`systemctl --user disable --now nazar-agent.service`) before it removes it.
   - `install.sh` prints the sudo line and then `nazar install`. When `~/.nazar/run` is already
     the link `nazar install` made, it prints the sudo line alone.
-- **`nazar uninstall`** stops the helper and removes the links it made.
+- **`nazar uninstall`** stops the helpers and removes the links it made.
   **`sudo <nazar> uninstall --system`** stops and disables every instance and removes everything
   install wrote for the machine. It keeps `/var/lib/nazar`, the `nazar` user and the `tss` group,
   and says so.
