@@ -499,6 +499,9 @@ func (s *session) set(t *unix.Termios) error {
 
 // restore gives the terminal the settings it had, unless they are no longer
 // quiet, the prompt's: then a shell has set its own.
+// That shell may have kept the prompt's (timeout ended ssh), and would give
+// them to its next command. They are not put right then: sudo or `read -s`
+// asking for a password looks the same, and would get echo on.
 func (s *session) restore(quiet *unix.Termios) {
 	control(s.tty, func(fd int) error {
 		now, err := unix.IoctlGetTermios(fd, unix.TCGETS)

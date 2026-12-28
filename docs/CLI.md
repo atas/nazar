@@ -534,7 +534,8 @@ You do not log out: install adds you to no group.
 The `sudo` line runs a file you own as root, so run it right after an install or upgrade you
 checked (install.sh checks the tarball against `SHA256SUMS`; `sha256sum` the file yourself before
 running a line a program prints later, or run a root-owned copy). Each person who uses nazar on the
-machine runs it once from their own account.
+machine runs it once from their own account. For an account that may not use sudo, an administrator
+runs it: see On a server.
 
 **What `nazar install` does.** As yourself, with no sudo: it makes `~/.nazar` (four links, see
 Where the files are), the links in the bin folder (`~/.local/bin`, or none with `--no-links`),
@@ -623,9 +624,24 @@ you are logged in to a desktop on that machine, nazar asks there, for your ssh l
 - Log in to the account itself (`ssh deploy@host`). After `su` or `sudo -i` the terminal is another
   user's, so nazar cannot ask for the password there, and `nazar install` may not reach the account's
   user services.
+- An account that may not use sudo (`deploy`, `git`, `ci`) is set up by an administrator who has run
+  `install --system` for themselves. They run the installed copy, which is root's, never one in that
+  account's home, and name the account:
+
+  ```bash
+  sudo env SUDO_USER=deploy SUDO_UID="$(id -u deploy)" /usr/local/bin/nazar install --system
+  ```
+
+  Then log in as `deploy` and run `/usr/local/bin/nazar install --no-links`. After an upgrade the
+  administrator's own sudo line is enough for every account.
 - Your account needs a password (`sudo passwd <your user name>` sets one), also when every rule is
   `gate: none`: creating the key and loosening its rule ask for it.
-- `gate: none` asks nothing and needs nobody logged in, so timers and services can use it.
+- `gate: none` asks nothing and needs nobody logged in, so timers and services can use it. For an SSH
+  key the rule can name any program outside `/bin`, `/sbin` and `/usr` (`/usr/local` is fine), or
+  `any`. For a secret, Kubernetes or AWS entry `any` is refused, so the rule must name such a program,
+  for example `path:/usr/local/bin/mytool`. A script does not count: it runs as its interpreter
+  (`/usr/bin/bash`), so a rule that names the script never matches, and a timer's shell script cannot
+  read a secret.
 - `gate: login` asks for your password in the terminal of the program that wants the key, `ssh` and
   `git` included. A wrong password is a refusal: run the command again. After a wrong password at
   one of nazar's own commands that change what is allowed (`ssh-key create`, `secret add`,
@@ -634,7 +650,9 @@ you are logged in to a desktop on that machine, nazar asks there, for your ssh l
   that is reading the keys (lazygit, vim). A job that a script starts with `&` is in the background
   and is refused too: run such jobs one after another, or use `gate: none`. In
   `ssh a cmd | ssh b cmd` the first ssh reads your keys and would send b's password to a, so the
-  second one is refused: write `ssh a cmd </dev/null | ssh b cmd` (`ssh -n` is not enough).
+  second one is refused: write `ssh a cmd </dev/null | ssh b cmd` (`ssh -n` is not enough). When a
+  wrapper such as `timeout 20 ssh host` ends the prompt, the shell can, rarely, keep the prompt's
+  settings and show nothing you type: run `stty sane`.
 - `gate: dialog` fails with an error, and there are no notifications: `nazar log` has the refusals.
 - A forwarded agent (`ssh -A` from the server) does not work, whatever the gate: nazar always asks
   for a request from another machine, and that ssh would send your password there.

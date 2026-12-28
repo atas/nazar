@@ -98,7 +98,7 @@ func TestLinuxInstallRefusesWithoutTheSystemPart(t *testing.T) {
 		if err := os.RemoveAll(l.state()); err != nil {
 			t.Fatal(err)
 		}
-		want := "nazar: install: nazar is not set up for you on this machine yet; run: sudo " + l.cli + " install --system\n"
+		want := "nazar: install: nazar is not set up for you on this machine yet; run: sudo " + l.cli + " install --system; without sudo rights, ask an administrator (docs/CLI.md, On a server)\n"
 		if code := l.run("install"); code != control.ExitError || l.errb.String() != want {
 			t.Fatalf("exit %d\n%q\nwant\n%q", code, l.errb, want)
 		}

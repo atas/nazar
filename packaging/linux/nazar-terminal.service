@@ -12,6 +12,8 @@ ConditionUser=!root
 ExecStart=/usr/lib/nazar/nazar-agent terminal
 Restart=on-failure
 RestartSec=2
+# systemd could not run the program: nazar was uninstalled.
+RestartPreventExitStatus=203
 LimitCORE=0
 
 [Install]

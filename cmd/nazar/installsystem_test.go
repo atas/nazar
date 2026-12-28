@@ -473,6 +473,38 @@ func TestInstallSystemRestartsEveryInstance(t *testing.T) {
 	}
 }
 
+// An administrator sets up an account that may not use sudo: SUDO_USER and
+// SUDO_UID name it, and the program is the installed one (docs/CLI.md, On a
+// server).
+func TestInstallSystemForAnotherAccount(t *testing.T) {
+	l := newInstalledLinux(t)
+	bob := l.unit()
+	record, err := peertrust.Read(l.a.recordDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	l.cli = filepath.Join(l.lib(), "nazar") // what /usr/local/bin/nazar leads to
+	deploy := l.uid + 1
+	l.setUser("deploy", deploy, testutil.RealDir(t))
+	sys := l.a.systemOf(deploy)
+	if err := l.a.checkMachineInstall(l.cli, sys); err == nil || !strings.Contains(err.Error(), "not set up for you") {
+		t.Fatalf("before: %v", err)
+	}
+	l.systemInstall()
+	if err := l.a.checkMachineInstall(l.cli, sys); err != nil {
+		t.Fatalf("after: %v", err)
+	}
+	l.wantEntry(sys.State, 0o750, fmt.Sprintf("%d:%d", testNazarUID, testBobGID))
+	unit := agentInstance(deploy)
+	want := []string{"daemon-reload", "try-restart " + bob, "try-restart " + unit, "enable --now " + unit}
+	if !slices.Equal(l.sysctl, want) {
+		t.Fatalf("systemctl %q, want %q", l.sysctl, want)
+	}
+	if now, err := peertrust.Read(l.a.recordDir()); err != nil || now != record {
+		t.Fatalf("record %+v %v, want %+v", now, err, record)
+	}
+}
+
 // ---- migration from the per-user agent ----
 
 func TestUninstallSystem(t *testing.T) {

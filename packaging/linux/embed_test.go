@@ -149,6 +149,7 @@ func TestSessionUnit(t *testing.T) {
 		"Service.ExecStart=/usr/lib/nazar/nazar-agent session",
 		"Service.Restart=on-failure",
 		"Service.RestartSec=2",
+		"Service.RestartPreventExitStatus=203", // after an uninstall the program is gone
 		"Install.WantedBy=graphical-session.target",
 	}
 	if got := unitKeys(t, SessionUnit); !slices.Equal(got, want) {
@@ -171,6 +172,7 @@ func TestTerminalUnit(t *testing.T) {
 		"Service.ExecStart=/usr/lib/nazar/nazar-agent terminal",
 		"Service.Restart=on-failure",
 		"Service.RestartSec=2",
+		"Service.RestartPreventExitStatus=203", // after an uninstall the program is gone
 		"Service.LimitCORE=0",
 		"Install.WantedBy=default.target",
 	}

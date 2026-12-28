@@ -1872,7 +1872,7 @@ below is the full list.
   `WantedBy=multi-user.target`.
 - The helper's unit: `ExecStart=/usr/lib/nazar/nazar-agent session`,
   `PartOf=` and `After=graphical-session.target`, `Restart=on-failure`, `RestartSec=2`,
-  `WantedBy=graphical-session.target`. With no state folder `/var/lib/nazar/<uid>` nazar is not
+  `RestartPreventExitStatus=203`, `WantedBy=graphical-session.target`. With no state folder `/var/lib/nazar/<uid>` nazar is not
   set up for this user, and the helper ends with exit 0. With one and no session socket it waits
   and tries again every half second, for as long as it takes. A lost link is exit 1, so the unit
   starts it again, and the new helper waits for the agent.
@@ -1881,6 +1881,10 @@ below is the full list.
     helper's restart comes before the socket. systemd does not start a unit again when its
     condition fails, or when it ends with exit 0. Either would leave the session with no helper
     until the next login.
+  - 203 is systemd's exit code for a program it could not run. After `uninstall --system` the
+    program is gone and a user manager still has the unit, so without it systemd would try again
+    every 2 s until that user logs out. An upgrade replaces the program by rename, so it is never
+    missing then.
 - The terminal helper's unit is the same with `ExecStart=/usr/lib/nazar/nazar-agent terminal`,
   `LimitCORE=0`, `WantedBy=default.target` and nothing of the desktop's. The desktop is optional:
   the session helper is the only part that needs one, and the only thing lost without it is
@@ -2066,7 +2070,9 @@ below is the full list.
 - As built:
   - `install --system` must come through sudo from a person's account: it takes the person from
     `SUDO_UID` and `SUDO_USER`, checks them against the user database, and refuses root's own
-    shell and the `nazar` account. Every check runs before the first write.
+    shell and the `nazar` account. Every check runs before the first write. For an account without
+    sudo rights an administrator sets the two variables (`sudo env SUDO_USER=… SUDO_UID=…`) and
+    runs the installed, root-owned program.
   - It restarts the other instances with `systemctl try-restart`, so one that is stopped stays
     stopped.
   - `nazar install` refuses as root. It also stops the old per-user unit

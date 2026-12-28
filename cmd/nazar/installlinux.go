@@ -257,7 +257,7 @@ func (a *app) checkMachineInstall(cli string, sys layout.System) error {
 		return control.NewProblem(control.CodeError, "install: the nazar installed on this machine is not this one (an upgrade?); run: sudo %s install --system", cli)
 	}
 	if fi, err := os.Stat(filepath.Dir(sys.ConfigFile())); err != nil || !fi.IsDir() {
-		return control.NewProblem(control.CodeError, "install: nazar is not set up for you on this machine yet; run: sudo %s install --system", cli)
+		return control.NewProblem(control.CodeError, "install: nazar is not set up for you on this machine yet; run: sudo %s install --system; without sudo rights, ask an administrator (docs/CLI.md, On a server)", cli)
 	}
 	return nil
 }
