@@ -235,8 +235,11 @@ func statusFields(status []byte, prefix string) ([][]byte, error) {
 	return nil, fmt.Errorf("procfs: no %s line in status", prefix)
 }
 
-// IgnoresInterrupt reports whether pid ignores SIGINT, Ctrl-C's signal.
-func IgnoresInterrupt(pid int) (bool, error) {
+// StartedInBackground reports whether pid ignores SIGINT and SIGQUIT, the
+// signals of Ctrl-C and Ctrl-\, as a shell without job control starts a job
+// with &. One of them alone says nothing: the ssh that sftp runs ignores
+// SIGINT.
+func StartedInBackground(pid int) (bool, error) {
 	status, err := os.ReadFile(Path(pid, "status"))
 	if err != nil {
 		return false, noProcess(err)
@@ -249,7 +252,8 @@ func IgnoresInterrupt(pid int) (bool, error) {
 		return false, errors.New("procfs: short SigIgn: line in status")
 	}
 	mask, err := strconv.ParseUint(string(f[0]), 16, 64)
-	return mask&(1<<(uint(unix.SIGINT)-1)) != 0, err
+	const keys = 1<<(unix.SIGINT-1) | 1<<(unix.SIGQUIT-1)
+	return mask&keys == keys, err
 }
 
 // clockTicks is the kernel's USER_HZ, in which /proc reports times: 100 on

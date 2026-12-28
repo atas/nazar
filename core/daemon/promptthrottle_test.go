@@ -200,7 +200,8 @@ func TestPromptThatWasNotShownStartsNoCooldown(t *testing.T) {
 		e.stage(t, rev(rules, 1), false)
 		waitFor(t, func() bool { return len(e.contentBlocked(t)) == 2 })
 		e.wantLogins(t, 2, "another content is asked about")
-		if _, p := e.apply(t); p == nil || p.ExitCode() != control.ExitRefused {
+		// Exit 4 with the reason, not a refusal.
+		if _, p := e.apply(t); p == nil || p.ExitCode() != control.ExitStaged || !strings.Contains(p.Message, "has no terminal") {
 			t.Fatalf("config apply that could not ask: %+v", p)
 		}
 		e.mustApply(t)

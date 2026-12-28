@@ -175,35 +175,72 @@ func TestServerAsksInTheTerminal(t *testing.T) {
 		}
 		w.wantLog([]string{"--decision", "denied"}, "github")
 	})
-	t.Run("Ctrl-C", func(t *testing.T) {
-		x := w.inTerminal(nil, sshPath, args...)
-		x.asked()
-		x.keys.WriteString("half\x03")
-		if out, code := x.ended(); code == 0 || strings.Contains(out, "logged-in") || strings.Contains(out, "half") {
-			t.Fatalf("ssh: exit %d\n%s", code, out)
-		}
-	})
+	for name, key := range map[string]struct {
+		typed  string
+		signal syscall.Signal
+	}{"Ctrl-C": {"\x03", syscall.SIGINT}, "Ctrl-\\": {"\x1c", syscall.SIGQUIT}} {
+		t.Run(name, func(t *testing.T) {
+			x := w.inTerminal(nil, sshPath, args...)
+			x.asked()
+			x.keys.WriteString("half" + key.typed)
+			if out, code := x.ended(); code == 0 || strings.Contains(out, "logged-in") || strings.Contains(out, "half") {
+				t.Fatalf("ssh: exit %d\n%s", code, out)
+			}
+			if got := x.proc.Cmd.ProcessState.Sys().(syscall.WaitStatus).Signal(); got != key.signal {
+				t.Fatalf("ssh ended by %v, want %v", got, key.signal)
+			}
+		})
+	}
 	t.Run("Ctrl-C under a shell", func(t *testing.T) {
 		// The shell takes the terminal back as ssh dies: what it edits its
-		// line with, and what the next command gets, are as they were.
+		// line with, and what the next command gets, are as they were. In
+		// V=$(…) the shell gets the signal too, and does not wait for ssh to
+		// end: for the last five ssh outlives it.
 		x := w.inTerminal([]string{"PS1=ready> ", "TERM=dumb"}, "/bin/bash", "--norc", "--noprofile", "-i")
-		says := func(want string) {
-			t.Helper()
-			testutil.WaitFor(t, 30*time.Second, want, func() bool { return strings.Contains(x.screen.String(), want) })
-		}
-		for i := range 5 {
+		ssh := shellQuote(append([]string{sshPath}, args...))
+		const tries = 15
+		for i := range tries {
+			line := ssh
+			switch {
+			case i >= 10:
+				line = "V=$(env --ignore-signal=INT " + ssh + " 2>/dev/null)"
+			case i >= 5:
+				line = "V=$(" + ssh + ")"
+			}
 			at := strings.Count(x.screen.String(), "Password:")
-			x.keys.WriteString(shellQuote(append([]string{sshPath}, args...)) + "\r")
+			x.keys.WriteString(line + "\r")
 			testutil.WaitFor(t, 30*time.Second, "the prompt", func() bool { return strings.Count(x.screen.String(), "Password:") > at })
 			x.keys.WriteString("\x03")
 			testutil.WaitFor(t, 30*time.Second, "the shell", func() bool {
-				return *pty.Termios(t, x.tty) != x.before && pty.Termios(t, x.tty).Cc[unix.VSUSP] != 0 // readline's own
+				now := pty.Termios(t, x.tty)
+				return *now != x.before && now.Lflag&unix.ISIG != 0 && now.Cc[unix.VSUSP] != 0 // readline's own
 			})
 			x.keys.WriteString(fmt.Sprintf("echo typed; stty -a | tr ';' '\\n' | grep -c -w -- '-echo\\|-icanon'; echo end-%d-$((1+1))\r", i))
-			says(fmt.Sprintf("end-%d-2", i))
+			end := fmt.Sprintf("end-%d-2", i)
+			testutil.WaitFor(t, 30*time.Second, end, func() bool { return strings.Contains(x.screen.String(), end) })
 		}
-		if out := x.screen.String(); strings.Count(out, "typed\r\n0\r\n") != 5 {
+		if out := x.screen.String(); strings.Count(out, "typed\r\n0\r\n") != tries {
 			t.Fatalf("a command after Ctrl-C found the terminal changed:\n%s", out)
+		}
+	})
+	t.Run("sftp", func(t *testing.T) {
+		// Its ssh ignores Ctrl-C's signal, and sftp ends it: that is no job in
+		// the background.
+		sftp := []string{"-s", "/usr/lib/openssh/sftp-server", "-F", "/dev/null", "-i", pub, "-P", fmt.Sprint(s.Port),
+			"-o", "IdentityAgent=" + w.sys.AgentSocket(), "-o", "IdentitiesOnly=yes", "-o", "UserKnownHostsFile=" + w.kh,
+			"-o", "StrictHostKeyChecking=yes", testutil.CurrentUser(t) + "@127.0.0.1"}
+		x := w.inTerminal([]string{"TERM=dumb"}, "/usr/bin/sftp", sftp...)
+		x.answer(container.TestPassword)
+		testutil.WaitFor(t, 30*time.Second, "sftp to log in", func() bool { return strings.Contains(x.screen.String(), "sftp> ") })
+		x.keys.WriteString("bye\r")
+		if out, code := x.ended(); code != 0 {
+			t.Fatalf("sftp: exit %d\n%s\n%s", code, out, w.log())
+		}
+		x = w.inTerminal([]string{"TERM=dumb"}, "/usr/bin/sftp", sftp...)
+		x.asked()
+		x.keys.WriteString("\x03")
+		if out, code := x.ended(); code == 0 || strings.Contains(out, "sftp> ") {
+			t.Fatalf("sftp after Ctrl-C: exit %d\n%s", code, out)
 		}
 	})
 	t.Run("two at once", func(t *testing.T) {
@@ -298,13 +335,34 @@ func TestServerWithoutAnyHelper(t *testing.T) {
 	pub := w.serverKey()
 	s := w.startSSHD(pub)
 	w.approved(nil, "ssh-key", "rule", "add", "github", "--apps", "any", "--gate", "none", "--allow-loosen-access")
+	w.approved(nil, "ssh-key", "create", "other")
 	helper.Stop(os.Kill, 0)
 	w.wantLogin(s, pub)
+	const start = "systemctl --user start nazar-terminal.service"
 	x := w.inTerminal(nil, filepath.Join(bin, "nazar"), "ssh-key", "create", "second")
-	if out, code := x.ended(); code == control.ExitOK || !strings.Contains(out, "systemctl --user start nazar-terminal.service") {
+	if out, code := x.ended(); code == control.ExitOK || !strings.Contains(out, start) {
 		t.Fatalf("create with no helper: exit %d\n%s", code, out)
 	}
+	// A change to the rules stays staged (exit 4), and nobody denied it.
+	notAsked := func(when, out string, code int, why string) {
+		t.Helper()
+		if code != control.ExitStaged || !strings.Contains(out, why) || strings.Contains(out, "denied") {
+			t.Fatalf("%s: exit %d, want %d and %q\n%s", when, code, control.ExitStaged, why, out)
+		}
+	}
+	loosen := []string{"ssh-key", "rule", "add", "other", "--apps", "path:/usr/local/bin/one", "--gate", "none", "--allow-loosen-access"}
+	out, code := w.inTerminal(nil, filepath.Join(bin, "nazar"), loosen...).ended()
+	notAsked("rule add with no helper", out, code, start)
+	out, code = w.inTerminal(nil, filepath.Join(bin, "nazar"), "config", "apply").ended()
+	notAsked("config apply with no helper", out, code, start)
 	w.startTerminalHelper()
+	out, code = w.nazar("config", "apply")
+	notAsked("config apply with no terminal", out, code, "has no terminal")
+	w.approved(nil, "config", "apply")
+	loosen[5] = "path:/usr/local/bin/two"
+	out, code = w.nazar(loosen...)
+	notAsked("rule add with no terminal", out, code, "has no terminal")
+	w.approved(nil, "config", "apply")
 	if out, code := w.nazar("ssh-key", "create", "second"); code == control.ExitOK || !strings.Contains(out, "has no terminal") {
 		t.Fatalf("create with no terminal: exit %d\n%s", code, out)
 	}

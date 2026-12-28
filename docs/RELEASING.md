@@ -235,7 +235,8 @@ with the released CLI (spec 12).
    nazar ssh-key create probe                    # your password, asked in this terminal
    nazar ssh-key rule add probe --apps path:/usr/bin/ssh --gate login --allow-loosen-access
    # ssh to a host with the key: the password in this terminal, then a shell. Wrong password: refused
-   # Ctrl-C at the prompt: back at the shell, echo on
+   # Ctrl-C at the prompt: back at the shell, echo on; the same in V=$(ssh …)
+   # sftp to the host: the password, then "sftp>"
    nazar ssh-key rule add probe --apps any --gate none --allow-loosen-access
    # log out everywhere; a systemd timer with User=<you> uses the key
    ```

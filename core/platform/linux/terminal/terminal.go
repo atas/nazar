@@ -61,11 +61,10 @@ func New() *Prompter {
 }
 
 // Login registers pkttyagent for caller in caller's terminal and returns
-// once polkit knows it. It ends when ctx does, when caller exits (Ctrl-C
-// reaches caller, not this process) or leaves the foreground, or when
-// pkttyagent ends. done is closed
-// when it has ended and the terminal is as it was. Another prompt in a
-// terminal is waited for.
+// once polkit knows it. It ends when ctx does, at Ctrl-C, when caller exits
+// or leaves the foreground, or when pkttyagent ends. done is closed when it
+// has ended and the terminal is as it was. Another prompt in a terminal is
+// waited for.
 func (p *Prompter) Login(ctx context.Context, caller platform.ProcessRef) (done <-chan struct{}, err error) {
 	select {
 	case <-p.turn:
@@ -179,8 +178,8 @@ func sendsKeysOn(pid int, tty string) bool {
 // controlling is the device number of the terminal caller runs in, in the
 // foreground: in the background the shell reads the same keys, and part of
 // the password would be a command. A job a script starts with & is in the
-// foreground for the kernel, as the script is, but starts with SIGINT
-// ignored: Ctrl-C could not end its prompt, and the script goes on under it.
+// foreground for the kernel, as the script is, and the script goes on under
+// it: procfs.StartedInBackground knows it.
 func controlling(caller platform.ProcessRef) (uint64, error) {
 	data, err := os.ReadFile(procfs.Path(caller.PID, "stat"))
 	if err != nil {
@@ -204,10 +203,10 @@ func controlling(caller platform.ProcessRef) (uint64, error) {
 	case pgrp != foreground:
 		return 0, errBackground
 	}
-	switch ignores, err := procfs.IgnoresInterrupt(caller.PID); {
+	switch background, err := procfs.StartedInBackground(caller.PID); {
 	case err != nil:
 		return 0, err
-	case ignores:
+	case background:
 		return 0, errBackground
 	}
 	// The same number is another terminal in a container's /dev/pts.
@@ -265,8 +264,9 @@ func devicePath(dev uint64) (string, error) {
 }
 
 // run runs pkttyagent on a pseudo-terminal joined to the terminal until ctx
-// ends, the caller exits or leaves the foreground, or pkttyagent exits, then puts the terminal back.
-// ready gets nil once polkit knows the agent, or why it never will.
+// ends, Ctrl-C is typed, the caller exits or leaves the foreground, or
+// pkttyagent exits, then puts the terminal back. ready gets nil once polkit
+// knows the agent, or why it never will.
 func (s *session) run(ctx context.Context, caller platform.ProcessRef, ready chan<- error) {
 	defer s.close()
 	ctx, cancel := context.WithCancel(ctx)
@@ -302,18 +302,20 @@ func (s *session) run(ctx context.Context, caller platform.ProcessRef, ready cha
 
 	// What is typed goes to pkttyagent alone. What was typed before the
 	// prompt, or is left over after it, goes nowhere (TCSETSF): it is no
-	// password, and no command.
+	// password, and no command. Nor does a key send its signal (ISIG): at
+	// Ctrl-C a shell would take the terminal back with the prompt's settings
+	// still on it, and keep them (typing). At Ctrl-Z it would read the same
+	// keys.
 	quiet := *s.before
-	quiet.Lflag &^= unix.ECHO | unix.ICANON
+	quiet.Lflag &^= unix.ECHO | unix.ICANON | unix.ISIG
 	quiet.Cc[unix.VMIN], quiet.Cc[unix.VTIME] = 1, 0
-	quiet.Cc[unix.VSUSP] = 0 // no Ctrl-Z: the shell would read the same keys
 	if err = s.set(&quiet); err != nil {
 		cancel()
 	}
 
-	shown, typed := make(chan struct{}), make(chan struct{})
+	shown, typed := make(chan struct{}), make(chan syscall.Signal, 1)
 	go func() { io.Copy(s.tty, master); close(shown) }()
-	go func() { io.Copy(master, s.tty); cancel(); close(typed) }() // ends early when the terminal goes away
+	go func() { typed <- s.typing(master); cancel() }() // ends early when the terminal goes away
 	go func() { s.waitCaller(); cancel() }()
 	go func() { stillControlling(ctx, caller); cancel() }()
 	go func() {
@@ -332,12 +334,15 @@ func (s *session) run(ctx context.Context, caller platform.ProcessRef, ready cha
 	case <-ctx.Done():
 	case <-exited:
 	}
-	// The terminal first, and at once: after Ctrl-C the shell is already
-	// taking it back.
+	// The terminal first, and at once: when the caller has exited, the shell
+	// is already taking it back.
 	s.tty.SetReadDeadline(time.Now())
 	master.SetWriteDeadline(time.Now())
-	<-typed
+	sig := <-typed
 	s.restore(&quiet)
+	if sig != 0 {
+		signalJob(caller, sig)
+	}
 	cmd.Process.Kill()
 	<-exited
 	// The last of what it showed. The write is bounded too: a terminal
@@ -346,6 +351,43 @@ func (s *session) run(ctx context.Context, caller platform.ProcessRef, ready cha
 	master.SetReadDeadline(soon)
 	s.tty.SetWriteDeadline(soon)
 	<-shown
+}
+
+// typing passes what is typed on to pkttyagent until either side fails. At
+// Ctrl-C or Ctrl-\ (the keys the terminal had for them) it stops, passes on
+// nothing more, and returns the signal the key stands for.
+func (s *session) typing(to io.Writer) syscall.Signal {
+	buf := make([]byte, 1024)
+	for {
+		n, err := s.tty.Read(buf)
+		for _, key := range buf[:n] {
+			switch {
+			case key == 0 || s.before.Lflag&unix.ISIG == 0: // 0 is no key
+			case key == s.before.Cc[unix.VINTR]:
+				return unix.SIGINT
+			case key == s.before.Cc[unix.VQUIT]:
+				return unix.SIGQUIT
+			}
+		}
+		if err != nil {
+			return 0
+		}
+		if _, err := to.Write(buf[:n]); err != nil {
+			return 0
+		}
+	}
+}
+
+// signalJob sends sig to caller's process group, as the terminal does for a
+// key, while that is still the terminal's foreground.
+func signalJob(caller platform.ProcessRef, sig syscall.Signal) {
+	if _, err := controlling(caller); err != nil {
+		return
+	}
+	// 0 and 1 would be this process's own group, and every process.
+	if pgrp, err := unix.Getpgid(caller.PID); err == nil && pgrp > 1 {
+		unix.Kill(-pgrp, sig)
+	}
 }
 
 // waitCaller returns when the caller has exited, or the session is closed.

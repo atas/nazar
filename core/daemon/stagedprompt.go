@@ -7,6 +7,7 @@ import (
 	"github.com/atas/nazar/core/audit"
 	"github.com/atas/nazar/core/caller"
 	"github.com/atas/nazar/core/configstage"
+	"github.com/atas/nazar/core/control"
 	"github.com/atas/nazar/core/layout"
 	"github.com/atas/nazar/core/platform"
 )
@@ -165,7 +166,8 @@ func (d *Daemon) warnStaged(why string) {
 // asked about over and over, and the background prompt reports it blocked.
 //
 // It also reports whether the prompt was shown: an apply that showed
-// nothing has not handled the change.
+// nothing has not handled the change. Without auto, a prompt that could not
+// be shown is an error with the reason (exit 4: the change stays staged).
 func (d *Daemon) approveStagedShown(cl *loginClaim, hash string, peer *caller.Chain, auto bool) (bool, bool, error) {
 	defer cl.close()
 	asked, shown := false, false
@@ -219,8 +221,12 @@ func (d *Daemon) approveStagedShown(cl *loginClaim, hash string, peer *caller.Ch
 	default:
 		d.logOp("config", dec, "config change: "+reason, peer)
 	}
-	if auto && !shown {
+	switch {
+	case shown:
+	case auto:
 		d.warnStaged("nazar could not ask for your approval: " + reason + ".")
+	default:
+		err = control.NewProblem(control.CodeStaged, "nazar could not ask for your approval: %s; the change stays staged", reason)
 	}
 	return ok, shown, err
 }

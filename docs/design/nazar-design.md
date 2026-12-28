@@ -1113,8 +1113,8 @@ nazar help [<command>]              # also <command> --help / -h: usage, flags w
     with what it would loosen and the command to run);
   - `3` refused because the gate wasn't passed (denied, timed out or blocked);
   - `4` the config change is staged and waiting for approval: its prompt could not be shown
-    (another prompt open, the cooldown), or a command was refused because config.yaml has a
-    change waiting; `nazar config apply` asks;
+    (another prompt open, the cooldown, no terminal on a server), or a command was refused because
+    config.yaml has a change waiting; `nazar config apply` asks;
   - `5` the agent (nazar-agent) isn't running.
 - **Never prompts in the terminal.** With `--json` (or `--yes`) a command never asks a question
   on stdin. Human approval always happens through nazar's own gate on the screen, so agents
@@ -1976,13 +1976,15 @@ below is the full list.
     terminal given back before it signs. The helper reads the terminal from the process's `/proc`
     stat and refuses one with no terminal, in the background, in another mount namespace, or whose
     keys another program is reading (no line mode, or an ssh with a session open). A process that
-    ignores SIGINT is a script's `&` job and counts as in the background. A forwarded request has no
-    process to ask in front of. A second prompt waits for the first. `pkttyagent` needs a
-    controlling terminal, so it gets a pseudo-terminal and the helper carries the bytes
-    (`core/platform/linux/terminal`). Ctrl-C reaches the program that asked; its exit ends the
-    prompt, and so does losing the foreground. A login gate that fails before anything is shown
-    starts no cooldown. A prompt with no process behind it (a change nazar noticed itself) is an
-    error there.
+    ignores both SIGINT and SIGQUIT is a script's `&` job and counts as in the background (the ssh
+    of `sftp` ignores SIGINT alone, and is asked for). A forwarded request has no process to ask in
+    front of. A second prompt waits for the first. `pkttyagent` needs a controlling terminal, so it
+    gets a pseudo-terminal and the helper carries the bytes (`core/platform/linux/terminal`). While
+    it is open the keys send no signal: at Ctrl-C or Ctrl-\\ the helper gives the terminal back
+    first and then signals the foreground process group, or a shell could take over the prompt's
+    settings. The exit of the program that asked ends the prompt, and so does losing the foreground.
+    A login gate that fails before anything is shown starts no cooldown. A prompt with no process
+    behind it (a change nazar noticed itself) is an error there.
 - **The lock state** comes from logind on the system bus, for the served uid, as before.
 - **`dialog` and the block warning** need your session. The session helper does both. It runs as
   you, connects to `session.sock`, and does three things when the agent asks: show an Allow/Deny

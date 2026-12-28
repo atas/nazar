@@ -590,7 +590,8 @@ func plainShellWord(w string) bool {
 // line. Exit 0 once the change is in force; 3 when the person denied it
 // (config.yaml still holds the change, staged, as a denied `config apply`
 // leaves it); 4 when the prompt could not be shown (another prompt open,
-// the cooldown) and 5 when nazar-agent went away after the edit, both with
+// the cooldown, no terminal on a server) and 5 when nazar-agent went away
+// after the edit, both with
 // `nazar config apply` as the way to ask again (the edit is in config.yaml,
 // staged, either way). The hash comes from the agent's reply and is never
 // printed: one that is not the content hash of a staged edit ("missing" is

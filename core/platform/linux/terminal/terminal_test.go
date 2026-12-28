@@ -70,7 +70,7 @@ func TestLoginRefusesWhereNobodyCanAnswer(t *testing.T) {
 		return pid
 	}
 	background := job("set -m; ") // job control: a process group of its own
-	script := job("")             // a script's: the script's own group, SIGINT ignored
+	script := job("")             // a script's: the script's own group, the keys' signals ignored
 
 	// A program that reads each key as it is typed: vim, or an ssh login.
 	_, tty3 := pty.Open(t)

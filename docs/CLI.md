@@ -624,7 +624,9 @@ you are logged in to a desktop on that machine, nazar asks there, for your ssh l
   `gate: none`: creating the key and loosening its rule ask for it.
 - `gate: none` asks nothing and needs nobody logged in, so timers and services can use it.
 - `gate: login` asks for your password in the terminal of the program that wants the key, `ssh` and
-  `git` included. A wrong password is a refusal: run the command again. A program with no terminal
+  `git` included. A wrong password is a refusal: run the command again. After a wrong password at
+  one of nazar's own commands that change what is allowed (`ssh-key create`, `secret add`,
+  `rule add`, `config apply`), nazar can ask again only after 60 seconds. A program with no terminal
   (a timer, an editor's git) fails with an error, and so does one started by a full-screen program
   that is reading the keys (lazygit, vim). A job that a script starts with `&` is in the background
   and is refused too: run such jobs one after another, or use `gate: none`.
@@ -845,5 +847,5 @@ result (for SSH keys, the process on the agent socket, normally `/usr/bin/ssh`).
 | 1 | error | read the message |
 | 2 | usage | check the command; a change that loosens access, refused because `--allow-loosen-access` was not given, prints what it would loosen and the command to run |
 | 3 | refused | a rule or a person said no; don't retry |
-| 4 | staged | the change is in config.yaml but its prompt could not be shown (another prompt open, or the cooldown after a denied one): run `nazar config apply` |
+| 4 | staged | the change is in config.yaml but its prompt could not be shown (another prompt open, the cooldown after a denied one, or on a server no terminal to ask in; the message says which): run `nazar config apply` |
 | 5 | nazar-agent not running | `nazar install` (on Linux, see the agent's log: `journalctl -u nazar-agent@<uid>.service`) |
