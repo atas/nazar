@@ -319,9 +319,11 @@ func TestConfigFileMode(t *testing.T) {
 	old := syscall.Umask(0o077)
 	defer syscall.Umask(old)
 	e := startWith(t, func(f *fake.Fake, o *Options) {
-		o.ConfigOverControl, o.VerifyCLI, o.ConfigFileMode, o.Now = true, genuineCLI(f), 0o640, f.Now
+		o.ConfigOverControl, o.VerifyCLI, o.ConfigFileMode = true, genuineCLI(f), 0o640
 	})
 	e.asCLI(fake.NazarCLIProc("config", "edit"))
+	// Two edits that need no approval: a write waits for none.
+	const first, second = "apiVersion: nazar/v1\nkind: Config\n", "apiVersion: nazar/v1\nkind: Config\n# edited\n"
 	mode := func(e *env) fs.FileMode {
 		t.Helper()
 		fi, err := os.Stat(layout.ConfigFile(e.home))
@@ -330,7 +332,7 @@ func TestConfigFileMode(t *testing.T) {
 		}
 		return fi.Mode().Perm()
 	}
-	if _, p := e.configWrite(t, rules, "missing"); p != nil {
+	if _, p := e.configWrite(t, first, "missing"); p != nil {
 		t.Fatal(p)
 	}
 	if m := mode(e); m != 0o640 {
@@ -339,8 +341,7 @@ func TestConfigFileMode(t *testing.T) {
 	if err := os.Chmod(layout.ConfigFile(e.home), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	e.f.Advance(editHoldFor) // the first write waits for its apply until then
-	if _, p := e.configWrite(t, tighter, contentHash([]byte(rules))); p != nil {
+	if _, p := e.configWrite(t, second, contentHash([]byte(first))); p != nil {
 		t.Fatal(p)
 	}
 	if m := mode(e); m != 0o640 {
@@ -349,7 +350,7 @@ func TestConfigFileMode(t *testing.T) {
 
 	d := startConfigOverControl(t)
 	d.asCLI(fake.NazarCLIProc("config", "edit"))
-	if _, p := d.configWrite(t, rules, "missing"); p != nil {
+	if _, p := d.configWrite(t, first, "missing"); p != nil {
 		t.Fatal(p)
 	}
 	if m := mode(d); m != 0o600 {
@@ -358,8 +359,7 @@ func TestConfigFileMode(t *testing.T) {
 	if err := os.Chmod(layout.ConfigFile(d.home), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	d.f.Advance(editHoldFor)
-	if _, p := d.configWrite(t, tighter, contentHash([]byte(rules))); p != nil {
+	if _, p := d.configWrite(t, second, contentHash([]byte(first))); p != nil {
 		t.Fatal(p)
 	}
 	if m := mode(d); m != 0o644 {
