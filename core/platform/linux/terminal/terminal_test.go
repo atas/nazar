@@ -5,6 +5,7 @@ package terminal
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -21,6 +22,23 @@ import (
 	"github.com/atas/nazar/internal/linuxtest/pty"
 	"github.com/atas/nazar/internal/testutil"
 )
+
+// runsEnv has this binary stand for a Go program that runs another one: it
+// prints its own pid and the other's, and waits.
+const runsEnv = "NAZAR_TEST_RUNS_SLEEP"
+
+func TestMain(m *testing.M) {
+	if os.Getenv(runsEnv) == "" {
+		os.Exit(m.Run())
+	}
+	c := exec.Command("/bin/sleep", "60")
+	if err := c.Start(); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+	fmt.Println(os.Getpid(), c.Process.Pid)
+	c.Wait()
+}
 
 func ref(t *testing.T, pid int) platform.ProcessRef {
 	t.Helper()
@@ -46,11 +64,11 @@ func TestLoginRefusesWhereNobodyCanAnswer(t *testing.T) {
 	foreground := testutil.StartKilled(t, inTTY).Process.Pid
 	none := testutil.StartKilled(t, sleep(&syscall.SysProcAttr{Setsid: true})).Process.Pid
 
-	// job is a job that a shell starts with & and waits for, in front of its
-	// own terminal.
-	job := func(before string) int {
+	// job runs script in a shell in front of its own terminal, and returns
+	// the pids the script prints. The last is a sleep's.
+	job := func(script string) []int {
 		_, tty := pty.Open(t)
-		sh := exec.Command("/bin/bash", "-c", before+"/bin/sleep 60 & echo $!; wait")
+		sh := exec.Command("/bin/bash", "-c", script)
 		sh.ExtraFiles = []*os.File{tty}
 		sh.SysProcAttr = &syscall.SysProcAttr{Setsid: true, Setctty: true, Ctty: 3}
 		_, _, out := testutil.StartChild(t, sh)
@@ -58,19 +76,34 @@ func TestLoginRefusesWhereNobodyCanAnswer(t *testing.T) {
 		if !ok {
 			t.Fatal("the shell printed no pid")
 		}
-		pid, err := strconv.Atoi(strings.TrimSpace(line))
-		if err != nil {
-			t.Fatal(err)
+		var pids []int
+		for _, f := range strings.Fields(line) {
+			pid, err := strconv.Atoi(f)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { syscall.Kill(pid, syscall.SIGKILL) })
+			pids = append(pids, pid)
 		}
-		t.Cleanup(func() { syscall.Kill(pid, syscall.SIGKILL) })
 		testutil.WaitFor(t, 10*time.Second, "the job to run", func() bool {
-			comm, _ := os.ReadFile(procfs.Path(pid, "comm"))
+			comm, _ := os.ReadFile(procfs.Path(pids[len(pids)-1], "comm"))
 			return string(comm) == "sleep\n"
 		})
-		return pid
+		return pids
 	}
-	background := job("set -m; ") // job control: a process group of its own
-	script := job("")             // a script's: the script's own group, the keys' signals ignored
+	background := job("set -m; /bin/sleep 60 & echo $!; wait")[0] // job control: a process group of its own
+	script := job("/bin/sleep 60 & echo $!; wait")[0]             // a script's: the script's own group, the keys' signals ignored
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Go catches SIGQUIT whatever it inherits, and what it runs has the
+	// default for it.
+	goJob := job(runsEnv + "=1 '" + self + "' & wait")
+	// The ssh of a sftp that Perl's system() runs: it ignores SIGINT, and
+	// Perl, waiting for it, both. All of it is in the foreground.
+	const sftp = `trap "" INT; echo $$; exec /bin/sleep 60`
+	underSystem := job(`perl -e 'system("/bin/bash", "-c", $ARGV[0])' '` + sftp + `'; true`)[0]
 
 	// A program that reads each key as it is typed: vim, or an ssh login.
 	_, tty3 := pty.Open(t)
@@ -92,6 +125,8 @@ func TestLoginRefusesWhereNobodyCanAnswer(t *testing.T) {
 		"no terminal":       {ref(t, none), errNoTerminal},
 		"in the background": {ref(t, background), errBackground},
 		"a script's job":    {ref(t, script), errBackground},
+		"a Go program's":    {ref(t, goJob[0]), errBackground},
+		"what that runs":    {ref(t, goJob[1]), errBackground},
 		"keys being read":   {ref(t, reading), errReading},
 		"another start":     {stale, platform.ErrNoProcess},
 		"no such process":   {platform.ProcessRef{PID: 1 << 22, Generation: 2}, platform.ErrNoProcess},
@@ -99,6 +134,9 @@ func TestLoginRefusesWhereNobodyCanAnswer(t *testing.T) {
 		if _, err := New().Login(context.Background(), c.caller); !errors.Is(err, c.want) {
 			t.Errorf("%s: %v, want %v", name, err, c.want)
 		}
+	}
+	if _, err := controlling(ref(t, underSystem)); err != nil {
+		t.Errorf("a program that system() runs in the foreground: %v", err)
 	}
 	dev, err := controlling(ref(t, foreground))
 	if err != nil {

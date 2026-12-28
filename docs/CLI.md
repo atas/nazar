@@ -645,9 +645,13 @@ program, or one for every program:
 
 ```bash
 nazar ssh-key create deploy
+# then one of these two, not both:
 nazar ssh-key rule add deploy --apps path:/usr/bin/ssh --gate login --allow-loosen-access   # asks each time
 nazar ssh-key rule add deploy --apps any --gate none --allow-loosen-access                  # never asks
 ```
+
+The first rule that matches wins, and `rule add` adds at the end. To change the key from `login` to
+`none`, remove the login rule first (`nazar ssh-key rule remove deploy 1`), then add the other.
 
 **Gates.** `login` is your password at the system's own prompt (polkit; a fingerprint where fprintd
 is set up), every time nazar asks. The agent asks polkit, for your desktop session, or in the

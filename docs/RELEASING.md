@@ -237,6 +237,7 @@ with the released CLI (spec 12).
    # ssh to a host with the key: the password in this terminal, then a shell. Wrong password: refused
    # Ctrl-C at the prompt: back at the shell, echo on; the same in V=$(ssh …)
    # sftp to the host: the password, then "sftp>"
+   nazar ssh-key rule remove probe 1             # the first match wins, so take the login rule away
    nazar ssh-key rule add probe --apps any --gate none --allow-loosen-access
    # log out everywhere; a systemd timer with User=<you> uses the key
    ```

@@ -1977,9 +1977,11 @@ below is the full list.
     stat and refuses one with no terminal, in the background, in another mount namespace, or whose
     keys another program is reading: no line mode, an ssh with a session open, or another ssh in the
     same foreground job with the terminal as its standard input (`ssh a cmd | ssh b cmd`; not one the
-    caller runs under, as with `ProxyJump`). A process that ignores both SIGINT and
-    SIGQUIT is a script's `&` job and counts as in the background (the ssh of `sftp` ignores SIGINT
-    alone, and is asked for). A forwarded request has no process to ask in
+    caller runs under, as with `ProxyJump`). A script's `&` job counts as in the
+    background: a process that ignores SIGINT, and ignores or catches SIGQUIT (a Go program, nazar
+    included, catches it whatever the shell set). A process that ignores SIGINT alone is asked for,
+    as the ssh of `sftp` is, unless a program above it in the same job is a Go program started with
+    `&`. A forwarded request has no process to ask in
     front of. A second prompt waits for the first. `pkttyagent` needs a controlling terminal, so it
     gets a pseudo-terminal and the helper carries the bytes (`core/platform/linux/terminal`). While
     it is open the keys send no signal: at Ctrl-C or Ctrl-\\ the helper gives the terminal back

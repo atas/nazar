@@ -370,6 +370,35 @@ func TestServerAsksInTheTerminal(t *testing.T) {
 	})
 }
 
+// nazar itself is asked for as ssh is: in the foreground, and not as a job
+// a script starts with &. It is a Go program, which has the signals of such
+// a job in its own way.
+func TestServerGet(t *testing.T) {
+	const value = "nazar-e2e-value-51d0"
+	w := newWorld(t, onServer)
+	w.startTerminalHelper()
+	nazar := filepath.Join(bin, "nazar")
+	add := w.inTerminal(nil, "/bin/bash", "-c", "printf %s "+value+" | "+nazar+" secret add API")
+	add.answer(container.TestPassword)
+	if out, code := add.ended(); code != 0 {
+		t.Fatalf("secret add: exit %d\n%s", code, out)
+	}
+	w.serverConfig("apiVersion: nazar/v1\nkind: Config\nsecrets:\n  API:\n    deliver: [stdout]\n    rules:\n      - apps: [any]\n        gate: login\n        scope: use\n")
+	if out := w.approved(nil, "get", "API"); !strings.Contains(out, value) {
+		t.Fatalf("nazar get in the foreground:\n%s", out)
+	}
+	x := w.inTerminal(nil, "/bin/bash", "-c", nazar+` get API & wait $!; echo "get ended"; read -r line; echo "read:$line"`)
+	testutil.WaitFor(t, 30*time.Second, "nazar get to end", func() bool {
+		out := x.screen.String()
+		return strings.Contains(out, "get ended") || strings.Contains(out, "Password:")
+	})
+	x.keys.WriteString("a whole line\r")
+	if out, _ := x.ended(); strings.Contains(out, "Password:") || strings.Contains(out, value) || !strings.Contains(out, "read:a whole line") {
+		t.Fatalf("the script's terminal:\n%s", out)
+	}
+	w.wantLog(nil, "runs in the background of its terminal")
+}
+
 // textAgents are the running pkttyagent processes.
 func textAgents(t *testing.T) (pids []int) {
 	t.Helper()
